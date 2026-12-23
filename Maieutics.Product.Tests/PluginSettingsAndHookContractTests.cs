@@ -232,11 +232,10 @@ public sealed class PluginSettingsAndHookContractTests
             """,
             budget.Token);
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
-            root.Path, budget.Token, SeedApprovals(root.Path, approvals.Path));
+            root.Path, budget.Token, SeedApprovals(root.Path, approvals.Path),
+            settingsResolver: _ => JsonDocument.Parse("""{"prefix":"dynamic"}""").RootElement.Clone());
         var id = Path.GetFileName(root.Path);
         Register(harness.Manager, id, 0, "PromptTemplate");
-        harness.Manager.SettingsResolver = _ =>
-            JsonDocument.Parse("""{"prefix":"dynamic"}""").RootElement.Clone();
 
         var expanding = harness.Manager.ExpandPromptTemplateInvocationAsync(
             "/summarize tone=brief", Guid.NewGuid().ToString("N"), "/workspace", budget.Token);
@@ -324,10 +323,10 @@ public sealed class PluginSettingsAndHookContractTests
             """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"inspections":{"agentHooks":{"main":["UserPromptSubmit"]}}}""",
             budget.Token);
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
-            root.Path, budget.Token, SeedApprovals(root.Path, approvals.Path));
+            root.Path, budget.Token, SeedApprovals(root.Path, approvals.Path),
+            settingsResolver: _ => JsonDocument.Parse("""{"mode":"strict"}""").RootElement.Clone());
         var id = Path.GetFileName(root.Path);
         Register(harness.Manager, id, 0, "UserPromptSubmit");
-        harness.Manager.SettingsResolver = _ => JsonDocument.Parse("""{"mode":"strict"}""").RootElement.Clone();
 
         var pending = harness.Manager.EvaluateUserPromptSubmitAsync(
             new UserPromptSubmitEvaluateRequest("sub-1", Guid.NewGuid().ToString("D"), "raw secret", null, 1, "/work"),

@@ -472,12 +472,12 @@ public sealed class FrontendEventsSendGateTests
                 NullLogger<MaieuticsAgentSessionManager>.Instance);
             var service = new FrontendSessionService(
                 manager,
-                new MaieuticsCommandExecutor(manager, null, null, null, null),
+                MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager),
                 new FrontendDenoReplPresentationRouter(),
                 NullLogger<FrontendSessionService>.Instance, new SearchTextProjector());
             var turnQueue = new FrontendTurnQueue(service, manager, NullLogger<FrontendTurnQueue>.Instance);
             var ideSockets = new FrontendIdeSockets();
-            var host = new FrontendHost(
+            var host = FrontendHost.CreateForTesting(
                 options,
                 service,
                 turnQueue,

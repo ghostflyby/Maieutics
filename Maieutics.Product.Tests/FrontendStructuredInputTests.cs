@@ -197,11 +197,14 @@ public sealed class FrontendStructuredInputTests
         await using var events = await harness.OpenEventsAsync(sessionId, budget.Token);
         await events.ReceiveFrameAsync(budget.Token);
         using var response = await harness.Client.PostAsJsonAsync($"/v1/agent/sessions/{sessionId}/queue",
-            new { items = new object[] {
+            new
+            {
+                items = new object[] {
                 new { text = "hold the queue" },
                 new { input = new { text = "", context = new[] { new { kind = "skill", name = "alpha" } } } },
                 new { input = new { text = "recover me", context = new[] { new { kind = "skill", name = "gone" } } } }
-            } }, budget.Token);
+            }
+            }, budget.Token);
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var accepted = await response.Content.ReadFromJsonAsync<JsonElement>(budget.Token);
         var lastId = accepted.GetProperty("items")[2].GetProperty("id").GetString();

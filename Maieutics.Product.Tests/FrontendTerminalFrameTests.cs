@@ -123,7 +123,7 @@ public sealed class FrontendTerminalFrameTests
             NullLogger<MaieuticsAgentSessionManager>.Instance);
         var service = new FrontendSessionService(
             manager,
-            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance, new SearchTextProjector());
         return new Harness(manager, service);

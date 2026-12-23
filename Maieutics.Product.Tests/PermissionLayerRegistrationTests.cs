@@ -3,7 +3,6 @@ using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Execution;
 using Maieutics.Permissions;
-using Maieutics.Plugins;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -238,9 +237,8 @@ public sealed class PermissionLayerRegistrationTests
     /// these tests never need a real deno child.</summary>
     private static async Task InitializeRuntimeAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
-        var runtime = services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-        var pluginHosts = services.GetRequiredService<PluginHostManager>();
-        await runtime.InitializeAsync(pluginHosts, cancellationToken);
+        var reloader = services.GetRequiredService<MaieuticsConfigurationReloader>();
+        await reloader.InitializeAsync(cancellationToken);
     }
 
     private static Dictionary<string, string?> ClearedProviderEnvironment()

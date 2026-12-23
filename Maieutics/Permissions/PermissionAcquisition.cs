@@ -46,7 +46,7 @@ internal sealed class PermissionPolicyAcquirer
     private readonly IPermissionVariableSource _variables;
     private readonly Func<PermissionPreset>? _preset;
 
-    public PermissionPolicyAcquirer(
+    internal PermissionPolicyAcquirer(
         Func<IPermissionLayerSource> layers,
         IPermissionVariableSource variables,
         Func<PermissionPreset>? preset = null)
@@ -59,12 +59,11 @@ internal sealed class PermissionPolicyAcquirer
     public PermissionPolicyAcquirer(
         IPermissionLayerSource layers,
         IPermissionVariableSource variables,
-        PermissionPresetSource? preset = null)
+        PermissionPresetSource preset)
     {
-        ArgumentNullException.ThrowIfNull(layers);
         _layers = () => layers;
-        _variables = variables ?? throw new ArgumentNullException(nameof(variables));
-        _preset = preset is null ? null : () => preset.Current;
+        _variables = variables;
+        _preset = () => preset.Current;
     }
 
     /// <summary>The workspace access tier the next acquisition should apply. The optional

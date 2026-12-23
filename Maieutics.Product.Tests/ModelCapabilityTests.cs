@@ -26,8 +26,8 @@ public sealed class ModelCapabilityTests
         var client = new RecordingModelClient();
         client.Stream = _ => Text(new string('x', 33_000));
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => runtime);
+        var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
+        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
         using var transcriptClient = new ScriptedChatClient(
             (_, _) => Text("stored answer"));
         var session = new AgentSession(transcriptClient);
@@ -86,8 +86,8 @@ public sealed class ModelCapabilityTests
 
         var client = new RecordingModelClient { Stream = Stream };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => runtime);
+        var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
+        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var first = capabilities.ExecuteAsync("plugin-1", request, token);
@@ -122,8 +122,8 @@ public sealed class ModelCapabilityTests
             Stream = Blocked
         };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => runtime);
+        var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
+        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = capabilities.ExecuteAsync("plugin-1", request, cancellation.Token);
@@ -153,8 +153,8 @@ public sealed class ModelCapabilityTests
             Stream = Blocked
         };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token, timeoutSeconds: 1);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => runtime);
+        var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
+        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var timeout = await Assert.ThrowsAsync<PluginCapabilityException>(() =>
@@ -180,8 +180,8 @@ public sealed class ModelCapabilityTests
 
         var client = new RecordingModelClient { Stream = _ => Failure() };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => runtime);
+        var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
+        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var failure = await Assert.ThrowsAsync<PluginCapabilityException>(() =>
@@ -420,23 +420,23 @@ public sealed class ModelCapabilityTests
         }
     }
 
-    private class LeaseTrackingRuntime : DispatchProxy
+    private class LeaseTrackingRunProfileProvider : DispatchProxy
     {
         private readonly Lock _gate = new();
         private readonly List<TrackingLease> _leases = [];
-        private IMaieuticsRuntimeConfiguration? _inner;
+        private IMaieuticsRunProfileProvider? _inner;
 
         internal IReadOnlyList<TrackingLease> Leases
         {
             get { lock (_gate) return [.. _leases]; }
         }
 
-        internal static IMaieuticsRuntimeConfiguration Create(
-            IMaieuticsRuntimeConfiguration inner,
-            out LeaseTrackingRuntime tracker)
+        internal static IMaieuticsRunProfileProvider Create(
+            IMaieuticsRunProfileProvider inner,
+            out LeaseTrackingRunProfileProvider tracker)
         {
-            var proxy = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, LeaseTrackingRuntime>();
-            tracker = Assert.IsAssignableFrom<LeaseTrackingRuntime>(proxy);
+            var proxy = DispatchProxy.Create<IMaieuticsRunProfileProvider, LeaseTrackingRunProfileProvider>();
+            tracker = Assert.IsAssignableFrom<LeaseTrackingRunProfileProvider>(proxy);
             tracker._inner = inner;
             return proxy;
         }
@@ -444,14 +444,14 @@ public sealed class ModelCapabilityTests
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod is null || _inner is not { } inner)
-                throw new InvalidOperationException("The lease-tracking runtime is not initialized.");
+                throw new InvalidOperationException("The lease-tracking profile provider is not initialized.");
             if (targetMethod.Name == nameof(IAgentRunProfileProvider.AcquireAsync))
             {
                 var callToken = args is [CancellationToken token] ? token : default;
                 return TrackAsync(inner.AcquireAsync(callToken));
             }
 
-            if (targetMethod.Name == nameof(IMaieuticsRuntimeConfiguration.AcquireProfileAsync) &&
+            if (targetMethod.Name == nameof(IMaieuticsRunProfileProvider.AcquireProfileAsync) &&
                 args is [string profileId, CancellationToken profileToken])
             {
                 return TrackProfileAsync(inner.AcquireProfileAsync(profileId, profileToken));
@@ -529,9 +529,11 @@ public sealed class ModelCapabilityTests
     private sealed class RuntimeFixture(
         IAsyncDisposable host,
         TempArea area,
-        MaieuticsRuntimeConfiguration runtime) : IAsyncDisposable
+        MaieuticsRuntimeConfiguration runtime,
+        IMaieuticsRunProfileProvider runProfiles) : IAsyncDisposable
     {
         internal MaieuticsRuntimeConfiguration Runtime { get; } = runtime;
+        internal IMaieuticsRunProfileProvider RunProfiles { get; } = runProfiles;
 
         internal static async Task<RuntimeFixture> CreateAsync(
             IChatClient client,
@@ -552,10 +554,12 @@ public sealed class ModelCapabilityTests
                 try
                 {
                     var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+                    var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
+                    var runProfiles = host.Services.GetRequiredService<IMaieuticsRunProfileProvider>();
                     var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
                     pluginHosts.SetContributionsEnabled(false);
-                    await runtime.InitializeAsync(pluginHosts, cancellationToken);
-                    return new RuntimeFixture(host, area, runtime);
+                    await reloader.InitializeAsync(cancellationToken);
+                    return new RuntimeFixture(host, area, runtime, runProfiles);
                 }
                 catch
                 {
@@ -615,9 +619,10 @@ public sealed class ModelCapabilityTests
                 {
                     await host.StartAsync(cancellationToken);
                     var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+                    var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
                     var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
                     await pluginHosts.WaitUntilReadyAsync(cancellationToken);
-                    await runtime.InitializeAsync(pluginHosts, cancellationToken);
+                    await reloader.InitializeAsync(cancellationToken);
                     return new RealHostFixture(host, area, runtime, pluginHosts);
                 }
                 catch

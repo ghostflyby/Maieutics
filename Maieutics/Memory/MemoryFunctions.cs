@@ -21,7 +21,7 @@ internal sealed class MemoryFunctions
 
     private readonly MemoryStore _store;
 
-    internal MemoryFunctions(MemoryStore store)
+    public MemoryFunctions(MemoryStore store)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         Functions =

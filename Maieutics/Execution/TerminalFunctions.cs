@@ -17,11 +17,11 @@ internal sealed class TerminalFunctions
         TerminalJsonSerializerContext.Default.Options;
 
     private readonly TerminalRegistry _registry;
-    private readonly IWorkspaceSavePreparation? _savePreparation;
+    private readonly IWorkspaceSavePreparation _savePreparation;
 
-    public TerminalFunctions(TerminalRegistry registry, IWorkspaceSavePreparation? savePreparation = null)
+    public TerminalFunctions(TerminalRegistry registry, IWorkspaceSavePreparation savePreparation)
     {
-        _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+        _registry = registry;
         _savePreparation = savePreparation;
         Functions =
         [

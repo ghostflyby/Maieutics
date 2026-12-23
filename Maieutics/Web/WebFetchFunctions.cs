@@ -27,10 +27,20 @@ internal sealed class WebFetchFunctions
     private readonly WebFetchClient _client;
     private readonly PermissionPolicyAcquirer? _acquirer;
 
-    internal WebFetchFunctions(WebFetchClient client, PermissionPolicyAcquirer? acquirer = null)
+    public WebFetchFunctions(WebFetchClient client, PermissionPolicyAcquirer acquirer)
+        : this(client, (PermissionPolicyAcquirer?)acquirer, allowMissingAcquirer: false)
     {
-        _client = client ?? throw new ArgumentNullException(nameof(client));
-        _acquirer = acquirer;
+    }
+
+    internal WebFetchFunctions(WebFetchClient client)
+        : this(client, null, allowMissingAcquirer: true)
+    {
+    }
+
+    private WebFetchFunctions(WebFetchClient client, PermissionPolicyAcquirer? acquirer, bool allowMissingAcquirer)
+    {
+        _client = client;
+        _acquirer = allowMissingAcquirer ? acquirer : acquirer ?? throw new ArgumentNullException(nameof(acquirer));
         Functions =
         [
             AIFunctionFactory.Create(

@@ -76,7 +76,7 @@ public sealed class AgentSubagentFunctionsTests
         var provider = new TaskResourceProvider([source]);
         // The REAL agent_spawn adapter: the child-scope registration lives inside it, so the
         // session must run the adapter, not a test-local stand-in.
-        var functions = new AgentSubagentFunctions(provider, overrides);
+        var functions = CreateSubagentFunctions(provider, overrides);
         var parentLayer = new PermissionLayer
         {
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
@@ -154,7 +154,7 @@ public sealed class AgentSubagentFunctionsTests
                 MaxTurnDurationSeconds: 60,
                 MaxDepth: 1));
         var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
-        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        var functions = CreateSubagentFunctions(provider, profiles: registry);
         var keep = AIFunctionFactory.Create(
             (string input) => input, new AIFunctionFactoryOptions { Name = "keep" });
         var drop = AIFunctionFactory.Create(
@@ -211,7 +211,7 @@ public sealed class AgentSubagentFunctionsTests
                 MaxTurnDurationSeconds: 60,
                 MaxDepth: 1));
         var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
-        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        var functions = CreateSubagentFunctions(provider, profiles: registry);
         using var client = new ScriptedChatClient(
             (_, _) => StreamAsync(ToolCallUpdate("spawn", "agent_spawn",
                 ("input", "child task"), ("profile", profile))),
@@ -252,7 +252,7 @@ public sealed class AgentSubagentFunctionsTests
                 MaxTurnDurationSeconds: 60,
                 MaxDepth: 8));
         var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
-        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        var functions = CreateSubagentFunctions(provider, profiles: registry);
         ValueTask<JsonElement> Probe(AIFunctionArguments arguments, CancellationToken cancellationToken)
         {
             var attached = arguments.Context?.ContainsKey(typeof(IAgentSubagentSpawner)) == true;
@@ -323,7 +323,7 @@ public sealed class AgentSubagentFunctionsTests
                 MaxTurnDurationSeconds: 3_600,
                 MaxDepth: 1));
         var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
-        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        var functions = CreateSubagentFunctions(provider, profiles: registry);
         var childEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var client = new ScriptedChatClient(Route, Route, Route);
         var session = new AgentSession(
@@ -379,9 +379,9 @@ public sealed class AgentSubagentFunctionsTests
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(20));
         var buffer = new SubagentEventBuffer();
-        var registry = new AgentRequestRegistry();
+        var registry = new AgentRequestRegistry(TimeProvider.System);
         var source = new AgentTaskResourceSource(_ => null, () => []);
-        var functions = new AgentSubagentFunctions(new TaskResourceProvider([source]), requests: registry);
+        var functions = CreateSubagentFunctions(new TaskResourceProvider([source]), requests: registry);
         using var schema = JsonDocument.Parse("""
             {"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}
             """);
@@ -509,7 +509,7 @@ public sealed class AgentSubagentFunctionsTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         using var requestOwner = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
-        var registry = new AgentRequestRegistry();
+        var registry = new AgentRequestRegistry(TimeProvider.System);
         var caller = new AgentToolContext(
             AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(), static (_, _) => ValueTask.CompletedTask)
         {
@@ -554,7 +554,7 @@ public sealed class AgentSubagentFunctionsTests
         });
         await using var manager = new MaieuticsAgentSessionManager(new FixedProfileProvider(profile), null, null,
             NullLogger<MaieuticsAgentSessionManager>.Instance,
-            interactionTools: new AgentRequestFunctions(new AgentRequestRegistry(), humanRequests: true).Tools);
+            interactionTools: new AgentRequestFunctions(new AgentRequestRegistry(TimeProvider.System), humanRequests: true).Tools);
 
         var start = manager.StartTurnAsync(AgentTurn.FromText("first"), budget.Token);
         await composing.Task.WaitAsync(budget.Token);
@@ -592,6 +592,19 @@ public sealed class AgentSubagentFunctionsTests
         }
     }
 
+    private static AgentSubagentFunctions CreateSubagentFunctions(
+        TaskResourceProvider taskResources,
+        PermissionOverrideRegistry? permissionOverrides = null,
+        IAgentChildScopeRegistry? childScopes = null,
+        AgentRequestRegistry? requests = null,
+        SubagentProfileRegistry? profiles = null) =>
+        new(
+            taskResources,
+            permissionOverrides ?? new PermissionOverrideRegistry(),
+            childScopes ?? new AgentChildScopeRegistry(),
+            requests ?? new AgentRequestRegistry(TimeProvider.System),
+            profiles ?? new SubagentProfileRegistry(() => null));
+
     private static Harness CreateHarness()
     {
         var buffer = new SubagentEventBuffer();
@@ -600,7 +613,7 @@ public sealed class AgentSubagentFunctionsTests
             sessionId => reference.Session is { } live && live.Id == sessionId ? live : null,
             () => reference.Session is { } live ? [live.Id] : []);
         var provider = new TaskResourceProvider([source]);
-        var functions = new AgentSubagentFunctions(provider);
+        var functions = CreateSubagentFunctions(provider);
         var postToolCalls = 0;
         var client = new ScriptedChatClient(
             (_, _) => StreamAsync(ToolCallUpdate("spawn", "agent_spawn", ("input", "child task"), ("wait", false))),

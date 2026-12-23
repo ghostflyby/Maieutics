@@ -10,8 +10,8 @@ internal sealed class DenoReplRegistry(
     IDenoReplSessionFactory factory,
     IDenoReplPresentationRouter presentationRouter,
     ILogger<DenoReplSession> logger,
-    IReplDisplayObjectStore? displayObjectStore = null,
-    ReplOwnerPolicyCache? ownerPolicyCache = null)
+    ReplOwnerPolicyCache ownerPolicyCache,
+    IReplDisplayObjectStore? displayObjectStore = null)
     : IAsyncDisposable
 {
     private const string DefaultSessionId = "default";
@@ -21,8 +21,6 @@ internal sealed class DenoReplRegistry(
 
     private readonly Lock _gate = new();
     private readonly Dictionary<AgentSessionId, Dictionary<string, DenoReplSession>> _sessions = [];
-    private readonly IReplDisplayObjectStore? _displayObjectStore = displayObjectStore;
-    private readonly ReplOwnerPolicyCache? _ownerPolicyCache = ownerPolicyCache;
     private int _disposeState;
 
     public async ValueTask DisposeAsync()
@@ -41,7 +39,7 @@ internal sealed class DenoReplRegistry(
             _sessions.Clear();
         }
 
-        _ownerPolicyCache?.ClearAll();
+        ownerPolicyCache.ClearAll();
         try
         {
             await Task.WhenAll(snapshot.Select(static session => session.DisposeAsync().AsTask()))
@@ -209,7 +207,7 @@ internal sealed class DenoReplRegistry(
                 factory,
                 presentationRouter,
                 logger,
-                _displayObjectStore);
+                displayObjectStore);
             owned.Add(sessionId, created);
             return created;
         }
@@ -250,7 +248,7 @@ internal sealed class DenoReplRegistry(
         // may keep several live REPLs (each re-caches on start), and clearing the entry while a
         // sibling stays live would drop the bridge back to the wider model-tool baseline.
         if (ownerHasNoSessions)
-            _ownerPolicyCache?.Clear(ownerSessionId.Value.ToString("N"));
+            ownerPolicyCache.Clear(ownerSessionId.Value.ToString("N"));
     }
 
     private static string ResolveSessionId(string? sessionId)

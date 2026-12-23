@@ -17,13 +17,13 @@ internal sealed class FrontendManagement(
     PermissionPolicyAcquirer permissions,
     IFrontendPluginManagement plugins,
     WorkspaceEditFunctions edits,
-    IMaieuticsRuntimeConfiguration runtime,
+    RuntimePermissionLayers permissionLayers,
     PermissionOverrideRegistry overrides,
     IProcessSandboxPolicy sandboxPolicy,
     AgentToolApprovalMemory approvalMemory,
     Workspace workspaceState,
     IMaieuticsMcpController mcp,
-    MaieuticsAgentSessionManager? sessionManager = null)
+    MaieuticsAgentSessionManager sessionManager)
 {
     internal FrontendManagementSnapshot Capture(string sessionId)
     {
@@ -50,7 +50,7 @@ internal sealed class FrontendManagement(
             snapshot.Plugins.State.ToString(),
             plugins.GetStatus(),
             ToSandbox(sandboxPolicy.GetStatus()),
-            sessionManager is null ? null : ToPromptOrchestration(sessionManager, id),
+            ToPromptOrchestration(sessionManager, id),
             snapshot.SubagentProfiles?
                 .Select(static profile => new FrontendSubagentProfile(
                     profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
@@ -201,16 +201,16 @@ internal sealed class FrontendManagement(
             effective,
             snapshot.Workspace,
             preset,
-            runtime.ConfiguredPermissionPreset,
-            runtime.PermissionPresetOverride is not null,
-            (IPermissionLayerSource)runtime);
+            permissionLayers.ConfiguredPreset,
+            permissionLayers.PresetOverride is not null,
+            permissionLayers);
     }
 
     private void ApplyPresetSelection(FrontendPermissionUpdateRequest request)
     {
         if (request.ResetPreset)
         {
-            runtime.SetPermissionPreset(null);
+            permissionLayers.SetPresetOverride(null);
             return;
         }
 
@@ -219,7 +219,7 @@ internal sealed class FrontendManagement(
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest,
                 "The permission preset must be read-only, workspace-write, or full-access.");
-        runtime.SetPermissionPreset(preset);
+        permissionLayers.SetPresetOverride(preset);
     }
 
     /// <summary>Applies one session-override edit: removals first, then additions, over the

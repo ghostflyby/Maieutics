@@ -307,11 +307,12 @@ public sealed class PluginHostInvokeTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await CreateHarnessAsync(deadline.Token);
+        await using var harness = await CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (_, arguments, _) =>
+                Task.FromResult(JsonSerializer.SerializeToElement(
+                    new { status = "ok", value = arguments.GetProperty("marker").GetInt32() })));
         harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
-        harness.Manager.CapabilityExecutor = (_, arguments, _) =>
-            Task.FromResult(JsonSerializer.SerializeToElement(
-                new { status = "ok", value = arguments.GetProperty("marker").GetInt32() }));
 
         // 12 concurrent capability invokes: the bounded outbound queue serializes
         // the reply frames on the one WebSocket without interleaving or send faults,
@@ -349,15 +350,16 @@ public sealed class PluginHostInvokeTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await CreateHarnessAsync(deadline.Token);
-        harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
         var executed = new List<string>();
-        harness.Manager.CapabilityExecutor = (tool, _, _) =>
-        {
-            executed.Add(tool);
-            return Task.FromResult(JsonSerializer.SerializeToElement(
-                new { status = "ok", value = $"ran:{tool}" }));
-        };
+        await using var harness = await CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (tool, _, _) =>
+            {
+                executed.Add(tool);
+                return Task.FromResult(JsonSerializer.SerializeToElement(
+                    new { status = "ok", value = $"ran:{tool}" }));
+            });
+        harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"cap-1\"," +
@@ -384,14 +386,15 @@ public sealed class PluginHostInvokeTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await CreateHarnessAsync(deadline.Token);
-        harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
         var executorRan = false;
-        harness.Manager.CapabilityExecutor = (_, _, _) =>
-        {
-            executorRan = true;
-            return Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
-        };
+        await using var harness = await CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (_, _, _) =>
+            {
+                executorRan = true;
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
+            });
+        harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"cap-2\"," +
@@ -417,10 +420,11 @@ public sealed class PluginHostInvokeTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await CreateHarnessAsync(deadline.Token);
         // No grants recorded for plugin-1: deny-by-default.
-        harness.Manager.CapabilityExecutor = (_, _, _) =>
-            Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
+        await using var harness = await CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (_, _, _) =>
+                Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" })));
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"cap-3\"," +
@@ -568,7 +572,10 @@ public sealed class PluginHostInvokeTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await CreateHarnessAsync(deadline.Token);
+        await using var harness = await CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (_, _, _) =>
+                Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" })));
 
         // A second live host connection must be refused (policy-violation close), never silently
         // overwrite the first socket's outbound queue and writer.
@@ -579,8 +586,6 @@ public sealed class PluginHostInvokeTests
 
         // The first connection still owns the surface: a capability invoke is answered on it.
         harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
-        harness.Manager.CapabilityExecutor = (_, _, _) =>
-            Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"cap-after-refusal\"," +
             "\"payload\":{\"pluginId\":\"plugin-1\",\"capability\":\"tools.invoke\"," +
@@ -650,12 +655,16 @@ public sealed class PluginHostInvokeTests
     /// directly. A fake deno executable keeps the manager's real host process from racing the
     /// simulated socket.</summary>
     internal static Task<HostHarness> CreateHarnessAsync(CancellationToken cancellationToken,
-        PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false)
+        PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false,
+        PluginCapabilityExecutor? capabilityExecutor = null, PluginUiFrameSink? uiFrameSink = null,
+        Func<string, JsonElement?>? settingsResolver = null, Func<string, bool>? pluginEnabledResolver = null)
     {
         return CreateHarnessAsync(
             Path.Combine(Path.GetTempPath(), $"mc-host-invoke-{Guid.NewGuid():N}"),
             cancellationToken, workspaceCapabilities: workspaceCapabilities,
-            includeBuiltInPlugins: includeBuiltInPlugins);
+            includeBuiltInPlugins: includeBuiltInPlugins,
+            capabilityExecutor: capabilityExecutor, uiFrameSink: uiFrameSink,
+            settingsResolver: settingsResolver, pluginEnabledResolver: pluginEnabledResolver);
     }
 
     /// <summary>Same harness over a caller-supplied plugins root, so lifecycle tests can seed
@@ -663,8 +672,11 @@ public sealed class PluginHostInvokeTests
     /// watching it.</summary>
     internal static async Task<HostHarness> CreateHarnessAsync(string pluginsRoot, CancellationToken cancellationToken,
         string? approvalsPath = null, TimeProvider? timeProvider = null,
-        PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false)
+        PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false,
+        PluginCapabilityExecutor? capabilityExecutor = null, PluginUiFrameSink? uiFrameSink = null,
+        Func<string, JsonElement?>? settingsResolver = null, Func<string, bool>? pluginEnabledResolver = null)
     {
+        var clock = timeProvider ?? TimeProvider.System;
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
@@ -674,11 +686,22 @@ public sealed class PluginHostInvokeTests
             new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
-            timeProvider ?? TimeProvider.System,
+            clock,
             pluginApprovalsPath: approvalsPath,
-            workspaceCapabilities: workspaceCapabilities,
-            includeBuiltInPlugins: includeBuiltInPlugins);
+            includeBuiltInPlugins: includeBuiltInPlugins,
+            settingsResolver: settingsResolver,
+            pluginEnabledResolver: pluginEnabledResolver);
+        var capabilities = new PluginCapabilityService(
+            manager,
+            new PluginCapabilityDispatcher(
+                manager,
+                NullLogger<PluginCapabilityService>.Instance,
+                workspace: workspaceCapabilities,
+                capabilityExecutor: capabilityExecutor,
+                uiFrameSink: uiFrameSink),
+            clock);
         await manager.StartAsync(cancellationToken);
+        await capabilities.StartAsync(cancellationToken);
 
         var fakeSocket = new FakeHostWebSocket();
         var attached = manager.HostConnectionAttached;
@@ -689,7 +712,7 @@ public sealed class PluginHostInvokeTests
         await attached.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
         Assert.True(manager.GetStatus().ControlConnected);
 
-        var harness = new HostHarness(fakeSocket, manager);
+        var harness = new HostHarness(fakeSocket, manager, capabilities);
         // Keep the attach loop referenced so the fake socket is read until the harness disposes it.
         _ = attach;
         return harness;
@@ -697,10 +720,16 @@ public sealed class PluginHostInvokeTests
 
     internal sealed class HostHarness : IAsyncDisposable
     {
-        internal HostHarness(FakeHostWebSocket host, PluginHostManager manager)
+        private readonly PluginCapabilityService _capabilities;
+
+        internal HostHarness(
+            FakeHostWebSocket host,
+            PluginHostManager manager,
+            PluginCapabilityService capabilities)
         {
             Host = host;
             Manager = manager;
+            _capabilities = capabilities;
         }
 
         internal FakeHostWebSocket Host { get; }
@@ -710,6 +739,7 @@ public sealed class PluginHostInvokeTests
         public async ValueTask DisposeAsync()
         {
             Host.Dispose();
+            await _capabilities.DisposeAsync().ConfigureAwait(false);
             await Manager.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -722,15 +752,16 @@ public sealed class PluginHostInvokeTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await CreateHarnessAsync(deadline.Token);
-        harness.Manager.SetCapabilityGrants("plugin-1", ["ide.query"]);
         var executed = new List<string>();
-        harness.Manager.CapabilityExecutor = (tool, _, _) =>
-        {
-            executed.Add(tool);
-            return Task.FromResult(JsonSerializer.SerializeToElement(
-                new { status = "ok", value = $"ide:{tool}" }));
-        };
+        await using var harness = await CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (tool, _, _) =>
+            {
+                executed.Add(tool);
+                return Task.FromResult(JsonSerializer.SerializeToElement(
+                    new { status = "ok", value = $"ide:{tool}" }));
+            });
+        harness.Manager.SetCapabilityGrants("plugin-1", ["ide.query"]);
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"ide-1\"," +
@@ -755,14 +786,15 @@ public sealed class PluginHostInvokeTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await CreateHarnessAsync(deadline.Token);
-        harness.Manager.SetCapabilityGrants("plugin-1", ["ide.query"]);
         var executorRan = false;
-        harness.Manager.CapabilityExecutor = (_, _, _) =>
-        {
-            executorRan = true;
-            return Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
-        };
+        await using var harness = await CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (_, _, _) =>
+            {
+                executorRan = true;
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
+            });
+        harness.Manager.SetCapabilityGrants("plugin-1", ["ide.query"]);
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"ide-2\"," +

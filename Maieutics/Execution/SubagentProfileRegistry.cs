@@ -30,19 +30,28 @@ internal sealed record SubagentProfileOverride(
 
 /// <summary>Resolves plugin-declared subagent profiles against configuration overrides with
 /// deterministic precedence: configuration &gt; built-in plugin &gt; external plugin ID.</summary>
-internal sealed class SubagentProfileRegistry(
-    Func<PluginHostManager?> pluginsAccessor,
-    Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
-    ILogger<SubagentProfileRegistry>? logger = null)
+internal sealed class SubagentProfileRegistry
 {
-    internal SubagentProfileRegistry(
-        PluginHostAccess plugins,
-        RuntimeConfigurationAccess runtime,
-        ILogger<SubagentProfileRegistry>? logger = null)
-        : this(() => plugins.Current, () => runtime.Current, logger)
+    private readonly Func<PluginHostManager?> pluginsAccessor;
+    private readonly Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor;
+    private readonly ILogger<SubagentProfileRegistry>? logger;
+
+    public SubagentProfileRegistry(
+        PluginHostManager plugins,
+        IMaieuticsRuntimeConfiguration runtime,
+        ILogger<SubagentProfileRegistry> logger)
+        : this(() => plugins, () => runtime, logger)
     {
-        ArgumentNullException.ThrowIfNull(plugins);
-        ArgumentNullException.ThrowIfNull(runtime);
+    }
+
+    internal SubagentProfileRegistry(
+        Func<PluginHostManager?> pluginsAccessor,
+        Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
+        ILogger<SubagentProfileRegistry>? logger = null)
+    {
+        this.pluginsAccessor = pluginsAccessor;
+        this.runtimeAccessor = runtimeAccessor;
+        this.logger = logger;
     }
 
     internal SubagentProfileDefinition? Resolve(string name)

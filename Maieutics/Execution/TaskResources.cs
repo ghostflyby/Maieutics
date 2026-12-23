@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Agent;
+using Maieutics.Commands;
 
 namespace Maieutics.Execution;
 
@@ -554,7 +555,7 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
     private readonly Func<IReadOnlyList<AgentSessionId>> _listLiveSessions;
     private readonly Func<AgentSessionId, AgentRunId?, int, IReadOnlyList<AgentChildRunReport>> _readHistory;
 
-    public AgentTaskResourceSource(
+    internal AgentTaskResourceSource(
         Func<AgentSessionId, AgentSession?> resolveSession,
         Func<IReadOnlyList<AgentSessionId>> listLiveSessions,
         Func<AgentSessionId, AgentRunId?, int, IReadOnlyList<AgentChildRunReport>>? readHistory = null)
@@ -565,25 +566,12 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
             .Where(report => child is not { } run || report.RunId == run.Value).Take(limit).ToArray() ?? []);
     }
 
-    public AgentTaskResourceSource(RuntimeSessionAccess sessions)
+    public AgentTaskResourceSource(AgentSessionRegistry sessions)
         : this(
-            sessionId =>
-            {
-                if (sessions.Current is not { } manager) return null;
-                try
-                {
-                    return manager.RuntimeSession(sessionId);
-                }
-                catch (AgentSessionNotFoundException)
-                {
-                    return null;
-                }
-            },
-            () => sessions.Current?.ListLiveSessionIds() ?? [],
-            (sessionId, childRunId, maximumCount) =>
-                sessions.Current?.ReadChildReports(sessionId, childRunId, maximumCount) ?? [])
+            sessions.TryGetLiveSession,
+            sessions.ListLiveSessionIds,
+            sessions.ReadChildReports)
     {
-        ArgumentNullException.ThrowIfNull(sessions);
     }
 
     public string Authority => AgentAuthority;

@@ -6,8 +6,15 @@ using Maieutics.Memory;
 namespace Maieutics.Plugins;
 
 /// <summary>Scoped persistent memory access for approved plugins, split into read and write capabilities.</summary>
-internal sealed class PluginMemoryCapabilities(MemoryStore? store)
+internal sealed class PluginMemoryCapabilities
 {
+    private readonly MemoryStore? store;
+
+    public PluginMemoryCapabilities(MemoryStore store) => this.store = store;
+
+    internal PluginMemoryCapabilities()
+    {
+    }
     internal JsonElement Execute(string pluginId, bool write, JsonElement payload)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);

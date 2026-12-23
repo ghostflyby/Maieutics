@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
@@ -6,6 +5,7 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Control;
+using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Memory;
 using Maieutics.Plugins;
@@ -43,6 +43,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly MaieuticsAgentSessionManager _sessionManager;
     private readonly MaieuticsStatusProvider? _statusProvider;
     private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
+    private readonly IMaieuticsModelProfileController? _modelProfiles;
+    private readonly MaieuticsConfigurationReloader? _reloader;
     private readonly Func<string?>? _workspaceRootAccessor;
     private readonly SubagentEventBuffer? _subagentEvents;
     private readonly SkillCatalog? _skillCatalog;
@@ -152,6 +154,43 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         FrontendDenoReplPresentationRouter presentationRouter,
         ILogger<FrontendSessionService> logger,
         ISearchTextProjector searchTextProjector,
+        IMaieuticsRuntimeConfiguration runtimeConfiguration,
+        IMaieuticsModelProfileController modelProfiles,
+        MaieuticsConfigurationReloader reloader,
+        MaieuticsStatusProvider statusProvider,
+        Workspace workspace,
+        SubagentEventBuffer subagentEvents,
+        SkillCatalog skillCatalog,
+        IMcpPromptServerSource promptServers,
+        MemoryStore memory,
+        AgentPlanStore plans,
+        FrontendRunStreams runStreams)
+        : this(
+            sessionManager,
+            commandExecutor,
+            presentationRouter,
+            logger,
+            searchTextProjector,
+            runtimeConfiguration,
+            statusProvider,
+            () => workspace.RootPath,
+            subagentEvents,
+            skillCatalog,
+            promptServers.GetPromptServers,
+            memory,
+            plans,
+            runStreams,
+            modelProfiles,
+            reloader)
+    {
+    }
+
+    internal FrontendSessionService(
+        MaieuticsAgentSessionManager sessionManager,
+        MaieuticsCommandExecutor commandExecutor,
+        FrontendDenoReplPresentationRouter presentationRouter,
+        ILogger<FrontendSessionService> logger,
+        ISearchTextProjector searchTextProjector,
         IMaieuticsRuntimeConfiguration? runtimeConfiguration = null,
         MaieuticsStatusProvider? statusProvider = null,
         Func<string?>? workspaceRootAccessor = null,
@@ -160,7 +199,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
         MemoryStore? memory = null,
         Execution.AgentPlanStore? plans = null,
-        FrontendRunStreams? runStreams = null)
+        FrontendRunStreams? runStreams = null,
+        IMaieuticsModelProfileController? modelProfiles = null,
+        MaieuticsConfigurationReloader? reloader = null)
     {
         History = new FrontendCommittedHistory(sessionManager, searchTextProjector);
         _sessionManager = sessionManager;
@@ -168,6 +209,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         _presentationRouter = presentationRouter;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _runtimeConfiguration = runtimeConfiguration;
+        _modelProfiles = modelProfiles;
+        _reloader = reloader;
         _statusProvider = statusProvider;
         _workspaceRootAccessor = workspaceRootAccessor;
         _subagentEvents = subagentEvents;
@@ -278,7 +321,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <exception cref="FrontendFailureException">The model configuration is unavailable.</exception>
     public FrontendCompleteResponse Complete(FrontendCompleteRequest request)
     {
-        if (_runtimeConfiguration is null)
+        if (_modelProfiles is null)
         {
             if (_commandExecutor.Plugins is null)
                 throw new FrontendFailureException(FrontendErrors.CommandError, "Completion is not available in this host.");
@@ -289,9 +332,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var completion = MaieuticsCommandLanguage.Complete(
             request.Text,
             request.Cursor,
-            _runtimeConfiguration.GetModelProfileSelection().Profiles,
-            _runtimeConfiguration.GetCachedAutomaticModelProfiles(),
-            _runtimeConfiguration.GetModelSourceIds());
+            _modelProfiles.GetModelProfileSelection().Profiles,
+            _modelProfiles.GetCachedAutomaticModelProfiles(),
+            _modelProfiles.GetModelSourceIds());
         return new FrontendCompleteResponse(completion.Matches, completion.TokenStart, completion.TokenEnd);
     }
 
@@ -388,7 +431,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
     private FrontendContextUsage DescribeContextUsage(IAgentSession session, FrontendSessionProfile profile)
     {
-        var capacity = _runtimeConfiguration?.GetContextWindow(profile.EffectiveProfileId);
+        var capacity = _modelProfiles?.GetContextWindow(profile.EffectiveProfileId);
         var usage = session.GetContextUsage(capacity);
         return new FrontendContextUsage(
             usage.UsedTokens,
@@ -459,13 +502,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             note.UpdatedAt);
     }
 
-    internal bool HasProfileSelection => _runtimeConfiguration is not null;
+    internal bool HasProfileSelection => _modelProfiles is not null;
 
     internal FrontendSessionProfile DescribeProfile(AgentSessionId id)
     {
-        if (_runtimeConfiguration is not { } runtime) return new(null, null);
+        if (_modelProfiles is not { } models) return new(null, null);
         var requested = _sessionManager.GetProfileOverride(id);
-        return new(requested, runtime.ResolveEffectiveProfileId(requested));
+        return new(requested, models.ResolveEffectiveProfileId(requested));
     }
 
     internal FrontendSessionProfile ChangeProfile(string sessionId, string? profileId)
@@ -486,7 +529,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
 
     internal (Task Session, Task Runtime) ObserveProfileChanges() =>
-        (_sessionManager.ObserveProfileChanges(), _runtimeConfiguration?.ObserveProfileChanges() ?? NeverProfileChange);
+        (_sessionManager.ObserveProfileChanges(), _modelProfiles?.ObserveProfileChanges() ?? NeverProfileChange);
 
     internal Task WaitForTitleChangeAsync(string sessionId, long revision, CancellationToken token) =>
         _sessionManager.Titles.WaitForChangeAsync(ParseSessionId(sessionId), revision, token);
@@ -801,11 +844,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <exception cref="FrontendFailureException">The model configuration is unavailable.</exception>
     public IReadOnlyList<FrontendModelProfile> ListModelProfiles()
     {
-        if (_runtimeConfiguration is null)
+        if (_modelProfiles is null)
             throw new FrontendFailureException(
                 FrontendErrors.CommandError, "Model profiles are not available in this host.");
 
-        var selection = _runtimeConfiguration.GetModelProfileSelection();
+        var selection = _modelProfiles.GetModelProfileSelection();
         var result = new List<FrontendModelProfile>(selection.Profiles.Count);
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var coveredSourceModels = new HashSet<(string SourceId, string Model)>(SourceModelEqualityComparer.Instance);
@@ -819,7 +862,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 profile.Id, profile.Provider, profile.Model, profile.IsSelected));
         }
 
-        foreach (var automatic in _runtimeConfiguration.GetCachedAutomaticModelProfiles())
+        foreach (var automatic in _modelProfiles.GetCachedAutomaticModelProfiles())
         {
             if (seenIds.Contains(automatic.Id)) continue;
             if (!automatic.IsSelected &&
@@ -841,13 +884,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         bool discover,
         CancellationToken cancellationToken)
     {
-        if (_runtimeConfiguration is null)
+        if (_modelProfiles is null)
             throw new FrontendFailureException(
                 FrontendErrors.CommandError, "Model profiles are not available in this host.");
 
-        if (discover && _runtimeConfiguration is MaieuticsRuntimeConfiguration concrete)
+        if (discover && _modelProfiles is MaieuticsModelCatalog catalog)
         {
-            await concrete
+            await catalog
                 .WarmUncachedModelDiscoveryAsync(TimeSpan.FromSeconds(3), cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -872,7 +915,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <summary>Lists the configured model source identifiers for the discovery/probe triggers.</summary>
     public IReadOnlyList<string> ListModelSources()
     {
-        return _runtimeConfiguration?.GetModelSourceIds() ?? [];
+        return _modelProfiles?.GetModelSourceIds() ?? [];
     }
 
     /// <summary>Refreshes one source's model listing for the GUI and VS Code surfaces.</summary>
@@ -881,17 +924,17 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
-        if (_runtimeConfiguration is null)
+        if (_modelProfiles is null)
             throw new FrontendFailureException(
                 FrontendErrors.CommandError, "Model profiles are not available in this host.");
 
-        var groups = await _runtimeConfiguration
+        var groups = await _modelProfiles
             .GetDiscoveredModelsAsync(sourceId, refresh: true, cancellationToken)
             .ConfigureAwait(false);
-        if (groups.Count == 0 && _runtimeConfiguration is MaieuticsRuntimeConfiguration concrete)
+        if (groups.Count == 0 && _reloader is not null)
         {
-            await concrete.ReloadNowAsync(cancellationToken).ConfigureAwait(false);
-            groups = await _runtimeConfiguration
+            await _reloader.ReloadNowAsync(cancellationToken).ConfigureAwait(false);
+            groups = await _modelProfiles
                 .GetDiscoveredModelsAsync(sourceId, refresh: true, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -922,13 +965,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
-        if (_runtimeConfiguration is null)
+        if (_modelProfiles is null)
             throw new FrontendFailureException(
                 FrontendErrors.CommandError, "Model profiles are not available in this host.");
 
         try
         {
-            var entry = await _runtimeConfiguration
+            var entry = await _modelProfiles
                 .ProbeEndpointAsync(sourceId, model, cancellationToken)
                 .ConfigureAwait(false);
             return ToWireProbe(entry);
@@ -942,14 +985,14 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <summary>Lists the unexpired endpoint probe cache entries.</summary>
     public IReadOnlyList<FrontendEndpointProbe> ListEndpointProbes()
     {
-        if (_runtimeConfiguration is null) return [];
-        return _runtimeConfiguration.GetEndpointProbes().Select(ToWireProbe).ToArray();
+        if (_modelProfiles is null) return [];
+        return _modelProfiles.GetEndpointProbes().Select(ToWireProbe).ToArray();
     }
 
     /// <summary>Clears the endpoint probe cache.</summary>
     public void ClearEndpointProbes()
     {
-        _runtimeConfiguration?.ClearEndpointProbes();
+        _modelProfiles?.ClearEndpointProbes();
     }
 
     private static FrontendEndpointProbe ToWireProbe(EndpointProbeEntry entry)
@@ -1859,8 +1902,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
     private void ValidateTurnConfiguration()
     {
-        if (_runtimeConfiguration is not null &&
-            _runtimeConfiguration.GetModelProfileSelection().Profiles.Count == 0)
+        if (_modelProfiles is not null &&
+            _modelProfiles.GetModelProfileSelection().Profiles.Count == 0)
             throw new FrontendFailureException(
                 FrontendErrors.ConfigurationError,
                 "No model profile is configured. Configure a model before submitting an Agent turn.");

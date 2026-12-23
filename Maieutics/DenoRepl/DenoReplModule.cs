@@ -2,10 +2,15 @@ using Maieutics.DenoExecution;
 
 namespace Maieutics.DenoRepl;
 
-internal sealed class DenoReplModule(DenoModuleCache? cache = null) : IDisposable
+internal sealed class DenoReplModule(DenoModuleCache cache) : IDisposable
 {
+    internal DenoReplModule()
+        : this(DenoModuleCache.Default)
+    {
+    }
+
     private readonly Lazy<MaterializedModules> _modules =
-        new(() => Materialize((cache ?? DenoModuleCache.Default).Root));
+        new(() => Materialize(cache.Root));
 
     private readonly Lock _gate = new();
     private Task? _warmup;

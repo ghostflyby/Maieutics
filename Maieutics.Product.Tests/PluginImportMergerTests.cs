@@ -1,5 +1,5 @@
-using Maieutics.Plugins;
 using System.Text.Json;
+using Maieutics.Plugins;
 
 namespace Maieutics.Product.Tests;
 

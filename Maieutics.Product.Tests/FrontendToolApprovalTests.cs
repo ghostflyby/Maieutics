@@ -21,9 +21,14 @@ public sealed class FrontendToolApprovalTests
     {
         var token = TestContext.Current.CancellationToken;
         var publisher = new RecordingFramePublisher();
-        var registry = new AgentRequestRegistry();
-        var presenter = new FrontendToolApprovalPresenter(publisher, NullLogger<FrontendToolApprovalPresenter>.Instance,
-            requests: registry);
+        var registry = new AgentRequestRegistry(TimeProvider.System);
+        var presenter = new FrontendToolApprovalPresenter(
+            publisher,
+            NullLogger<FrontendToolApprovalPresenter>.Instance,
+            new ToolApprovalWaitTimeout(FrontendToolApprovalPresenter.DefaultWaitTimeout),
+            registry,
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
         var session = AgentSessionId.Create();
         using var subscriber = registry.Subscribe(session);
         using var command = JsonDocument.Parse("""{"argv":["example"],"workingDirectory":"/work"}""");
@@ -45,13 +50,15 @@ public sealed class FrontendToolApprovalTests
     {
         var token = TestContext.Current.CancellationToken;
         var publisher = new RecordingFramePublisher();
-        var registry = new AgentRequestRegistry();
+        var registry = new AgentRequestRegistry(TimeProvider.System);
         var memory = new AgentToolApprovalMemory();
         var presenter = new FrontendToolApprovalPresenter(
             publisher,
             NullLogger<FrontendToolApprovalPresenter>.Instance,
-            requests: registry,
-            memory: memory);
+            new ToolApprovalWaitTimeout(FrontendToolApprovalPresenter.DefaultWaitTimeout),
+            registry,
+            memory,
+            new AgentChildScopeRegistry());
         var session = AgentSessionId.Create();
         using var subscriber = registry.Subscribe(session);
 
@@ -230,7 +237,10 @@ public sealed class FrontendToolApprovalTests
         var presenter = new FrontendToolApprovalPresenter(
             publisher,
             NullLogger<FrontendToolApprovalPresenter>.Instance,
-            TimeSpan.FromMilliseconds(50));
+            new ToolApprovalWaitTimeout(TimeSpan.FromMilliseconds(50)),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
 
         var decision = await presenter.RequestApprovalAsync(
             Request(AgentSessionId.Create(), "remove_file"),
@@ -343,7 +353,10 @@ public sealed class FrontendToolApprovalTests
         var presenter = new FrontendToolApprovalPresenter(
             publisher,
             NullLogger<FrontendToolApprovalPresenter>.Instance,
-            TimeSpan.FromMilliseconds(50));
+            new ToolApprovalWaitTimeout(TimeSpan.FromMilliseconds(50)),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
 
         var decision = await presenter.RequestApprovalAsync(
             Request(AgentSessionId.Create(), "remove_file"),
@@ -381,7 +394,13 @@ public sealed class FrontendToolApprovalTests
     }
 
     private static FrontendToolApprovalPresenter CreatePresenter(RecordingFramePublisher publisher) =>
-        new(publisher, NullLogger<FrontendToolApprovalPresenter>.Instance, TimeSpan.FromSeconds(30));
+        new(
+            publisher,
+            NullLogger<FrontendToolApprovalPresenter>.Instance,
+            new ToolApprovalWaitTimeout(TimeSpan.FromSeconds(30)),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
 
     private static AgentToolApprovalRequest Request(AgentSessionId sessionId, string toolName)
     {

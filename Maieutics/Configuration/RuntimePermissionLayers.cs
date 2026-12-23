@@ -3,26 +3,16 @@ using Maieutics.Permissions;
 
 namespace Maieutics.Configuration;
 
-/// <summary>Holds the configuration-owned permission layers and preset for the active
-/// snapshot, published by the configuration runtime after each accepted reload.</summary>
-internal sealed class RuntimePermissionLayers(PermissionOverrideRegistry? overrides = null) : IPermissionLayerSource
+/// <summary>Exposes the configuration-owned permission layers and preset alongside the
+/// process-local preset override, reading directly from pure configuration.</summary>
+internal sealed class RuntimePermissionLayers(
+    IMaieuticsRuntimeConfiguration configuration,
+    PermissionOverrideRegistry overrides) : IPermissionLayerSource
 {
     private readonly Lock _gate = new();
-    private PermissionLayer? _appDefaults;
-    private PermissionLayer? _workspaceProfile;
-    private PermissionPreset _preset = PermissionPreset.WorkspaceWrite;
     private PermissionPreset? _presetOverride;
 
-    internal PermissionPreset ConfiguredPreset
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _preset;
-            }
-        }
-    }
+    internal PermissionPreset ConfiguredPreset => configuration.ConfiguredPermissionPreset;
 
     internal PermissionPreset? PresetOverride
     {
@@ -35,19 +25,6 @@ internal sealed class RuntimePermissionLayers(PermissionOverrideRegistry? overri
         }
     }
 
-    internal void Publish(
-        PermissionLayer? appDefaults,
-        PermissionLayer? workspaceProfile,
-        PermissionPreset preset)
-    {
-        lock (_gate)
-        {
-            _appDefaults = appDefaults;
-            _workspaceProfile = workspaceProfile;
-            _preset = preset;
-        }
-    }
-
     internal void SetPresetOverride(PermissionPreset? preset)
     {
         lock (_gate)
@@ -56,27 +33,9 @@ internal sealed class RuntimePermissionLayers(PermissionOverrideRegistry? overri
         }
     }
 
-    PermissionLayer? IPermissionLayerSource.AppDefaults
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _appDefaults;
-            }
-        }
-    }
+    PermissionLayer? IPermissionLayerSource.AppDefaults => configuration.AppPermissionsDefaults;
 
-    PermissionLayer? IPermissionLayerSource.WorkspaceProfile
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _workspaceProfile;
-            }
-        }
-    }
+    PermissionLayer? IPermissionLayerSource.WorkspaceProfile => configuration.WorkspacePermissionsProfile;
 
     PermissionPreset IPermissionLayerSource.Preset
     {
@@ -84,13 +43,13 @@ internal sealed class RuntimePermissionLayers(PermissionOverrideRegistry? overri
         {
             lock (_gate)
             {
-                return _presetOverride ?? _preset;
+                return _presetOverride ?? configuration.ConfiguredPermissionPreset;
             }
         }
     }
 
     PermissionLayer? IPermissionLayerSource.GetSessionOverride(AgentSessionId sessionId)
     {
-        return overrides?.TryGet(sessionId);
+        return overrides.TryGet(sessionId);
     }
 }

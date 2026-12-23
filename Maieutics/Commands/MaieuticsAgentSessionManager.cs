@@ -1,12 +1,15 @@
 using Maieutics.Agent;
 using Maieutics.Configuration;
+using Maieutics.Control;
 using Maieutics.Execution;
+using Maieutics.Memory;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Commands;
@@ -67,9 +70,10 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     internal const int LiveSessionCapacity = 8;
 
     private readonly IAgentRunProfileProvider _profileProvider;
-    private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
-    private readonly string? _familiesRoot;
-    private readonly Func<AgentSessionId, SqliteTranscriptStore>? _storeFactory;
+    private readonly IMaieuticsRunProfileProvider? _runProfileProvider;
+    private readonly IMaieuticsModelProfileController? _modelProfiles;
+    private readonly AgentSessionRegistry _sessionRegistry;
+    private readonly bool _ownsSessionRegistry;
     private readonly IAgentObjectStore? _objectStore;
     private readonly IObjectReclaimer? _reclaimer;
     private readonly WorkspaceCheckpointStore? _checkpoints;
@@ -85,13 +89,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly Func<string?>? _workspaceRootAccessor;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
-    internal const int FamilyConnectionCapacity = 8;
-    private readonly TranscriptConnectionCache _connections = new(FamilyConnectionCapacity);
-    private readonly Dictionary<AgentSessionId, AgentSessionId> _familyOwners = [];
-    internal int OpenFamilyConnections => _connections.OpenCount;
-    private bool _storesDisposed;
+    internal const int FamilyConnectionCapacity = AgentSessionRegistry.FamilyConnectionCapacity;
+    internal int OpenFamilyConnections => _sessionRegistry.OpenFamilyConnections;
 
-    private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
     private IAgentSession _foreground;
     private readonly Dictionary<AgentSessionId, SessionTitleState> _volatileTitles = [];
     private readonly Dictionary<AgentSessionId, SessionRetention> _volatileRetention = [];
@@ -99,6 +99,58 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MaieuticsAgentSessionManager(
+        IAgentRunProfileProvider profileProvider,
+        AgentSessionRegistry sessionRegistry,
+        IConfiguration configuration,
+        ILogger<MaieuticsAgentSessionManager> logger,
+        MaieuticsAgentPersistenceOptions persistence,
+        AgentSubagentSettings subagentSettings,
+        AgentRequestRegistry requestRegistry,
+        WorkspaceFunctions workspaceFunctions,
+        MemoryStore memory,
+        WorkspaceCheckpointStore checkpoints,
+        ISystemPromptSource systemPrompts,
+        IMaieuticsRuntimeConfiguration runtimeConfiguration,
+        IMaieuticsModelProfileController modelProfiles,
+        ApplicationPaths paths,
+        SkillCatalog skillCatalog,
+        AgentPlanStore plans,
+        Workspace workspace,
+        PromptCompositionReportStore promptReports,
+        SubagentProfileRegistry subagentProfiles,
+        IAgentObjectStore? objectStore = null,
+        IObjectReclaimer? reclaimer = null)
+        : this(
+            profileProvider,
+            sessionRegistry,
+            ownsSessionRegistry: false,
+            logger,
+            persistence.Enabled ? objectStore : null,
+            persistence.Enabled ? reclaimer : null,
+            persistence.Enabled ? paths.AgentViewSessionsRoot : null,
+            persistence.Enabled ? paths.AgentObjectsRoot : null,
+            runtimeConfiguration,
+            modelProfiles,
+            profileProvider as IMaieuticsRunProfileProvider,
+            subagentSettings.Options,
+            skillCatalog,
+            SessionTitleService.ValidateMode(configuration["Maieutics:Agent:Title:Mode"] ??
+                (configuration.GetValue<bool?>("Maieutics:Agent:AutoTitle") == false ? "manual" : "auto")),
+            systemPrompts,
+            new AgentRequestFunctions(
+                requestRegistry,
+                configuration.GetValue<bool?>("Maieutics:Agent:Interaction:HumanRequests") ?? true).Tools,
+            workspaceFunctions.Functions.Single(static tool => tool.Name == "read_text"),
+            memory,
+            checkpoints,
+            plans,
+            () => workspace.RootPath,
+            promptReports,
+            subagentProfiles)
+    {
+    }
+
+    internal MaieuticsAgentSessionManager(
         IAgentRunProfileProvider profileProvider,
         string? familiesRoot,
         Func<AgentSessionId, SqliteTranscriptStore>? storeFactory,
@@ -119,12 +171,66 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentPlanStore? plans = null,
         Func<string?>? workspaceRootAccessor = null,
         PromptCompositionReportStore? promptReports = null,
-        SubagentProfileRegistry? subagentProfiles = null)
+        SubagentProfileRegistry? subagentProfiles = null,
+        IMaieuticsModelProfileController? modelProfiles = null,
+        IMaieuticsRunProfileProvider? runProfileProvider = null)
+        : this(
+            profileProvider,
+            new AgentSessionRegistry(familiesRoot, storeFactory),
+            ownsSessionRegistry: true,
+            logger,
+            objectStore,
+            reclaimer,
+            viewSessionsRoot,
+            objectsRoot,
+            runtimeConfiguration,
+            modelProfiles ?? profileProvider as IMaieuticsModelProfileController,
+            runProfileProvider ?? profileProvider as IMaieuticsRunProfileProvider,
+            subagents,
+            skillCatalog,
+            titleMode,
+            systemPrompts,
+            interactionTools,
+            readTextTool,
+            memory,
+            checkpoints,
+            plans,
+            workspaceRootAccessor,
+            promptReports,
+            subagentProfiles)
+    {
+    }
+
+    private MaieuticsAgentSessionManager(
+        IAgentRunProfileProvider profileProvider,
+        AgentSessionRegistry sessionRegistry,
+        bool ownsSessionRegistry,
+        ILogger<MaieuticsAgentSessionManager> logger,
+        IAgentObjectStore? objectStore,
+        IObjectReclaimer? reclaimer,
+        string? viewSessionsRoot,
+        string? objectsRoot,
+        IMaieuticsRuntimeConfiguration? runtimeConfiguration,
+        IMaieuticsModelProfileController? modelProfiles,
+        IMaieuticsRunProfileProvider? runProfileProvider,
+        AgentSubagentOptions? subagents,
+        SkillCatalog? skillCatalog,
+        string titleMode,
+        ISystemPromptSource? systemPrompts,
+        AgentInteractionTools? interactionTools,
+        AIFunction? readTextTool,
+        MemoryStore? memory,
+        WorkspaceCheckpointStore? checkpoints,
+        AgentPlanStore? plans,
+        Func<string?>? workspaceRootAccessor,
+        PromptCompositionReportStore? promptReports,
+        SubagentProfileRegistry? subagentProfiles)
     {
         _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
-        _runtimeConfiguration = runtimeConfiguration;
-        _familiesRoot = familiesRoot;
-        _storeFactory = storeFactory;
+        _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+        _ownsSessionRegistry = ownsSessionRegistry;
+        _modelProfiles = modelProfiles;
+        _runProfileProvider = runProfileProvider;
         _objectStore = objectStore;
         _reclaimer = reclaimer;
         _checkpoints = checkpoints;
@@ -169,7 +275,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                !pluginHosts.IsBuiltInPluginAvailable("builtin:output-target");
     }
 
-    public bool PersistenceEnabled => _storeFactory is not null;
+    private string? _familiesRoot => _sessionRegistry.FamiliesRoot;
+
+    public bool PersistenceEnabled => _sessionRegistry.PersistenceEnabled;
 
     /// <summary>Gets how many sessions are currently live. Exposed for diagnostics.</summary>
     public int LiveCount
@@ -263,7 +371,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             }
         }
 
-        if (_storeFactory is null)
+        if (!PersistenceEnabled)
         {
             throw new AgentSessionNotFoundException(sessionId);
         }
@@ -273,13 +381,13 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (RequiredStore(familyId).IsSessionDeleted(sessionId))
             throw new AgentSessionNotFoundException(sessionId);
         var wrapper = CreateWrapper();
-        IAgentSession restored = AgentSession.Resume(
+        var runtimeSession = AgentSession.Resume(
             ProviderFor(wrapper, sessionId),
             RequiredStore(familyId),
             sessionId,
             objectStore: _objectStore);
 
-        restored = new TitledAgentSession(restored, this);
+        IAgentSession restored = new TitledAgentSession(runtimeSession, this);
         lock (_gate)
         {
             if (_live.TryGetValue(key, out var raced))
@@ -290,6 +398,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
             var entry = new LiveSession(restored, wrapper);
             _live[key] = entry;
+            _sessionRegistry.RegisterLive(sessionId, runtimeSession);
             entry.Touch();
         }
 
@@ -305,7 +414,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <exception cref="AgentSessionNotFoundException">No family database holds the session.</exception>
     public AgentSessionId Resume(AgentSessionId sessionId)
     {
-        if (_storeFactory is null)
+        if (!PersistenceEnabled)
         {
             lock (_gate)
             {
@@ -333,12 +442,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         var sessionId = AgentSessionId.Create();
         var wrapper = CreateWrapper();
         var store = OpenStore(sessionId);
-        IAgentSession session = new AgentSession(
+        var runtimeSession = new AgentSession(
             ProviderFor(wrapper, sessionId),
             transcriptStore: store,
             objectStore: _objectStore,
             sessionId: sessionId);
-        session = new TitledAgentSession(session, this);
+        IAgentSession session = new TitledAgentSession(runtimeSession, this);
         if (workspace is not null)
         {
             if (store is not null)
@@ -354,6 +463,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         lock (_gate)
         {
             _live[sessionId.Value.ToString("N")] = new LiveSession(session, wrapper);
+            _sessionRegistry.RegisterLive(sessionId, runtimeSession);
             MoveForegroundLocked(session);
         }
 
@@ -366,7 +476,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// or <see langword="null" /> when the session is unassociated.</summary>
     internal SessionWorkspaceAssociation? GetSessionWorkspace(AgentSessionId sessionId)
     {
-        if (_storeFactory is not null)
+        if (PersistenceEnabled)
         {
             if (FindDescriptor(sessionId) is { WorkspaceId: { Length: > 0 } id } descriptor)
                 return new SessionWorkspaceAssociation(
@@ -382,7 +492,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// sessions that already carry an association.</summary>
     internal bool AssignWorkspace(AgentSessionId sessionId, SessionWorkspaceAssociation workspace)
     {
-        if (_storeFactory is not null)
+        if (PersistenceEnabled)
         {
             var family = ResolveFamily(sessionId) ?? sessionId;
             return RequiredStore(family).AssignWorkspace(sessionId, workspace.Id, workspace.Label);
@@ -413,7 +523,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <param name="profileId">An optional model selection prepared before the fork is published.</param>
     public AgentSessionId Fork(AgentSessionId sourceId, int forkPointSeq, string? title = null, string? profileId = null)
     {
-        if (_storeFactory is null)
+        if (!PersistenceEnabled)
         {
             throw new ArgumentException(
                 "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to fork sessions.");
@@ -433,10 +543,10 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         var wrapper = CreateWrapper();
         if (profileId is not null)
         {
-            var runtime = _runtimeConfiguration ?? throw new ArgumentException("Model profiles are not available in this host.");
-            wrapper?.SetOverride(runtime.PrepareProfileOverride(profileId));
+            var models = _modelProfiles ?? throw new ArgumentException("Model profiles are not available in this host.");
+            wrapper?.SetOverride(models.PrepareProfileOverride(profileId));
         }
-        IAgentSession forked = AgentSession.Fork(
+        var runtimeFork = AgentSession.Fork(
             ProviderFor(wrapper, forkId),
             store,
             sourceId,
@@ -444,13 +554,14 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             forkPointSeq,
             objectStore: _objectStore);
         var inherited = GetTitleState(sourceId);
-        forked = new TitledAgentSession(forked, this);
+        IAgentSession forked = new TitledAgentSession(runtimeFork, this);
         lock (_gate)
         {
             store.CreateForkSession(forkId, sourceId, forkPointSeq, effectiveTitle,
                 manualTitle: title is not null, titleMode: Titles.Mode(inherited));
-            _familyOwners[forkId] = familyId;
+            _sessionRegistry.RecordFamilyOwner(forkId, familyId);
             _live[forkId.Value.ToString("N")] = new LiveSession(forked, wrapper);
+            _sessionRegistry.RegisterLive(forkId, runtimeFork);
             MoveForegroundLocked(forked);
         }
 
@@ -475,7 +586,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     public void SetProfileOverride(AgentSessionId sessionId, string? profileId)
     {
         var wrapper = RequireWrapper(sessionId);
-        var resolved = profileId is null ? null : _runtimeConfiguration?.PrepareProfileOverride(profileId)
+        var resolved = profileId is null ? null : _modelProfiles?.PrepareProfileOverride(profileId)
             ?? throw new ArgumentException("Model profiles are not available in this host.");
         lock (_gate)
         {
@@ -506,7 +617,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// name survives.</summary>
     public IReadOnlyList<AgentSessionDescriptor> ListStoredSessions()
     {
-        if (_storeFactory is null || _familiesRoot is null || !Directory.Exists(_familiesRoot)) return [];
+        if (!PersistenceEnabled || _familiesRoot is null || !Directory.Exists(_familiesRoot)) return [];
 
         var descriptors = new List<AgentSessionDescriptor>();
         foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
@@ -519,7 +630,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             lock (_gate)
             {
                 foreach (var member in members)
-                    if (member.Id != family) _familyOwners[member.Id] = family;
+                    if (member.Id != family) _sessionRegistry.RecordFamilyOwner(member.Id, family);
             }
             descriptors.AddRange(members);
         }
@@ -553,7 +664,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             }
         }
 
-        if (_storeFactory is null)
+        if (!PersistenceEnabled)
         {
             _ = Resolve(sessionId);
             lock (_gate)
@@ -584,7 +695,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <summary>Gets metadata for a live or stored session without changing its transcript.</summary>
     internal SessionTitleState GetTitleState(AgentSessionId sessionId)
     {
-        if (_storeFactory is not null)
+        if (PersistenceEnabled)
         {
             var family = ResolveFamily(sessionId);
             return family is { } id ? RequiredStore(id).GetTitleState(sessionId) : new SessionTitleState(null, false, 0);
@@ -628,7 +739,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     internal bool TrySetTitleState(AgentSessionId id, SessionTitleState expected, SessionTitleState next)
     {
         bool changed;
-        if (_storeFactory is not null)
+        if (PersistenceEnabled)
         {
             var family = ResolveFamily(id) ?? id;
             var store = RequiredStore(family);
@@ -689,7 +800,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <see langword="null" /> when the session has no stored row.</summary>
     public AgentSessionDescriptor? FindDescriptor(AgentSessionId sessionId)
     {
-        if (_storeFactory is null || _familiesRoot is null || !Directory.Exists(_familiesRoot)) return null;
+        if (!PersistenceEnabled || _familiesRoot is null || !Directory.Exists(_familiesRoot)) return null;
 
         var familyId = ResolveFamily(sessionId);
         if (familyId is not { } resolved) return null;
@@ -703,7 +814,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// ancestor prefix plus their own turns.</summary>
     public AgentTranscript? LoadStoredTranscript(AgentSessionId sessionId)
     {
-        if (_storeFactory is null) return null;
+        if (!PersistenceEnabled) return null;
 
         var familyId = ResolveFamily(sessionId);
         if (familyId is not { } resolved) return null;
@@ -715,7 +826,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// hold reads as neither archived nor pinned.</summary>
     internal SessionRetention GetSessionRetention(AgentSessionId sessionId)
     {
-        if (_storeFactory is not null)
+        if (PersistenceEnabled)
         {
             return FindDescriptor(sessionId) is { } descriptor
                 ? new SessionRetention(descriptor.Archived, descriptor.Pinned)
@@ -730,7 +841,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <returns><see langword="false" /> when no stored or live session matches.</returns>
     internal bool SetSessionRetention(AgentSessionId sessionId, bool? archived = null, bool? pinned = null)
     {
-        if (_storeFactory is not null)
+        if (PersistenceEnabled)
         {
             var familyId = ResolveFamily(sessionId);
             return familyId is { } resolved &&
@@ -761,7 +872,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (entry is not null && entry.Session.IsRunInProgress) return SessionDeleteOutcome.Busy;
 
         var stored = false;
-        if (_storeFactory is not null && ResolveFamily(sessionId) is { } family)
+        if (PersistenceEnabled && ResolveFamily(sessionId) is { } family)
         {
             var store = RequiredStore(family);
             if (store.ContainsSession(sessionId))
@@ -785,6 +896,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             if (entry is not null)
             {
                 _live.Remove(key);
+                _sessionRegistry.UnregisterLive(sessionId);
                 _volatileTitles.Remove(sessionId);
                 _volatileRetention.Remove(sessionId);
                 _volatileWorkspaces.Remove(sessionId);
@@ -799,49 +911,33 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     }
 
     internal (int KeepCount, AgentAuthoredInput? Input)? FindCommittedTurn(AgentSessionId sessionId, AgentRunId runId) =>
-        _storeFactory is not null && ResolveFamily(sessionId) is { } family
+        PersistenceEnabled && ResolveFamily(sessionId) is { } family
             ? RequiredStore(family).FindCommittedTurn(sessionId, runId)
             : null;
 
     /// <summary>Reads the persisted usage of every turn visible in one session's fork lineage,
     /// or an empty list when this host persists no usage.</summary>
     internal IReadOnlyList<StoredTurnUsage> ReadSessionTurnUsages(AgentSessionId sessionId) =>
-        _storeFactory is not null && ResolveFamily(sessionId) is { } family
+        PersistenceEnabled && ResolveFamily(sessionId) is { } family
             ? RequiredStore(family).ReadSessionTurnUsages(sessionId)
             : [];
 
     internal IReadOnlyList<AgentSessionDescriptor> ListFamily(AgentSessionId id) =>
-        _storeFactory is not null && ResolveFamily(id) is { } family ? RequiredStore(family).ListSessions() : [];
+        PersistenceEnabled && ResolveFamily(id) is { } family ? RequiredStore(family).ListSessions() : [];
 
     internal Dictionary<AgentRunId, int> FindCommittedTurnBoundaries(
         AgentSessionId sessionId, IReadOnlyCollection<AgentRunId> runIds) =>
-        _storeFactory is not null && runIds.Count > 0 && ResolveFamily(sessionId) is { } family
+        PersistenceEnabled && runIds.Count > 0 && ResolveFamily(sessionId) is { } family
             ? RequiredStore(family).FindCommittedTurnBoundaries(sessionId, runIds)
             : [];
 
     internal IReadOnlyList<AgentChildRunReport> ReadChildReports(
-        AgentSessionId id, AgentRunId? childRunId, int maximumCount)
-    {
-        if (_storeFactory is not null && ResolveFamily(id) is { } family)
-        {
-            var store = RequiredStore(family);
-            return store.IsSessionDeleted(id) ? [] : store.ReadChildReports(id, childRunId, maximumCount);
-        }
-
-        AgentSession? session;
-        lock (_gate)
-            session = _live.GetValueOrDefault(id.ToString())?.Session is TitledAgentSession { Inner: AgentSession runtime }
-                ? runtime
-                : null;
-        return session?.GetRecentChildReports()
-            .Where(report => childRunId is not { } run || report.RunId == run.Value)
-            .Take(maximumCount)
-            .ToArray() ?? [];
-    }
+        AgentSessionId id, AgentRunId? childRunId, int maximumCount) =>
+        _sessionRegistry.ReadChildReports(id, childRunId, maximumCount);
 
     internal (long Count, System.Collections.Immutable.ImmutableArray<AgentTranscriptTurn> Turns)? ReadStoredHistory(
         AgentSessionId sessionId, long offset, int count, long? capturedCount) =>
-        _storeFactory is not null && ResolveFamily(sessionId) is { } family
+        PersistenceEnabled && ResolveFamily(sessionId) is { } family
             ? RequiredStore(family).ReadHistory(sessionId, offset, count, capturedCount)
             : null;
 
@@ -850,18 +946,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     public async ValueTask DisposeAsync()
     {
         await Titles.DisposeAsync().ConfigureAwait(false);
-        lock (_gate)
-        {
-            foreach (var store in _stores.Values)
-            {
-                if (store is IDisposable disposable) disposable.Dispose();
-            }
-
-            _storesDisposed = true;
-            _stores.Clear();
-            _familyOwners.Clear();
-            _connections.Dispose();
-        }
+        if (_ownsSessionRegistry)
+            _sessionRegistry.Dispose();
     }
 
     /// <summary>Asynchronously ingests bytes into the content-addressed object store (the
@@ -899,7 +985,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <exception cref="ArgumentException">Transcript persistence is disabled.</exception>
     public int PruneObjects(TimeSpan gracePeriod)
     {
-        if (_reclaimer is null || _storeFactory is null)
+        if (_reclaimer is null || !PersistenceEnabled)
             throw new ArgumentException(
                 "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to reclaim objects.");
 
@@ -924,7 +1010,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <exception cref="ArgumentException">Transcript persistence is disabled.</exception>
     public int RepairObjectView()
     {
-        if (_storeFactory is null || _familiesRoot is null || _viewSessionsRoot is null || _objectsRoot is null)
+        if (!PersistenceEnabled || _familiesRoot is null || _viewSessionsRoot is null || _objectsRoot is null)
             throw new ArgumentException(
                 "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to build the object view.");
 
@@ -1002,7 +1088,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <see langword="null" /> when no runtime configuration backs per-session overrides.</summary>
     private MaieuticsSessionProfileProvider? CreateWrapper()
     {
-        return _runtimeConfiguration is null ? null : new MaieuticsSessionProfileProvider(_runtimeConfiguration);
+        return _runProfileProvider is null ? null : new MaieuticsSessionProfileProvider(_runProfileProvider);
     }
 
     internal bool ChangeHumanRequests(AgentSessionId sessionId, bool? enabled) =>
@@ -1128,15 +1214,16 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private IAgentSession CreateLive(AgentSessionId sessionId)
     {
         var wrapper = CreateWrapper();
-        IAgentSession session = new AgentSession(
+        var runtimeSession = new AgentSession(
             ProviderFor(wrapper, sessionId),
             transcriptStore: OpenStore(sessionId),
             objectStore: _objectStore,
             sessionId: sessionId);
-        session = new TitledAgentSession(session, this);
+        IAgentSession session = new TitledAgentSession(runtimeSession, this);
         lock (_gate)
         {
             _live[sessionId.Value.ToString("N")] = new LiveSession(session, wrapper);
+            _sessionRegistry.RegisterLive(sessionId, runtimeSession);
             MoveForegroundLocked(session);
         }
 
@@ -1147,7 +1234,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// session so addressed <c>%model</c> commands work on a freshly reopened notebook.</summary>
     private MaieuticsSessionProfileProvider RequireWrapper(AgentSessionId sessionId)
     {
-        if (_runtimeConfiguration is null)
+        if (_runProfileProvider is null)
         {
             throw new ArgumentException("Model profile selection is not available in this host.");
         }
@@ -1277,6 +1364,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                     (protectedId is null || entry.Session.Id != protectedId.Value))
                 {
                     _live.Remove(key);
+                    _sessionRegistry.UnregisterLive(id);
                     evicted = true;
                 }
                 else if (_live.TryGetValue(key, out var current))
@@ -1305,63 +1393,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         }
     }
 
-    private SqliteTranscriptStore? OpenStore(AgentSessionId familyId)
-    {
-        if (_storeFactory is null) return null;
+    private SqliteTranscriptStore? OpenStore(AgentSessionId familyId) => _sessionRegistry.OpenStore(familyId);
 
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_storesDisposed, this);
-            if (_stores.TryGetValue(familyId.Value.ToString("N"), out var existing)) return existing;
+    private SqliteTranscriptStore RequiredStore(AgentSessionId familyId) => _sessionRegistry.RequiredStore(familyId);
 
-            var store = _storeFactory(familyId);
-            try { store.UseCache(_connections); }
-            catch
-            {
-                store.Dispose();
-                throw;
-            }
-            _stores[familyId.Value.ToString("N")] = store;
-            return store;
-        }
-    }
-
-    private SqliteTranscriptStore RequiredStore(AgentSessionId familyId)
-    {
-        var store = OpenStore(familyId);
-        return store ?? throw new InvalidOperationException("The transcript store factory is not configured.");
-    }
-
-    /// <summary>Locates the family that owns a session: the direct
-    /// <c>families/&lt;id&gt;</c> directory when the session is a family root, otherwise a
-    /// scan that covers fork members living in their ancestor's family file.</summary>
-    private AgentSessionId? ResolveFamily(AgentSessionId sessionId)
-    {
-        if (_familiesRoot is null) return null;
-        if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, sessionId))) return sessionId;
-
-        lock (_gate)
-        {
-            if (_familyOwners.TryGetValue(sessionId, out var owner) &&
-                File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner))) return owner;
-        }
-        if (Directory.Exists(_familiesRoot))
-        {
-            foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
-            {
-                if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
-                var family = new AgentSessionId(familyId);
-                if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family)) &&
-                    RequiredStore(family).ContainsSession(sessionId))
-                {
-                    lock (_gate) _familyOwners[sessionId] = family;
-                    return family;
-                }
-            }
-        }
-
-        return null;
-    }
+    private AgentSessionId? ResolveFamily(AgentSessionId sessionId) => _sessionRegistry.ResolveFamily(sessionId);
 
     private sealed class LiveSession(IAgentSession session, MaieuticsSessionProfileProvider? profile)
     {

@@ -2,29 +2,38 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Plugins;
 using Maieutics.Processes;
 using Maieutics.Prompts;
+using Maieutics.Providers;
 using Maieutics.Providers.Probing;
 
 namespace Maieutics.Configuration;
 
-internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IMaieuticsModelProfileController,
-    IPromptConfigurationSource
+/// <summary>Pure configuration snapshot surface: validated options, permissions, prompts,
+/// subagent overrides, plugin settings, tool approval policy, and sandbox options.</summary>
+internal interface IMaieuticsRuntimeConfiguration : IPromptConfigurationSource
 {
     long Version { get; }
 
-    string ResolveEffectiveProfileId(string? overrideProfileId);
+    MaieuticsConfigurationReloadInfo LastReload { get; }
 
-    Task ObserveProfileChanges();
+    MaieuticsOptions CurrentOptions { get; }
 
-    /// <summary>Acquires a run profile lease for one explicit configured profile id,
-    /// bypassing the process selection (the per-session override path). Returns
-    /// <see langword="null" /> when the id no longer resolves.</summary>
-    Task<IAgentRunProfileLease?> AcquireProfileAsync(
-        string profileId,
-        CancellationToken cancellationToken = default);
+    CapabilityRegistry CapabilityRegistry { get; }
 
-    MaieuticsRuntimeStatus GetStatus();
+    PermissionLayer? AppPermissionsDefaults { get; }
+
+    PermissionLayer? WorkspacePermissionsProfile { get; }
+
+    /// <summary>The preset bound from the active configuration generation.</summary>
+    PermissionPreset ConfiguredPermissionPreset { get; }
+
+    AgentToolApprovalPolicy GetToolApprovalPolicy();
+
+    TimeSpan ToolApprovalWaitTimeout { get; }
+
+    MaieuticsProcessSandboxOptions ProcessSandboxOptions { get; }
 
     /// <summary>Resolves one contributor's live prompt configuration from the active snapshot.</summary>
     PromptContributorConfig? ResolvePromptContributor(string contributorId);
@@ -40,50 +49,28 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
 
     /// <summary>Resolves one plugin's merged, schema-validated settings object, including
     /// writeOnly values for delivery to the plugin worker.</summary>
-    JsonElement? ResolvePluginSettings(string pluginId);
+    JsonElement? ResolvePluginSettings(string pluginId, PluginSettingsSchema? schema = null);
 
     /// <summary>Whether the named compaction-prompt contributor is enabled.</summary>
     bool IsCompactionContributorEnabled(string contributorId);
 
+    /// <summary>Whether the named built-in plugin is enabled across prompt and compaction surfaces.</summary>
+    bool IsPluginEnabled(string pluginId);
+
     /// <summary>The active SessionTitle provider plugin id.</summary>
     string GetSessionTitleProviderId();
+}
 
-    /// <summary>The preset bound from the active configuration generation.</summary>
-    PermissionPreset ConfiguredPermissionPreset { get; }
-
-    /// <summary>The process-level preset selected over the configured one, or null when the
-    /// configured preset is active.</summary>
-    PermissionPreset? PermissionPresetOverride { get; }
-
-    /// <summary>Selects the active preset for subsequent acquisitions, or clears the selection
-    /// with null so the configured preset applies again. The choice is process-local and is not
-    /// persisted.</summary>
-    void SetPermissionPreset(PermissionPreset? preset);
-
-    /// <summary>Returns models discovered from each model source's API endpoint.</summary>
-    /// <param name="sourceId">Optional source identifier to filter by.</param>
-    /// <param name="refresh">When true, bypasses the cache and re-fetches from the API.</param>
-    /// <param name="cancellationToken">A cancellation token.</param>
-    /// <returns>The list of discovered model groups, one per source.</returns>
-    ValueTask<IReadOnlyList<DiscoveredModelGroup>> GetDiscoveredModelsAsync(
-        string? sourceId = null,
-        bool refresh = false,
+/// <summary>Assembles immutable agent run profiles for the default selection or an explicit
+/// session profile override.</summary>
+internal interface IMaieuticsRunProfileProvider : IAgentRunProfileProvider
+{
+    /// <summary>Acquires a run profile lease for one explicit configured profile id,
+    /// bypassing the process selection (the per-session override path). Returns
+    /// <see langword="null" /> when the id no longer resolves.</summary>
+    Task<IAgentRunProfileLease?> AcquireProfileAsync(
+        string profileId,
         CancellationToken cancellationToken = default);
-
-    /// <summary>Runs the explicitly triggered endpoint probe for one source and model. When
-    /// <paramref name="model" /> is null the first configured profile for the source, or the
-    /// first discovered model, is probed. The result is persisted in the probe cache.</summary>
-    /// <exception cref="ArgumentException">The source or model cannot be resolved.</exception>
-    ValueTask<EndpointProbeEntry> ProbeEndpointAsync(
-        string sourceId,
-        string? model,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>Returns the unexpired endpoint probe entries.</summary>
-    IReadOnlyList<EndpointProbeEntry> GetEndpointProbes();
-
-    /// <summary>Clears every persisted endpoint probe entry.</summary>
-    void ClearEndpointProbes();
 }
 
 /// <summary>The active, validated <c>model.complete</c> limits.</summary>
@@ -103,6 +90,10 @@ internal interface IMaieuticsModelProfileController
     /// <summary>Gets the configured context-window capacity of one effective profile id, or
     /// <see langword="null" /> when the profile is unknown or declares none.</summary>
     long? GetContextWindow(string? profileId);
+
+    string ResolveEffectiveProfileId(string? overrideProfileId);
+
+    Task ObserveProfileChanges();
 
     /// <summary>
     ///     Resolves one profile-selection value exactly like <see cref="SelectModelProfileAsync" /> — a
@@ -132,6 +123,31 @@ internal interface IMaieuticsModelProfileController
         CancellationToken cancellationToken = default);
 
     void ResetModelProfile();
+
+    /// <summary>Returns models discovered from each model source's API endpoint.</summary>
+    /// <param name="sourceId">Optional source identifier to filter by.</param>
+    /// <param name="refresh">When true, bypasses the cache and re-fetches from the API.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>The list of discovered model groups, one per source.</returns>
+    ValueTask<IReadOnlyList<DiscoveredModelGroup>> GetDiscoveredModelsAsync(
+        string? sourceId = null,
+        bool refresh = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Runs the explicitly triggered endpoint probe for one source and model. When
+    /// <paramref name="model" /> is null the first configured profile for the source, or the
+    /// first discovered model, is probed. The result is persisted in the probe cache.</summary>
+    /// <exception cref="ArgumentException">The source or model cannot be resolved.</exception>
+    ValueTask<EndpointProbeEntry> ProbeEndpointAsync(
+        string sourceId,
+        string? model,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the unexpired endpoint probe entries.</summary>
+    IReadOnlyList<EndpointProbeEntry> GetEndpointProbes();
+
+    /// <summary>Clears every persisted endpoint probe entry.</summary>
+    void ClearEndpointProbes();
 }
 
 internal sealed record MaieuticsModelProfileSelection(

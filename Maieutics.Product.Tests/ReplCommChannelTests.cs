@@ -1,6 +1,6 @@
+using System.Text.Json;
 using Maieutics.Control;
 using Maieutics.DenoRepl;
-using System.Text.Json;
 
 namespace Maieutics.Product.Tests;
 

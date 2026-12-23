@@ -264,7 +264,13 @@ public sealed class ProcessSandboxTests : IDisposable
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(20));
         var publisher = new RecordingFramePublisher();
-        var presenter = new FrontendToolApprovalPresenter(publisher, NullLogger<FrontendToolApprovalPresenter>.Instance);
+        var presenter = new FrontendToolApprovalPresenter(
+            publisher,
+            NullLogger<FrontendToolApprovalPresenter>.Instance,
+            new ToolApprovalWaitTimeout(FrontendToolApprovalPresenter.DefaultWaitTimeout),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer,
             locateSeatbelt: () => null, locateBubblewrap: () => null);
         var functions = new ProcessSpawnFunctions(new ProcessExecution(sandbox, presenter),

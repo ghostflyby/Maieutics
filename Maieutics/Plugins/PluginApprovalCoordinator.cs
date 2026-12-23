@@ -22,6 +22,14 @@ internal sealed class PluginApprovalCoordinator(
 
     internal string? FingerprintLock(string pluginId) => _declarationFingerprints.GetValueOrDefault(pluginId);
 
+    internal IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)> SnapshotLock()
+    {
+        var result = new Dictionary<string, (PluginApprovalState, string?)>(_approvalStates.Count, StringComparer.Ordinal);
+        foreach (var (id, state) in _approvalStates)
+            result[id] = (state, _declarationFingerprints.GetValueOrDefault(id));
+        return result;
+    }
+
     /// <summary>Default approvals-file location: beside the plugin data root (the data
     /// root's parent), so a test that relocates only the data root stays isolated.</summary>
     private static string DeriveApprovalsPath(string dataRoot)

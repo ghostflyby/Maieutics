@@ -8,6 +8,9 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.DenoRepl;
 
+/// <summary>Startup-fixed sandbox settings passed to the Deno REPL session factory.</summary>
+internal sealed record DenoReplSandboxOptions(bool RestrictNativeRun, string? ProcessSandboxMode);
+
 internal interface IDenoReplSessionFactory
 {
     Task<IDenoReplGeneration> StartAsync(
@@ -36,57 +39,134 @@ internal interface IDenoReplGeneration : IAsyncDisposable
     Task TerminateAsync();
 }
 
-internal sealed class LocalDenoReplSessionFactory(
-    DenoReplOptions options,
-    ReplControlHost controlHost,
-    DenoReplModule modules,
-    ReplEvalWebSocketHost evalHost,
-    ReplOutputWebSocketHost outputHost,
-    ReplControlSessionRegistry sessionRegistry,
-    ReplControlCredentialRegistry credentialRegistry,
-    ILogger<DenoReplProcess> logger,
-    DenoPermissionBroker broker,
-    PermissionPolicyAcquirer acquirer,
-    Workspace? workspace = null,
-    PluginHostManager? pluginHosts = null,
-    IReplPolicyRegistrar? replPolicyRegistrar = null,
-    ReplOwnerPolicyCache? ownerPolicyCache = null,
-    bool restrictNativeRun = false,
-    string? processSandboxMode = null)
-    : IDenoReplSessionFactory
+internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
 {
-    private readonly ReplControlCredentialRegistry _credentialRegistry =
-        credentialRegistry ?? throw new ArgumentNullException(nameof(credentialRegistry));
-
-    private readonly ReplControlHost _controlHost =
-        controlHost ?? throw new ArgumentNullException(nameof(controlHost));
-
+    private readonly DenoPermissionBroker _broker;
+    private readonly PermissionPolicyAcquirer _acquirer;
+    private readonly ReplControlCredentialRegistry _credentialRegistry;
+    private readonly ControlChannelEndpoint _controlEndpoint;
     private readonly EsbuildResolution _resolution = new();
-    private readonly ReplEvalWebSocketHost _evalHost =
-        evalHost ?? throw new ArgumentNullException(nameof(evalHost));
+    private readonly ReplEvalWebSocketHost _evalHost;
+    private readonly ILogger<DenoReplProcess> _logger;
+    private readonly DenoReplModule _modules;
+    private readonly DenoReplOptions _options;
+    private readonly ReplOutputWebSocketHost _outputHost;
+    private readonly PluginHostManager? _pluginHosts;
+    private readonly Workspace? _workspace;
+    private readonly IReplPolicyRegistrar? _replPolicyRegistrar;
+    private readonly ReplOwnerPolicyCache? _ownerPolicyCache;
+    private readonly string? _processSandboxMode;
+    private readonly bool _restrictNativeRun;
+    private readonly ReplControlSessionRegistry _sessionRegistry;
 
-    private readonly ILogger<DenoReplProcess> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    public LocalDenoReplSessionFactory(
+        DenoReplOptions options,
+        ControlChannelEndpoint controlEndpoint,
+        DenoReplModule modules,
+        ReplEvalWebSocketHost evalHost,
+        ReplOutputWebSocketHost outputHost,
+        ReplControlSessionRegistry sessionRegistry,
+        ReplControlCredentialRegistry credentialRegistry,
+        ILogger<DenoReplProcess> logger,
+        DenoPermissionBroker broker,
+        PermissionPolicyAcquirer acquirer,
+        DenoReplSandboxOptions sandboxOptions,
+        Workspace workspace,
+        PluginHostManager pluginHosts,
+        IReplPolicyRegistrar replPolicyRegistrar,
+        ReplOwnerPolicyCache ownerPolicyCache)
+        : this(
+            options,
+            controlEndpoint,
+            modules,
+            evalHost,
+            outputHost,
+            sessionRegistry,
+            credentialRegistry,
+            logger,
+            broker,
+            acquirer,
+            workspace,
+            pluginHosts,
+            replPolicyRegistrar,
+            ownerPolicyCache,
+            sandboxOptions.RestrictNativeRun,
+            sandboxOptions.ProcessSandboxMode)
+    {
+    }
 
-    private readonly DenoReplModule _modules = modules ?? throw new ArgumentNullException(nameof(modules));
+    internal LocalDenoReplSessionFactory(
+        DenoReplOptions options,
+        ReplControlHost controlHost,
+        DenoReplModule modules,
+        ReplEvalWebSocketHost evalHost,
+        ReplOutputWebSocketHost outputHost,
+        ReplControlSessionRegistry sessionRegistry,
+        ReplControlCredentialRegistry credentialRegistry,
+        ILogger<DenoReplProcess> logger,
+        DenoPermissionBroker broker,
+        PermissionPolicyAcquirer acquirer,
+        Workspace? workspace = null,
+        PluginHostManager? pluginHosts = null,
+        IReplPolicyRegistrar? replPolicyRegistrar = null,
+        ReplOwnerPolicyCache? ownerPolicyCache = null,
+        bool restrictNativeRun = false,
+        string? processSandboxMode = null)
+        : this(
+            options,
+            controlHost.Endpoint,
+            modules,
+            evalHost,
+            outputHost,
+            sessionRegistry,
+            credentialRegistry,
+            logger,
+            broker,
+            acquirer,
+            workspace,
+            pluginHosts,
+            replPolicyRegistrar,
+            ownerPolicyCache,
+            restrictNativeRun,
+            processSandboxMode)
+    {
+    }
 
-    private readonly DenoReplOptions _options = options ?? throw new ArgumentNullException(nameof(options));
-
-    private readonly ReplOutputWebSocketHost _outputHost =
-        outputHost ?? throw new ArgumentNullException(nameof(outputHost));
-
-    private readonly PluginHostManager? _pluginHosts = pluginHosts;
-
-    private readonly Workspace? _workspace = workspace;
-
-    private readonly IReplPolicyRegistrar? _replPolicyRegistrar = replPolicyRegistrar;
-
-    private readonly ReplOwnerPolicyCache? _ownerPolicyCache = ownerPolicyCache;
-
-    private readonly string? _processSandboxMode = processSandboxMode;
-    private readonly bool _restrictNativeRun = restrictNativeRun;
-
-    private readonly ReplControlSessionRegistry _sessionRegistry =
-        sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+    internal LocalDenoReplSessionFactory(
+        DenoReplOptions options,
+        ControlChannelEndpoint controlEndpoint,
+        DenoReplModule modules,
+        ReplEvalWebSocketHost evalHost,
+        ReplOutputWebSocketHost outputHost,
+        ReplControlSessionRegistry sessionRegistry,
+        ReplControlCredentialRegistry credentialRegistry,
+        ILogger<DenoReplProcess> logger,
+        DenoPermissionBroker broker,
+        PermissionPolicyAcquirer acquirer,
+        Workspace? workspace = null,
+        PluginHostManager? pluginHosts = null,
+        IReplPolicyRegistrar? replPolicyRegistrar = null,
+        ReplOwnerPolicyCache? ownerPolicyCache = null,
+        bool restrictNativeRun = false,
+        string? processSandboxMode = null)
+    {
+        _options = options;
+        _controlEndpoint = controlEndpoint;
+        _modules = modules;
+        _evalHost = evalHost;
+        _outputHost = outputHost;
+        _sessionRegistry = sessionRegistry;
+        _credentialRegistry = credentialRegistry;
+        _logger = logger;
+        _broker = broker;
+        _acquirer = acquirer;
+        _workspace = workspace;
+        _pluginHosts = pluginHosts;
+        _replPolicyRegistrar = replPolicyRegistrar;
+        _ownerPolicyCache = ownerPolicyCache;
+        _restrictNativeRun = restrictNativeRun;
+        _processSandboxMode = processSandboxMode;
+    }
 
     public async Task<IDenoReplGeneration> StartAsync(
         string workingDirectory,
@@ -108,7 +188,7 @@ internal sealed class LocalDenoReplSessionFactory(
             // the host-derived shell both carry the snapshot's mounted targets, while a link
             // opened later applies at the next restart (capture-once semantics).
             var workspaceSnapshot = _workspace?.Capture();
-            var preset = acquirer.Preset;
+            var preset = _acquirer.Preset;
             // Pre-cache the effective REPL policy before the child starts (ADR 0020 decision 1):
             // the kernel is the permission authority and the host only enforces it. With the
             // broker env var active every REPL permission check reaches the broker, so a host-
@@ -123,11 +203,11 @@ internal sealed class LocalDenoReplSessionFactory(
                 workingDirectory,
                 _modules.ConfigFile,
                 _modules.LockFile,
-                _controlHost.ControlAddress,
-                _controlHost.WindowsPipeName,
+                _controlEndpoint.ControlAddress,
+                _controlEndpoint.WindowsPipeName,
                 sessionId,
                 ownerSessionId,
-                acquirer,
+                _acquirer,
                 _logger,
                 startup.Token,
                 restrictNativeRun: _restrictNativeRun,
@@ -166,12 +246,12 @@ internal sealed class LocalDenoReplSessionFactory(
                     _modules.LockFile,
                     _modules.ModuleDirectory,
                     workingDirectory,
-                    _controlHost.ControlAddress,
+                    _controlEndpoint.ControlAddress,
                     sessionId,
                     generation,
                     _modules.ClientUrl,
-                    _controlHost.WindowsPipeName,
-                    broker,
+                    _controlEndpoint.WindowsPipeName,
+                    _broker,
                     _options.AutoInstallModuleGraph,
                     _restrictNativeRun,
                     _processSandboxMode,
@@ -179,7 +259,7 @@ internal sealed class LocalDenoReplSessionFactory(
                     preset,
                     policy),
                 _logger,
-                acquirer,
+                _acquirer,
                 ownerSessionId,
                 startup.Token).ConfigureAwait(false);
             // The owner mapping backs the script tools' session-scoped gates (ADR 0042
@@ -306,11 +386,11 @@ internal sealed class LocalDenoReplSessionFactory(
             generation,
             _modules.ProcessMainUrl,
             DenoReplEnvironment.Build(
-                _controlHost.ControlAddress,
+                _controlEndpoint.ControlAddress,
                 sessionId,
                 generation,
                 _modules.ClientUrl,
-                _controlHost.WindowsPipeName,
+                _controlEndpoint.WindowsPipeName,
                 workspaceRoot: workingDirectory,
                 processSandboxMode: _processSandboxMode),
             policy is null ? null : DenoPermissionRenderer.BuildHostReplPermissions(policy),

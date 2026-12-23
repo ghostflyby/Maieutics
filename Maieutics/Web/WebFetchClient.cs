@@ -18,7 +18,12 @@ internal sealed class WebFetchClient : IDisposable
     private readonly WebFetchOptions _options;
     private readonly HttpClient _httpClient;
 
-    internal WebFetchClient(WebFetchOptions? options = null)
+    public WebFetchClient()
+        : this(ValidateOptions(null), new WebFetchHttpHandler(null))
+    {
+    }
+
+    internal WebFetchClient(WebFetchOptions? options)
         : this(ValidateOptions(options), new WebFetchHttpHandler(options))
     {
     }

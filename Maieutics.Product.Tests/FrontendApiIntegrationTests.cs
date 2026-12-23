@@ -2149,7 +2149,7 @@ public sealed class FrontendApiIntegrationTests
             return configuration.ToJsonString();
         }
 
-        if (missingProvider) Assert.Empty(harness.RuntimeConfiguration.GetModelProfileSelection().Profiles);
+        if (missingProvider) Assert.Empty(harness.ModelCatalog.GetModelProfileSelection().Profiles);
         using var client = harness.CreateClient();
         var sessionId = await harness.GetSessionIdAsync(deadline.Token);
         foreach (var text in new[] { "%", "/", "%session ", "%model " })
@@ -2851,7 +2851,7 @@ public sealed class FrontendApiIntegrationTests
             TestContext.Current.CancellationToken);
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         wait.CancelAfter(TimeSpan.FromSeconds(30));
-        await runtimeConfiguration.WaitForVersionAsync(beforeVersion + 1, wait.Token);
+        await harness.ConfigurationReloader.WaitForVersionAsync(beforeVersion + 1, wait.Token);
         var status = await harness.Client.GetFromJsonAsync<JsonElement>("/v1/status", wait.Token);
         Assert.Contains("model-two", status.GetProperty("markdown").GetString());
 
@@ -3856,6 +3856,12 @@ public sealed class FrontendApiIntegrationTests
         /// status surface.</summary>
         public MaieuticsRuntimeConfiguration RuntimeConfiguration =>
             _host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+
+        public MaieuticsModelCatalog ModelCatalog =>
+            _host.Services.GetRequiredService<MaieuticsModelCatalog>();
+
+        public MaieuticsConfigurationReloader ConfigurationReloader =>
+            _host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
 
         /// <summary>The IDE request registry, so endpoint tests can place pending requests
         /// and complete them through the real answer route (ADR 0042).</summary>

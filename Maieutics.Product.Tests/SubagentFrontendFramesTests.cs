@@ -183,7 +183,7 @@ public sealed class SubagentFrontendFramesTests
             subagents: new AgentSubagentOptions { MaxDepth = 1, EventSink = buffer });
         var service = new FrontendSessionService(
             manager,
-            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
             new SearchTextProjector(),
@@ -333,7 +333,7 @@ public sealed class SubagentFrontendFramesTests
             NullLogger<MaieuticsAgentSessionManager>.Instance);
         var service = new FrontendSessionService(
             manager,
-            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
             new SearchTextProjector(),
@@ -491,7 +491,7 @@ public sealed class SubagentFrontendFramesTests
             subagents: new AgentSubagentOptions { MaxDepth = 2, EventSink = buffer });
         var service = new FrontendSessionService(
             manager,
-            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
             new SearchTextProjector(),
@@ -608,7 +608,7 @@ public sealed class SubagentFrontendFramesTests
             subagents: new AgentSubagentOptions { MaxDepth = 1, EventSink = buffer });
         var service = new FrontendSessionService(
             manager,
-            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
             new SearchTextProjector(),

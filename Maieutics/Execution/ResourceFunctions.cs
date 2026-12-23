@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -21,7 +20,7 @@ internal sealed class ResourceFunctions
 
     private readonly ResourceRegistry _registry;
 
-    internal ResourceFunctions(ResourceRegistry registry)
+    public ResourceFunctions(ResourceRegistry registry)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
 
@@ -44,12 +43,8 @@ internal sealed class ResourceFunctions
     {
         try
         {
-            var resources = ImmutableArray.CreateBuilder<ResourceCatalogEntry>();
-            foreach (var provider in _registry.Providers)
-                if (provider is IResourceCatalogProvider catalogProvider)
-                    resources.AddRange(await catalogProvider.ListAsync(cancellationToken).ConfigureAwait(false));
-
-            return new ResourceCatalogResult(resources.ToImmutable(), _registry.GetConflicts());
+            var resources = await _registry.ListCatalogAsync(cancellationToken).ConfigureAwait(false);
+            return new ResourceCatalogResult(resources, _registry.GetConflicts());
         }
         catch (ResourceException exception)
         {

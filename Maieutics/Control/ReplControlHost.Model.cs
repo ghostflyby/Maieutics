@@ -1,34 +1,110 @@
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.DenoRepl;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
 
 namespace Maieutics.Control;
+
+/// <summary>Startup-fixed subagent limits bound from configuration.</summary>
+internal sealed class AgentSubagentSettings(
+    IConfiguration configuration,
+    SubagentEventBuffer eventBuffer)
+{
+    internal AgentSubagentOptions? Options { get; } = Create(configuration, eventBuffer);
+
+    internal static AgentSubagentOptions? Create(
+        IConfiguration? configuration,
+        SubagentEventBuffer eventBuffer)
+    {
+        var rawDepth = configuration?["Maieutics:Agent:Subagents:MaxDepth"];
+        var maxDepth = 1;
+        if (rawDepth is not null && (!int.TryParse(rawDepth, out maxDepth) || maxDepth < 0))
+            return null;
+        if (maxDepth <= 0)
+            return null;
+
+        var rawMaxChildren = configuration?["Maieutics:Agent:Subagents:MaxChildrenPerTurn"];
+        var maxChildren = int.TryParse(rawMaxChildren, out var parsed) ? parsed : 4;
+        return new AgentSubagentOptions
+        {
+            MaxDepth = maxDepth,
+            MaxChildrenPerTurn = Math.Max(1, maxChildren),
+            EventSink = eventBuffer
+        };
+    }
+}
 
 /// <summary>The model-orchestration surface's kernel-side dependencies (ADR 0031): the live
 /// session registry, the Deno-process-to-owner-session resolver, the session-level subagent
 /// configuration and tool set for detached spawns, and the permission registry that scopes
 /// spawned children under their owning session.</summary>
-/// <summary>Every dependency is a lazy factory resolved at request time: the surface is
-/// constructed during composition-root registration, and eager resolution here re-enters the
-/// container while singletons it transitively needs are still being constructed — the startup
-/// deadlock class (the published-binary smoke catches it; sample the hung process to see the
-/// re-entrant resolution chain).</summary>
-internal sealed record ModelOrchestrationSurface(
-    Func<MaieuticsAgentSessionManager> AgentSessions,
-    Func<string, AgentSessionId?> ResolveOwnerSession,
-    Func<AgentSessionOptions?> BaseSessionOptions,
-    Func<IReadOnlyList<AIFunction>> Tools,
-    Func<PermissionOverrideRegistry?> Permissions,
-    Func<SubagentProfileRegistry?>? Profiles = null)
+internal sealed class ModelOrchestrationSurface
 {
-    /// <summary>The task plane this surface waits on and cancels through: one provider
-    /// composes every authority, so the generic /v1/tasks endpoints address all task kinds
-    /// uniformly. Resolved lazily at request time.</summary>
-    internal required Func<TaskResourceProvider> TaskResources { get; init; }
+    public ModelOrchestrationSurface(
+        MaieuticsAgentSessionManager agentSessions,
+        DenoReplRegistry replRegistry,
+        AgentSubagentSettings subagentSettings,
+        SubagentEventBuffer eventBuffer,
+        IReadOnlyList<AIFunction> tools,
+        TaskResourceProvider taskResources,
+        PermissionOverrideRegistry permissions,
+        SubagentProfileRegistry profiles)
+        : this(
+            agentSessions,
+            replRegistry.TryGetOwnerSessionId,
+            new AgentSessionOptions
+            {
+                Subagents = subagentSettings.Options ??
+                            new AgentSubagentOptions
+                            {
+                                MaxDepth = 1,
+                                EventSink = eventBuffer
+                            }
+            },
+            tools,
+            taskResources,
+            permissions,
+            profiles)
+    {
+    }
+
+    internal ModelOrchestrationSurface(
+        MaieuticsAgentSessionManager agentSessions,
+        Func<string, AgentSessionId?> resolveOwnerSession,
+        AgentSessionOptions? baseSessionOptions,
+        IReadOnlyList<AIFunction> tools,
+        TaskResourceProvider taskResources,
+        PermissionOverrideRegistry? permissions = null,
+        SubagentProfileRegistry? profiles = null)
+    {
+        AgentSessions = agentSessions;
+        ResolveOwnerSession = resolveOwnerSession;
+        BaseSessionOptions = baseSessionOptions;
+        Tools = tools;
+        TaskResources = taskResources;
+        Permissions = permissions;
+        Profiles = profiles;
+    }
+
+    internal MaieuticsAgentSessionManager AgentSessions { get; }
+
+    internal Func<string, AgentSessionId?> ResolveOwnerSession { get; }
+
+    internal AgentSessionOptions? BaseSessionOptions { get; }
+
+    internal IReadOnlyList<AIFunction> Tools { get; }
+
+    internal TaskResourceProvider TaskResources { get; }
+
+    internal PermissionOverrideRegistry? Permissions { get; }
+
+    internal SubagentProfileRegistry? Profiles { get; }
 }
 
 internal sealed partial class ReplControlHost
@@ -74,7 +150,7 @@ internal sealed partial class ReplControlHost
         if (ownerSessionId is null) return;
         if (ResolveAgentSession(context, ownerSessionId.Value) is not { } session) return;
 
-        var baseSessionOptions = _orchestration.BaseSessionOptions();
+        var baseSessionOptions = _orchestration.BaseSessionOptions;
         if (baseSessionOptions?.Subagents is null)
         {
             // The composition root disabled subagent spawning: the orchestration surface
@@ -94,7 +170,7 @@ internal sealed partial class ReplControlHost
             selectedProfileName = profileName;
             profile = profileName.Length == 0
                 ? null
-                : _orchestration.Profiles?.Invoke()?.Resolve(profileName);
+                : _orchestration.Profiles?.Resolve(profileName);
             if (profileName.Length == 0 || profile is null)
             {
                 await WriteSubagentErrorAsync(
@@ -129,7 +205,7 @@ internal sealed partial class ReplControlHost
             // (the onChildSessionCreated callback), so a session-scoped deny applies from the
             // child's first instruction — not after the run already started.
             var onChildSessionCreated = (AgentSessionId childSessionId) =>
-                _orchestration.Permissions()?.RegisterChildScope(childSessionId, ownerSessionId.Value);
+                _orchestration.Permissions?.RegisterChildScope(childSessionId, ownerSessionId.Value);
             var spawner = session.TryCreateActiveRunSpawner();
             handle = spawner is not null
                 ? await spawner.StartChildAsync(
@@ -137,7 +213,7 @@ internal sealed partial class ReplControlHost
                 : await session.SubagentHost.StartDetachedChildAsync(
                         spec,
                         baseSessionOptions,
-                        _orchestration.Tools(),
+                        _orchestration.Tools,
                         cancellationToken,
                         onChildSessionCreated)
                     .ConfigureAwait(false);
@@ -282,7 +358,7 @@ internal sealed partial class ReplControlHost
         var timeout = ReadBoundedTimeout(context) ?? TimeSpan.FromSeconds(60);
         try
         {
-            var snapshot = await _orchestration.TaskResources()
+            var snapshot = await _orchestration.TaskResources
                 .WaitTaskAsync(uri, timeout, cancellationToken).ConfigureAwait(false);
             await WriteJsonAsync(context, snapshot, cancellationToken).ConfigureAwait(false);
         }
@@ -345,7 +421,7 @@ internal sealed partial class ReplControlHost
 
         try
         {
-            var snapshot = await _orchestration.TaskResources()
+            var snapshot = await _orchestration.TaskResources
                 .CancelTaskAsync(cancelRequest.Uri, ownerSessionId.Value, cancellationToken)
                 .ConfigureAwait(false);
             await WriteJsonAsync(context, snapshot, cancellationToken).ConfigureAwait(false);
@@ -386,7 +462,7 @@ internal sealed partial class ReplControlHost
         AgentSession? session;
         try
         {
-            session = _orchestration!.AgentSessions().RuntimeSession(ownerSessionId);
+            session = _orchestration!.AgentSessions.RuntimeSession(ownerSessionId);
         }
         catch (AgentSessionNotFoundException)
         {

@@ -72,12 +72,60 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         FrontendSessionService service,
         FrontendTurnQueue turnQueue,
         ILogger<FrontendHost> logger,
+        FrontendElicitationPresenter elicitationPresenter,
+        FrontendCommRouter commRouter,
+        IFrontendPluginSurface pluginSurface,
+        SkillCatalog skillCatalog,
+        IMcpPromptServerSource promptServers,
+        IdeRequestRegistry ideRequests,
+        FrontendIdeSockets ideSockets,
+        FrontendToolApprovalPresenter toolApprovalPresenter,
+        FrontendOutputRenderer outputRenderer,
+        AgentRequestRegistry inputRequests,
+        FrontendManagement management,
+        TaskResourceProvider taskResources,
+        TerminalRegistry terminals,
+        PluginHostManager pluginHosts,
+        ChatGptAuthService chatGptAuth,
+        ProviderConfigurationService providerConfig,
+        ObjectStore? objectStore = null)
+        : this(
+            options,
+            service,
+            turnQueue,
+            logger,
+            elicitationPresenter,
+            objectStore,
+            commRouter,
+            pluginSurface,
+            skillCatalog,
+            promptServers,
+            ideRequests,
+            ideSockets,
+            toolApprovalPresenter,
+            outputRenderer,
+            inputRequests,
+            management,
+            taskResources,
+            terminals,
+            pluginHosts,
+            chatGptAuth,
+            providerConfig,
+            testing: false)
+    {
+    }
+
+    internal static FrontendHost CreateForTesting(
+        FrontendOptions options,
+        FrontendSessionService service,
+        FrontendTurnQueue turnQueue,
+        ILogger<FrontendHost> logger,
         FrontendElicitationPresenter? elicitationPresenter = null,
         ObjectStore? objectStore = null,
         FrontendCommRouter? commRouter = null,
         IFrontendPluginSurface? pluginSurface = null,
         SkillCatalog? skillCatalog = null,
-        Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
+        IMcpPromptServerSource? promptServers = null,
         IdeRequestRegistry? ideRequests = null,
         FrontendIdeSockets? ideSockets = null,
         FrontendToolApprovalPresenter? toolApprovalPresenter = null,
@@ -88,8 +136,56 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         TerminalRegistry? terminals = null,
         PluginHostManager? pluginHosts = null,
         ChatGptAuthService? chatGptAuth = null,
-        ProviderConfigurationService? providerConfig = null)
+        ProviderConfigurationService? providerConfig = null) =>
+        new(
+            options,
+            service,
+            turnQueue,
+            logger,
+            elicitationPresenter,
+            objectStore,
+            commRouter,
+            pluginSurface,
+            skillCatalog,
+            promptServers,
+            ideRequests,
+            ideSockets,
+            toolApprovalPresenter,
+            outputRenderer,
+            inputRequests,
+            management,
+            taskResources,
+            terminals,
+            pluginHosts,
+            chatGptAuth,
+            providerConfig,
+            testing: true);
+
+    private FrontendHost(
+        FrontendOptions options,
+        FrontendSessionService service,
+        FrontendTurnQueue turnQueue,
+        ILogger<FrontendHost> logger,
+        FrontendElicitationPresenter? elicitationPresenter,
+        ObjectStore? objectStore,
+        FrontendCommRouter? commRouter,
+        IFrontendPluginSurface? pluginSurface,
+        SkillCatalog? skillCatalog,
+        IMcpPromptServerSource? promptServers,
+        IdeRequestRegistry? ideRequests,
+        FrontendIdeSockets? ideSockets,
+        FrontendToolApprovalPresenter? toolApprovalPresenter,
+        FrontendOutputRenderer? outputRenderer,
+        AgentRequestRegistry? inputRequests,
+        FrontendManagement? management,
+        TaskResourceProvider? taskResources,
+        TerminalRegistry? terminals,
+        PluginHostManager? pluginHosts,
+        ChatGptAuthService? chatGptAuth,
+        ProviderConfigurationService? providerConfig,
+        bool testing)
     {
+        _ = testing;
         _service = service;
         _turnQueue = turnQueue;
         _logger = logger;
@@ -108,13 +204,14 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                                          NoFramesPublisher.Instance,
                                          new FrontendFormModelHost(
                                              commRouter ?? new FrontendCommRouter((_, _, _) => ValueTask.CompletedTask),
-                                             NoFramesPublisher.Instance));
+                                             NoFramesPublisher.Instance),
+                                         inputRequests ?? new AgentRequestRegistry(TimeProvider.System));
         _toolApprovalPresenter = toolApprovalPresenter;
         _objectStore = objectStore;
         _commRouter = commRouter;
         _pluginSurface = pluginSurface;
         _skillCatalog = skillCatalog;
-        _promptServersAccessor = promptServersAccessor;
+        _promptServersAccessor = promptServers is null ? null : promptServers.GetPromptServers;
         _expectedToken = Encoding.UTF8.GetBytes(options.Token);
     }
 

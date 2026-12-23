@@ -19,7 +19,7 @@ public sealed class PromptOrchestrationObservabilityTests
             NullLogger<MaieuticsAgentSessionManager>.Instance);
         var report = CreateReport();
         manager.PromptReports.Set(manager.Id, report);
-        var executor = new MaieuticsCommandExecutor(manager, null, null, null, null);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager);
 
         Assert.True(MaieuticsCommandLanguage.IsCommandCell("%prompts"));
         var normalized = MaieuticsCommandLanguage.NormalizeCommandArguments(["%prompts"]) ??

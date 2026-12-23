@@ -41,12 +41,14 @@ public sealed class BuiltInPluginTests
             Assert.Skip("The simulated host uses the Unix fake-Deno harness.");
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(50));
+        const string plugin = "builtin:agents-md";
+        var disabled = false;
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             Path.Combine(Path.GetTempPath(), $"mc-builtins-disabled-{Guid.NewGuid():N}"), budget.Token,
-            includeBuiltInPlugins: true);
+            includeBuiltInPlugins: true,
+            pluginEnabledResolver: id => !disabled || id != plugin);
         Assert.Contains("**/AGENTS.md", harness.Manager.GetInstructionSurfacePatterns());
 
-        const string plugin = "builtin:agents-md";
         void AssertProviderListed(bool expected)
         {
             var providers = harness.Manager.DescribeProviders();
@@ -55,7 +57,7 @@ public sealed class BuiltInPluginTests
         }
 
         AssertProviderListed(true);
-        harness.Manager.SetPluginEnabledResolver(id => id != plugin);
+        disabled = true;
         AssertProviderListed(false);
         harness.Manager.RefreshPluginEnablement();
         AssertProviderListed(false);
@@ -66,7 +68,7 @@ public sealed class BuiltInPluginTests
         Assert.True(outcome.IsError);
         Assert.Equal("plugin_disabled", outcome.Code);
 
-        harness.Manager.SetPluginEnabledResolver(_ => true);
+        disabled = false;
         AssertProviderListed(false);
         harness.Manager.RefreshPluginEnablement();
         AssertProviderListed(true);

@@ -20,23 +20,23 @@ internal sealed class AgentSubagentFunctions
         SubagentFunctionJsonContext.Default.Options;
 
     private readonly TaskResourceProvider _taskResources;
-    private readonly PermissionOverrideRegistry? _permissionOverrides;
+    private readonly PermissionOverrideRegistry _permissionOverrides;
     private readonly AgentTaskWaitCoordinator _waitCoordinator;
-    private readonly SubagentProfileRegistry? _profiles;
-    private readonly IAgentChildScopeRegistry? _childScopes;
+    private readonly SubagentProfileRegistry _profiles;
+    private readonly IAgentChildScopeRegistry _childScopes;
 
     public AgentSubagentFunctions(
         TaskResourceProvider taskResources,
-        PermissionOverrideRegistry? permissionOverrides = null,
-        IAgentChildScopeRegistry? childScopes = null,
-        AgentRequestRegistry? requests = null,
-        SubagentProfileRegistry? profiles = null)
+        PermissionOverrideRegistry permissionOverrides,
+        IAgentChildScopeRegistry childScopes,
+        AgentRequestRegistry requests,
+        SubagentProfileRegistry profiles)
     {
-        _taskResources = taskResources ?? throw new ArgumentNullException(nameof(taskResources));
+        _taskResources = taskResources;
         _permissionOverrides = permissionOverrides;
         _childScopes = childScopes;
         _profiles = profiles;
-        _waitCoordinator = new AgentTaskWaitCoordinator(requests ?? new AgentRequestRegistry());
+        _waitCoordinator = new AgentTaskWaitCoordinator(requests);
         Functions =
         [
             CreateFunction(

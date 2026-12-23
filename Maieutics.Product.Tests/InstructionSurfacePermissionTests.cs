@@ -117,8 +117,10 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
     {
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
-        var executor = new MaieuticsCommandExecutor(
-            null, null, CreateWorkspace(), null, null, null, registry, acquirer);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(
+            workspace: CreateWorkspace(),
+            permissionOverrides: registry,
+            permissionAcquirer: acquirer);
         var session = AgentSessionId.Create();
 
         var denied = await executor.ExecuteAsync("%permissions deny run /usr/bin/curl", session, TestContext.Current.CancellationToken);
@@ -146,8 +148,10 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
     {
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
-        var executor = new MaieuticsCommandExecutor(
-            null, null, CreateWorkspace(), null, null, null, registry, acquirer);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(
+            workspace: CreateWorkspace(),
+            permissionOverrides: registry,
+            permissionAcquirer: acquirer);
         var session = AgentSessionId.Create();
 
         var star = await Assert.ThrowsAnyAsync<MaieuticsCommandException>(() =>
@@ -165,8 +169,10 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
     {
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
-        var executor = new MaieuticsCommandExecutor(
-            null, null, CreateWorkspace(), null, null, null, registry, acquirer);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(
+            workspace: CreateWorkspace(),
+            permissionOverrides: registry,
+            permissionAcquirer: acquirer);
         var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: acquirer);
         var session = AgentSessionId.Create();
         var agentsPath = Path.Combine(_workspace.Path, "AGENTS.md");
@@ -302,8 +308,10 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
     {
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
-        var executor = new MaieuticsCommandExecutor(
-            null, null, CreateWorkspace(), null, null, null, registry, acquirer);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(
+            workspace: CreateWorkspace(),
+            permissionOverrides: registry,
+            permissionAcquirer: acquirer);
         var session = AgentSessionId.Create();
 
         var failure = await Assert.ThrowsAnyAsync<MaieuticsCommandException>(() =>

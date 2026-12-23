@@ -1,10 +1,10 @@
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
-using Microsoft.Extensions.Logging.Abstractions;
-using ModelContextProtocol.Protocol;
 using Maieutics.Frontend;
 using Maieutics.Mcp;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol.Protocol;
 
 namespace Maieutics.Product.Tests;
 
@@ -15,7 +15,8 @@ public sealed class FrontendElicitationPresenterTests
             publisher,
             new FrontendFormModelHost(
                 new FrontendCommRouter((_, _, _) => ValueTask.CompletedTask),
-                publisher));
+                publisher),
+            new AgentRequestRegistry(TimeProvider.System));
 
     private static McpElicitationRequest BuildRequest()
     {
@@ -34,12 +35,13 @@ public sealed class FrontendElicitationPresenterTests
     {
         var token = TestContext.Current.CancellationToken;
         var publisher = new RecordingFramePublisher();
-        var registry = new AgentRequestRegistry();
+        var registry = new AgentRequestRegistry(TimeProvider.System);
         var presenter = new FrontendElicitationPresenter(publisher,
             new FrontendFormModelHost(new FrontendCommRouter((_, _, _) => ValueTask.CompletedTask), publisher), registry);
         var parent = new AgentParentRun(AgentSessionId.Create(), AgentRunId.Create(), 262_144);
         var child = new AgentToolContext(AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(),
-            static (_, _) => ValueTask.CompletedTask) { ParentRun = parent, MaxToolResultBytes = 262_144 };
+            static (_, _) => ValueTask.CompletedTask)
+        { ParentRun = parent, MaxToolResultBytes = 262_144 };
         var coordinator = new McpElicitationCoordinator(presenter, NullLogger.Instance);
         coordinator.RegisterCall(child.CallId, child.SessionId, child);
         var request = new ElicitRequestParams

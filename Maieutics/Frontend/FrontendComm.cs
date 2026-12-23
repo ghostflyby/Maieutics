@@ -250,13 +250,13 @@ internal sealed class FrontendCommRouter
     private readonly Queue<string> _planeOrder = [];
     private readonly Dictionary<(string SessionId, string CommId), IFrontendKernelCommOwner> _kernelOwners = new();
 
-    public FrontendCommRouter(Func<string, ReplCommMessage, CancellationToken, ValueTask> pushToChild)
+    internal FrontendCommRouter(Func<string, ReplCommMessage, CancellationToken, ValueTask> pushToChild)
     {
         ArgumentNullException.ThrowIfNull(pushToChild);
         _uplink = new DelegateUplink(pushToChild);
     }
 
-    internal FrontendCommRouter(IFrontendCommUplink uplink)
+    public FrontendCommRouter(IFrontendCommUplink uplink)
     {
         _uplink = uplink ?? throw new ArgumentNullException(nameof(uplink));
     }

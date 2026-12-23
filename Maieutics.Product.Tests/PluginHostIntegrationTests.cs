@@ -518,11 +518,18 @@ public sealed class PluginHostIntegrationTests
             NullLogger<ReplControlHost>.Instance,
             functions,
             manager);
-        manager.CapabilityExecutor = (tool, arguments, token) => controlHost.InvokeScriptToolAsync(tool, arguments, token);
+        await using var capabilities = new PluginCapabilityService(
+            manager,
+            new PluginCapabilityDispatcher(
+                manager,
+                NullLogger<PluginCapabilityService>.Instance,
+                capabilityExecutor: (tool, arguments, token) => controlHost.InvokeScriptToolAsync(tool, arguments, token)),
+            TimeProvider.System);
         await using var evalHost = new ReplEvalWebSocketHost(registry, credentials);
         await using var outputHost = new ReplOutputWebSocketHost(registry, credentials);
         var application = await StartHostAsync(socketPath, controlHost, evalHost, outputHost, timeout.Token);
         await manager.StartAsync(timeout.Token);
+        await capabilities.StartAsync(timeout.Token);
         await using (application)
         await using (manager)
         {

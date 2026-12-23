@@ -392,7 +392,8 @@ public sealed class PluginApprovalTests
             Assert.Null(review.Approved);
             await Assert.ThrowsAsync<PluginDeclarationChangedException>(() =>
                 manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken, new string('0', 64)));
-            var adapter = new FrontendPluginSurfaceAdapter(manager);
+            using var views = new PluginViewService(manager);
+            var adapter = new FrontendPluginSurfaceAdapter(manager, views);
             var gate = ReconcileGate(manager);
             await gate.WaitAsync(TestContext.Current.CancellationToken);
             try
@@ -730,7 +731,7 @@ public sealed class PluginApprovalTests
         var pluginId = Path.GetFileName(root);
         var approvalsPath = Path.Combine(Path.GetTempPath(), $"mc-plugin-approvals-{Guid.NewGuid():N}.json");
         var manager = CreateManager(root, approvalsPath, new FakeTimeProvider());
-        var executor = new MaieuticsCommandExecutor(null, null, null, null, null, manager);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(pluginHosts: manager);
         try
         {
             await StartAsync(manager);

@@ -6,39 +6,13 @@ using static Maieutics.Plugins.PluginHostManager;
 
 namespace Maieutics.Plugins;
 
-internal sealed class PluginResourceProvider : IResourceCatalogProvider, IResourceRegistryClient
+internal sealed class PluginResourceProvider(PluginHostManager manager) : IResourceCatalogProvider
 {
     private const int MaximumBytes = 512 * 1024;
-    private readonly Func<PluginHostManager> _manager;
-    private Func<ResourceRegistry>? _registry;
-
-    internal PluginResourceProvider(PluginHostAccess hosts)
-    {
-        ArgumentNullException.ThrowIfNull(hosts);
-        _manager = () => hosts.Current
-            ?? throw new InvalidOperationException("The plugin host is not available.");
-    }
-
-    internal PluginResourceProvider(
-        Func<PluginHostManager> manager,
-        Func<ResourceRegistry> registry)
-    {
-        _manager = manager ?? throw new ArgumentNullException(nameof(manager));
-        _registry = registry ?? throw new ArgumentNullException(nameof(registry));
-    }
-
-    void IResourceRegistryClient.BindRegistry(ResourceRegistry registry)
-    {
-        ArgumentNullException.ThrowIfNull(registry);
-        _registry = () => registry;
-    }
-
-    private ResourceRegistry Registry => _registry?.Invoke()
-        ?? throw new InvalidOperationException("The resource registry has not bound this provider.");
 
     public string Id => "plugins";
     public ResourceProviderClass Class => ResourceProviderClass.Custom;
-    private IReadOnlyList<Provider> Active => _manager().Providers(ReplExtensionPointName.ResourceProvider);
+    private IReadOnlyList<Provider> Active => manager.Providers(ReplExtensionPointName.ResourceProvider);
     public IReadOnlyList<ResourceClaim> Claims => Active.Select(item => new ResourceClaim(item.Name)).ToArray();
 
     public async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken)
@@ -53,7 +27,7 @@ internal sealed class PluginResourceProvider : IResourceCatalogProvider, IResour
             if (budget.IsCancellationRequested || entries.Count >= 256) break;
             try
             {
-                var reply = await _manager().InvokeProviderAsync(provider,
+                var reply = await manager.InvokeProviderAsync(provider,
                     new("list", provider.Name), budget.Token).ConfigureAwait(false);
                 if (reply is not { } result || !result.TryGetProperty("resources", out var items) ||
                     items.ValueKind != System.Text.Json.JsonValueKind.Array || items.GetArrayLength() > 64) continue;
@@ -62,7 +36,7 @@ internal sealed class PluginResourceProvider : IResourceCatalogProvider, IResour
                     if (entries.Count >= 256) break;
                     if (ProviderField(item, "uri", 4096) is not { } uri ||
                         !ResourceRegistry.TryParseUri(uri, out var address) || address.Scheme != provider.Name ||
-                        Registry.Resolve(address) != this || !seen.Add(uri)) continue;
+                        !seen.Add(uri)) continue;
                     entries.Add(new(provider.Owner.Registration.PluginId, uri, ProviderField(item, "name", 256),
                         null, ProviderField(item, "mimeType", 128), "resource", null));
                 }
@@ -81,12 +55,12 @@ internal sealed class PluginResourceProvider : IResourceCatalogProvider, IResour
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (uri.Length > 4096 || !ResourceRegistry.TryParseUri(uri, out var parsed) ||
-            Registry.Resolve(parsed) != this || Active.FirstOrDefault(item => item.Name == parsed.Scheme) is not { } provider)
+            Active.FirstOrDefault(item => item.Name == parsed.Scheme) is not { } provider)
             throw new ResourceException("resource_not_found", "The plugin resource is unavailable.");
         var limit = Math.Min(request.MaxBytes, MaximumBytes);
-        var reply = await _manager().InvokeProviderAsync(provider, new("read", provider.Name, uri, MaxBytes: limit),
+        var reply = await manager.InvokeProviderAsync(provider, new("read", provider.Name, uri, MaxBytes: limit),
             cancellationToken).ConfigureAwait(false);
-        if (reply is not { } result || Registry.Resolve(parsed) != this)
+        if (reply is not { } result)
             throw new ResourceException("resource_provider_failed", "The plugin could not read this resource.");
         void CheckLimit(int length)
         {

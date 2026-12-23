@@ -108,13 +108,6 @@ internal sealed record ResourceConflict(
     string Reason,
     string? ShadowedBy);
 
-/// <summary>Receives the owning registry after provider construction, so providers that
-/// validate their own resolution can hold the registry they are being registered into.</summary>
-internal interface IResourceRegistryClient
-{
-    void BindRegistry(ResourceRegistry registry);
-}
-
 /// <summary>Resolves resource URIs to the provider that reads them. The registry is
 /// stateless over live provider claims: resolution recomputes on every read, so
 /// dynamic claim changes (MCP reloads) take effect immediately.</summary>
@@ -151,11 +144,27 @@ internal sealed class ResourceRegistry
     {
         ArgumentNullException.ThrowIfNull(providers);
         _providers = providers.ToArray();
-        foreach (var provider in _providers)
-            if (provider is IResourceRegistryClient client) client.BindRegistry(this);
     }
 
     internal IReadOnlyList<IResourceProvider> Providers => _providers;
+
+    internal async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListCatalogAsync(CancellationToken cancellationToken)
+    {
+        var resources = ImmutableArray.CreateBuilder<ResourceCatalogEntry>();
+        foreach (var provider in _providers)
+        {
+            if (provider is not IResourceCatalogProvider catalogProvider) continue;
+            var entries = await catalogProvider.ListAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var entry in entries)
+            {
+                if (TryParseUri(entry.Uri, out var address) && Resolve(address) != provider)
+                    continue;
+                resources.Add(entry);
+            }
+        }
+
+        return resources.ToImmutable();
+    }
 
     /// <summary>Parses an absolute resource URI. Query and fragment are rejected so
     /// the full URI stays one opaque resource identifier for the owning provider.</summary>

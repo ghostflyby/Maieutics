@@ -5,7 +5,6 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Frontend;
-using Maieutics.Plugins;
 using Maieutics.Providers;
 using Maieutics.Providers.ChatGpt;
 using Maieutics.Providers.OpenAI;
@@ -312,38 +311,38 @@ public sealed class ChatGptSubscriptionTests
             builder.Services.Replace(ServiceDescriptor.Singleton(auth));
 
             await using var app = builder.Build();
-            var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-            var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
-            await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
-            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
+            var reloader = app.Services.GetRequiredService<MaieuticsConfigurationReloader>();
+            var models = app.Services.GetRequiredService<MaieuticsModelCatalog>();
+            await reloader.InitializeAsync(TestContext.Current.CancellationToken);
+            await reloader.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
 
             // Initially zero-config has no profiles or sources.
-            Assert.Empty(runtime.GetModelSourceIds());
-            Assert.Empty(runtime.GetModelProfileSelection().Profiles);
+            Assert.Empty(models.GetModelSourceIds());
+            Assert.Empty(models.GetModelProfileSelection().Profiles);
 
             var started = await auth.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
             Assert.NotNull(started.AuthorizeUrl);
             var state = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query)["state"];
-            var reloadSignal = runtime.ObserveProfileChanges();
+            var reloadSignal = models.ObserveProfileChanges();
             loopback.Deliver("code-zero", state);
             await reloadSignal.WaitAsync(TestContext.Current.CancellationToken);
 
-            Assert.Contains("chatgpt", runtime.GetModelSourceIds());
-            var catalog = runtime.GetModelProfileSelection();
+            Assert.Contains("chatgpt", models.GetModelSourceIds());
+            var catalog = models.GetModelProfileSelection();
             Assert.Equal("chatgpt", catalog.DefaultProfileId);
             Assert.Contains(catalog.Profiles, profile =>
                 profile.Id == "chatgpt" &&
                 profile.Provider == ChatGptProtocol.ProviderName &&
                 profile.Model == "dynamic-primary");
-            Assert.Equal(300_000, runtime.GetContextWindow("chatgpt"));
+            Assert.Equal(300_000, models.GetContextWindow("chatgpt"));
 
             // Logout removes the synthetic source and profile cleanly.
-            var logoutReload = runtime.ObserveProfileChanges();
+            var logoutReload = models.ObserveProfileChanges();
             Assert.True(await auth.LogoutAsync("default", TestContext.Current.CancellationToken));
             await logoutReload.WaitAsync(TestContext.Current.CancellationToken);
 
-            Assert.Empty(runtime.GetModelSourceIds());
-            Assert.Empty(runtime.GetModelProfileSelection().Profiles);
+            Assert.Empty(models.GetModelSourceIds());
+            Assert.Empty(models.GetModelProfileSelection().Profiles);
         }
         finally
         {
@@ -381,13 +380,7 @@ public sealed class ChatGptSubscriptionTests
             var completion = MaieuticsCommandLanguage.Complete("/au", 3, [], [], []);
             Assert.Contains("%auth", completion.Matches);
 
-            var executor = new MaieuticsCommandExecutor(
-                sessionManager: null,
-                runtimeConfiguration: null,
-                workspace: null,
-                statusProvider: null,
-                mcpController: null,
-                chatGptAuth: auth);
+            var executor = MaieuticsCommandExecutor.CreateForTesting(chatGptAuth: auth);
             var statusAnswer = await executor.ExecuteAsync("%auth status", null, TestContext.Current.CancellationToken);
             Assert.Contains("in-memory", statusAnswer.Markdown);
             Assert.Contains("No ChatGPT subscription accounts are signed in", statusAnswer.Markdown);
@@ -1188,10 +1181,10 @@ public sealed class ChatGptSubscriptionTests
             ]);
             builder.Services.Replace(ServiceDescriptor.Singleton<ISecretStore>(secrets));
             await using var app = builder.Build();
-            var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-            var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
-            await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
-            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
+            var reloader = app.Services.GetRequiredService<MaieuticsConfigurationReloader>();
+            var models = app.Services.GetRequiredService<MaieuticsModelCatalog>();
+            await reloader.InitializeAsync(TestContext.Current.CancellationToken);
+            await reloader.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
 
             var sessionService = app.Services.GetRequiredService<FrontendSessionService>();
             var listed = sessionService.ListModelProfiles();
@@ -1203,7 +1196,7 @@ public sealed class ChatGptSubscriptionTests
             Assert.Contains(listed, static p => p.Id == "@chatgpt/gpt-6-luna" && p.Model == "gpt-6-luna");
 
             // Selecting an automatic ChatGPT model via per-session profile override succeeds immediately.
-            var resolved = runtime.PrepareProfileOverride("@chatgpt/gpt-6.2-sol");
+            var resolved = models.PrepareProfileOverride("@chatgpt/gpt-6.2-sol");
             Assert.Equal("@chatgpt/gpt-6.2-sol", resolved);
         }
         finally
@@ -1861,13 +1854,13 @@ public sealed class ChatGptSubscriptionTests
                 new ChatGptChatClientFactory(authA, innerHandlerFactory: () => discoveryHandlerA));
 
             await using var app = builder.Build();
-            var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-            var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
-            await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
-            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
+            var reloader = app.Services.GetRequiredService<MaieuticsConfigurationReloader>();
+            var models = app.Services.GetRequiredService<MaieuticsModelCatalog>();
+            await reloader.InitializeAsync(TestContext.Current.CancellationToken);
+            await reloader.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
 
             // Start discovery on Instance A while Revision 1 is active; pause in-flight.
-            var discoverTask = runtime.GetDiscoveredModelsAsync("chatgpt", refresh: true, TestContext.Current.CancellationToken).AsTask();
+            var discoverTask = models.GetDiscoveredModelsAsync("chatgpt", refresh: true, TestContext.Current.CancellationToken).AsTask();
             await discoveryEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
 
             // Instance B logs out and re-logs in under Revision 2.
@@ -1886,7 +1879,7 @@ public sealed class ChatGptSubscriptionTests
             Assert.Contains(firstGroups[0].Models, static m => m.Id == "gpt-second-session");
 
             // Runtime _discoveryCache must NOT contain the stale session's models; refresh:false returns Revision 2's models.
-            var secondGroups = await runtime.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
+            var secondGroups = await models.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
             Assert.Single(secondGroups);
             Assert.Equal(["gpt-second-session"], secondGroups[0].Models.Select(static m => m.Id).ToArray());
 
@@ -1905,7 +1898,7 @@ public sealed class ChatGptSubscriptionTests
             loopbackB2.Deliver("code-third", stateB2);
             Assert.Equal("completed", (await authB2.WaitForLoginFlowAsync(startedB2.FlowId, TestContext.Current.CancellationToken))?.Status);
 
-            var thirdGroups = await runtime.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
+            var thirdGroups = await models.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
             Assert.Single(thirdGroups);
             Assert.Equal(["gpt-third-session"], thirdGroups[0].Models.Select(static m => m.Id).ToArray());
         }
@@ -1988,14 +1981,14 @@ public sealed class ChatGptSubscriptionTests
                 new ChatGptChatClientFactory(authA, innerHandlerFactory: () => discoveryHandler));
 
             await using var app = builder.Build();
-            var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-            var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
-            await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
-            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
+            var reloader = app.Services.GetRequiredService<MaieuticsConfigurationReloader>();
+            var models = app.Services.GetRequiredService<MaieuticsModelCatalog>();
+            await reloader.InitializeAsync(TestContext.Current.CancellationToken);
+            await reloader.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
 
             // Simulate a reload observing the brief signed-out window during another instance's re-login.
             Assert.True(await authB.LogoutAsync("default", TestContext.Current.CancellationToken));
-            await runtime.ReloadNowAsync(TestContext.Current.CancellationToken);
+            await reloader.ReloadNowAsync(TestContext.Current.CancellationToken);
 
             var startedB = await authB.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
             Assert.NotNull(startedB.AuthorizeUrl);
@@ -2003,7 +1996,7 @@ public sealed class ChatGptSubscriptionTests
             loopbackB.Deliver("code-second", stateB);
             Assert.Equal("completed", (await authB.WaitForLoginFlowAsync(startedB.FlowId, TestContext.Current.CancellationToken))?.Status);
 
-            var groups = await runtime.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
+            var groups = await models.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
             Assert.Single(groups);
             Assert.Equal(["gpt-recovered-session"], groups[0].Models.Select(static m => m.Id).ToArray());
         }

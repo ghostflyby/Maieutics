@@ -14,10 +14,21 @@ namespace Maieutics.Plugins;
 /// health, and the global workspace read policy apply without any Deno filesystem grant.
 /// Capability calls carry no authoritative invocation identity, so session-scoped
 /// permission overrides are not consulted here; plugins cannot supply their own session.</summary>
-internal sealed class PluginWorkspaceCapabilities(
-    Workspace workspace,
-    PermissionPolicyAcquirer? acquirer = null)
+internal sealed class PluginWorkspaceCapabilities
 {
+    private readonly Workspace workspace;
+    private readonly PermissionPolicyAcquirer? acquirer;
+
+    public PluginWorkspaceCapabilities(Workspace workspace, PermissionPolicyAcquirer acquirer)
+    {
+        this.workspace = workspace;
+        this.acquirer = acquirer;
+    }
+
+    internal PluginWorkspaceCapabilities(Workspace workspace)
+    {
+        this.workspace = workspace;
+    }
     internal const int DefaultListDepth = 1;
     internal const int MaximumListDepth = 4;
     internal const int DefaultListEntries = 128;

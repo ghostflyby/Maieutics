@@ -8,8 +8,7 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Plugins;
 
 /// <summary>Bounded, tool-free auxiliary model completion for approved plugins.</summary>
-internal sealed class PluginModelCapabilities(
-    Func<IMaieuticsRuntimeConfiguration?> runtimeAccessor)
+internal sealed class PluginModelCapabilities
 {
     private const int MaximumInputCharacters = 32_768;
     private const int MaximumSystemPromptCharacters = 8_192;
@@ -17,13 +16,52 @@ internal sealed class PluginModelCapabilities(
     private const int DefaultMaxOutputTokens = 256;
     private const int HardMaximumOutputTokens = 2_048;
 
+    private readonly Func<PluginModelCompleteSettings> settingsAccessor;
+    private readonly Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> leaseAcquirer;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _inFlight = new(StringComparer.Ordinal);
 
-    internal PluginModelCapabilities(RuntimeConfigurationAccess runtime)
-        : this(() => runtime.Current)
+    public PluginModelCapabilities(
+        IMaieuticsRuntimeConfiguration configuration,
+        MaieuticsModelCatalog modelCatalog)
+        : this(
+            configuration.GetPluginModelCompleteSettings,
+            (profile, _) =>
+            {
+                var lease = profile is null
+                    ? modelCatalog.AcquireModel()
+                    : modelCatalog.AcquireModelProfile(profile);
+                return Task.FromResult<(IChatClient, AgentModelIdentity?, IAsyncDisposable)?>(
+                    lease is null ? null : (lease.ChatClient, lease.Identity, lease));
+            })
     {
-        ArgumentNullException.ThrowIfNull(runtime);
+    }
+
+    internal PluginModelCapabilities(
+        Func<IMaieuticsRuntimeConfiguration?> runtimeAccessor,
+        Func<IMaieuticsRunProfileProvider?>? profileProviderAccessor = null)
+        : this(
+            () => (runtimeAccessor() ?? throw new InvalidOperationException("Configuration unavailable."))
+                .GetPluginModelCompleteSettings(),
+            async (profile, ct) =>
+            {
+                var provider = profileProviderAccessor?.Invoke()
+                               ?? runtimeAccessor() as IMaieuticsRunProfileProvider
+                               ?? throw new InvalidOperationException("Profile provider unavailable.");
+                var lease = profile is null
+                    ? await provider.AcquireAsync(ct).ConfigureAwait(false)
+                    : await provider.AcquireProfileAsync(profile, ct).ConfigureAwait(false);
+                return lease is null ? null : (lease.Profile.ChatClient, lease.Profile.ModelIdentity, lease);
+            })
+    {
+    }
+
+    private PluginModelCapabilities(
+        Func<PluginModelCompleteSettings> settingsAccessor,
+        Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> leaseAcquirer)
+    {
+        this.settingsAccessor = settingsAccessor;
+        this.leaseAcquirer = leaseAcquirer;
     }
 
     internal async Task<JsonElement> ExecuteAsync(
@@ -61,13 +99,10 @@ internal sealed class PluginModelCapabilities(
             throw new PluginCapabilityException(
                 "model_invalid_arguments", "The model.complete profile must not be blank when supplied.");
 
-        var runtime = runtimeAccessor()
-                      ?? throw new PluginCapabilityException(
-                          "model_unavailable", "The kernel model configuration is not available.");
         PluginModelCompleteSettings settings;
         try
         {
-            settings = runtime.GetPluginModelCompleteSettings();
+            settings = settingsAccessor();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -89,20 +124,21 @@ internal sealed class PluginModelCapabilities(
             _inFlight[pluginId] = active + 1;
         }
 
-        IAgentRunProfileLease? lease = null;
+        IAsyncDisposable? lease = null;
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(settings.Timeout);
+            IChatClient chatClient;
+            AgentModelIdentity? identity;
             try
             {
-                if (request.Profile is { } profile)
-                    lease = await runtime.AcquireProfileAsync(profile, budget.Token).ConfigureAwait(false)
-                            ?? throw new PluginCapabilityException(
-                                "model_profile_unknown",
-                                $"The configured model profile '{profile}' is not available.");
-                else
-                    lease = await runtime.AcquireAsync(budget.Token).ConfigureAwait(false);
+                var acquired = await leaseAcquirer(request.Profile, budget.Token).ConfigureAwait(false);
+                if (acquired is null)
+                    throw new PluginCapabilityException(
+                        "model_profile_unknown",
+                        $"The configured model profile '{request.Profile}' is not available.");
+                (chatClient, identity, lease) = acquired.Value;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
                                                        budget.IsCancellationRequested)
@@ -134,7 +170,7 @@ internal sealed class PluginModelCapabilities(
             {
                 var collected = new StringBuilder(MaximumResponseCharacters);
                 var truncated = false;
-                await foreach (var update in lease.Profile.ChatClient.GetStreamingResponseAsync(
+                await foreach (var update in chatClient.GetStreamingResponseAsync(
                     [new ChatMessage(ChatRole.User, input)],
                     new ChatOptions
                     {
@@ -175,8 +211,8 @@ internal sealed class PluginModelCapabilities(
                     text = text[..length] + "…";
                 }
 
-                var modelId = lease.Profile.ModelIdentity?.Model
-                              ?? lease.Profile.ModelIdentity?.ProfileId.Value
+                var modelId = identity?.Model
+                              ?? identity?.ProfileId.Value
                               ?? request.Profile
                               ?? string.Empty;
                 return JsonSerializer.SerializeToElement(

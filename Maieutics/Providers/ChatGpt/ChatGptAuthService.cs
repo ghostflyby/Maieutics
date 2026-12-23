@@ -240,6 +240,15 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     private readonly List<Action> _changeListeners = [];
     private int _disposed;
 
+    public ChatGptAuthService(
+        ISecretStore secrets,
+        ChatGptAccountMetadataStore metadata,
+        TimeProvider time,
+        ILogger<ChatGptAuthService> logger)
+        : this(secrets, metadata, time, logger, null)
+    {
+    }
+
     internal ChatGptAuthService(
         ISecretStore secrets,
         ChatGptAccountMetadataStore metadata,

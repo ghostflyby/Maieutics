@@ -8,22 +8,29 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Plugins;
 
 /// <summary>Bounded read-only session metadata and committed-turn excerpts.</summary>
-internal sealed class PluginSessionCapabilities(
-    Func<MaieuticsAgentSessionManager?> sessionsAccessor,
-    Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null)
+internal sealed class PluginSessionCapabilities
 {
     private const int DefaultMaxTurns = 6;
     private const int MaximumMaxTurns = 16;
     private const int DefaultMaxCharacters = 16_384;
     private const int MaximumMaxCharacters = 32_768;
 
-    internal PluginSessionCapabilities(
-        RuntimeSessionAccess sessions,
-        RuntimeConfigurationAccess runtime)
-        : this(() => sessions.Current, () => runtime.Current)
+    private readonly Func<MaieuticsAgentSessionManager?> sessionsAccessor;
+    private readonly Func<IMaieuticsModelProfileController?>? modelProfilesAccessor;
+
+    public PluginSessionCapabilities(
+        MaieuticsAgentSessionManager sessions,
+        IMaieuticsModelProfileController modelProfiles)
+        : this(() => sessions, () => modelProfiles)
     {
-        ArgumentNullException.ThrowIfNull(sessions);
-        ArgumentNullException.ThrowIfNull(runtime);
+    }
+
+    internal PluginSessionCapabilities(
+        Func<MaieuticsAgentSessionManager?> sessionsAccessor,
+        Func<IMaieuticsModelProfileController?>? modelProfilesAccessor = null)
+    {
+        this.sessionsAccessor = sessionsAccessor;
+        this.modelProfilesAccessor = modelProfilesAccessor;
     }
 
     internal JsonElement Execute(string pluginId, JsonElement payload)
@@ -88,7 +95,7 @@ internal sealed class PluginSessionCapabilities(
     {
         try
         {
-            return SerializeMetadata(manager, snapshot, runtimeAccessor?.Invoke());
+            return SerializeMetadata(manager, snapshot, modelProfilesAccessor?.Invoke());
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -109,13 +116,13 @@ internal sealed class PluginSessionCapabilities(
     private static JsonElement SerializeMetadata(
         MaieuticsAgentSessionManager manager,
         SessionReadSnapshot snapshot,
-        IMaieuticsRuntimeConfiguration? runtime)
+        IMaieuticsModelProfileController? modelProfiles)
     {
         var profile = snapshot.ProfileOverride;
         if (profile is null && snapshot.Transcript?.Turns.LastOrDefault()?.ModelIdentity is { } identity)
             profile = identity.ProfileId.Value;
-        if (profile is null && runtime is not null)
-            profile = runtime.ResolveEffectiveProfileId(null);
+        if (profile is null && modelProfiles is not null)
+            profile = modelProfiles.ResolveEffectiveProfileId(null);
         var value = new PluginSessionMetadata(
             snapshot.SessionId.ToString(),
             snapshot.Title.Title ?? snapshot.Descriptor?.Title,

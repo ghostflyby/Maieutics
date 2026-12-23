@@ -18,17 +18,87 @@ namespace Maieutics.Commands;
 ///     Unavailable subsystems and expected failures surface as
 ///     <see cref="MaieuticsCommandException" />.
 /// </summary>
-internal sealed class MaieuticsCommandExecutor(
-    MaieuticsAgentSessionManager? sessionManager,
-    IMaieuticsRuntimeConfiguration? runtimeConfiguration,
-    Workspace? workspace,
-    MaieuticsStatusProvider? statusProvider,
-    IMaieuticsMcpController? mcpController,
-    PluginHostManager? pluginHosts = null,
-    PermissionOverrideRegistry? permissionOverrides = null,
-    PermissionPolicyAcquirer? permissionAcquirer = null,
-    ChatGptAuthService? chatGptAuth = null)
+internal sealed class MaieuticsCommandExecutor
 {
+    private readonly MaieuticsAgentSessionManager? sessionManager;
+    private readonly IMaieuticsModelProfileController? runtimeConfiguration;
+    private readonly Workspace? workspace;
+    private readonly MaieuticsStatusProvider? statusProvider;
+    private readonly IMaieuticsMcpController? mcpController;
+    private readonly PluginHostManager? pluginHosts;
+    private readonly PermissionOverrideRegistry? permissionOverrides;
+    private readonly PermissionPolicyAcquirer? permissionAcquirer;
+    private readonly ChatGptAuthService? chatGptAuth;
+
+    public MaieuticsCommandExecutor(
+        MaieuticsAgentSessionManager sessionManager,
+        IMaieuticsModelProfileController runtimeConfiguration,
+        Workspace workspace,
+        MaieuticsStatusProvider statusProvider,
+        IMaieuticsMcpController mcpController,
+        PluginHostManager pluginHosts,
+        PermissionOverrideRegistry permissionOverrides,
+        PermissionPolicyAcquirer permissionAcquirer,
+        ChatGptAuthService chatGptAuth)
+        : this(
+            sessionManager,
+            runtimeConfiguration,
+            workspace,
+            statusProvider,
+            mcpController,
+            pluginHosts,
+            permissionOverrides,
+            permissionAcquirer,
+            chatGptAuth,
+            testing: false)
+    {
+    }
+
+    internal static MaieuticsCommandExecutor CreateForTesting(
+        MaieuticsAgentSessionManager? sessionManager = null,
+        IMaieuticsModelProfileController? runtimeConfiguration = null,
+        Workspace? workspace = null,
+        MaieuticsStatusProvider? statusProvider = null,
+        IMaieuticsMcpController? mcpController = null,
+        PluginHostManager? pluginHosts = null,
+        PermissionOverrideRegistry? permissionOverrides = null,
+        PermissionPolicyAcquirer? permissionAcquirer = null,
+        ChatGptAuthService? chatGptAuth = null) =>
+        new(
+            sessionManager,
+            runtimeConfiguration,
+            workspace,
+            statusProvider,
+            mcpController,
+            pluginHosts,
+            permissionOverrides,
+            permissionAcquirer,
+            chatGptAuth,
+            testing: true);
+
+    private MaieuticsCommandExecutor(
+        MaieuticsAgentSessionManager? sessionManager,
+        IMaieuticsModelProfileController? runtimeConfiguration,
+        Workspace? workspace,
+        MaieuticsStatusProvider? statusProvider,
+        IMaieuticsMcpController? mcpController,
+        PluginHostManager? pluginHosts,
+        PermissionOverrideRegistry? permissionOverrides,
+        PermissionPolicyAcquirer? permissionAcquirer,
+        ChatGptAuthService? chatGptAuth,
+        bool testing)
+    {
+        _ = testing;
+        this.sessionManager = sessionManager;
+        this.runtimeConfiguration = runtimeConfiguration;
+        this.workspace = workspace;
+        this.statusProvider = statusProvider;
+        this.mcpController = mcpController;
+        this.pluginHosts = pluginHosts;
+        this.permissionOverrides = permissionOverrides;
+        this.permissionAcquirer = permissionAcquirer;
+        this.chatGptAuth = chatGptAuth;
+    }
     internal PluginHostManager? Plugins => pluginHosts;
 
     internal bool IsCommand(string text) => MaieuticsCommandLanguage.IsCommandCell(text) ||

@@ -1,7 +1,8 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.DenoRepl;
-using System.Net.Http.Json;
+using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Mcp;
 
@@ -225,7 +226,8 @@ public sealed class FrontendUiModelTests
         var publisher = new RecordingFramePublisher();
         var presenter = new FrontendElicitationPresenter(
             publisher,
-            new FrontendFormModelHost(router, publisher));
+            new FrontendFormModelHost(router, publisher),
+            new AgentRequestRegistry(TimeProvider.System));
         var session = AgentSessionId.Create();
         using var schema = JsonDocument.Parse(
             "{\"type\":\"object\",\"required\":[\"token\"],\"properties\":{\"token\":{\"type\":\"string\",\"title\":\"API token\"},\"level\":{\"type\":\"integer\"},\"mode\":{\"enum\":[\"fast\",\"slow\"]}}}");

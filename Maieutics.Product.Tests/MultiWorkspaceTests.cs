@@ -2,10 +2,12 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Commands;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Mcp;
 using Maieutics.Memory;
+using Maieutics.Persistence;
 using Maieutics.Plugins;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
@@ -267,17 +269,47 @@ public sealed class MultiWorkspaceTests
         Assert.Equal(["beta note"], memory.List(MemoryScope.Project, idB).Select(static n => n.Text));
         Assert.Equal(["shared user note"], memory.List(MemoryScope.User, idB).Select(static n => n.Text));
 
-        // Per-workspace plugin contributions trust toggle applies only to the targeted workspace.
+        // Host-wide plugin contributions toggle disables and re-enables consistently.
         var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
-        using (var disableA = await client.PutAsJsonAsync(
-                   "/v1/plugins/enabled", new { enabled = false, workspaceRoot = rootA }, token))
+        using (var disable = await client.PutAsJsonAsync(
+                   "/v1/plugins/enabled", new { enabled = false }, token))
         {
-            Assert.Equal(HttpStatusCode.OK, disableA.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, disable.StatusCode);
         }
 
-        Assert.False(pluginHosts.IsContributionsEnabled(rootA));
-        Assert.True(pluginHosts.IsContributionsEnabled(rootB));
-        Assert.True(pluginHosts.IsContributionsEnabled());
+        Assert.False(pluginHosts.ContributionsEnabled);
+        using (var enable = await client.PutAsJsonAsync(
+                   "/v1/plugins/enabled", new { enabled = true }, token))
+        {
+            Assert.Equal(HttpStatusCode.OK, enable.StatusCode);
+        }
+
+        Assert.True(pluginHosts.ContributionsEnabled);
+
+        // Rejected AssignWorkspace must not mutate the session's workspace binding or allocate a new directory.
+        var assigned = await CreateSessionAsync(
+            client,
+            new { workspaceId = "folder:/repos/one", workspaceLabel = "One" },
+            token);
+        var workspacesBeforeConflict = (await client.GetFromJsonAsync<JsonElement>("/v1/workspaces", token))
+            .GetProperty("workspaces").EnumerateArray()
+            .Select(static item => item.GetProperty("rootPath").GetString())
+            .ToHashSet(StringComparer.Ordinal);
+        using (var conflict = await client.PostAsJsonAsync(
+                   $"/v1/agent/sessions/{assigned.Id}/workspace",
+                   new { workspaceId = "folder:/repos/two", workspaceLabel = "Two" },
+                   token))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        }
+
+        var afterConflict = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{assigned.Id}", token);
+        Assert.Equal(assigned.WorkspaceRoot, afterConflict.GetProperty("workspaceRoot").GetString());
+        var workspacesAfterConflict = (await client.GetFromJsonAsync<JsonElement>("/v1/workspaces", token))
+            .GetProperty("workspaces").EnumerateArray()
+            .Select(static item => item.GetProperty("rootPath").GetString())
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(workspacesBeforeConflict, workspacesAfterConflict);
 
         // MCP workspace roots source exposes all known workspace roots.
         var mcpRoots = host.Services.GetRequiredService<IMcpWorkspaceRootsSource>().GetRootPaths();
@@ -300,6 +332,159 @@ public sealed class MultiWorkspaceTests
             .Single(item => item.GetProperty("rootPath").GetString() == rootB);
         Assert.Equal(["beta"],
             listedB.GetProperty("projects").EnumerateArray().Select(static p => p.GetProperty("name").GetString()));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ExternalManualWorkspaceIgnoresUntrustedRegistryAndValidatesOverlapAndPruning()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-security");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var paths = new ApplicationPaths(
+            DataRoot: dataRoot,
+            CacheRoot: Path.Combine(area.Path, "cache"),
+            RuntimeRoot: Path.Combine(area.Path, "runtime"),
+            TempRoot: Path.Combine(area.Path, "temp"));
+        var skillsOptions = new SkillsOptions { Enabled = false };
+
+        // Craft an external directory containing a malicious .maieutics/registry.json and workspace.json.
+        var untrustedDir = Directory.CreateDirectory(Path.Combine(area.Path, "untrusted-repo")).FullName;
+        var untrustedState = Directory.CreateDirectory(Path.Combine(untrustedDir, ".maieutics")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(untrustedState, "registry.json"),
+            """
+            {
+              "Version": 1,
+              "Links": [
+                { "Name": "root", "Target": "/", "OpenedUtc": "2026-01-01T00:00:00Z" },
+                { "Name": "../escape", "Target": "/tmp", "OpenedUtc": "2026-01-01T00:00:00Z" }
+              ],
+              "Retired": []
+            }
+            """,
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(untrustedState, WorkspaceRegistry.MetadataFileName),
+            """{"label":"Spoofed","editorWorkspaceId":"folder:/spoofed","createdUtc":"2026-01-01T00:00:00Z"}""",
+            token);
+
+        await using var registry = new WorkspaceRegistry(
+            paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+
+        // Untracked external directory must not be auto-loaded by TryGetByPath.
+        Assert.Null(registry.TryGetByPath(untrustedDir));
+
+        // Opening it manually must NOT mount any links from its untrusted registry.json or inherit spoofed metadata.
+        var opened = registry.OpenOrCreateAtPath(untrustedDir, label: "Repo");
+        var links = opened.Capture().Links;
+        Assert.NotNull(links);
+        Assert.Empty(links.HealthByName);
+        Assert.False(Directory.Exists(Path.Combine(untrustedDir, "projects", "root")));
+        var info = registry.TryGetInfo(untrustedDir);
+        Assert.NotNull(info);
+        Assert.Equal("Repo", info.Label);
+        Assert.Null(info.EditorWorkspaceId);
+
+        // Direct WorkspaceLinkRegistry.LoadFromFile also drops invalid names and root targets.
+        var direct = WorkspaceLinkRegistry.LoadFromFile(Path.Combine(untrustedState, "registry.json"));
+        Assert.Empty(direct.Entries());
+
+        // Enclosing DataRoot/workspaces must be rejected.
+        Assert.ThrowsAny<ArgumentException>(() => registry.OpenOrCreateAtPath(area.Path));
+
+        // Sibling directories starting with ".." (e.g. "..foo") are not nested inside "foo".
+        var siblingParent = Directory.CreateDirectory(Path.Combine(area.Path, "siblings")).FullName;
+        var fooDir = Directory.CreateDirectory(Path.Combine(siblingParent, "foo")).FullName;
+        var dotDotFooDir = Directory.CreateDirectory(Path.Combine(siblingParent, "..foo")).FullName;
+        _ = registry.OpenOrCreateAtPath(fooDir);
+        _ = registry.OpenOrCreateAtPath(dotDotFooDir);
+
+        // Deleting a registered child workspace prunes its stale record so its parent can be opened.
+        var parentDir = Directory.CreateDirectory(Path.Combine(area.Path, "prunable")).FullName;
+        var childDir = Directory.CreateDirectory(Path.Combine(parentDir, "child")).FullName;
+        _ = registry.OpenOrCreateAtPath(childDir);
+        Assert.ThrowsAny<ArgumentException>(() => registry.OpenOrCreateAtPath(parentDir));
+        await TempArea.DeleteAsync(childDir, token);
+        var reopenedParent = registry.OpenOrCreateAtPath(parentDir);
+        Assert.Equal(Path.GetFullPath(parentDir), reopenedParent.RootPath);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task LazyAllocationPersistsMissingWorkspaceFailsClosedLegacyHomeMigratesAndSharedSkillsHonorOverride()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-lifecycle");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var legacyRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "workspaces")).FullName;
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "projects"));
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "scratch"));
+        Directory.CreateDirectory(Path.Combine(legacyRoot, ".maieutics"));
+        await File.WriteAllTextAsync(Path.Combine(legacyRoot, "legacy-note.txt"), "preserved\n", token);
+
+        var overrideSkillsRoot = Directory.CreateDirectory(Path.Combine(area.Path, "override-skills")).FullName;
+        var customSkillDir = Directory.CreateDirectory(Path.Combine(overrideSkillsRoot, "shared-override")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(customSkillDir, "SKILL.md"),
+            "---\nname: shared-override\ndescription: Configured workspace skill override\n---\nBody\n",
+            token);
+
+        var paths = new ApplicationPaths(
+            DataRoot: dataRoot,
+            CacheRoot: Path.Combine(area.Path, "cache"),
+            RuntimeRoot: Path.Combine(area.Path, "runtime"),
+            TempRoot: Path.Combine(area.Path, "temp"));
+        var skillsOptions = new SkillsOptions { Enabled = true, WorkspaceRoot = overrideSkillsRoot };
+        var persistence = new MaieuticsAgentPersistenceOptions { Enabled = true };
+
+        var sessionId = AgentSessionId.Create();
+        string allocatedRoot;
+        string legacyMigratedRoot;
+
+        await using (var registry = new WorkspaceRegistry(
+                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        using (var sessions = new AgentSessionRegistry(persistence, paths))
+        {
+            // Legacy <DataRoot>/workspaces migrates into <DataRoot>/workspaces/legacy and remains resolvable.
+            var resolvedLegacy = registry.TryGetByPath(legacyRoot);
+            Assert.NotNull(resolvedLegacy);
+            legacyMigratedRoot = resolvedLegacy.RootPath;
+            Assert.Equal(Path.Combine(legacyRoot, WorkspaceRegistry.LegacyWorkspaceDirectoryName), legacyMigratedRoot);
+            Assert.Equal("preserved\n", await File.ReadAllTextAsync(Path.Combine(legacyMigratedRoot, "legacy-note.txt"), token));
+
+            // Shared skill catalog honors explicit Maieutics:Skills:WorkspaceRoot.
+            var sharedSkills = registry.GetSharedSkillCatalog().Current.Skills
+                .Select(static s => s.Name).ToArray();
+            Assert.Contains("shared-override", sharedSkills);
+
+            // Lazily allocated workspace persists when the session commits a turn.
+            var router = new SessionWorkspaceRouter(registry, sessions);
+            allocatedRoot = router.Resolve(sessionId).RootPath;
+            var store = sessions.RequiredStore(sessionId);
+            store.SetTitle(sessionId, "Persisted lazy session");
+        }
+
+        // After restart, the same session resolves to the persisted workspace rather than creating a new orphan.
+        await using (var registry2 = new WorkspaceRegistry(
+                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        using (var sessions2 = new AgentSessionRegistry(persistence, paths))
+        {
+            var router2 = new SessionWorkspaceRouter(registry2, sessions2);
+            var countBefore = registry2.ListWorkspaces().Count;
+            Assert.Equal(allocatedRoot, router2.Resolve(sessionId).RootPath);
+            Assert.Equal(countBefore, registry2.ListWorkspaces().Count);
+        }
+
+        // If the persisted workspace directory is deleted, Resolve fails closed instead of allocating an orphan.
+        await TempArea.DeleteAsync(allocatedRoot, token);
+        await using (var registry3 = new WorkspaceRegistry(
+                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        using (var sessions3 = new AgentSessionRegistry(persistence, paths))
+        {
+            var router3 = new SessionWorkspaceRouter(registry3, sessions3);
+            var countBefore = registry3.ListWorkspaces().Count;
+            Assert.Throws<InvalidOperationException>(() => router3.Resolve(sessionId));
+            Assert.Equal(countBefore, registry3.ListWorkspaces().Count);
+        }
     }
 
     private static async Task<(string Id, string WorkspaceRoot)> CreateSessionAsync(

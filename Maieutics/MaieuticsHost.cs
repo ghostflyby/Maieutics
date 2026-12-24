@@ -531,8 +531,8 @@ internal sealed class FrontendPluginManagement(
         }
     }
 
-    public void SetEnabled(bool enabled, string? workspaceRoot = null) =>
-        manager.SetContributionsEnabled(enabled, workspaceRoot);
+    public void SetEnabled(bool enabled) =>
+        manager.SetContributionsEnabled(enabled);
 
     public async Task RevokeAsync(string pluginId, CancellationToken cancellationToken)
     {

@@ -25,7 +25,6 @@ Deno.test("management client routes reviewed mutations to the addressed session"
   await client.sandbox();
   await client.revokePlugin("plugin-1");
   await client.setPluginsEnabled(false);
-  await client.setPluginsEnabled(true, "/tmp/ws-a");
   await client.workspaces();
   await client.createOrOpenWorkspace({ rootPath: "/tmp/ws-a", label: "WS A" });
   await client.mountWorkspaceProject("/tmp/ws-a", "/tmp/project", "alias");
@@ -60,11 +59,6 @@ Deno.test("management client routes reviewed mutations to the addressed session"
     { path: "/v1/sandbox/status?sessionId=session-1", method: "GET", body: undefined },
     { path: "/v1/plugins/plugin-1/approval", method: "DELETE", body: undefined },
     { path: "/v1/plugins/enabled", method: "PUT", body: { enabled: false } },
-    {
-      path: "/v1/plugins/enabled",
-      method: "PUT",
-      body: { enabled: true, workspaceRoot: "/tmp/ws-a" },
-    },
     { path: "/v1/workspaces", method: "GET", body: undefined },
     {
       path: "/v1/workspaces",

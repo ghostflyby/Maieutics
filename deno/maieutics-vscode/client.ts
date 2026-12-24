@@ -919,8 +919,15 @@ export class FrontendClient {
     return await this.post(`/v1/agent/sessions/${sessionId}/fork`, boundary, signal);
   }
 
-  async skills(signal?: AbortSignal): Promise<{ skills: SkillChoice[] }> {
-    return await this.get("/v1/skills", signal);
+  async skills(
+    signal?: AbortSignal,
+    scope?: { sessionId?: string; workspaceRoot?: string },
+  ): Promise<{ skills: SkillChoice[] }> {
+    const params = new URLSearchParams();
+    if (scope?.sessionId) params.set("sessionId", scope.sessionId);
+    if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
+    const query = params.toString();
+    return await this.get(query ? `/v1/skills?${query}` : "/v1/skills", signal);
   }
   async issueUpload(
     session: string,

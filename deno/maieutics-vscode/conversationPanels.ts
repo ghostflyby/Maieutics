@@ -1023,7 +1023,10 @@ export class ConversationPanel {
     }
     if (request.method === "catalog") {
       if (!this.structured) return { skills: [], prompts: [] };
-      const [skills, prompts] = await Promise.all([client.skills(signal), client.prompts(signal)]);
+      const [skills, prompts] = await Promise.all([
+        client.skills(signal, { sessionId: this.sessionId }),
+        client.prompts(signal),
+      ]);
       return { skills: skills.skills, prompts: prompts.prompts };
     }
     if (request.method === "selectPrompt") {
@@ -1837,6 +1840,7 @@ export class ConversationPanel {
       this.composerPickers,
       signal,
       this.localizePicker,
+      { sessionId: this.sessionId },
     );
   }
 
@@ -1868,7 +1872,9 @@ export class ConversationPanel {
     }
     let chosen: InputContext;
     if (record.kind === "skill") {
-      await assertContextSkillAvailable(client, record.name, signal, this.localizePicker);
+      await assertContextSkillAvailable(client, record.name, signal, this.localizePicker, {
+        sessionId: this.sessionId,
+      });
       if (signal.aborted) return undefined;
       chosen = { kind: "skill", name: record.name };
     } else {

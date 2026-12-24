@@ -11,7 +11,7 @@ internal interface IPluginSkillSink
 
     void RemovePluginSkillContribution(string pluginId);
 
-    void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null);
+    void SetPluginContributionsEnabled(bool enabled);
 }
 
 /// <summary>The published catalog state: the active (non-inert) skills merged across
@@ -289,7 +289,7 @@ internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
     void IPluginSkillSink.RemovePluginSkillContribution(string pluginId) =>
         RemovePluginContribution(pluginId);
 
-    void IPluginSkillSink.SetPluginContributionsEnabled(bool enabled, string? workspaceRoot) =>
+    void IPluginSkillSink.SetPluginContributionsEnabled(bool enabled) =>
         SetPluginContributionsEnabled(enabled);
 
     /// <summary>Clears one plugin's contribution (approval revoked, plugin removed, or

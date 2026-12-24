@@ -164,8 +164,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly IMcpWorkspaceRootsSource? _workspaceRootsSource;
     private readonly IMcpElicitationPresenter? _elicitationPresenter;
     private readonly IPluginSkillSink? _skillCatalog;
-    private readonly Dictionary<string, bool> _workspaceContributionsEnabled =
-        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly VariableTable? _manifestVariables;
     private readonly Func<string?>? _workspaceRootAccessor;
     private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
@@ -1617,20 +1615,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         ];
     }
 
-    /// <summary>Whether plugin contributions reach Agent turns for the given workspace (or
-    /// host-wide default when <paramref name="workspaceRoot" /> is omitted).</summary>
+    /// <summary>Whether plugin contributions reach Agent turns process-wide.</summary>
     internal bool ContributionsEnabled => _contributionsEnabled;
-
-    internal bool IsContributionsEnabled(string? workspaceRoot = null)
-    {
-        lock (_gate)
-        {
-            if (!string.IsNullOrWhiteSpace(workspaceRoot) &&
-                _workspaceContributionsEnabled.TryGetValue(WorkspaceRegistry.NormalizePath(workspaceRoot), out var specific))
-                return specific;
-            return _contributionsEnabled;
-        }
-    }
 
     internal SandboxRoots[] SnapshotSandboxProfiles()
     {
@@ -1644,29 +1630,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
     }
 
-    /// <summary>Enables or disables plugin contributions either for a single workspace or
-    /// host-wide. The plugin host keeps running; untrusted workspaces disable their own
-    /// contribution visibility without affecting other workspaces.</summary>
-    internal void SetContributionsEnabled(bool enabled, string? workspaceRoot = null)
+    /// <summary>Enables or disables plugin contributions process-wide. The plugin host keeps
+    /// running while Agent-facing snapshots and hooks are gated consistently.</summary>
+    internal void SetContributionsEnabled(bool enabled)
     {
-        if (!string.IsNullOrWhiteSpace(workspaceRoot))
-        {
-            var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
-            lock (_gate)
-            {
-                if (_workspaceContributionsEnabled.TryGetValue(normalized, out var existing) && existing == enabled)
-                    return;
-                _workspaceContributionsEnabled[normalized] = enabled;
-            }
-            BumpGenerationEpoch();
-            _skillCatalog?.SetPluginContributionsEnabled(enabled, normalized);
-            _logger.LogInformation(
-                "Plugin contributions for workspace '{WorkspaceRoot}' are {State}.",
-                normalized,
-                enabled ? "enabled" : "disabled");
-            return;
-        }
-
         lock (_gate)
         {
             if (_contributionsEnabled == enabled) return;

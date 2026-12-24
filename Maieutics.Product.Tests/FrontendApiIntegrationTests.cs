@@ -566,7 +566,7 @@ public sealed class FrontendApiIntegrationTests
         public bool Approved { get; private set; }
         public bool Enabled { get; private set; } = true;
         public FrontendPluginStatus[] GetStatus() => [];
-        public void SetEnabled(bool enabled, string? workspaceRoot = null) => Enabled = enabled;
+        public void SetEnabled(bool enabled) => Enabled = enabled;
         public FrontendPluginDeclaration? Review(string id) => id == "test"
             ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
                 Approved ? Fingerprint : null, [], Approved ? [] : null)

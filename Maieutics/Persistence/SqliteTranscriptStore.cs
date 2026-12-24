@@ -61,16 +61,23 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     private TranscriptConnectionCache? _cache;
     private readonly Dictionary<(AgentSessionId Session, AgentRunId Run), int> _boundaries = [];
     internal Action? BoundaryQueryStarted { get; init; }
-    private readonly Func<string?>? _workspaceRootAccessor;
+    private readonly Func<AgentSessionId, string?>? _workspaceRootResolver;
     private bool _disposed;
     private bool _initialized;
 
     public SqliteTranscriptStore(
         string databasePath,
         Func<string?>? workspaceRootAccessor = null)
+        : this(databasePath, workspaceRootAccessor is null ? null : _ => workspaceRootAccessor())
+    {
+    }
+
+    internal SqliteTranscriptStore(
+        string databasePath,
+        Func<AgentSessionId, string?>? workspaceRootResolver)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
-        _workspaceRootAccessor = workspaceRootAccessor;
+        _workspaceRootResolver = workspaceRootResolver;
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = Path.GetFullPath(databasePath),
@@ -168,12 +175,14 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             session.CommandText = """
                 INSERT INTO sessions(id, created_at, last_activity_at, turn_count, preview, workspace_root)
                 VALUES($id, $now, $now, 0, $preview, $workspace)
-                ON CONFLICT(id) DO UPDATE SET preview = COALESCE(sessions.preview, excluded.preview);
+                ON CONFLICT(id) DO UPDATE SET
+                    preview = COALESCE(sessions.preview, excluded.preview),
+                    workspace_root = COALESCE(NULLIF(sessions.workspace_root, ''), excluded.workspace_root);
                 """;
             session.Parameters.AddWithValue("$id", familyId);
             session.Parameters.AddWithValue("$now", now);
             session.Parameters.AddWithValue("$preview", (object?)ComputePreview(turn) ?? DBNull.Value);
-            session.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            session.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
             session.ExecuteNonQuery();
 
             var append = _connection.CreateCommand();
@@ -297,7 +306,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
             command.Parameters.AddWithValue("$title", (object?)title ?? DBNull.Value);
             command.Parameters.AddWithValue("$manual", title is null ? 0 : 1);
-            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
             command.ExecuteNonQuery();
             transaction.Commit();
         }
@@ -341,7 +350,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                     """;
                 ensure.Parameters.AddWithValue("$id", sessionId.ToString());
                 ensure.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-                ensure.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+                ensure.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
                 ensure.ExecuteNonQuery();
             }
             using var update = _connection.CreateCommand();
@@ -411,7 +420,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
             command.Parameters.AddWithValue("$title", (object?)title ?? DBNull.Value);
             command.Parameters.AddWithValue("$manual", manualTitle && title is not null ? 1 : 0);
-            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(forkId) ?? DBNull.Value);
             command.Parameters.AddWithValue("$parent", parentSessionId.Value.ToString("N"));
             command.Parameters.AddWithValue("$forkPoint", forkPointSeq);
             command.Parameters.AddWithValue("$mode", (object?)titleMode ?? DBNull.Value);
@@ -430,7 +439,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         string? workspaceRoot = null)
     {
         var id = sessionId.Value.ToString("N");
-        var effectiveRoot = workspaceRoot ?? _workspaceRootAccessor?.Invoke();
+        var effectiveRoot = workspaceRoot ?? _workspaceRootResolver?.Invoke(sessionId);
         using var reservation = Reserve();
         lock (_gate)
         {
@@ -495,6 +504,57 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         }
     }
 
+    /// <summary>Updates <c>workspace_root</c> on an existing session row when it is currently
+    /// unset, without creating a zero-turn row for sessions that have never persisted.</summary>
+    internal void TryUpdateWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE sessions
+                SET workspace_root = $workspaceRoot
+                WHERE id = $id AND deleted_at IS NULL
+                    AND (workspace_root IS NULL OR workspace_root = '');
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
+
+    /// <summary>Replaces <c>workspace_root</c> on an existing session row (used right after an
+    /// unassociated session successfully claims editor workspace ownership).</summary>
+    internal void SetWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE sessions
+                SET workspace_root = $workspaceRoot
+                WHERE id = $id AND deleted_at IS NULL;
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
+
     /// <summary>Loads the committed transcript of one session, walking the fork parent chain:
     /// each ancestor contributes turns with <c>seq &lt; fork_point_seq</c> of the child that
     /// forked from it, then the session's own turns. A stored session with zero turns
@@ -539,7 +599,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 """;
             command.Parameters.AddWithValue("$id", sessionId.ToString());
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
             command.Parameters.AddWithValue("$run", report.RunId.ToString("N"));
             command.Parameters.AddWithValue("$report",
                 JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport));

@@ -59,8 +59,10 @@ internal sealed class SessionWorkspaceRouter(
     }
 
     /// <summary>Resolves the workspace owning <paramref name="sessionId" />. An unbound session
-    /// lazily allocates a new managed workspace under <see cref="WorkspaceRegistry.ManagedRoot" />;
-    /// a session-less call fails closed unless this router wraps a single fixed test workspace.</summary>
+    /// lazily allocates a new managed workspace under <see cref="WorkspaceRegistry.ManagedRoot" />
+    /// and records it for persistence. A persisted session whose recorded workspace root is missing
+    /// or unavailable fails closed instead of silently creating an orphan workspace; a session-less
+    /// call fails closed unless this router wraps a single fixed test workspace.</summary>
     internal Workspace Resolve(AgentSessionId? sessionId)
     {
         if (TryResolve(sessionId) is { } existing) return existing;
@@ -68,16 +70,23 @@ internal sealed class SessionWorkspaceRouter(
             throw new InvalidOperationException(
                 "No workspace is bound to this call; a session or explicit workspace root is required.");
 
+        if (sessionRegistry?.FindSessionDescriptor(addressed) is { WorkspaceRoot: { Length: > 0 } missingRoot })
+            throw new InvalidOperationException(
+                $"The workspace '{missingRoot}' bound to session '{addressed}' is unavailable.");
+
         var created = registry.CreateManaged();
+        Workspace resolved;
         lock (_gate)
         {
             if (_bindings.TryGetValue(addressed, out var racedRoot) &&
                 registry.TryGetByPath(racedRoot) is { } raced)
                 return raced;
             _bindings[addressed] = created.RootPath;
+            resolved = created;
         }
 
-        return created;
+        sessionRegistry?.RecordWorkspaceRoot(addressed, resolved.RootPath);
+        return resolved;
     }
 
     /// <summary>Resolves the skill catalog for <paramref name="sessionId" />, falling back to the
@@ -100,6 +109,7 @@ internal sealed class SessionWorkspaceRouter(
             _bindings[sessionId] = workspace.RootPath;
         }
 
+        sessionRegistry?.RecordWorkspaceRoot(sessionId, workspace.RootPath);
         return workspace;
     }
 
@@ -116,6 +126,7 @@ internal sealed class SessionWorkspaceRouter(
             _bindings[sessionId] = workspace.RootPath;
         }
 
+        sessionRegistry?.RecordWorkspaceRoot(sessionId, workspace.RootPath);
         return workspace;
     }
 
@@ -130,6 +141,7 @@ internal sealed class SessionWorkspaceRouter(
             _bindings[sessionId] = workspace.RootPath;
         }
 
+        sessionRegistry?.RecordWorkspaceRoot(sessionId, workspace.RootPath);
         return workspace;
     }
 
@@ -141,6 +153,8 @@ internal sealed class SessionWorkspaceRouter(
         {
             _bindings.Remove(sessionId);
         }
+
+        sessionRegistry?.ForgetWorkspaceRoot(sessionId);
     }
 }
 

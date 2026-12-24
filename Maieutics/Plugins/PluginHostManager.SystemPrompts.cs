@@ -39,7 +39,7 @@ internal sealed partial class PluginHostManager
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
-        if (!IsContributionsEnabled(context?.WorkspaceRoot)) return [];
+        if (!_contributionsEnabled) return [];
         try
         {
             return await CollectSystemPromptsAsync(context, optionsAccessor, cancellationToken).ConfigureAwait(false);

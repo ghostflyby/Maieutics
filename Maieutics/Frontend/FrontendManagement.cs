@@ -500,9 +500,9 @@ internal sealed class FrontendManagement(
         return ToSandbox(sandboxPolicy.GetStatus(addressed));
     }
 
-    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled, string? workspaceRoot = null)
+    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled)
     {
-        plugins.SetEnabled(enabled, workspaceRoot);
+        plugins.SetEnabled(enabled);
         return plugins.GetStatus();
     }
 

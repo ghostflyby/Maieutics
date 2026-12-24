@@ -169,11 +169,12 @@ export async function loadContextChoices(
   registry: ComposerPickerRegistry,
   signal: AbortSignal,
   localize: PickerLocalizer,
+  skillScope?: { sessionId?: string; workspaceRoot?: string },
 ): Promise<ComposerPickerChoices> {
   const generation = registry.begin("context");
   try {
     const [skills, prompts] = await Promise.all([
-      client.skills(signal),
+      client.skills(signal, skillScope),
       client.prompts(signal),
     ]);
     signal.throwIfAborted();
@@ -240,8 +241,9 @@ export async function assertContextSkillAvailable(
   name: string,
   signal: AbortSignal,
   localize: PickerLocalizer,
+  skillScope?: { sessionId?: string; workspaceRoot?: string },
 ): Promise<void> {
-  const { skills } = await client.skills(signal);
+  const { skills } = await client.skills(signal, skillScope);
   if (!skills.some((skill) => skill.name === name)) {
     throw new FrontendError("invalid_request", 400, localize(messages.contextGone));
   }

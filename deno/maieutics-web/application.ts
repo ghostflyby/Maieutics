@@ -1135,7 +1135,10 @@ export class BrowserApplication {
       return { skills: [], prompts: [] };
     }
     const [skills, prompts] = await Promise.all([
-      this.connection.request<{ skills: SkillChoice[] }>("/v1/skills", signal),
+      this.connection.request<{ skills: SkillChoice[] }>(
+        `/v1/skills?sessionId=${encodeURIComponent(session.state.info.id)}`,
+        signal,
+      ),
       this.connection.request<{ prompts: PromptChoice[]; templates?: PromptTemplateInfo[] }>(
         "/v1/prompts",
         signal,

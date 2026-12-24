@@ -20,18 +20,19 @@ internal sealed class AgentSessionRegistry : IDisposable
     private readonly TranscriptConnectionCache _connections = new(FamilyConnectionCapacity);
     private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
     private readonly Dictionary<AgentSessionId, AgentSessionId> _familyOwners = [];
+    private readonly Dictionary<AgentSessionId, string> _sessionWorkspaceRoots = [];
     private bool _disposed;
 
     public AgentSessionRegistry(
         MaieuticsAgentPersistenceOptions persistence,
         ApplicationPaths paths)
-        : this(
-            persistence.Enabled ? paths.AgentFamiliesRoot : null,
-            persistence.Enabled
-                ? familyId => new SqliteTranscriptStore(
-                    SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId))
-                : null)
     {
+        _familiesRoot = persistence.Enabled ? paths.AgentFamiliesRoot : null;
+        _storeFactory = persistence.Enabled
+            ? familyId => new SqliteTranscriptStore(
+                SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId),
+                TryGetRecordedWorkspaceRoot)
+            : null;
     }
 
     internal AgentSessionRegistry(
@@ -94,6 +95,33 @@ internal sealed class AgentSessionRegistry : IDisposable
         lock (_gate)
         {
             _familyOwners.Remove(sessionId);
+        }
+    }
+
+    internal void RecordWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        lock (_gate)
+        {
+            _sessionWorkspaceRoots[sessionId] = workspaceRoot;
+        }
+
+        if (_storeFactory is not null && ResolveFamily(sessionId) is { } family)
+            RequiredStore(family).TryUpdateWorkspaceRoot(sessionId, workspaceRoot);
+    }
+
+    internal void ForgetWorkspaceRoot(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            _sessionWorkspaceRoots.Remove(sessionId);
+        }
+    }
+
+    private string? TryGetRecordedWorkspaceRoot(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            return _sessionWorkspaceRoots.GetValueOrDefault(sessionId);
         }
     }
 

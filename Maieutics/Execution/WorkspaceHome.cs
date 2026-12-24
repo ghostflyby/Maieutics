@@ -135,8 +135,10 @@ internal sealed class WorkspaceHome
     }
 
     /// <summary>Ensures one workspace home directory (<c>projects/</c>, <c>scratch/</c>,
-    /// <c>.maieutics/</c>), loads its link registry, and remounts open links.</summary>
-    internal static WorkspaceHome EnsureDirectory(string homePath)
+    /// <c>.maieutics/</c>), loads its link registry, and remounts open links. When
+    /// <paramref name="registryPath" /> is supplied, link state is stored at that kernel-owned
+    /// path instead of reading <c>.maieutics/registry.json</c> from inside the directory.</summary>
+    internal static WorkspaceHome EnsureDirectory(string homePath, string? registryPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(homePath);
         var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(homePath));
@@ -146,17 +148,20 @@ internal sealed class WorkspaceHome
                 "The workspace home cannot be a symbolic link.",
                 nameof(homePath));
 
-        return EnsureDirectoryCore(normalized);
+        return EnsureDirectoryCore(normalized, registryPath);
     }
 
-    private static WorkspaceHome EnsureDirectoryCore(string homePath)
+    private static WorkspaceHome EnsureDirectoryCore(string homePath, string? registryPath = null)
     {
         var projectsRoot = Path.Combine(homePath, ProjectsDirectoryName);
         Directory.CreateDirectory(projectsRoot);
         Directory.CreateDirectory(Path.Combine(homePath, ScratchDirectoryName));
         Directory.CreateDirectory(Path.Combine(homePath, StateDirectoryName));
 
-        var home = new WorkspaceHome(homePath, projectsRoot, WorkspaceLinkRegistry.Load(homePath));
+        var registry = string.IsNullOrWhiteSpace(registryPath)
+            ? WorkspaceLinkRegistry.Load(homePath)
+            : WorkspaceLinkRegistry.LoadFromFile(registryPath);
+        var home = new WorkspaceHome(homePath, projectsRoot, registry);
         home.Remount();
         return home;
     }
@@ -297,6 +302,42 @@ internal sealed class WorkspaceHome
     /// object at the registered path) — the two cases the path-only model confused.</summary>
     private void RemountRecord(WorkspaceLinkRecord record)
     {
+        if (!WorkspaceLinkRegistry.IsValidLinkName(record.Name))
+        {
+            SetHealth(record.Name, new WorkspaceLinkHealth(
+                WorkspaceLinkState.Failed,
+                "invalid workspace link name"));
+            return;
+        }
+
+        var fullLinkPath = Path.GetFullPath(LinkPath(record.Name));
+        var parentDir = Path.GetDirectoryName(fullLinkPath);
+        if (parentDir is null ||
+            !string.Equals(
+                Path.TrimEndingDirectorySeparator(parentDir),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(ProjectsRoot)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            SetHealth(record.Name, new WorkspaceLinkHealth(
+                WorkspaceLinkState.Failed,
+                "workspace link name escapes the projects directory"));
+            return;
+        }
+
+        try
+        {
+            var candidate = Path.GetFullPath(record.Target);
+            RejectUnsupportedTargetRoot(candidate);
+            RejectUnsupportedTargetCycle(CanonicalizeTarget(Path.TrimEndingDirectorySeparator(candidate)));
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            SetHealth(record.Name, new WorkspaceLinkHealth(
+                WorkspaceLinkState.Failed,
+                exception.Message));
+            return;
+        }
+
         var targetExists = Directory.Exists(record.Target);
         var identityHere = targetExists
             ? WorkspaceFileIdentityReader.TryRead(record.Target)

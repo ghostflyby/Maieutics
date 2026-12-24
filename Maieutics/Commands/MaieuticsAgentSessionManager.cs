@@ -535,19 +535,26 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// sessions that already carry an association.</summary>
     internal bool AssignWorkspace(AgentSessionId sessionId, SessionWorkspaceAssociation workspace)
     {
-        var bound = _workspaces?.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label);
         if (PersistenceEnabled)
         {
             var family = ResolveFamily(sessionId) ?? sessionId;
-            return RequiredStore(family).AssignWorkspace(sessionId, workspace.Id, workspace.Label, bound?.RootPath);
+            var store = RequiredStore(family);
+            if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label))
+                return false;
+
+            if (_workspaces?.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label) is { } bound)
+                store.SetWorkspaceRoot(sessionId, bound.RootPath);
+            return true;
         }
 
         lock (_gate)
         {
             if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
             _volatileWorkspaces[sessionId] = workspace;
-            return true;
         }
+
+        _ = _workspaces?.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label);
+        return true;
     }
 
     /// <summary>Forks a stored session: creates a new head in the source's root family database

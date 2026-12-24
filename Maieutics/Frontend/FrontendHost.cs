@@ -513,7 +513,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginEnabledRequest);
                 if (request is null) return;
                 await GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.SetPluginsEnabled(request.Enabled, request.WorkspaceRoot),
+                    Results.Json(management.SetPluginsEnabled(request.Enabled),
                         FrontendPluginJsonContext.Default.FrontendPluginStatusArray)));
             }));
             frontend.MapDelete("/v1/plugins/{pluginId}/approval", async (HttpContext context, string pluginId) =>

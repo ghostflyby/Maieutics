@@ -154,9 +154,9 @@ internal sealed class WorkspaceHome
     private static WorkspaceHome EnsureDirectoryCore(string homePath, string? registryPath = null)
     {
         var projectsRoot = Path.Combine(homePath, ProjectsDirectoryName);
-        Directory.CreateDirectory(projectsRoot);
-        Directory.CreateDirectory(Path.Combine(homePath, ScratchDirectoryName));
-        Directory.CreateDirectory(Path.Combine(homePath, StateDirectoryName));
+        EnsureReservedSubdirectory(projectsRoot);
+        EnsureReservedSubdirectory(Path.Combine(homePath, ScratchDirectoryName));
+        EnsureReservedSubdirectory(Path.Combine(homePath, StateDirectoryName));
 
         var registry = string.IsNullOrWhiteSpace(registryPath)
             ? WorkspaceLinkRegistry.Load(homePath)
@@ -164,6 +164,22 @@ internal sealed class WorkspaceHome
         var home = new WorkspaceHome(homePath, projectsRoot, registry);
         home.Remount();
         return home;
+    }
+
+    private static void EnsureReservedSubdirectory(string path)
+    {
+        if (File.Exists(path))
+            throw new ArgumentException($"The workspace path '{path}' is a file, not a directory.");
+        if (Directory.Exists(path))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException($"The workspace subdirectory '{path}' cannot be a symbolic link.");
+            return;
+        }
+
+        Directory.CreateDirectory(path);
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new ArgumentException($"The workspace subdirectory '{path}' cannot be a symbolic link.");
     }
 
     internal WorkspaceLinks LinksView() =>

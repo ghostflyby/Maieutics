@@ -47,6 +47,7 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
     internal const string MetadataFileName = "workspace.json";
     internal const string LocationsFileName = "locations.json";
     internal const string LegacyWorkspaceDirectoryName = "legacy";
+    private const string LegacyMigrationStagingDirectoryName = ".legacy-migrating";
     private const string ExternalStateDirectoryName = ".external-state";
     private const int CurrentLocationsVersion = 1;
     private const int MaximumSlugLength = 32;
@@ -149,7 +150,6 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
                 return PathComparer.Equals(normalized, _managedRoot) ? _fixedWorkspace : null;
 
             EnsureDiscoveredLocked();
-            PruneMissingWorkspacesLocked();
             if (PathComparer.Equals(normalized, _managedRoot))
             {
                 var legacy = Path.Combine(_managedRoot, LegacyWorkspaceDirectoryName);
@@ -158,8 +158,13 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
                 return null;
             }
 
+            if (!Directory.Exists(normalized) || IsReparsePoint(normalized))
+            {
+                _loadedWorkspaces.Remove(normalized);
+                return null;
+            }
+
             if (_loadedWorkspaces.TryGetValue(normalized, out var loaded)) return loaded;
-            if (!Directory.Exists(normalized) || IsReparsePoint(normalized)) return null;
 
             var isKnown = (IsManagedPath(normalized) && !IsInternalStateDirectory(normalized)) ||
                           _externalRoots.Contains(normalized);
@@ -297,8 +302,31 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
         }
     }
 
-    /// <summary>Lists every known workspace (managed under <see cref="ManagedRoot" /> and
-    /// manually located external workspaces).</summary>
+    /// <summary>Canonicalizes a persisted workspace root path, mapping a legacy
+    /// <c>&lt;DataRoot&gt;/workspaces</c> path to the migrated <c>legacy</c> home when present.</summary>
+    internal string? CanonicalizeWorkspaceRoot(string? rootPath)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath)) return rootPath;
+        if (!Path.IsPathFullyQualified(rootPath)) return rootPath;
+        var normalized = NormalizePath(rootPath);
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            if (_fixedWorkspace is not null) return rootPath;
+            EnsureDiscoveredLocked();
+            if (PathComparer.Equals(normalized, _managedRoot))
+            {
+                var legacy = Path.Combine(_managedRoot, LegacyWorkspaceDirectoryName);
+                if (Directory.Exists(legacy) && !IsReparsePoint(legacy)) return legacy;
+            }
+        }
+
+        return rootPath;
+    }
+
+    /// <summary>Lists every currently available workspace (managed under <see cref="ManagedRoot" />
+    /// and manually located external workspaces). Temporarily unavailable external mounts are
+    /// skipped without removing their persisted bookmarks.</summary>
     internal IReadOnlyList<(WorkspaceInfo Info, Workspace Workspace)> ListWorkspaces()
     {
         lock (_gate)
@@ -309,10 +337,11 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
 
             EnsureDiscoveredLocked();
             RefreshManagedDiscoveryLocked();
-            PruneMissingWorkspacesLocked();
 
             var roots = _metadataByRoot.Keys
-                .Where(root => Directory.Exists(root) && !IsReparsePoint(root))
+                .Concat(_externalRoots)
+                .Distinct(PathComparer)
+                .Where(static root => Directory.Exists(root) && !IsReparsePoint(root))
                 .ToArray();
             var results = new List<(WorkspaceInfo Info, Workspace Workspace)>(roots.Length);
             foreach (var root in roots)
@@ -326,7 +355,7 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
         }
     }
 
-    /// <summary>Returns all known workspace root paths for multi-root consumers such as MCP.</summary>
+    /// <summary>Returns all currently available workspace root paths for multi-root consumers such as MCP.</summary>
     internal IReadOnlyList<string> ListKnownRoots()
     {
         lock (_gate)
@@ -336,9 +365,10 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
 
             EnsureDiscoveredLocked();
             RefreshManagedDiscoveryLocked();
-            PruneMissingWorkspacesLocked();
             return _metadataByRoot.Keys
-                .Where(root => Directory.Exists(root) && !IsReparsePoint(root))
+                .Concat(_externalRoots)
+                .Distinct(PathComparer)
+                .Where(static root => Directory.Exists(root) && !IsReparsePoint(root))
                 .OrderBy(static root => root, PathComparer)
                 .ToArray();
         }
@@ -404,46 +434,37 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
     {
         ArgumentException.ThrowIfNullOrEmpty(pluginId);
         ArgumentNullException.ThrowIfNull(descriptors);
-        SkillCatalog[] targets;
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return;
             _pluginSkills[pluginId] = descriptors;
-            targets = SnapshotSkillCatalogsLocked();
+            foreach (var catalog in SnapshotSkillCatalogsLocked())
+                catalog.UpdatePluginContribution(pluginId, descriptors);
         }
-
-        foreach (var catalog in targets)
-            catalog.UpdatePluginContribution(pluginId, descriptors);
     }
 
     public void RemovePluginSkillContribution(string pluginId)
     {
         ArgumentException.ThrowIfNullOrEmpty(pluginId);
-        SkillCatalog[] targets;
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return;
             if (!_pluginSkills.Remove(pluginId)) return;
-            targets = SnapshotSkillCatalogsLocked();
+            foreach (var catalog in SnapshotSkillCatalogsLocked())
+                catalog.RemovePluginContribution(pluginId);
         }
-
-        foreach (var catalog in targets)
-            catalog.RemovePluginContribution(pluginId);
     }
 
     /// <summary>Controls plugin skill contribution visibility host-wide across all workspace catalogs.</summary>
     public void SetPluginContributionsEnabled(bool enabled)
     {
-        SkillCatalog[] targets;
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return;
             _pluginContributionsEnabled = enabled;
-            targets = SnapshotSkillCatalogsLocked();
+            foreach (var catalog in SnapshotSkillCatalogsLocked())
+                catalog.SetPluginContributionsEnabled(enabled);
         }
-
-        foreach (var catalog in targets)
-            catalog.SetPluginContributionsEnabled(enabled);
     }
 
     public async ValueTask DisposeAsync()
@@ -535,42 +556,89 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
 
     /// <summary>Migrates a legacy single-workspace <c>&lt;DataRoot&gt;/workspaces</c> layout
     /// (which placed <c>projects/</c>, <c>scratch/</c>, and <c>.maieutics/</c> directly in the
-    /// container root) into <c>&lt;DataRoot&gt;/workspaces/legacy/</c> so existing files and links
-    /// remain reachable after upgrade.</summary>
+    /// container root) into <c>&lt;DataRoot&gt;/workspaces/legacy/</c> via a resumable staging
+    /// directory and atomic rename so interrupted migrations resume cleanly without splitting data.</summary>
     private void MigrateLegacySingleWorkspaceLocked()
     {
-        if (!LooksLikeWorkspaceHome(_managedRoot)) return;
         var legacyTarget = Path.Combine(_managedRoot, LegacyWorkspaceDirectoryName);
-        if (Directory.Exists(legacyTarget) || File.Exists(legacyTarget)) return;
+        var staging = Path.Combine(_managedRoot, LegacyMigrationStagingDirectoryName);
+        var hasLegacyEntries = LooksLikeWorkspaceHome(_managedRoot);
+        var hasStaging = Directory.Exists(staging);
+        if (!hasLegacyEntries && !hasStaging) return;
 
-        Directory.CreateDirectory(legacyTarget);
-        foreach (var entry in Directory.EnumerateFileSystemEntries(_managedRoot))
+        Directory.CreateDirectory(staging);
+        if (hasLegacyEntries)
         {
-            var name = Path.GetFileName(entry);
-            if (string.Equals(name, LegacyWorkspaceDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, LocationsFileName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, ExternalStateDirectoryName, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var destination = Path.Combine(legacyTarget, name);
-            if (Directory.Exists(entry))
+            foreach (var entry in Directory.EnumerateFileSystemEntries(_managedRoot))
             {
-                if (!IsReparsePoint(entry) &&
+                var name = Path.GetFileName(entry);
+                if (string.Equals(name, LegacyWorkspaceDirectoryName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, LegacyMigrationStagingDirectoryName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, LocationsFileName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, ExternalStateDirectoryName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (Directory.Exists(entry) &&
+                    !IsReparsePoint(entry) &&
                     !string.Equals(name, WorkspaceHome.StateDirectoryName, StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(name, WorkspaceHome.ProjectsDirectoryName, StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(name, WorkspaceHome.ScratchDirectoryName, StringComparison.OrdinalIgnoreCase) &&
                     LooksLikeWorkspaceHome(entry))
                     continue;
-                Directory.Move(entry, destination);
-            }
-            else
-            {
-                File.Move(entry, destination);
+
+                MoveEntryResumable(entry, Path.Combine(staging, name));
             }
         }
 
-        var metadata = ReadMetadataOrDefault(legacyTarget) with { Label = "Legacy Workspace" };
-        WriteMetadata(legacyTarget, metadata);
+        var stagingMetadataPath = Path.Combine(staging, WorkspaceHome.StateDirectoryName, MetadataFileName);
+        var metadata = ReadMetadataFromFileOrDefault(stagingMetadataPath, staging) with { Label = "Legacy Workspace" };
+        WriteMetadataToFile(stagingMetadataPath, metadata);
+
+        if (!Directory.Exists(legacyTarget) && !File.Exists(legacyTarget))
+        {
+            Directory.Move(staging, legacyTarget);
+        }
+        else if (Directory.Exists(legacyTarget) && !IsReparsePoint(legacyTarget))
+        {
+            MergeDirectoryResumable(staging, legacyTarget);
+            Directory.Delete(staging, recursive: false);
+        }
+    }
+
+    private static void MoveEntryResumable(string source, string destination)
+    {
+        if (Directory.Exists(source))
+        {
+            if (IsReparsePoint(source))
+            {
+                if (!Directory.Exists(destination) && !File.Exists(destination))
+                    Directory.Move(source, destination);
+                return;
+            }
+
+            if (!Directory.Exists(destination) && !File.Exists(destination))
+            {
+                Directory.Move(source, destination);
+                return;
+            }
+
+            if (Directory.Exists(destination) && !IsReparsePoint(destination))
+            {
+                MergeDirectoryResumable(source, destination);
+                Directory.Delete(source, recursive: false);
+            }
+
+            return;
+        }
+
+        if (!File.Exists(destination) && !Directory.Exists(destination))
+            File.Move(source, destination);
+    }
+
+    private static void MergeDirectoryResumable(string sourceDir, string destinationDir)
+    {
+        foreach (var entry in Directory.EnumerateFileSystemEntries(sourceDir))
+            MoveEntryResumable(entry, Path.Combine(destinationDir, Path.GetFileName(entry)));
     }
 
     private void RefreshManagedDiscoveryLocked()
@@ -606,7 +674,6 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
                 if (string.IsNullOrWhiteSpace(raw) || !Path.IsPathFullyQualified(raw)) continue;
                 var normalized = NormalizePath(raw);
                 if (PathComparer.Equals(normalized, _managedRoot) || IsManagedPath(normalized)) continue;
-                if (!Directory.Exists(normalized) || IsReparsePoint(normalized)) continue;
                 _externalRoots.Add(normalized);
                 if (!_metadataByRoot.ContainsKey(normalized))
                     _metadataByRoot[normalized] = ReadMetadataOrDefault(normalized);
@@ -640,7 +707,8 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
             _loadedWorkspaces[normalized] = workspace;
         }
 
-        // Never inherit pre-existing .maieutics/workspace.json from an untracked external directory.
+        // External manual workspaces store all kernel-trusted metadata and link registries
+        // under DataRoot/.external-state, never trusting .maieutics/ inside the external directory.
         WorkspaceMetadata existing;
         if (_metadataByRoot.TryGetValue(normalized, out var known))
         {
@@ -675,41 +743,25 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
         return workspace;
     }
 
-    private string ExternalRegistryPath(string normalizedRoot)
-    {
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedRoot)));
-        return Path.Combine(_externalStateRoot, hash, "registry.json");
-    }
+    private string ExternalStateKey(string normalizedRoot) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedRoot)));
+
+    private string ExternalRegistryPath(string normalizedRoot) =>
+        Path.Combine(_externalStateRoot, ExternalStateKey(normalizedRoot), "registry.json");
 
     private bool IsInternalStateDirectory(string normalizedPath) =>
-        !string.IsNullOrEmpty(_externalStateRoot) &&
-        (PathComparer.Equals(normalizedPath, _externalStateRoot) ||
-         IsStrictlyInside(normalizedPath, _externalStateRoot));
-
-    private void PruneMissingWorkspacesLocked()
-    {
-        var missing = _metadataByRoot.Keys
-            .Where(static root => !Directory.Exists(root) || IsReparsePoint(root))
-            .ToArray();
-        if (missing.Length == 0) return;
-
-        var externalChanged = false;
-        foreach (var root in missing)
-        {
-            _metadataByRoot.Remove(root);
-            _loadedWorkspaces.Remove(root);
-            if (_externalRoots.Remove(root)) externalChanged = true;
-        }
-
-        if (externalChanged) PersistExternalLocationsLocked();
-    }
+        (!string.IsNullOrEmpty(_externalStateRoot) &&
+         (PathComparer.Equals(normalizedPath, _externalStateRoot) ||
+          IsStrictlyInside(normalizedPath, _externalStateRoot))) ||
+        PathComparer.Equals(normalizedPath, Path.Combine(_managedRoot, LegacyMigrationStagingDirectoryName)) ||
+        IsStrictlyInside(normalizedPath, Path.Combine(_managedRoot, LegacyMigrationStagingDirectoryName));
 
     private void EnsureNoWorkspaceNestingLocked(string candidate)
     {
-        PruneMissingWorkspacesLocked();
-        foreach (var existing in _metadataByRoot.Keys)
+        foreach (var existing in _metadataByRoot.Keys.Concat(_externalRoots).Distinct(PathComparer))
         {
             if (PathComparer.Equals(existing, candidate)) continue;
+            if (!Directory.Exists(existing) || IsReparsePoint(existing)) continue;
             if (IsStrictlyInside(candidate, existing) || IsStrictlyInside(existing, candidate))
                 throw new ArgumentException(
                     $"The workspace path '{candidate}' overlaps existing workspace '{existing}'.",
@@ -753,12 +805,19 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
         AtomicWrite(_locationsPath, json);
     }
 
-    private static string MetadataPath(string workspaceRoot) =>
-        Path.Combine(workspaceRoot, WorkspaceHome.StateDirectoryName, MetadataFileName);
-
-    private static WorkspaceMetadata ReadMetadataOrDefault(string workspaceRoot)
+    private string MetadataPath(string workspaceRoot)
     {
-        var path = MetadataPath(workspaceRoot);
+        var normalized = NormalizePath(workspaceRoot);
+        if (IsManagedPath(normalized) || string.IsNullOrEmpty(_externalStateRoot))
+            return Path.Combine(normalized, WorkspaceHome.StateDirectoryName, MetadataFileName);
+        return Path.Combine(_externalStateRoot, ExternalStateKey(normalized), MetadataFileName);
+    }
+
+    private WorkspaceMetadata ReadMetadataOrDefault(string workspaceRoot) =>
+        ReadMetadataFromFileOrDefault(MetadataPath(workspaceRoot), workspaceRoot);
+
+    private static WorkspaceMetadata ReadMetadataFromFileOrDefault(string path, string workspaceRoot)
+    {
         if (File.Exists(path))
         {
             try
@@ -780,11 +839,20 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
         return new WorkspaceMetadata(string.IsNullOrWhiteSpace(leaf) ? "Workspace" : leaf, null, created);
     }
 
-    private static void WriteMetadata(string workspaceRoot, WorkspaceMetadata metadata)
+    private void WriteMetadata(string workspaceRoot, WorkspaceMetadata metadata) =>
+        WriteMetadataToFile(MetadataPath(workspaceRoot), metadata);
+
+    private static void WriteMetadataToFile(string path, WorkspaceMetadata metadata)
     {
-        var path = MetadataPath(workspaceRoot);
         var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+            if (IsReparsePoint(directory))
+                throw new ArgumentException(
+                    $"The workspace metadata directory '{directory}' cannot be a symbolic link.");
+        }
+
         var json = JsonSerializer.SerializeToUtf8Bytes(
             metadata,
             WorkspaceRegistryJsonContext.Default.WorkspaceMetadata);

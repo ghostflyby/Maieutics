@@ -51,6 +51,9 @@ internal sealed class SessionWorkspaceRouter(
                     _bindings.TryAdd(addressed, resolved.RootPath);
                 }
 
+                if (!string.IsNullOrWhiteSpace(descriptor.WorkspaceRoot) &&
+                    !string.Equals(descriptor.WorkspaceRoot, resolved.RootPath, StringComparison.Ordinal))
+                    sessionRegistry.UpdateKnownWorkspaceRoot(addressed, resolved.RootPath);
                 return resolved;
             }
         }

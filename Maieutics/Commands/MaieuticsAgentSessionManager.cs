@@ -688,6 +688,32 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             descriptors.AddRange(members);
         }
 
+        if (_workspaces is not null)
+        {
+            for (var index = 0; index < descriptors.Count; index++)
+            {
+                var descriptor = descriptors[index];
+                var canonical = _workspaces.Registry.CanonicalizeWorkspaceRoot(descriptor.WorkspaceRoot);
+                if (!string.Equals(canonical, descriptor.WorkspaceRoot, StringComparison.Ordinal))
+                {
+                    descriptors[index] = new AgentSessionDescriptor(
+                        descriptor.Id,
+                        descriptor.CreatedAt,
+                        descriptor.LastActivityAt,
+                        descriptor.TurnCount,
+                        descriptor.Title,
+                        descriptor.Preview,
+                        canonical,
+                        descriptor.ParentSessionId,
+                        descriptor.ForkPointSeq,
+                        descriptor.Archived,
+                        descriptor.Pinned,
+                        descriptor.WorkspaceId,
+                        descriptor.WorkspaceLabel);
+                }
+            }
+        }
+
         return
         [
             .. descriptors

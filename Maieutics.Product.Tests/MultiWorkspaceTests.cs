@@ -487,6 +487,156 @@ public sealed class MultiWorkspaceTests
         }
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task TemporarilyMissingExternalBookmarkSurvivesQueriesAndExternalMetadataStaysKernelOwned()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-bookmarks");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var externalDir = Directory.CreateDirectory(Path.Combine(area.Path, "removable-drive")).FullName;
+        var movedAside = Path.Combine(area.Path, "removable-drive-unmounted");
+        var paths = new ApplicationPaths(
+            DataRoot: dataRoot,
+            CacheRoot: Path.Combine(area.Path, "cache"),
+            RuntimeRoot: Path.Combine(area.Path, "runtime"),
+            TempRoot: Path.Combine(area.Path, "temp"));
+        var skillsOptions = new SkillsOptions { Enabled = false };
+
+        await using (var registry = new WorkspaceRegistry(
+                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        {
+            _ = registry.OpenOrCreateAtPath(externalDir, label: "Trusted External");
+            Assert.False(File.Exists(Path.Combine(externalDir, ".maieutics", WorkspaceRegistry.MetadataFileName)));
+
+            // Simulate a hostile repo checkout placing a spoofed workspace.json inside the external directory.
+            await File.WriteAllTextAsync(
+                Path.Combine(externalDir, ".maieutics", WorkspaceRegistry.MetadataFileName),
+                """{"label":"Hijacked","editorWorkspaceId":"folder:/hijacked","createdUtc":"2026-01-01T00:00:00Z"}""",
+                token);
+
+            // Simulate temporary unmount/disappearance and run normal read queries.
+            Directory.Move(externalDir, movedAside);
+            Assert.Null(registry.TryGetByPath(externalDir));
+            Assert.DoesNotContain(registry.ListKnownRoots(), root => root == externalDir);
+            Assert.DoesNotContain(registry.ListWorkspaces(), item => item.Info.RootPath == externalDir);
+
+            // Bookmark must remain intact in locations.json.
+            var locationsJson = await File.ReadAllTextAsync(
+                Path.Combine(registry.ManagedRoot, WorkspaceRegistry.LocationsFileName),
+                token);
+            Assert.Contains(Path.GetFileName(externalDir), locationsJson, StringComparison.Ordinal);
+
+            // When the mount returns, the workspace and its kernel-owned metadata recover immediately.
+            Directory.Move(movedAside, externalDir);
+            Assert.NotNull(registry.TryGetByPath(externalDir));
+            var recovered = Assert.Single(registry.ListWorkspaces(), item => item.Info.RootPath == externalDir).Info;
+            Assert.Equal("Trusted External", recovered.Label);
+            Assert.Null(recovered.EditorWorkspaceId);
+        }
+
+        // Restarting also reads trusted metadata from .external-state and ignores the spoofed file.
+        await using (var restarted = new WorkspaceRegistry(
+                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        {
+            var info = restarted.TryGetInfo(externalDir);
+            Assert.NotNull(info);
+            Assert.Equal("Trusted External", info.Label);
+            Assert.Null(info.EditorWorkspaceId);
+
+            // Reserved subdirectories (.maieutics, projects, scratch) must reject symbolic links.
+            if (!OperatingSystem.IsWindows())
+            {
+                var outsideTarget = Directory.CreateDirectory(Path.Combine(area.Path, "outside-target")).FullName;
+                var maliciousRepo = Directory.CreateDirectory(Path.Combine(area.Path, "symlink-state-repo")).FullName;
+                Directory.CreateSymbolicLink(Path.Combine(maliciousRepo, ".maieutics"), outsideTarget);
+                Assert.ThrowsAny<ArgumentException>(() => restarted.OpenOrCreateAtPath(maliciousRepo));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(outsideTarget));
+            }
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task InterruptedLegacyMigrationResumesNormalizesStoredSessionsAndAvoidsNewSessionDbScans()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-resume-migration");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var legacyRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "workspaces")).FullName;
+
+        // Simulate an interrupted migration with partial contents in .legacy-migrating and remaining files in root.
+        var staging = Directory.CreateDirectory(Path.Combine(legacyRoot, ".legacy-migrating")).FullName;
+        Directory.CreateDirectory(Path.Combine(staging, "projects"));
+        await File.WriteAllTextAsync(Path.Combine(staging, "moved-first.txt"), "first\n", token);
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "scratch"));
+        Directory.CreateDirectory(Path.Combine(legacyRoot, ".maieutics"));
+        await File.WriteAllTextAsync(Path.Combine(legacyRoot, "remaining.txt"), "second\n", token);
+
+        var paths = new ApplicationPaths(
+            DataRoot: dataRoot,
+            CacheRoot: Path.Combine(area.Path, "cache"),
+            RuntimeRoot: Path.Combine(area.Path, "runtime"),
+            TempRoot: Path.Combine(area.Path, "temp"));
+        var skillsOptions = new SkillsOptions { Enabled = true };
+        var persistence = new MaieuticsAgentPersistenceOptions { Enabled = true };
+
+        // Seed an existing pre-upgrade session row referencing the old <DataRoot>/workspaces root.
+        var legacySessionId = AgentSessionId.Create();
+        using (var seeded = new SqliteTranscriptStore(
+                   SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, legacySessionId),
+                   () => legacyRoot))
+        {
+            seeded.SetTitle(legacySessionId, "Pre-upgrade session");
+        }
+
+        // Seed an unrelated historical family database to verify RecordWorkspaceRoot never scans it for a new session.
+        var unrelatedSessionId = AgentSessionId.Create();
+        using (var unrelated = new SqliteTranscriptStore(
+                   SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, unrelatedSessionId),
+                   () => legacyRoot))
+        {
+            unrelated.SetTitle(unrelatedSessionId, "Unrelated");
+        }
+
+        await using var registry = new WorkspaceRegistry(
+            paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+        using var sessionRegistry = new AgentSessionRegistry(persistence, paths);
+        var router = new SessionWorkspaceRouter(registry, sessionRegistry);
+
+        var migrated = registry.TryGetByPath(legacyRoot);
+        Assert.NotNull(migrated);
+        var expectedLegacyRoot = Path.Combine(legacyRoot, WorkspaceRegistry.LegacyWorkspaceDirectoryName);
+        Assert.Equal(expectedLegacyRoot, migrated.RootPath);
+        Assert.False(Directory.Exists(staging));
+        Assert.Equal("first\n", await File.ReadAllTextAsync(Path.Combine(expectedLegacyRoot, "moved-first.txt"), token));
+        Assert.Equal("second\n", await File.ReadAllTextAsync(Path.Combine(expectedLegacyRoot, "remaining.txt"), token));
+
+        // CanonicalizeWorkspaceRoot normalizes pre-upgrade root consistently across APIs.
+        Assert.Equal(expectedLegacyRoot, registry.CanonicalizeWorkspaceRoot(legacyRoot));
+
+        // Binding a brand-new session must not open or scan unrelated family databases.
+        Assert.Equal(0, sessionRegistry.OpenFamilyConnections);
+        var brandNewSessionId = AgentSessionId.Create();
+        _ = router.CreateAndBindManaged(brandNewSessionId);
+        Assert.Equal(0, sessionRegistry.OpenFamilyConnections);
+
+        // Concurrent plugin skill updates and enablement stay ordered with SkillCatalog snapshots.
+        var catalog = registry.GetSkillCatalog(expectedLegacyRoot);
+        var descriptor = new SkillDescriptor(
+            "plugin-skill", "Plugin skill", SkillSource.PluginPublished, expectedLegacyRoot,
+            BodyPath: null, Diagnostic: null, BodyText: "body");
+        var workers = Enumerable.Range(0, 16).Select(index => Task.Run(() =>
+        {
+            registry.UpdatePluginSkillContribution("p1", [descriptor]);
+            registry.SetPluginContributionsEnabled((index & 1) == 0);
+        }, token)).ToArray();
+        await Task.WhenAll(workers);
+        registry.SetPluginContributionsEnabled(true);
+        registry.UpdatePluginSkillContribution("p1", [descriptor]);
+        Assert.Contains(catalog.Current.Skills, static s => s.Name == "plugin-skill");
+        registry.SetPluginContributionsEnabled(false);
+        Assert.DoesNotContain(catalog.Current.Skills, static s => s.Name == "plugin-skill");
+    }
+
     private static async Task<(string Id, string WorkspaceRoot)> CreateSessionAsync(
         HttpClient client,
         object body,

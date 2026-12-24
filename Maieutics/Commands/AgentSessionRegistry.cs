@@ -105,8 +105,34 @@ internal sealed class AgentSessionRegistry : IDisposable
             _sessionWorkspaceRoots[sessionId] = workspaceRoot;
         }
 
-        if (_storeFactory is not null && ResolveFamily(sessionId) is { } family)
+        if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family)
             RequiredStore(family).TryUpdateWorkspaceRoot(sessionId, workspaceRoot);
+    }
+
+    internal void UpdateKnownWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        lock (_gate)
+        {
+            _sessionWorkspaceRoots[sessionId] = workspaceRoot;
+        }
+
+        if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family)
+            RequiredStore(family).SetWorkspaceRoot(sessionId, workspaceRoot);
+    }
+
+    private AgentSessionId? TryResolveKnownFamily(AgentSessionId sessionId)
+    {
+        if (_familiesRoot is null) return null;
+        if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, sessionId))) return sessionId;
+
+        lock (_gate)
+        {
+            if (_familyOwners.TryGetValue(sessionId, out var owner) &&
+                File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner)))
+                return owner;
+        }
+
+        return null;
     }
 
     internal void ForgetWorkspaceRoot(AgentSessionId sessionId)

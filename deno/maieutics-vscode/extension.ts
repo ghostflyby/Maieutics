@@ -1950,11 +1950,21 @@ async function openConnection(cancellation: AbortSignal): Promise<Connection> {
   const handle = await connect({
     executablePath,
     discoveryFile: discoveryFile || undefined,
+    workspace: currentWorkspaceAssociation,
     signal,
   });
   try {
     const capabilities = await handle.capabilities(signal);
-    treeEnvironment.workspaceRoot = capabilities.workspaceRoot;
+    let resolvedWorkspaceRoot = capabilities.workspaceRoot;
+    const editorWorkspace = currentWorkspaceAssociation();
+    if (capabilities.workspaces?.version === 1 && editorWorkspace !== undefined) {
+      const workspace = await handle.client.createOrOpenWorkspace(
+        { editorWorkspaceId: editorWorkspace.id, label: editorWorkspace.label },
+        signal,
+      );
+      resolvedWorkspaceRoot = workspace.rootPath;
+    }
+    treeEnvironment.workspaceRoot = resolvedWorkspaceRoot ?? capabilities.workspacesRoot;
     treeEnvironment.workspaceOwnershipSupported = capabilities.workspaceOwnership?.version === 1;
     updateWorkspaceScopeContext();
     refreshSessionsView?.();

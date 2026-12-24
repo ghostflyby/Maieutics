@@ -25,6 +25,11 @@ Deno.test("management client routes reviewed mutations to the addressed session"
   await client.sandbox();
   await client.revokePlugin("plugin-1");
   await client.setPluginsEnabled(false);
+  await client.setPluginsEnabled(true, "/tmp/ws-a");
+  await client.workspaces();
+  await client.createOrOpenWorkspace({ rootPath: "/tmp/ws-a", label: "WS A" });
+  await client.mountWorkspaceProject("/tmp/ws-a", "/tmp/project", "alias");
+  await client.unmountWorkspaceProject("/tmp/ws-a", "alias");
   await client.mountProject("/tmp/project", "alias");
   await client.unmountProject("project name");
   await client.reloadMcp();
@@ -52,9 +57,30 @@ Deno.test("management client routes reviewed mutations to the addressed session"
       method: "DELETE",
       body: undefined,
     },
-    { path: "/v1/sandbox/status", method: "GET", body: undefined },
+    { path: "/v1/sandbox/status?sessionId=session-1", method: "GET", body: undefined },
     { path: "/v1/plugins/plugin-1/approval", method: "DELETE", body: undefined },
     { path: "/v1/plugins/enabled", method: "PUT", body: { enabled: false } },
+    {
+      path: "/v1/plugins/enabled",
+      method: "PUT",
+      body: { enabled: true, workspaceRoot: "/tmp/ws-a" },
+    },
+    { path: "/v1/workspaces", method: "GET", body: undefined },
+    {
+      path: "/v1/workspaces",
+      method: "POST",
+      body: { rootPath: "/tmp/ws-a", label: "WS A" },
+    },
+    {
+      path: "/v1/workspaces/projects/mount",
+      method: "POST",
+      body: { workspaceRoot: "/tmp/ws-a", path: "/tmp/project", alias: "alias" },
+    },
+    {
+      path: "/v1/workspaces/projects/unmount",
+      method: "POST",
+      body: { workspaceRoot: "/tmp/ws-a", name: "alias" },
+    },
     {
       path: "/v1/agent/sessions/session-1/projects/mount",
       method: "POST",

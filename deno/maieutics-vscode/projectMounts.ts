@@ -6,6 +6,7 @@ import {
   type ProjectRegistrationState,
   sanitizeDiagnostic,
 } from "./connectionDiagnostics.ts";
+import type { WorkspaceAssociation } from "./workspaceIdentity.ts";
 
 /** Minimal workspace-folder shape accepted by project registration. */
 export interface ProjectFolder {
@@ -65,7 +66,7 @@ export function initialProjectStatuses(
   });
 }
 
-/** Connection-owned, serialized registration of editor projects in the kernel's fixed home. */
+/** Connection-owned, serialized registration of editor projects in the editor's kernel workspace. */
 export class ProjectMounts {
   private readonly lifetime = new AbortController();
   private readonly opened = new Set<string>();
@@ -75,11 +76,20 @@ export class ProjectMounts {
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
   private home: string | undefined;
+  private usesWorkspaceApi = false;
 
   constructor(
-    private readonly client: Pick<FrontendClient, "capabilities" | "executeCommand">,
+    private readonly client:
+      & Pick<FrontendClient, "capabilities" | "executeCommand">
+      & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
     private readonly registrationTimeoutMs = 20_000,
+    private readonly workspaceAssociation?: () => WorkspaceAssociation | undefined,
   ) {}
+
+  /** Resolved kernel workspace root for this editor window, once discovered or created. */
+  get workspaceRoot(): string | undefined {
+    return this.home;
+  }
 
   sync(paths: readonly string[]): Promise<void> {
     return this.syncFolders(paths.map((path) => ({
@@ -176,7 +186,26 @@ export class ProjectMounts {
     try {
       signal.throwIfAborted();
       if (this.home === undefined) {
-        this.home = (await waitForAbort(this.client.capabilities(signal), signal)).workspaceRoot;
+        const capabilities = await waitForAbort(this.client.capabilities(signal), signal);
+        const editorWorkspace = this.workspaceAssociation?.();
+        if (
+          capabilities.workspaces?.version === 1 &&
+          editorWorkspace !== undefined &&
+          this.client.createOrOpenWorkspace !== undefined &&
+          this.client.mountWorkspaceProject !== undefined
+        ) {
+          const ensured = await waitForAbort(
+            this.client.createOrOpenWorkspace(
+              { editorWorkspaceId: editorWorkspace.id, label: editorWorkspace.label },
+              signal,
+            ),
+            signal,
+          );
+          this.home = ensured.rootPath;
+          this.usesWorkspaceApi = true;
+        } else {
+          this.home = capabilities.workspaceRoot;
+        }
       }
       signal.throwIfAborted();
       if (!this.targets.has(target.key)) return;
@@ -184,20 +213,31 @@ export class ProjectMounts {
         this.setStatus(target, "registered");
         return;
       }
-      if (/[\r\n]/.test(path) || path.trimEnd() !== path) {
-        throw new Error("The IDE project path cannot be represented by the workspace command.");
-      }
-      // An explicit single-token alias disambiguates paths ending in ' as <word>'.
-      // Ordinary names and collisions remain the kernel registry's responsibility.
-      const ambiguous = /\s+as\s+\S+$/i.test(path);
-      const alias = basename(path).replace(/[\s<>:"/\\|?*]+/g, "_");
-      await waitForAbort(
-        this.client.executeCommand(
-          `%workspace open ${path}${ambiguous ? ` as ${alias}` : ""}`,
+      if (
+        this.usesWorkspaceApi &&
+        this.home !== undefined &&
+        this.client.mountWorkspaceProject !== undefined
+      ) {
+        await waitForAbort(
+          this.client.mountWorkspaceProject(this.home, path, undefined, signal),
           signal,
-        ),
-        signal,
-      );
+        );
+      } else {
+        if (/[\r\n]/.test(path) || path.trimEnd() !== path) {
+          throw new Error("The IDE project path cannot be represented by the workspace command.");
+        }
+        // An explicit single-token alias disambiguates paths ending in ' as <word>'.
+        // Ordinary names and collisions remain the kernel registry's responsibility.
+        const ambiguous = /\s+as\s+\S+$/i.test(path);
+        const alias = basename(path).replace(/[\s<>:"/\\|?*]+/g, "_");
+        await waitForAbort(
+          this.client.executeCommand(
+            `%workspace open ${path}${ambiguous ? ` as ${alias}` : ""}`,
+            signal,
+          ),
+          signal,
+        );
+      }
       signal.throwIfAborted();
       this.opened.add(path);
       this.setStatus(target, "registered");

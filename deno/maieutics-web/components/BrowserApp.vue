@@ -96,6 +96,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
       <WorkspaceSidebar
         :localize="model.localize"
         :workspace="model.sidebar.workspace"
+        :workspace-picker="model.sidebar.workspacePicker"
         :filter="model.sidebar.filter"
         :modal="model.sidebar.modal"
         :inert="model.sidebar.inert"

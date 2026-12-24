@@ -19,6 +19,7 @@ import { FrontendClient } from "./client.ts";
 import type { ConnectionMode, ProjectFolderStatus } from "./connectionDiagnostics.ts";
 import { type ProjectFolder, ProjectMounts } from "./projectMounts.ts";
 import type { Capabilities } from "./protocol.ts";
+import type { WorkspaceAssociation } from "./workspaceIdentity.ts";
 
 const LaunchTimeoutMs = 20_000;
 const PollIntervalMs = 50;
@@ -32,6 +33,8 @@ export interface ConnectionOptions {
   executablePath: string;
   /** Attach to an externally launched executable through this discovery file. */
   discoveryFile?: string;
+  /** Current editor workspace association for per-workspace project mounting. */
+  workspace?: () => WorkspaceAssociation | undefined;
   signal?: AbortSignal;
 }
 
@@ -59,11 +62,12 @@ export interface Connection {
 }
 
 export async function connect(options: ConnectionOptions): Promise<Connection> {
-  if (options.discoveryFile) return await attach(options.discoveryFile, options.signal);
+  if (options.discoveryFile) {
+    return await attach(options.discoveryFile, options.signal, options.workspace);
+  }
 
   const discoveryPath = join(tmpdir(), `maieutics-vscode-discovery-${randomUUID()}.json`);
   const args = ["--frontend-discovery", discoveryPath];
-  // --workspace selects the fixed Agent home, never the editor's project folder.
   const child = spawn(options.executablePath, args, {
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
@@ -85,6 +89,8 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
       { mode: "launch", executablePath: options.executablePath },
       () => disposeOwned(child, discoveryPath),
       (notify) => watchChildExit(child, notify),
+      undefined,
+      options.workspace,
     );
   } catch (error) {
     await stopChild(child);
@@ -92,7 +98,11 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
   }
 }
 
-async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Connection> {
+async function attach(
+  discoveryPath: string,
+  signal?: AbortSignal,
+  workspace?: () => WorkspaceAssociation | undefined,
+): Promise<Connection> {
   const discovery = await readDiscovery(discoveryPath, signal);
   const identity = discoveryIdentity(discovery);
   const client = FrontendClient.fromDiscovery(discovery);
@@ -120,6 +130,7 @@ async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Conn
         return false;
       }
     },
+    workspace,
   );
 }
 
@@ -140,6 +151,7 @@ function ownConnection(
   disposeTransport: () => Promise<void>,
   watchExit?: (notify: (reason: string) => void) => () => void,
   verifyIdentity?: (signal?: AbortSignal) => Promise<boolean>,
+  workspace?: () => WorkspaceAssociation | undefined,
 ): Connection {
   let capabilities: Promise<Capabilities> | undefined;
   let agentHome: string | undefined;
@@ -159,7 +171,7 @@ function ownConnection(
   if (watchExit !== undefined) detachExit = watchExit(notifyExit);
   const getCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
     capabilities ??= client.capabilities(signal).then((value) => {
-      agentHome = value.workspaceRoot ?? agentHome;
+      agentHome = value.workspaceRoot ?? value.workspacesRoot ?? agentHome;
       return value;
     }).catch((error) => {
       capabilities = undefined;
@@ -168,7 +180,10 @@ function ownConnection(
   const projects = new ProjectMounts({
     capabilities: getCapabilities,
     executeCommand: (text, signal) => client.executeCommand(text, signal),
-  });
+    createOrOpenWorkspace: (request, signal) => client.createOrOpenWorkspace(request, signal),
+    mountWorkspaceProject: (workspaceRoot, path, alias, signal) =>
+      client.mountWorkspaceProject(workspaceRoot, path, alias, signal),
+  }, undefined, workspace);
   let disposal: Promise<void> | undefined;
   return {
     client,
@@ -183,7 +198,7 @@ function ownConnection(
       return !disposed && exitReason === undefined;
     },
     get agentHome() {
-      return agentHome;
+      return projects.workspaceRoot ?? agentHome;
     },
     verify: async (signal) => {
       if (disposed || exitReason !== undefined) return false;

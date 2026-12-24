@@ -346,3 +346,62 @@ Deno.test("waitForPending does not retry a settled project failure", async () =>
     await mounts.dispose();
   }
 });
+
+Deno.test("multi-workspace servers ensure the editor workspace and mount via HTTP", async () => {
+  const created: Array<{ editorWorkspaceId?: string; label?: string }> = [];
+  const mounted: Array<{ workspaceRoot: string; path: string }> = [];
+  const commands: string[] = [];
+  const editorHome = join(tmpdir(), "managed-workspaces", "demo-12345678");
+  const mounts = new ProjectMounts(
+    {
+      capabilities: () =>
+        Promise.resolve({
+          protocolVersion: 1,
+          serverVersion: "test",
+          session: { id: "s1", turns: 0, persistenceEnabled: true },
+          workspaces: { version: 1 },
+          workspacesRoot: join(tmpdir(), "managed-workspaces"),
+        }),
+      executeCommand: (text) => {
+        commands.push(text);
+        return Promise.resolve("");
+      },
+      createOrOpenWorkspace: (request) => {
+        created.push({ editorWorkspaceId: request.editorWorkspaceId, label: request.label });
+        return Promise.resolve({
+          rootPath: editorHome,
+          label: request.label ?? "demo",
+          managed: true,
+          editorWorkspaceId: request.editorWorkspaceId,
+          createdAt: "2026-01-01T00:00:00Z",
+          projects: [],
+        });
+      },
+      mountWorkspaceProject: (workspaceRoot, path) => {
+        mounted.push({ workspaceRoot, path });
+        return Promise.resolve({
+          rootPath: workspaceRoot,
+          label: "demo",
+          managed: true,
+          createdAt: "2026-01-01T00:00:00Z",
+          projects: [],
+        });
+      },
+    } as Pick<FrontendClient, "capabilities" | "executeCommand"> &
+      Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
+    undefined,
+    () => ({ id: "folder:/repo/demo", label: "demo" }),
+  );
+  try {
+    await mounts.sync([first, second]);
+    assertEquals(commands, []);
+    assertEquals(created, [{ editorWorkspaceId: "folder:/repo/demo", label: "demo" }]);
+    assertEquals(mounted, [
+      { workspaceRoot: editorHome, path: first },
+      { workspaceRoot: editorHome, path: second },
+    ]);
+    assertEquals(mounts.workspaceRoot, editorHome);
+  } finally {
+    await mounts.dispose();
+  }
+});

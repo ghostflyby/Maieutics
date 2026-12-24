@@ -1,6 +1,6 @@
 # Local browser frontend
 
-Run `maieutics --web --workspace <existing-directory>` with the normal model configuration. Open the
+Run `maieutics --web` with the normal model configuration. Open the
 terminal's five-minute, one-use link. No VS Code or separate UI server is needed: `dist/` ships
 inside the executable. The CLI prints the owner-only discovery file path separately. After refresh
 or expiry, explicitly select that same-process file on the authorization page. Credentials stay in

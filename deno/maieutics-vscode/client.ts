@@ -51,6 +51,9 @@ import type {
   TerminalFrame,
   TerminalInfo,
   Transcript,
+  WorkspaceCreateRequest,
+  WorkspaceInfo,
+  WorkspaceList,
 } from "./protocol.ts";
 import { FrontendError, ProtocolVersion } from "./protocol.ts";
 import { IdeCapabilityVersion, IdeRequestOwner } from "./ide.ts";
@@ -308,11 +311,57 @@ export class FrontendClient {
   async newSession(
     signal?: AbortSignal,
     workspace?: WorkspaceAssociation,
+    workspaceRoot?: string,
   ): Promise<SessionInfo> {
-    const body = workspace === undefined
+    const body = workspace === undefined && workspaceRoot === undefined
       ? undefined
-      : { workspaceId: workspace.id, workspaceLabel: workspace.label };
+      : {
+        ...(workspace === undefined
+          ? {}
+          : { workspaceId: workspace.id, workspaceLabel: workspace.label }),
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      };
     return await this.post("/v1/agent/sessions", body, signal);
+  }
+
+  /** Lists all known managed and manually located workspaces on the kernel. */
+  async listWorkspaces(signal?: AbortSignal): Promise<WorkspaceList> {
+    return await this.get("/v1/workspaces", signal);
+  }
+
+  /** Creates a managed workspace or opens/creates a workspace at an explicit path. */
+  async createOrOpenWorkspace(
+    request: WorkspaceCreateRequest,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo> {
+    return await this.post("/v1/workspaces", request, signal);
+  }
+
+  /** Mounts one external directory into an explicitly addressed workspace. */
+  async mountWorkspaceProject(
+    workspaceRoot: string,
+    path: string,
+    alias?: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo> {
+    return await this.post(
+      "/v1/workspaces/projects/mount",
+      { workspaceRoot, path, ...(alias ? { alias } : {}) },
+      signal,
+    );
+  }
+
+  /** Unmounts one project link from an explicitly addressed workspace. */
+  async unmountWorkspaceProject(
+    workspaceRoot: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo> {
+    return await this.post(
+      "/v1/workspaces/projects/unmount",
+      { workspaceRoot, name },
+      signal,
+    );
   }
 
   /** Assigns an unassociated session to the current editor workspace. */

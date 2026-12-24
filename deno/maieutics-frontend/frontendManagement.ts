@@ -1,4 +1,11 @@
-import type { PluginsResponse, PluginStatus, SessionProfile } from "./frontendProtocol.ts";
+import type {
+  PluginsResponse,
+  PluginStatus,
+  SessionProfile,
+  WorkspaceCreateRequest,
+  WorkspaceInfo,
+  WorkspaceList,
+} from "./frontendProtocol.ts";
 
 export interface ManagementSnapshot {
   configurationVersion: number;
@@ -259,14 +266,32 @@ export function managementClient(
     approvals: () => request<{ approvals: ApprovalEntry[] }>(`${session}/approvals`, signal),
     revokeApproval: (id: string) =>
       request<void>(`${session}/approvals/${encodeURIComponent(id)}`, signal, "DELETE"),
-    sandbox: () => request<SandboxStatus>("/v1/sandbox/status", signal),
-    setPluginsEnabled: (enabled: boolean) =>
+    sandbox: () =>
+      request<SandboxStatus>(
+        `/v1/sandbox/status?sessionId=${encodeURIComponent(sessionId)}`,
+        signal,
+      ),
+    setPluginsEnabled: (enabled: boolean, workspaceRoot?: string) =>
       request<PluginStatus[]>(
         "/v1/plugins/enabled",
         signal,
         "PUT",
-        { enabled },
+        workspaceRoot ? { enabled, workspaceRoot } : { enabled },
       ),
+    workspaces: () => request<WorkspaceList>("/v1/workspaces", signal),
+    createOrOpenWorkspace: (body: WorkspaceCreateRequest) =>
+      request<WorkspaceInfo>("/v1/workspaces", signal, "POST", body),
+    mountWorkspaceProject: (workspaceRoot: string, path: string, alias?: string) =>
+      request<WorkspaceInfo>("/v1/workspaces/projects/mount", signal, "POST", {
+        workspaceRoot,
+        path,
+        ...(alias ? { alias } : {}),
+      }),
+    unmountWorkspaceProject: (workspaceRoot: string, name: string) =>
+      request<WorkspaceInfo>("/v1/workspaces/projects/unmount", signal, "POST", {
+        workspaceRoot,
+        name,
+      }),
     changes: (runId?: string) =>
       request<FileChange[]>(
         `${session}/changes${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`,

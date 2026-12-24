@@ -397,5 +397,12 @@
   "chatGptSignOutCompleted": "Signed out of ChatGPT ({0}).",
   "chatGptOnboardingText": "No model profile is configured yet. Sign in with your ChatGPT subscription or add an API provider to start right away.",
   "configureApiProvider": "Configure API Provider",
-  "openSettings": "Open settings"
+  "openSettings": "Open settings",
+  "workspaceSelector": "Workspace",
+  "newManagedWorkspaceOption": "New managed workspace",
+  "workspaceManualBadge": "{0} (custom)",
+  "createWorkspace": "New workspace",
+  "createWorkspacePrompt": "Optional name for the new managed workspace (leave blank for an automatic name):",
+  "openWorkspaceFolder": "Open folder",
+  "openWorkspacePathPrompt": "Enter an existing absolute directory path for this workspace:"
 }

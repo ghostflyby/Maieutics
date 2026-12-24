@@ -27,8 +27,12 @@ export interface Capabilities {
   protocolVersion: number;
   serverVersion: string;
   session: SessionInfo;
-  /** The executable's workspace root; absent on older servers or when unknown. */
+  /** Legacy single-workspace root; absent on multi-workspace servers. */
   workspaceRoot?: string;
+  /** Default managed workspaces prefix (`<DataRoot>/workspaces`). */
+  workspacesRoot?: string;
+  /** Multi-workspace management endpoints (`/v1/workspaces`). */
+  workspaces?: { version: number };
   comm?: { version: number; maxMessageBytes: number };
   ui?: { version: number; formVersion: number };
   /** The server keeps multiple sessions live and serves every session-addressed
@@ -114,6 +118,35 @@ export interface SessionInfo {
   /** The editor workspace association recorded at creation, absent when unassociated. */
   workspaceId?: string;
   workspaceLabel?: string;
+  /** Canonical filesystem root path of the workspace bound to this session. */
+  workspaceRoot?: string;
+}
+
+export interface WorkspaceProject {
+  name: string;
+  path: string;
+  state: string;
+}
+
+export interface WorkspaceInfo {
+  rootPath: string;
+  label: string;
+  managed: boolean;
+  editorWorkspaceId?: string;
+  createdAt: string;
+  projects: WorkspaceProject[];
+}
+
+export interface WorkspaceList {
+  managedRoot: string;
+  workspaces: WorkspaceInfo[];
+}
+
+export interface WorkspaceCreateRequest {
+  rootPath?: string;
+  name?: string;
+  label?: string;
+  editorWorkspaceId?: string;
 }
 
 export interface StoredSession {

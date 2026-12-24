@@ -33,6 +33,8 @@ import type {
   EndpointProbe,
   PluginsResponse,
   SessionInfo,
+  WorkspaceInfo,
+  WorkspaceList,
 } from "../maieutics-frontend/frontendProtocol.ts";
 import { usageIndicator } from "../maieutics-frontend/usage.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
@@ -204,6 +206,8 @@ export class BrowserApplication {
     finish(selected?: boolean): void;
   } | undefined;
   private catalog: SessionInfo[] = [];
+  private workspaces: WorkspaceInfo[] = [];
+  private selectedWorkspaceRoot: string | undefined;
   private showArchived = false;
   private selected: string | undefined;
   private connection: BrowserConnection | undefined;
@@ -312,6 +316,7 @@ export class BrowserApplication {
     this.capabilities = capabilities;
     void this.refreshPendingPlugins();
     void this.refreshChatGptAccounts();
+    void this.refreshWorkspaces();
     const [catalog, profiles] = await Promise.all([
       connection.request<SessionInfo[]>("/v1/agent/sessions", this.owner.signal),
       connection.request<{ id: string; provider: string; model: string }[]>(
@@ -734,6 +739,39 @@ export class BrowserApplication {
   private current() {
     return this.selected ? this.sessions.get(this.selected) : undefined;
   }
+  private async refreshWorkspaces() {
+    if (!this.connection || this.capabilities?.workspaces?.version !== 1) return;
+    try {
+      const list = await this.connection.request<WorkspaceList>(
+        "/v1/workspaces",
+        this.owner.signal,
+      );
+      if (Array.isArray(list.workspaces)) {
+        this.workspaces = list.workspaces;
+        if (
+          this.selectedWorkspaceRoot &&
+          !this.workspaces.some((item) => item.rootPath === this.selectedWorkspaceRoot)
+        ) {
+          this.selectedWorkspaceRoot = undefined;
+        }
+        this.changed();
+      }
+    } catch {
+      // Transient workspace catalog failure keeps existing list.
+    }
+  }
+  private async createOrOpenWorkspace(request: { rootPath?: string; name?: string }) {
+    if (!this.connection) throw new BrowserError("offline", { key: "restoreConnectionFirst" });
+    const created = await this.connection.request<WorkspaceInfo>(
+      "/v1/workspaces",
+      this.owner.signal,
+      "POST",
+      request,
+    );
+    this.selectedWorkspaceRoot = created.rootPath;
+    await this.refreshWorkspaces();
+    this.changed();
+  }
   private async createSession() {
     if (!this.connection || this.creating || this.creationUnknown) return;
     if (this.sessions.size >= 8) {
@@ -743,13 +781,19 @@ export class BrowserApplication {
     let created: SessionInfo | undefined;
     this.changed();
     try {
+      const body = this.selectedWorkspaceRoot
+        ? { workspaceRoot: this.selectedWorkspaceRoot }
+        : undefined;
       const info = await this.connection.request<SessionInfo>(
         "/v1/agent/sessions",
         this.owner.signal,
         "POST",
+        body,
       );
       created = info;
       this.catalog = [info, ...this.catalog];
+      if (info.workspaceRoot) this.selectedWorkspaceRoot = info.workspaceRoot;
+      void this.refreshWorkspaces();
       await this.connection.request(
         `/v1/agent/sessions/${info.id}/interaction`,
         this.owner.signal,
@@ -1288,7 +1332,31 @@ export class BrowserApplication {
       sidebarCollapsed: this.sidebarCollapsed,
       inspectorOpen: this.inspector,
       sidebar: {
-        workspace: this.capabilities?.workspaceRoot ?? this.localize("localWorkspace"),
+        workspace: state?.info.workspaceRoot ??
+          this.selectedWorkspaceRoot ??
+          this.capabilities?.workspaceRoot ??
+          this.capabilities?.workspacesRoot ??
+          this.localize("localWorkspace"),
+        workspacePicker: this.capabilities?.workspaces?.version === 1
+          ? {
+            workspaces: this.workspaces,
+            selectedRoot: this.selectedWorkspaceRoot,
+            onSelect: (rootPath: string | undefined) => {
+              this.selectedWorkspaceRoot = rootPath;
+              this.changed();
+            },
+            onCreateManaged: () => {
+              const name = prompt(this.localize("createWorkspacePrompt"), "");
+              if (name === null) return;
+              this.act(() => this.createOrOpenWorkspace({ name: name.trim() || undefined }));
+            },
+            onOpenPath: () => {
+              const path = prompt(this.localize("openWorkspacePathPrompt"), "");
+              if (path === null || path.trim().length === 0) return;
+              this.act(() => this.createOrOpenWorkspace({ rootPath: path.trim() }));
+            },
+          }
+          : undefined,
         filter: this.filter,
         modal: navigationModal,
         inert: inspectorModal,
@@ -1469,7 +1537,11 @@ export class BrowserApplication {
         }
         : undefined,
       connectionInfo: {
-        workspace: this.capabilities?.workspaceRoot ?? this.localize("localMachine"),
+        workspace: state?.info.workspaceRoot ??
+          this.selectedWorkspaceRoot ??
+          this.capabilities?.workspaceRoot ??
+          this.capabilities?.workspacesRoot ??
+          this.localize("localMachine"),
         origin: location.origin,
       },
       management: current && this.capabilities?.management?.version === 1

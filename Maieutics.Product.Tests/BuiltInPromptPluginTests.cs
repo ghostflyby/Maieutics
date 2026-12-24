@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.Execution;
 using Maieutics.Plugins;
@@ -20,7 +21,7 @@ public sealed class BuiltInPromptPluginTests
         await File.WriteAllTextAsync(Path.Combine(temp.Path, "AGENTS.md"), "root rules\n", deadline.Token);
         var workspace = Workspace.Create(temp.Path, temp.Path);
         await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
-        var orchestrator = new PromptOrchestrator([new PluginPromptContributor(host.Manager)]);
+        var orchestrator = new PromptOrchestrator([new PluginPromptContributor(new PluginSystemPromptSource(host.Manager))]);
         var context = PromptComposeContext.Create(
             new AgentPromptComposeRequest(
                 AgentSessionId.Create(),
@@ -154,15 +155,20 @@ public sealed class BuiltInPromptPluginTests
         Assert.Contains(initial, static entry => entry.Source == "builtin:agents-md");
 
         Assert.True(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
-        host.Manager.SetPluginEnabledResolver(id => id != "builtin:agents-md");
+        await File.WriteAllTextAsync(
+            host.ConfigurationFile,
+            """{"Maieutics":{"Prompts":{"Contributors":{"builtin:agents-md":{"Enabled":false}}}}}""",
+            deadline.Token);
+        await host.Reloader.ReloadNowAsync(deadline.Token);
         Assert.False(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
-        host.Manager.RefreshPluginEnablement();
         var disabled = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
         Assert.DoesNotContain(disabled, static entry => entry.Source == "builtin:agents-md");
 
-        host.Manager.SetPluginEnabledResolver(_ => true);
-        Assert.False(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
-        host.Manager.RefreshPluginEnablement();
+        await File.WriteAllTextAsync(
+            host.ConfigurationFile,
+            """{"Maieutics":{}}""",
+            deadline.Token);
+        await host.Reloader.ReloadNowAsync(deadline.Token);
         Assert.True(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
         var reenabled = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
         Assert.Contains(reenabled, static entry => entry.Source == "builtin:agents-md");
@@ -361,14 +367,25 @@ public sealed class BuiltInPromptPluginTests
         private readonly IAsyncDisposable _application;
         private readonly TempArea _area;
 
-        private BuiltInHost(IAsyncDisposable application, TempArea area, PluginHostManager manager)
+        private BuiltInHost(
+            IAsyncDisposable application,
+            TempArea area,
+            PluginHostManager manager,
+            string configurationFile,
+            MaieuticsConfigurationReloader reloader)
         {
             _application = application;
             _area = area;
             Manager = manager;
+            ConfigurationFile = configurationFile;
+            Reloader = reloader;
         }
 
         internal PluginHostManager Manager { get; }
+
+        internal string ConfigurationFile { get; }
+
+        internal MaieuticsConfigurationReloader Reloader { get; }
 
         internal static async Task<BuiltInHost> StartAsync(Workspace workspace, CancellationToken cancellationToken)
         {
@@ -388,8 +405,9 @@ public sealed class BuiltInPromptPluginTests
                 application = host;
                 await host.StartAsync(cancellationToken);
                 var manager = host.Services.GetRequiredService<PluginHostManager>();
+                var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
                 await manager.WaitUntilReadyAsync(cancellationToken);
-                return new BuiltInHost(host, area, manager);
+                return new BuiltInHost(host, area, manager, configurationFile, reloader);
             }
             catch
             {

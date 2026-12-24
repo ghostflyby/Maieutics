@@ -6,13 +6,14 @@ using static Maieutics.Plugins.PluginHostManager;
 
 namespace Maieutics.Plugins;
 
-internal sealed class PluginResourceProvider(Func<PluginHostManager> manager, Func<ResourceRegistry> registry)
-    : IResourceCatalogProvider
+internal sealed class PluginResourceProvider(PluginHostManager manager) : IResourceCatalogProvider
 {
     private const int MaximumBytes = 512 * 1024;
+
     public string Id => "plugins";
     public ResourceProviderClass Class => ResourceProviderClass.Custom;
-    private IReadOnlyList<Provider> Active => manager().Providers(ReplExtensionPointName.ResourceProvider);
+    public bool FilterCatalogByOwnership => true;
+    private IReadOnlyList<Provider> Active => manager.Providers(ReplExtensionPointName.ResourceProvider);
     public IReadOnlyList<ResourceClaim> Claims => Active.Select(item => new ResourceClaim(item.Name)).ToArray();
 
     public async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken)
@@ -27,7 +28,7 @@ internal sealed class PluginResourceProvider(Func<PluginHostManager> manager, Fu
             if (budget.IsCancellationRequested || entries.Count >= 256) break;
             try
             {
-                var reply = await manager().InvokeProviderAsync(provider,
+                var reply = await manager.InvokeProviderAsync(provider,
                     new("list", provider.Name), budget.Token).ConfigureAwait(false);
                 if (reply is not { } result || !result.TryGetProperty("resources", out var items) ||
                     items.ValueKind != System.Text.Json.JsonValueKind.Array || items.GetArrayLength() > 64) continue;
@@ -36,7 +37,7 @@ internal sealed class PluginResourceProvider(Func<PluginHostManager> manager, Fu
                     if (entries.Count >= 256) break;
                     if (ProviderField(item, "uri", 4096) is not { } uri ||
                         !ResourceRegistry.TryParseUri(uri, out var address) || address.Scheme != provider.Name ||
-                        registry().Resolve(address) != this || !seen.Add(uri)) continue;
+                        !seen.Add(uri)) continue;
                     entries.Add(new(provider.Owner.Registration.PluginId, uri, ProviderField(item, "name", 256),
                         null, ProviderField(item, "mimeType", 128), "resource", null));
                 }
@@ -55,12 +56,12 @@ internal sealed class PluginResourceProvider(Func<PluginHostManager> manager, Fu
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (uri.Length > 4096 || !ResourceRegistry.TryParseUri(uri, out var parsed) ||
-            registry().Resolve(parsed) != this || Active.FirstOrDefault(item => item.Name == parsed.Scheme) is not { } provider)
+            Active.FirstOrDefault(item => item.Name == parsed.Scheme) is not { } provider)
             throw new ResourceException("resource_not_found", "The plugin resource is unavailable.");
         var limit = Math.Min(request.MaxBytes, MaximumBytes);
-        var reply = await manager().InvokeProviderAsync(provider, new("read", provider.Name, uri, MaxBytes: limit),
+        var reply = await manager.InvokeProviderAsync(provider, new("read", provider.Name, uri, MaxBytes: limit),
             cancellationToken).ConfigureAwait(false);
-        if (reply is not { } result || registry().Resolve(parsed) != this)
+        if (reply is not { } result)
             throw new ResourceException("resource_provider_failed", "The plugin could not read this resource.");
         void CheckLimit(int length)
         {

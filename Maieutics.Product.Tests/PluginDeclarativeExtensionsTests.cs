@@ -2,10 +2,10 @@ using Maieutics.Control;
 using Maieutics.DenoRepl;
 using Maieutics.Mcp;
 using Maieutics.Plugins;
+using Maieutics.Plugins.Contributions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
-using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Product.Tests;
 

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Agent;
+using Maieutics.Commands;
 
 namespace Maieutics.Execution;
 
@@ -554,7 +555,7 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
     private readonly Func<IReadOnlyList<AgentSessionId>> _listLiveSessions;
     private readonly Func<AgentSessionId, AgentRunId?, int, IReadOnlyList<AgentChildRunReport>> _readHistory;
 
-    public AgentTaskResourceSource(
+    internal AgentTaskResourceSource(
         Func<AgentSessionId, AgentSession?> resolveSession,
         Func<IReadOnlyList<AgentSessionId>> listLiveSessions,
         Func<AgentSessionId, AgentRunId?, int, IReadOnlyList<AgentChildRunReport>>? readHistory = null)
@@ -563,6 +564,14 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
         _listLiveSessions = listLiveSessions ?? throw new ArgumentNullException(nameof(listLiveSessions));
         _readHistory = readHistory ?? ((id, child, limit) => _resolveSession(id)?.GetRecentChildReports()
             .Where(report => child is not { } run || report.RunId == run.Value).Take(limit).ToArray() ?? []);
+    }
+
+    public AgentTaskResourceSource(AgentSessionRegistry sessions)
+        : this(
+            sessions.TryGetLiveSession,
+            sessions.ListLiveSessionIds,
+            sessions.ReadChildReports)
+    {
     }
 
     public string Authority => AgentAuthority;

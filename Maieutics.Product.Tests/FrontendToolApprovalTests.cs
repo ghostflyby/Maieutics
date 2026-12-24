@@ -3,7 +3,6 @@ using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Processes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
@@ -22,9 +21,14 @@ public sealed class FrontendToolApprovalTests
     {
         var token = TestContext.Current.CancellationToken;
         var publisher = new RecordingFramePublisher();
-        var registry = new AgentRequestRegistry();
-        var presenter = new FrontendToolApprovalPresenter(publisher, NullLogger<FrontendToolApprovalPresenter>.Instance,
-            requests: registry);
+        var registry = new AgentRequestRegistry(TimeProvider.System);
+        var presenter = new FrontendToolApprovalPresenter(
+            publisher,
+            NullLogger<FrontendToolApprovalPresenter>.Instance,
+            new ToolApprovalWaitTimeout(FrontendToolApprovalPresenter.DefaultWaitTimeout),
+            registry,
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
         var session = AgentSessionId.Create();
         using var subscriber = registry.Subscribe(session);
         using var command = JsonDocument.Parse("""{"argv":["example"],"workingDirectory":"/work"}""");
@@ -46,13 +50,15 @@ public sealed class FrontendToolApprovalTests
     {
         var token = TestContext.Current.CancellationToken;
         var publisher = new RecordingFramePublisher();
-        var registry = new AgentRequestRegistry();
+        var registry = new AgentRequestRegistry(TimeProvider.System);
         var memory = new AgentToolApprovalMemory();
         var presenter = new FrontendToolApprovalPresenter(
             publisher,
             NullLogger<FrontendToolApprovalPresenter>.Instance,
-            requests: registry,
-            memory: memory);
+            new ToolApprovalWaitTimeout(FrontendToolApprovalPresenter.DefaultWaitTimeout),
+            registry,
+            memory,
+            new AgentChildScopeRegistry());
         var session = AgentSessionId.Create();
         using var subscriber = registry.Subscribe(session);
 
@@ -103,7 +109,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(request, deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var input = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest) ??
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest) ??
             throw new InvalidOperationException("Missing input request.");
         Assert.False(input.AllowAlways);
         Assert.True(presenter.TryCompleteInput(input.RequestId, "always", string.Empty));
@@ -129,7 +135,7 @@ public sealed class FrontendToolApprovalTests
         Assert.Equal(sessionId, frame.SessionId);
         var request = JsonSerializer.Deserialize(
             frame.Data.GetRawText(),
-            FrontendJsonContext.Default.FrontendInputRequest)!;
+            FrontendEventJsonContext.Default.FrontendInputRequest)!;
         Assert.StartsWith(FrontendToolApprovalPresenter.RequestIdPrefix, request.RequestId);
         Assert.Equal(FrontendInputKind.Approval, request.Kind);
         Assert.Equal("remove_file", request.Tool);
@@ -155,7 +161,7 @@ public sealed class FrontendToolApprovalTests
         { Scope = new AgentToolApprovalScope("file", "example") }, deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         Assert.True(presenter.TryCompleteInput(requestId, "always", string.Empty));
         var decision = await approval;
@@ -178,7 +184,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         Assert.True(presenter.TryCompleteInput(requestId, action, "because"));
         var decision = await approval;
@@ -197,7 +203,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         presenter.TryCompleteInput(requestId, "decline", "That file is load-bearing.");
         var decision = await approval;
@@ -231,7 +237,10 @@ public sealed class FrontendToolApprovalTests
         var presenter = new FrontendToolApprovalPresenter(
             publisher,
             NullLogger<FrontendToolApprovalPresenter>.Instance,
-            TimeSpan.FromMilliseconds(50));
+            new ToolApprovalWaitTimeout(TimeSpan.FromMilliseconds(50)),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
 
         var decision = await presenter.RequestApprovalAsync(
             Request(AgentSessionId.Create(), "remove_file"),
@@ -272,7 +281,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         Assert.True(presenter.TryCompleteInput(requestId, "accept", string.Empty));
         Assert.False(presenter.TryCompleteInput(requestId, "decline", string.Empty));
@@ -310,7 +319,7 @@ public sealed class FrontendToolApprovalTests
         Assert.Equal(parent, frame.SessionId);
 
         var requestId = frame.Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
         Assert.True(presenter.TryCompleteInput(requestId, "accept", string.Empty));
         Assert.True((await approval).Approved);
     }
@@ -344,7 +353,10 @@ public sealed class FrontendToolApprovalTests
         var presenter = new FrontendToolApprovalPresenter(
             publisher,
             NullLogger<FrontendToolApprovalPresenter>.Instance,
-            TimeSpan.FromMilliseconds(50));
+            new ToolApprovalWaitTimeout(TimeSpan.FromMilliseconds(50)),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
 
         var decision = await presenter.RequestApprovalAsync(
             Request(AgentSessionId.Create(), "remove_file"),
@@ -352,7 +364,7 @@ public sealed class FrontendToolApprovalTests
         Assert.False(decision.Approved);
 
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         // The wait already claimed the request, so the late answer is a 404 rather than a 200
         // for a decision nobody consumed. Reporting success would tell the user their approval
@@ -371,7 +383,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         // The answer claims the entry first; the wait then returns that decision rather than
         // its own timeout.
@@ -381,29 +393,14 @@ public sealed class FrontendToolApprovalTests
         Assert.Equal("Approved by the user.", decision.Reason);
     }
 
-    [Fact(Timeout = 30_000)]
-    public async Task TheDeferredGateResolvesTheRealPresenter()
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(Deadline);
-        var publisher = new RecordingFramePublisher();
-        var presenter = CreatePresenter(publisher);
-        var services = new ServiceCollection();
-        services.AddSingleton(presenter);
-        services.AddSingleton<IAgentToolApprovalGate>(new DeferredToolApprovalGate(services.BuildServiceProvider()));
-
-        var gate = services.BuildServiceProvider().GetRequiredService<IAgentToolApprovalGate>();
-        var approval = gate.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
-        await publisher.WaitForCountAsync(1, deadline.Token);
-        var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
-
-        presenter.TryCompleteInput(requestId, "accept", string.Empty);
-        Assert.True((await approval).Approved);
-    }
-
     private static FrontendToolApprovalPresenter CreatePresenter(RecordingFramePublisher publisher) =>
-        new(publisher, NullLogger<FrontendToolApprovalPresenter>.Instance, TimeSpan.FromSeconds(30));
+        new(
+            publisher,
+            NullLogger<FrontendToolApprovalPresenter>.Instance,
+            new ToolApprovalWaitTimeout(TimeSpan.FromSeconds(30)),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
 
     private static AgentToolApprovalRequest Request(AgentSessionId sessionId, string toolName)
     {

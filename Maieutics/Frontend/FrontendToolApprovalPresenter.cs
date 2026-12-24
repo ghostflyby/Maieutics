@@ -18,48 +18,17 @@ namespace Maieutics.Frontend;
 ///     with a typed reason. Denying is the only safe default for an action the user did not
 ///     affirmatively approve.
 /// </remarks>
-internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IAgentChildScopeRegistry, IProcessExecutionApproval
+internal sealed class FrontendToolApprovalPresenter(
+    IFrontendSessionFramePublisher publisher,
+    ILogger<FrontendToolApprovalPresenter> logger,
+    ToolApprovalWaitTimeout waitTimeoutSource,
+    AgentRequestRegistry requests,
+    AgentToolApprovalMemory memory,
+    AgentChildScopeRegistry childScopes) : IAgentToolApprovalGate, IProcessExecutionApproval
 {
     /// <summary>How long a pending approval waits before denying itself. The composition root
     /// supplies the configured value; this is the fallback for a host that supplies none.</summary>
     internal static readonly TimeSpan DefaultWaitTimeout = TimeSpan.FromSeconds(120);
-
-    private readonly IFrontendSessionFramePublisher _publisher;
-    private readonly ILogger<FrontendToolApprovalPresenter> _logger;
-    private readonly TimeSpan _waitTimeout;
-    private readonly ToolApprovalWaitTimeout? _waitTimeoutSource;
-    private readonly AgentToolApprovalMemory? _memory;
-    private readonly Lock _gate = new();
-
-    private readonly AgentRequestRegistry _requests;
-
-    /// <summary>Child session → owning session, so a request raised inside a subagent run is
-    /// presented on the parent's stream. A child session is created by the subagent host and
-    /// never announces a stream of its own (only frontend-submitted turns do), so presenting
-    /// on the child id would find nothing and deny with a false "no frontend" reason. Bounded
-    /// by the same discipline as the permission registry's child scopes.</summary>
-    private readonly Dictionary<AgentSessionId, AgentSessionId> _parents = [];
-
-    private readonly Queue<AgentSessionId> _parentOrder = new();
-    private const int MaximumParentScopes = 256;
-
-    internal FrontendToolApprovalPresenter(
-        IFrontendSessionFramePublisher publisher,
-        ILogger<FrontendToolApprovalPresenter> logger,
-        TimeSpan? waitTimeout = null, AgentRequestRegistry? requests = null,
-        AgentToolApprovalMemory? memory = null, ToolApprovalWaitTimeout? waitTimeoutSource = null)
-    {
-        _publisher = publisher;
-        _logger = logger;
-        _waitTimeout = waitTimeout ?? DefaultWaitTimeout;
-        _waitTimeoutSource = waitTimeoutSource;
-        _requests = requests ?? new AgentRequestRegistry();
-        _memory = memory;
-    }
-
-    /// <summary>The wait budget the next request uses: the hot-reloadable source when the host
-    /// supplied one, otherwise the value fixed at construction.</summary>
-    private TimeSpan WaitTimeout => _waitTimeoutSource?.Value ?? _waitTimeout;
 
     /// <summary>Registers a spawned child run's session under its owning session, so an
     /// approval the child raises is presented to the user watching the parent. Mirrors
@@ -67,34 +36,20 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     /// (the request then denies, which is the safe direction).</summary>
     public void RegisterChildScope(AgentSessionId childSessionId, AgentSessionId parentSessionId)
     {
-        lock (_gate)
-        {
-            if (!_parents.TryAdd(childSessionId, parentSessionId)) return;
-            _parentOrder.Enqueue(childSessionId);
-            while (_parentOrder.Count > MaximumParentScopes) _parents.Remove(_parentOrder.Dequeue());
-        }
+        childScopes.RegisterChildScope(childSessionId, parentSessionId);
     }
 
     /// <summary>Releases one child registration when its run settles.</summary>
     public void ReleaseChildScope(AgentSessionId childSessionId)
     {
-        lock (_gate)
-        {
-            _parents.Remove(childSessionId);
-        }
+        childScopes.ReleaseChildScope(childSessionId);
     }
 
     /// <summary>The session whose stream presents this request: the parent for a child run,
     /// the session itself otherwise.</summary>
     private AgentSessionId PresentationSession(AgentSessionId sessionId)
     {
-        lock (_gate)
-        {
-            var resolved = sessionId;
-            for (var hops = 0; hops < MaximumParentScopes && _parents.TryGetValue(resolved, out var parent); hops++)
-                resolved = parent;
-            return resolved;
-        }
+        return childScopes.PresentationSession(sessionId);
     }
 
     /// <summary>The request-id prefix that routes answers here. Distinct from the elicitation
@@ -119,7 +74,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
             return ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
 
         var scope = request.Rememberable ? CommandScope(request) : null;
-        if (scope is not null && _memory is { } memory &&
+        if (scope is not null &&
             memory.IsAllowed(request.SessionId, request.Tool, classification: null, scope))
         {
             return ValueTask.FromResult(AgentToolApprovalDecision.Allow(
@@ -130,7 +85,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
             request.Interactive
                 ? "Allow this interactive terminal to run outside the sandbox and accept further input?"
                 : "Allow this command to run outside the process sandbox?",
-            request.Command, allowAlways: scope is not null && _memory is not null, cancellationToken, scope, process: true);
+            request.Command, allowAlways: scope is not null, cancellationToken, scope, process: true);
     }
 
     private async ValueTask<AgentToolApprovalDecision> RequestAsync(
@@ -151,12 +106,12 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         try
         {
             var presented = false;
-            var answer = await _requests.RequestHumanAsync(recipient, requester, input, WaitTimeout, cancellationToken,
+            var answer = await requests.RequestHumanAsync(recipient, requester, input, waitTimeoutSource.Value, cancellationToken,
                 _ =>
                 {
-                    presented = _publisher.TryPublishPresentation(recipient, "input.request", JsonSerializer.SerializeToElement(
+                    presented = publisher.TryPublishPresentation(recipient, "input.request", JsonSerializer.SerializeToElement(
                         FrontendInputProjection.Request(input with { Scoped = false }),
-                        FrontendJsonContext.Default.FrontendInputRequest));
+                        FrontendEventJsonContext.Default.FrontendInputRequest));
                     return ValueTask.FromResult(new HumanPresentation(presented));
                 }).ConfigureAwait(false);
             if (answer.Outcome == "cancel" && answer.RawValue is null)
@@ -166,8 +121,6 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
             var decision = MapDecision(answer.Outcome, answer.RawValue ?? "", allowAlways);
             if (decision is { Approved: true, AlwaysAllow: true } && allowAlways && scope is not null)
             {
-                if (_memory is not { } memory)
-                    return AgentToolApprovalDecision.Deny(ProcessExecution.SingleUseApprovalReason);
                 memory.AllowAlways(sessionId, tool, classification: null, scope);
             }
 
@@ -179,18 +132,18 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         }
         catch (Exception exception)
         {
-            _logger.LogWarning("Approval presentation failed ({FailureType}).", exception.GetType().Name);
+            logger.LogWarning("Approval presentation failed ({FailureType}).", exception.GetType().Name);
             return AgentToolApprovalDecision.Deny("The approval request could not be presented to the frontend.");
         }
     }
 
     internal bool TryCompleteInput(string requestId, string? action, string value) =>
-        OwnsRequestId(requestId) && _requests.AnswerLegacy(requestId, action, value);
+        OwnsRequestId(requestId) && requests.AnswerLegacy(requestId, action, value);
 
     internal static bool OwnsRequestId(string requestId) =>
         requestId.StartsWith(RequestIdPrefix, StringComparison.Ordinal);
 
-    internal bool IsPending(string requestId) => _requests.IsPendingLegacy(requestId);
+    internal bool IsPending(string requestId) => requests.IsPendingLegacy(requestId);
 
     private static AgentToolApprovalDecision MapDecision(string? action, string value, bool allowAlways)
     {

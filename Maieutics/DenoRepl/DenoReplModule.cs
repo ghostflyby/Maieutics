@@ -2,10 +2,15 @@ using Maieutics.DenoExecution;
 
 namespace Maieutics.DenoRepl;
 
-internal sealed class DenoReplModule(DenoModuleCache? cache = null) : IDisposable
+internal sealed class DenoReplModule(DenoModuleCache cache) : IDisposable
 {
+    internal DenoReplModule()
+        : this(DenoModuleCache.Default)
+    {
+    }
+
     private readonly Lazy<MaterializedModules> _modules =
-        new(() => Materialize((cache ?? DenoModuleCache.Default).Root));
+        new(() => Materialize(cache.Root));
 
     private readonly Lock _gate = new();
     private Task? _warmup;
@@ -31,7 +36,7 @@ internal sealed class DenoReplModule(DenoModuleCache? cache = null) : IDisposabl
     // Deno prunes the workspace lock to the standalone REPL graph on first use.
     private readonly Lazy<string> _lockFile = new(() =>
     {
-        var root = (cache ?? DenoModuleCache.Default).Root;
+        var root = cache.Root;
         var folder = Directory.CreateTempSubdirectory("mc-repl-lock-");
         var path = Path.Combine(folder.FullName, "deno.lock");
         try

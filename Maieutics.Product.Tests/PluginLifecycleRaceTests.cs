@@ -12,7 +12,7 @@ namespace Maieutics.Product.Tests;
 ///     the invoke path, and a dispose that races a plugin-set restart must join the restart
 ///     before returning so nothing lives or attaches behind it. The interleavings are driven
 ///     deterministically through the simulated-host seam
-///     (<see cref="PluginHostInvokeTests.CreateHarnessAsync(CancellationToken, PluginWorkspaceCapabilities?, bool)"/> +
+///     (<see cref="PluginHostInvokeTests.CreateHarnessAsync(CancellationToken, PluginWorkspaceCapabilities?, bool, PluginCapabilityExecutor?, PluginUiFrameSink?, Func{string, JsonElement?}?, Func{string, bool}?)"/> +
 ///     <see cref="PluginHostManager.HandleHostMessage"/> + <see cref="PluginHostManager.AttachHostAsync"/>)
 ///     with the fake deno executable, so no real deno host process runs; the dispose-restart
 ///     interleaving additionally arms the manager's real watcher and triggers it through the
@@ -30,25 +30,26 @@ public sealed class PluginLifecycleRaceTests
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(deadline.Token);
-
-        harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
         var staleEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStale = new TaskCompletionSource<JsonElement>(TaskCreationOptions.None);
-        harness.Manager.CapabilityExecutor = (_, arguments, _) =>
-        {
-            // Only the retired call parks; every later call answers immediately so the
-            // replacement host's frame stream stays observable.
-            if (arguments.TryGetProperty("marker", out var marker) &&
-                marker.ValueKind == JsonValueKind.String &&
-                marker.GetString() == "stale")
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            deadline.Token,
+            capabilityExecutor: (_, arguments, _) =>
             {
-                staleEntered.TrySetResult();
-                return releaseStale.Task;
-            }
+                // Only the retired call parks; every later call answers immediately so the
+                // replacement host's frame stream stays observable.
+                if (arguments.TryGetProperty("marker", out var marker) &&
+                    marker.ValueKind == JsonValueKind.String &&
+                    marker.GetString() == "stale")
+                {
+                    staleEntered.TrySetResult();
+                    return releaseStale.Task;
+                }
 
-            return Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
-        };
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { status = "ok" }));
+            });
+
+        harness.Manager.SetCapabilityGrants("plugin-1", ["tools.invoke"]);
 
         // The capability call captures the live connection under the state gate before the
         // executor runs, so its reply belongs to this connection generation.

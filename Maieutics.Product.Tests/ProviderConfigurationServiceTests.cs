@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using Maieutics.Configuration;
-using Maieutics.Plugins;
 using Maieutics.Secrets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -685,9 +684,8 @@ public sealed class ProviderConfigurationServiceTests
         ]);
         builder.Services.Replace(ServiceDescriptor.Singleton(secrets));
         var app = builder.Build();
-        var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-        var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
-        await runtime.InitializeAsync(pluginHosts, cancellationToken);
+        var reloader = app.Services.GetRequiredService<MaieuticsConfigurationReloader>();
+        await reloader.InitializeAsync(cancellationToken);
         return app;
     }
 

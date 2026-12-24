@@ -178,7 +178,7 @@ internal sealed class PlanFunctions
 
     private readonly AgentPlanStore _plans;
 
-    internal PlanFunctions(AgentPlanStore plans)
+    public PlanFunctions(AgentPlanStore plans)
     {
         _plans = plans ?? throw new ArgumentNullException(nameof(plans));
         Functions =

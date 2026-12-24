@@ -30,11 +30,30 @@ internal sealed record SubagentProfileOverride(
 
 /// <summary>Resolves plugin-declared subagent profiles against configuration overrides with
 /// deterministic precedence: configuration &gt; built-in plugin &gt; external plugin ID.</summary>
-internal sealed class SubagentProfileRegistry(
-    Func<PluginHostManager?> pluginsAccessor,
-    Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
-    ILogger<SubagentProfileRegistry>? logger = null)
+internal sealed class SubagentProfileRegistry
 {
+    private readonly Func<PluginHostManager?> _pluginsAccessor;
+    private readonly Func<IMaieuticsRuntimeConfiguration?>? _runtimeAccessor;
+    private readonly ILogger<SubagentProfileRegistry>? _logger;
+
+    public SubagentProfileRegistry(
+        PluginHostManager plugins,
+        IMaieuticsRuntimeConfiguration runtime,
+        ILogger<SubagentProfileRegistry> logger)
+        : this(() => plugins, () => runtime, logger)
+    {
+    }
+
+    internal SubagentProfileRegistry(
+        Func<PluginHostManager?> pluginsAccessor,
+        Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
+        ILogger<SubagentProfileRegistry>? logger = null)
+    {
+        _pluginsAccessor = pluginsAccessor;
+        _runtimeAccessor = runtimeAccessor;
+        _logger = logger;
+    }
+
     internal SubagentProfileDefinition? Resolve(string name)
     {
         foreach (var profile in Snapshot())
@@ -46,14 +65,14 @@ internal sealed class SubagentProfileRegistry(
     internal IReadOnlyList<SubagentProfileDefinition> Snapshot()
     {
         var declared = new Dictionary<string, PluginSubagentProfile>(StringComparer.Ordinal);
-        foreach (var profile in pluginsAccessor()?.SnapshotSubagentProfiles() ?? [])
+        foreach (var profile in _pluginsAccessor()?.SnapshotSubagentProfiles() ?? [])
         {
             if (declared.TryGetValue(profile.Declaration.Name, out var existing) &&
                 (!profile.IsBuiltIn || existing.IsBuiltIn) &&
                 (!profile.IsBuiltIn && existing.IsBuiltIn ||
                  string.CompareOrdinal(profile.PluginId, existing.PluginId) >= 0))
             {
-                logger?.LogWarning(
+                _logger?.LogWarning(
                     "Subagent profile '{Name}' from plugin '{PluginId}' is shadowed by '{ExistingPluginId}'.",
                     profile.Declaration.Name, profile.PluginId, existing.PluginId);
                 continue;
@@ -63,7 +82,7 @@ internal sealed class SubagentProfileRegistry(
         }
 
         var overrides = new Dictionary<string, SubagentProfileOverride>(StringComparer.Ordinal);
-        foreach (var profile in runtimeAccessor?.Invoke()?.SnapshotSubagentProfileOverrides() ?? [])
+        foreach (var profile in _runtimeAccessor?.Invoke()?.SnapshotSubagentProfileOverrides() ?? [])
             overrides[profile.Name] = profile;
 
         var result = new List<SubagentProfileDefinition>();
@@ -88,7 +107,7 @@ internal sealed class SubagentProfileRegistry(
         {
             if (config.Description is not { } description || config.Instructions is not { } instructions)
             {
-                logger?.LogWarning(
+                _logger?.LogWarning(
                     "Subagent profile override '{Name}' has no matching plugin profile and no description/instructions.",
                     name);
                 continue;

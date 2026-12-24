@@ -11,9 +11,8 @@ namespace Maieutics.Commands;
 ///     Without a runtime configuration (persistence-less hosts, tests) the provider is
 ///     absent and sessions share the manager's process provider.
 /// </summary>
-internal sealed class MaieuticsSessionProfileProvider(IMaieuticsRuntimeConfiguration runtime) : IAgentRunProfileProvider
+internal sealed class MaieuticsSessionProfileProvider(IMaieuticsRunProfileProvider runProfiles) : IAgentRunProfileProvider
 {
-    private readonly IMaieuticsRuntimeConfiguration _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
     private readonly Lock _gate = new();
     private string? _overrideProfileId;
 
@@ -50,12 +49,12 @@ internal sealed class MaieuticsSessionProfileProvider(IMaieuticsRuntimeConfigura
         }
 
         if (overrideId is not null &&
-            await _runtime.AcquireProfileAsync(overrideId, cancellationToken).ConfigureAwait(false)
+            await runProfiles.AcquireProfileAsync(overrideId, cancellationToken).ConfigureAwait(false)
                 is { } overrideLease)
         {
             return overrideLease;
         }
 
-        return await _runtime.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        return await runProfiles.AcquireAsync(cancellationToken).ConfigureAwait(false);
     }
 }

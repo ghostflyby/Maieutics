@@ -21,7 +21,7 @@ public sealed class FrontendStructuredInputTests
         foreach (var name in new[] { "legacy", "structured" })
         {
             var request = JsonSerializer.Deserialize(fixture.RootElement.GetProperty(name),
-                FrontendJsonContext.Default.FrontendTurnRequest)
+                FrontendSessionJsonContext.Default.FrontendTurnRequest)
                 ?? throw new InvalidOperationException("Missing fixture request.");
             var submission = FrontendTurnSubmission.Create(request.Text, request.Input);
             Assert.Equal("[example](skill://absent)", submission.Text);
@@ -34,9 +34,9 @@ public sealed class FrontendStructuredInputTests
                     item => Assert.Equal("yes", Assert.IsType<FrontendPromptContext>(item).Arguments?["question"]),
                     item => Assert.Equal("note.txt", Assert.IsType<FrontendObjectContext>(item).Name));
                 var encoded = JsonSerializer.Serialize(new FrontendTurnRequest(Input: submission.Input),
-                    FrontendJsonContext.Default.FrontendTurnRequest);
+                    FrontendSessionJsonContext.Default.FrontendTurnRequest);
                 Assert.DoesNotContain("futureField", encoded);
-                var roundTrip = JsonSerializer.Deserialize(encoded, FrontendJsonContext.Default.FrontendTurnRequest);
+                var roundTrip = JsonSerializer.Deserialize(encoded, FrontendSessionJsonContext.Default.FrontendTurnRequest);
                 Assert.NotNull(roundTrip?.Input);
                 Assert.Equal(3, roundTrip.Input.Context?.Count);
             }
@@ -197,11 +197,14 @@ public sealed class FrontendStructuredInputTests
         await using var events = await harness.OpenEventsAsync(sessionId, budget.Token);
         await events.ReceiveFrameAsync(budget.Token);
         using var response = await harness.Client.PostAsJsonAsync($"/v1/agent/sessions/{sessionId}/queue",
-            new { items = new object[] {
+            new
+            {
+                items = new object[] {
                 new { text = "hold the queue" },
                 new { input = new { text = "", context = new[] { new { kind = "skill", name = "alpha" } } } },
                 new { input = new { text = "recover me", context = new[] { new { kind = "skill", name = "gone" } } } }
-            } }, budget.Token);
+            }
+            }, budget.Token);
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var accepted = await response.Content.ReadFromJsonAsync<JsonElement>(budget.Token);
         var lastId = accepted.GetProperty("items")[2].GetProperty("id").GetString();

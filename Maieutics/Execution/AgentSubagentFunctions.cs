@@ -20,28 +20,23 @@ internal sealed class AgentSubagentFunctions
         SubagentFunctionJsonContext.Default.Options;
 
     private readonly TaskResourceProvider _taskResources;
-    private readonly PermissionOverrideRegistry? _permissionOverrides;
+    private readonly PermissionOverrideRegistry _permissionOverrides;
     private readonly AgentTaskWaitCoordinator _waitCoordinator;
-    private readonly SubagentProfileRegistry? _profiles;
-
-    /// <summary>The approval gate's parent link, resolved lazily. The registry is the frontend
-    /// presenter, which depends (through the session service) on the run-profile provider that
-    /// consumes this very tool list — resolving it in the constructor would close a DI cycle.
-    /// Per-spawn resolution is long after composition has settled.</summary>
-    private readonly Func<IAgentChildScopeRegistry?>? _childScopes;
+    private readonly SubagentProfileRegistry _profiles;
+    private readonly IAgentChildScopeRegistry _childScopes;
 
     public AgentSubagentFunctions(
         TaskResourceProvider taskResources,
-        PermissionOverrideRegistry? permissionOverrides = null,
-        Func<IAgentChildScopeRegistry?>? childScopes = null,
-        AgentRequestRegistry? requests = null,
-        SubagentProfileRegistry? profiles = null)
+        PermissionOverrideRegistry permissionOverrides,
+        IAgentChildScopeRegistry childScopes,
+        AgentRequestRegistry requests,
+        SubagentProfileRegistry profiles)
     {
-        _taskResources = taskResources ?? throw new ArgumentNullException(nameof(taskResources));
+        _taskResources = taskResources;
         _permissionOverrides = permissionOverrides;
         _childScopes = childScopes;
         _profiles = profiles;
-        _waitCoordinator = new AgentTaskWaitCoordinator(requests ?? new AgentRequestRegistry());
+        _waitCoordinator = new AgentTaskWaitCoordinator(requests);
         Functions =
         [
             CreateFunction(
@@ -107,8 +102,8 @@ internal sealed class AgentSubagentFunctions
                     cancellationToken,
                     onChildSessionCreated: childSessionId =>
                     {
-                        _permissionOverrides?.RegisterChildScope(childSessionId, context.SessionId);
-                        _childScopes?.Invoke()?.RegisterChildScope(childSessionId, context.SessionId);
+                        _permissionOverrides.RegisterChildScope(childSessionId, context.SessionId);
+                        _childScopes.RegisterChildScope(childSessionId, context.SessionId);
                     })
                 .ConfigureAwait(false);
         }
@@ -147,7 +142,7 @@ internal sealed class AgentSubagentFunctions
         if (name.Length == 0)
             throw new AgentToolException(
                 "agent_spawn_invalid_arguments", "A subagent profile name must not be blank.");
-        return _profiles?.Resolve(name) ??
+        return _profiles.Resolve(name) ??
                throw new AgentToolException(
                    "agent_spawn_invalid_arguments",
                    $"No enabled subagent profile named '{name}' is available.");

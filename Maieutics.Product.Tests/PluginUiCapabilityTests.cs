@@ -64,9 +64,10 @@ public sealed class PluginUiCapabilityTests
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             TestContext.Current.CancellationToken);
 
+        using var views = new PluginViewService(harness.Manager);
         var assertion30 = await Assert.ThrowsAnyAsync<InvalidOperationException>(async () =>
         {
-            await harness.Manager.PublishUiFormAsync("plugin-without-ui", TestContext.Current.CancellationToken);
+            await views.PublishUiFormAsync("plugin-without-ui", TestContext.Current.CancellationToken);
         });
         Assert.Matches("(?is)^.*declares\\ no\\ ui\\ data\\ entry.*$", assertion30.Message);
     }
@@ -91,18 +92,18 @@ public sealed class PluginUiCapabilityTests
         if (OperatingSystem.IsWindows())
             Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
 
-        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
-            TestContext.Current.CancellationToken);
-        harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.UiModels]);
         var frames = new List<PluginUiFramePayload>();
         // `pluginId` exists only for the sink's per-frame assertion.
         // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
-        harness.Manager.UiFrameSink = (pluginId, frame, _) =>
-        {
-            Assert.Equal("plugin-1", pluginId);
-            frames.Add(frame);
-            return ValueTask.CompletedTask;
-        };
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            TestContext.Current.CancellationToken,
+            uiFrameSink: (pluginId, frame, _) =>
+            {
+                Assert.Equal("plugin-1", pluginId);
+                frames.Add(frame);
+                return ValueTask.CompletedTask;
+            });
+        harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.UiModels]);
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"ui-1\"," +
@@ -124,14 +125,14 @@ public sealed class PluginUiCapabilityTests
         if (OperatingSystem.IsWindows())
             Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
 
-        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
-            TestContext.Current.CancellationToken);
         var sinkRan = false;
-        harness.Manager.UiFrameSink = (_, _, _) =>
-        {
-            sinkRan = true;
-            return ValueTask.CompletedTask;
-        };
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            TestContext.Current.CancellationToken,
+            uiFrameSink: (_, _, _) =>
+            {
+                sinkRan = true;
+                return ValueTask.CompletedTask;
+            });
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"ui-2\"," +
@@ -149,15 +150,15 @@ public sealed class PluginUiCapabilityTests
         if (OperatingSystem.IsWindows())
             Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
 
-        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
-            TestContext.Current.CancellationToken);
-        harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.UiModels]);
         var sinkRan = false;
-        harness.Manager.UiFrameSink = (_, _, _) =>
-        {
-            sinkRan = true;
-            return ValueTask.CompletedTask;
-        };
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            TestContext.Current.CancellationToken,
+            uiFrameSink: (_, _, _) =>
+            {
+                sinkRan = true;
+                return ValueTask.CompletedTask;
+            });
+        harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.UiModels]);
 
         // An open without a target name is malformed.
         harness.Manager.HandleHostMessage(
@@ -177,10 +178,10 @@ public sealed class PluginUiCapabilityTests
             Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
 
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken,
+            uiFrameSink: (_, _, _) =>
+                throw new InvalidOperationException("No active session to publish plugin UI into."));
         harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.UiModels]);
-        harness.Manager.UiFrameSink = (_, _, _) =>
-            throw new InvalidOperationException("No active session to publish plugin UI into.");
 
         harness.Manager.HandleHostMessage(
             "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"ui-4\"," +

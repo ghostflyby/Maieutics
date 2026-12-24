@@ -2,7 +2,6 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Mcp;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Maieutics.Frontend;
 
@@ -24,13 +23,13 @@ internal interface IFrontendSessionFramePublisher
 /// directly; the input.request frame remains the fallback for comm-less frontends.</summary>
 internal sealed class FrontendElicitationPresenter(
     IFrontendSessionFramePublisher publisher,
-    FrontendFormModelHost formHost, AgentRequestRegistry? requests = null)
+    FrontendFormModelHost formHost,
+    AgentRequestRegistry requests)
     : IMcpElicitationPresenter
 {
     /// <summary>The maximum number of form fields derived from one elicitation schema.</summary>
     private const int MaxFormFields = 16;
 
-    private readonly AgentRequestRegistry _requests = requests ?? new AgentRequestRegistry();
     internal const string RequestIdPrefix = "elicit-";
 
     public async ValueTask<McpElicitationAnswer> PresentAsync(
@@ -48,7 +47,7 @@ internal sealed class FrontendElicitationPresenter(
             {
                 if (request.Password || request.Schema is not { } schema || !AgentRequestSchema.IsSupported(schema))
                     return new McpElicitationAnswer("cancel", null);
-                var result = await _requests.RequestAsync(caller, request.Message, schema, timeout,
+                var result = await requests.RequestAsync(caller, request.Message, schema, timeout,
                     cancellationToken, kind: "elicitation", serverId: request.ServerId).ConfigureAwait(false);
                 return new McpElicitationAnswer(result.Outcome, result.Value?.GetRawText());
             }
@@ -60,7 +59,7 @@ internal sealed class FrontendElicitationPresenter(
             Kind: "elicitation", ServerId: request.ServerId, Password: request.Password);
         try
         {
-            var answer = await _requests.RequestHumanAsync(session, request.Caller?.RunId, input, timeout,
+            var answer = await requests.RequestHumanAsync(session, request.Caller?.RunId, input, timeout,
                 cancellationToken, OpenLegacyAsync).ConfigureAwait(false);
             if (answer.Outcome is "decline" or "cancel")
                 return new McpElicitationAnswer(answer.Outcome, null);
@@ -84,7 +83,7 @@ internal sealed class FrontendElicitationPresenter(
         {
             if (!publisher.TryPublishPresentation(session, "input.request", JsonSerializer.SerializeToElement(
                     FrontendInputProjection.Request(input with { Scoped = false }),
-                    FrontendJsonContext.Default.FrontendInputRequest)))
+                    FrontendEventJsonContext.Default.FrontendInputRequest)))
                 return new HumanPresentation(false);
 
             var fields = DeriveFormFields(request);
@@ -94,13 +93,13 @@ internal sealed class FrontendElicitationPresenter(
                 new FrontendFormHandlers(
                     OnSubmit: (values, _) =>
                     {
-                        _requests.AnswerLegacy(id, "accept", JsonSerializer.Serialize(
-                            values, FrontendJsonContext.Default.DictionaryStringObject));
+                        requests.AnswerLegacy(id, "accept", JsonSerializer.Serialize(
+                            values, FrontendPluginJsonContext.Default.DictionaryStringObject));
                         return ValueTask.CompletedTask;
                     },
                     OnCancel: _ =>
                     {
-                        _requests.AnswerLegacy(id, "decline", "");
+                        requests.AnswerLegacy(id, "decline", "");
                         return ValueTask.CompletedTask;
                     }), token).ConfigureAwait(false);
             return new HumanPresentation(true, form);
@@ -201,21 +200,5 @@ internal sealed class FrontendElicitationPresenter(
 
     public bool TryCompleteInput(string requestId, string? action, string value) =>
         requestId.StartsWith(RequestIdPrefix, StringComparison.Ordinal) &&
-        _requests.AnswerLegacy(requestId, action ?? "accept", value);
-}
-
-/// <summary>Deferred composition wrapper: MaieuticsRuntimeConfiguration needs an
-/// IMcpElicitationPresenter at construction time, but the real presenter depends on
-/// FrontendSessionService, which depends back on the runtime configuration. Deferring the
-/// resolution to first use breaks that construction cycle; every caller resolves lazily
-/// per elicitation, long after composition has settled.</summary>
-internal sealed class DeferredElicitationPresenter(IServiceProvider services) : IMcpElicitationPresenter
-{
-    public ValueTask<McpElicitationAnswer> PresentAsync(
-        McpElicitationRequest request,
-        CancellationToken cancellationToken)
-    {
-        return services.GetRequiredService<FrontendElicitationPresenter>()
-            .PresentAsync(request, cancellationToken);
-    }
+        requests.AnswerLegacy(requestId, action ?? "accept", value);
 }

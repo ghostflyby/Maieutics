@@ -264,19 +264,25 @@ public sealed class ProcessSandboxTests : IDisposable
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(20));
         var publisher = new RecordingFramePublisher();
-        var presenter = new FrontendToolApprovalPresenter(publisher, NullLogger<FrontendToolApprovalPresenter>.Instance);
+        var presenter = new FrontendToolApprovalPresenter(
+            publisher,
+            NullLogger<FrontendToolApprovalPresenter>.Instance,
+            new ToolApprovalWaitTimeout(FrontendToolApprovalPresenter.DefaultWaitTimeout),
+            new AgentRequestRegistry(TimeProvider.System),
+            new AgentToolApprovalMemory(),
+            new AgentChildScopeRegistry());
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer,
             locateSeatbelt: () => null, locateBubblewrap: () => null);
         var functions = new ProcessSpawnFunctions(new ProcessExecution(sandbox, presenter),
             TestPermissionPolicies.Unconfigured(), Workspace.Create(_workspace.Path, _workspace.Path));
         var owner = AgentSessionId.Create();
-        const string command = """{"executable":"sh","arguments":["-c","printf '已启动' >> canary.txt"]}""";
+        const string command = """{"executable":"sh","arguments":["-c","printf '已启动' >> canary.txt"],"environmentNames":["PATH"]}""";
         var canary = Path.Combine(_workspace.Path, "canary.txt");
 
         var deniedLaunch = InvokeAsync(functions, "process_spawn", command, owner, budget.Token);
         await publisher.WaitForCountAsync(1, budget.Token);
         var deniedRequest = Assert.IsType<FrontendInputRequest>(
-            publisher.Single("input.request").Data.Deserialize(FrontendJsonContext.Default.FrontendInputRequest));
+            publisher.Single("input.request").Data.Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest));
         Assert.False(deniedRequest.AllowAlways ?? true);
         var displayed = Assert.IsType<string>(deniedRequest.Schema?.GetProperty("description").GetString());
         Assert.Contains("已启动", displayed, StringComparison.Ordinal);
@@ -296,7 +302,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var approvedLaunch = InvokeAsync(functions, "process_spawn", command, owner, budget.Token);
         await publisher.WaitForCountAsync(2, budget.Token);
         var approvedRequest = Assert.IsType<FrontendInputRequest>(
-            publisher.Published[1].Data.Deserialize(FrontendJsonContext.Default.FrontendInputRequest));
+            publisher.Published[1].Data.Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest));
         Assert.False(presenter.TryCompleteInput(deniedRequest.RequestId, "accept", string.Empty));
         Assert.True(presenter.TryCompleteInput(approvedRequest.RequestId, "accept", string.Empty));
         var result = Assert.IsType<JsonElement>(await approvedLaunch);

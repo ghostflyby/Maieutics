@@ -1,8 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Harness = Maieutics.Product.Tests.FrontendApiIntegrationTests.FrontendHarness;
 using GatedProvider = Maieutics.Testing.GatedModelProvider;
+using Harness = Maieutics.Product.Tests.FrontendApiIntegrationTests.FrontendHarness;
 
 namespace Maieutics.Product.Tests;
 

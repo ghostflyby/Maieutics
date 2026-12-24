@@ -62,10 +62,10 @@ internal interface IPluginModelProviderSource
 
 internal sealed class PluginModelProviderFactory(
     PluginHostManager hosts,
-    EndpointProbeStore? probes = null,
-    ILoggerFactory? loggerFactory = null) : IConfiguredChatClientFactory
+    EndpointProbeStore probes,
+    ILoggerFactory loggerFactory) : IConfiguredChatClientFactory
 {
-    private readonly ILogger? _logger = loggerFactory?.CreateLogger("Maieutics.Providers.Plugins");
+    private readonly ILogger _logger = loggerFactory.CreateLogger("Maieutics.Providers.Plugins");
 
     public string ProviderName => "Plugin";
 
@@ -84,7 +84,7 @@ internal sealed class PluginModelProviderFactory(
             definition: null,
             hosts,
             probes,
-            _logger is null ? null : message => _logger.LogWarning("{ProviderDiagnostic}", message));
+            message => _logger.LogWarning("{ProviderDiagnostic}", message));
     }
 
     /// <summary>Creates the source a plugin declaration contributes without a configured source.

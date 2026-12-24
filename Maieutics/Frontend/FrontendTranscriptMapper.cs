@@ -278,7 +278,7 @@ internal static class FrontendTranscriptMapper
         {
             return JsonSerializer.SerializeToElement(
                 Encoding.UTF8.GetString(data),
-                FrontendJsonContext.Default.String);
+                FrontendCoreJsonContext.Default.String);
         }
     }
 
@@ -287,7 +287,7 @@ internal static class FrontendTranscriptMapper
         if (arguments is null || arguments.Count == 0)
             return JsonSerializer.SerializeToElement(
                 new Dictionary<string, object?>(),
-                FrontendJsonContext.Default.DictionaryStringObject);
+                FrontendCoreJsonContext.Default.DictionaryStringObject);
 
         var converted = new Dictionary<string, object?>(arguments.Count, StringComparer.Ordinal);
         foreach (var (name, value) in arguments)
@@ -322,6 +322,6 @@ internal static class FrontendTranscriptMapper
     {
         return JsonSerializer.SerializeToElement(
             new Dictionary<string, object?>(),
-            FrontendJsonContext.Default.DictionaryStringObject);
+            FrontendCoreJsonContext.Default.DictionaryStringObject);
     }
 }

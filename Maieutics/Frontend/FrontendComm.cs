@@ -5,6 +5,12 @@ using Maieutics.DenoRepl;
 
 namespace Maieutics.Frontend;
 
+/// <summary>Forwards one frontend uplink comm frame to the session's REPL child.</summary>
+internal interface IFrontendCommUplink
+{
+    Task PushToReplAsync(string sessionId, ReplCommMessage message, CancellationToken cancellationToken);
+}
+
 /// <summary>
 ///     One session's comm plane (ADR 0024): the live-comm registry, a bounded replay
 ///     buffer of downlink frames with dense per-session sequences, and the fan-out to
@@ -238,15 +244,21 @@ internal sealed class FrontendCommRouter
 
     private const int RetainedSessionPlanes = 4;
 
-    private readonly Func<string, ReplCommMessage, CancellationToken, ValueTask> _pushToChild;
+    private readonly IFrontendCommUplink _uplink;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, FrontendCommStream> _planes = new(StringComparer.Ordinal);
     private readonly Queue<string> _planeOrder = [];
     private readonly Dictionary<(string SessionId, string CommId), IFrontendKernelCommOwner> _kernelOwners = new();
 
-    public FrontendCommRouter(Func<string, ReplCommMessage, CancellationToken, ValueTask> pushToChild)
+    internal FrontendCommRouter(Func<string, ReplCommMessage, CancellationToken, ValueTask> pushToChild)
     {
-        _pushToChild = pushToChild ?? throw new ArgumentNullException(nameof(pushToChild));
+        ArgumentNullException.ThrowIfNull(pushToChild);
+        _uplink = new DelegateUplink(pushToChild);
+    }
+
+    public FrontendCommRouter(IFrontendCommUplink uplink)
+    {
+        _uplink = uplink ?? throw new ArgumentNullException(nameof(uplink));
     }
 
     /// <summary>Downlink: a REPL comm frame arrived for a session. Widget state belongs to
@@ -330,7 +342,7 @@ internal sealed class FrontendCommRouter
 
         try
         {
-            await _pushToChild(sessionId, message, cancellationToken).ConfigureAwait(false);
+            await _uplink.PushToReplAsync(sessionId, message, cancellationToken).ConfigureAwait(false);
         }
         catch (InvalidOperationException exception)
         {
@@ -376,6 +388,18 @@ internal sealed class FrontendCommRouter
             }
 
             return plane;
+        }
+    }
+
+    private sealed class DelegateUplink(
+        Func<string, ReplCommMessage, CancellationToken, ValueTask> pushToChild) : IFrontendCommUplink
+    {
+        public async Task PushToReplAsync(
+            string sessionId,
+            ReplCommMessage message,
+            CancellationToken cancellationToken)
+        {
+            await pushToChild(sessionId, message, cancellationToken).ConfigureAwait(false);
         }
     }
 }

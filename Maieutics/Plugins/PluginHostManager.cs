@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
+using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
 using Maieutics.DenoRepl;
@@ -14,7 +15,6 @@ using Maieutics.Processes;
 using Maieutics.Providers.Plugins;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using static Maieutics.Plugins.PluginHostConnection;
 
@@ -151,9 +151,14 @@ internal readonly record struct ReplDeriveOutcome(bool Failed, string Message, i
 ///     host connections are attached here so the kernel can call into plugin workers without a
 ///     reverse dependency. The generic host starts and stops this same instance.
 /// </summary>
-internal sealed partial class PluginHostManager
-    : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource, ICompactionPromptSource, ISessionTitleSource
+internal sealed partial class PluginHostManager : IAsyncDisposable
 {
+    internal sealed record PluginViewContext(
+        PluginUiFormDefinition? Form,
+        string? Fingerprint,
+        bool CanInvokeTools,
+        CancellationToken HostLifetime);
+
     private readonly string _pluginDataRoot;
     private readonly string _socketPath;
     private readonly IMcpWorkspaceRootsSource? _workspaceRootsSource;
@@ -161,9 +166,59 @@ internal sealed partial class PluginHostManager
     private readonly SkillCatalog? _skillCatalog;
     private readonly VariableTable? _manifestVariables;
     private readonly Func<string?>? _workspaceRootAccessor;
-    private readonly PluginCapabilityDispatcher _capabilities;
+    private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
+    private readonly Func<string, JsonElement?>? _settingsResolver;
+    private readonly Func<string, bool>? _pluginEnabledResolver;
+    private readonly IReadOnlySet<string> _reservedToolNames;
+    private readonly Channel<PluginCapabilityInvocation> _capabilityQueue =
+        Channel.CreateBounded<PluginCapabilityInvocation>(new BoundedChannelOptions(256)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.DropWrite
+        });
 
     public PluginHostManager(
+        PluginHostOptions options,
+        ApplicationPaths applicationPaths,
+        DenoReplOptions denoOptions,
+        PluginHostModule modules,
+        ReplControlSessionRegistry sessionRegistry,
+        ILogger<PluginHostManager> logger,
+        ILoggerFactory loggerFactory,
+        TimeProvider timeProvider,
+        IMaieuticsRuntimeConfiguration runtimeConfiguration,
+        PluginManifestVariables manifestVariables,
+        Workspace workspace,
+        IMcpWorkspaceRootsSource workspaceRootsSource,
+        IMcpElicitationPresenter elicitationPresenter,
+        DenoPermissionBroker broker,
+        SkillCatalog skillCatalog,
+        IWindowsPipeBootstrap? windowsPipeBootstrap = null)
+        : this(
+            options.PluginsRoot,
+            applicationPaths.PluginDataRoot,
+            options.ControlSocketPath,
+            denoOptions,
+            modules,
+            sessionRegistry,
+            logger,
+            loggerFactory,
+            timeProvider,
+            workspaceRootsSource,
+            elicitationPresenter,
+            broker,
+            options.PluginApprovalsPath,
+            skillCatalog,
+            manifestVariables.Table,
+            () => workspace.RootPath,
+            options.IncludeBuiltInPlugins,
+            windowsPipeBootstrap,
+            runtimeConfiguration)
+    {
+    }
+
+    internal PluginHostManager(
         string pluginsRoot,
         string pluginDataRoot,
         string socketPath,
@@ -180,12 +235,12 @@ internal sealed partial class PluginHostManager
         SkillCatalog? skillCatalog = null,
         VariableTable? manifestVariables = null,
         Func<string?>? workspaceRootAccessor = null,
-        PluginWorkspaceCapabilities? workspaceCapabilities = null,
         bool includeBuiltInPlugins = false,
         IWindowsPipeBootstrap? windowsPipeBootstrap = null,
-        PluginModelCapabilities? modelCapabilities = null,
-        PluginSessionCapabilities? sessionCapabilities = null,
-        PluginMemoryCapabilities? memoryCapabilities = null)
+        IMaieuticsRuntimeConfiguration? runtimeConfiguration = null,
+        IReadOnlySet<string>? reservedToolNames = null,
+        Func<string, JsonElement?>? settingsResolver = null,
+        Func<string, bool>? pluginEnabledResolver = null)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
@@ -197,13 +252,19 @@ internal sealed partial class PluginHostManager
         _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
         _broker = broker;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _runtimeConfiguration = runtimeConfiguration;
+        _settingsResolver = settingsResolver;
+        _pluginEnabledResolver = pluginEnabledResolver;
+        _reservedToolNames = reservedToolNames is not null
+            ? reservedToolNames.ToHashSet(StringComparer.Ordinal)
+            : BuiltInToolClassifications.ReservedToolNames;
         _connection = new PluginHostConnection(_logger);
         _contributions = new ContributionCoordinator(_logger);
         _invocations = new ContributionCoordinator.Invocations(_contributions, _gate,
             id => _contributionsEnabled && !_lifetime.IsCancellationRequested && IsPluginActiveLock(id),
             () => _connection.WhenConnected, InvokeExtensionPointAsync);
         _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
-            pluginApprovalsPath, _timeProvider, _logger, InvalidatePluginViewsLock,
+            pluginApprovalsPath, _timeProvider, _logger, NotifyApprovalSnapshotChangedLock,
             blocked => ApplyApprovalSnapshotAsync(blocked));
         _pluginDataRoot = pluginDataRoot;
         _socketPath = socketPath;
@@ -215,8 +276,51 @@ internal sealed partial class PluginHostManager
         _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, pluginsRoot, _manifestVariables,
             _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
             () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock);
-        _capabilities = new PluginCapabilityDispatcher(_connection, _logger, IsCapabilityGranted,
-            () => _skillsDelivery, workspaceCapabilities, modelCapabilities, sessionCapabilities, memoryCapabilities);
+    }
+
+    internal ChannelReader<PluginCapabilityInvocation> CapabilityInvocations => _capabilityQueue.Reader;
+
+    internal event Action<IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>>? ApprovalSnapshotChanged;
+
+    private void NotifyApprovalSnapshotChangedLock()
+    {
+        ApprovalSnapshotChanged?.Invoke(_approvals.SnapshotLock());
+    }
+
+    internal int? PublishPluginSkills(string pluginId, IReadOnlyList<SkillDescriptor> skills) =>
+        _skillsDelivery?.Publish(pluginId, skills);
+
+    internal Task<bool> SendCapabilityReplyAsync(
+        WebSocket socket,
+        ReplEnvelope envelope,
+        CancellationToken cancellationToken) =>
+        _connection.PushAsync(socket, envelope, cancellationToken);
+
+    internal PluginViewContext? GetViewContext(string pluginId)
+    {
+        lock (_gate)
+        {
+            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return null;
+            var state = _approvals.StateLock(pluginId);
+            if (state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn)) return null;
+            var form = PublishedDescriptorsLock().FirstOrDefault(item => item.Id == pluginId)?.UiForm;
+            var fingerprint = _approvals.FingerprintLock(pluginId);
+            var canInvokeTools = IsPluginActiveLock(pluginId) &&
+                                 _capabilityGrants.TryGetValue(pluginId, out var grants) &&
+                                 grants.Contains(ReplCapabilityName.ToolsInvoke);
+            return new PluginViewContext(form, fingerprint, canInvokeTools, _lifetime.Token);
+        }
+    }
+
+    internal PluginUiFormDefinition? GetUiFormTemplate(string pluginId)
+    {
+        if (!_contributionsEnabled) return null;
+        lock (_gate)
+        {
+            return _approvals.StateLock(pluginId) is PluginApprovalState.Approved or PluginApprovalState.BuiltIn
+                ? PublishedDescriptorsLock().FirstOrDefault(item => item.Id == pluginId)?.UiForm
+                : null;
+        }
     }
 
     internal static IReadOnlySet<string> IdeQueryToolNames => PluginCapabilityDispatcher.IdeQueryToolNames;
@@ -307,7 +411,6 @@ internal sealed partial class PluginHostManager
 
     private readonly PluginApprovalCoordinator _approvals;
     private volatile bool _contributionsEnabled = true;
-    private Func<string, bool>? _pluginEnabledResolver;
 
     /// <summary>Single-flight for approval reconciles (approve, revoke, and the approval
     /// branch of watcher reloads): each pass spans state mutation, frame construction,
@@ -398,7 +501,6 @@ internal sealed partial class PluginHostManager
     private McpAdjustmentChain? _adjustmentChain;
     private PluginHostProcess? _process;
     private Task _processExitObservation = Task.CompletedTask;
-    private IReadOnlySet<string> _reservedToolNames = new HashSet<string>(StringComparer.Ordinal);
     private Task? _starting;
     private Task? _stopping;
     private string HostId { get; } = $"host-{Guid.NewGuid():N}"[..12];
@@ -465,28 +567,6 @@ internal sealed partial class PluginHostManager
     internal Task WaitUntilReadyAsync(CancellationToken cancellationToken)
     {
         return _readiness.Task.WaitAsync(cancellationToken);
-    }
-
-    /// <summary>Gets or sets the kernel capability executor. The composition root binds
-    /// this to the control host's script tool registry; capability requests arriving
-    /// before it is bound are refused with a typed <c>capability_unavailable</c> error.</summary>
-    internal PluginCapabilityExecutor? CapabilityExecutor
-    {
-        get => _capabilities.CapabilityExecutor;
-        set => _capabilities.CapabilityExecutor = value;
-    }
-
-    /// <summary>
-    ///     Composition-root sink for plugin UI frames (ADR 0038 stage 3): the comm plane
-    ///     lives in <c>Frontend</c>, which this namespace must not reference, so the
-    ///     frame crosses the boundary through this delegate. Typed producer failures are
-    ///     raised as <see cref="InvalidOperationException" /> and answered to the worker
-    ///     as <c>ui_frame_rejected</c>.
-    /// </summary>
-    internal PluginUiFrameSink? UiFrameSink
-    {
-        get => _capabilities.UiFrameSink;
-        set => _capabilities.UiFrameSink = value;
     }
 
     /// <summary>The export name serving <c>UiEvent</c> for a plugin (ADR 0038 stage 3):
@@ -785,50 +865,6 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    internal PluginUiFormDefinition? GetUiFormTemplate(string pluginId)
-    {
-        if (!_contributionsEnabled) return null;
-        lock (_gate)
-        {
-            return GetUiFormTemplateLock(pluginId);
-        }
-    }
-
-    /// <summary>Publishes a plugin's declarative `ui` form into the foreground session's
-    /// comm plane (ADR 0038 stage 3, data form): the same frame path the live lane uses,
-    /// with the plugin as uplink owner. Standalone tool forms use a session-addressed
-    /// view so tool arguments and cancellation belong to the opening client.</summary>
-    internal async ValueTask PublishUiFormAsync(
-        string pluginId,
-        CancellationToken cancellationToken)
-    {
-        var template = GetUiFormTemplate(pluginId);
-        if (template is null)
-            throw new InvalidOperationException($"Plugin '{pluginId}' declares no ui data entry.");
-        if (template.Error is { } error)
-            throw new InvalidOperationException($"Plugin '{pluginId}' ui entry is unusable: {error}");
-        if (UiFrameSink is null)
-            throw new InvalidOperationException("The kernel UI frame sink is not available.");
-
-        var commId = Guid.NewGuid().ToString("N");
-        var state = new Dictionary<string, object?>
-        {
-            ["fields"] = template.Fields,
-            ["values"] = new Dictionary<string, object?>(),
-        };
-        if (template.Title is not null) state["title"] = template.Title;
-        if (template.SubmitLabel is not null) state["submitLabel"] = template.SubmitLabel;
-        if (template.CancelLabel is not null) state["cancelLabel"] = template.CancelLabel;
-
-        var data = JsonSerializer.SerializeToElement(
-            new Dictionary<string, object?> { ["state"] = state },
-            ReplControlJsonContext.Default.DictionaryStringJsonElement);
-        await UiFrameSink(
-            pluginId,
-            new PluginUiFramePayload("open", commId, "maieutics.form", data),
-            cancellationToken).ConfigureAwait(false);
-    }
-
     internal PluginHostStatus GetStatus()
     {
         Task? startup;
@@ -942,15 +978,6 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    public void SetReservedToolNames(IReadOnlySet<string> names)
-    {
-        ArgumentNullException.ThrowIfNull(names);
-        lock (_gate)
-        {
-            _reservedToolNames = names.ToHashSet(StringComparer.Ordinal);
-        }
-    }
-
     /// <summary>
     ///     Caches the effective REPL policy the kernel computed for a session, keyed by session
     ///     id. A host-derived REPL report (<c>host.repl.spawned</c>) then registers this policy
@@ -976,16 +1003,6 @@ internal sealed partial class PluginHostManager
             _logger.LogDebug("Removed the cached REPL policy for session '{SessionId}'.", sessionId);
     }
 
-    void IReplPolicyRegistrar.RegisterReplPolicy(string sessionId, EffectivePolicy policy)
-    {
-        RegisterReplPolicy(sessionId, policy);
-    }
-
-    void IReplPolicyRegistrar.UnregisterReplPolicy(string sessionId)
-    {
-        UnregisterReplPolicy(sessionId);
-    }
-
     public IReadOnlyList<PluginRegistration> GetRegistrations(string extensionPoint)
     {
         lock (_gate)
@@ -999,9 +1016,7 @@ internal sealed partial class PluginHostManager
 
     /// <summary>Raised after a registry frame published a plugin set, so the configuration
     /// snapshot can pick up changed declarative model providers. Never raised under the gate.</summary>
-    internal Action? ModelProvidersChanged { get; set; }
-
-    internal Func<string, JsonElement?>? SettingsResolver { get; set; }
+    internal event Action? ModelProvidersChanged;
 
     internal static string FormatSessionId(string value) =>
         Guid.TryParse(value, out var parsed) ? parsed.ToString("D") : value;
@@ -1065,12 +1080,19 @@ internal sealed partial class PluginHostManager
         }
     }
 
+    private JsonElement? ResolvePluginSettingsCore(string pluginId, PluginSettingsSchema? schema)
+    {
+        if (_settingsResolver is not null) return _settingsResolver(pluginId);
+        return _runtimeConfiguration?.ResolvePluginSettings(pluginId, schema);
+    }
+
     internal JsonElement ResolveOptions(string pluginId, Func<string, JsonElement?>? fallback = null)
     {
+        var schema = FindActiveDescriptor(pluginId)?.SettingsSchema;
         JsonElement? settings = null;
         try
         {
-            settings = SettingsResolver?.Invoke(pluginId);
+            settings = ResolvePluginSettingsCore(pluginId, schema);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -1081,7 +1103,7 @@ internal sealed partial class PluginHostManager
         var legacy = fallback?.Invoke(pluginId);
         if (settings is not { } resolved) return legacy ?? EmptyOptions;
         if (legacy is not { ValueKind: JsonValueKind.Object } legacyObject) return resolved;
-        if (FindActiveDescriptor(pluginId)?.SettingsSchema is not null) return resolved;
+        if (schema is not null) return resolved;
         if (resolved.ValueKind != JsonValueKind.Object) return legacyObject;
 
         var merged = System.Text.Json.Nodes.JsonNode.Parse(resolved.GetRawText()) as System.Text.Json.Nodes.JsonObject ??
@@ -1098,7 +1120,7 @@ internal sealed partial class PluginHostManager
         JsonElement? settings;
         try
         {
-            settings = SettingsResolver?.Invoke(pluginId);
+            settings = ResolvePluginSettingsCore(pluginId, schema);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -1629,17 +1651,9 @@ internal sealed partial class PluginHostManager
             "Plugin contributions are {State}.", enabled ? "enabled" : "disabled");
     }
 
-    /// <summary>Supplies the live per-plugin enablement check for built-in plugins. The
-    /// resolver is consulted per snapshot, so a configuration reload deactivates a disabled
-    /// built-in plugin on the next run without restarting the host.</summary>
-    internal void SetPluginEnabledResolver(Func<string, bool>? resolver)
-    {
-        Volatile.Write(ref _pluginEnabledResolver, resolver);
-    }
-
     /// <summary>Republishes the active contribution set after a live configuration
-    /// change toggled the per-plugin enablement resolver. Re-enabled plugins rejoin the
-    /// active descriptors and their tool exports are forced through a describe pass.</summary>
+    /// change toggled per-plugin enablement. Re-enabled plugins rejoin the active descriptors
+    /// and their tool exports are forced through a describe pass.</summary>
     internal void RefreshPluginEnablement()
     {
         ContributionFrameInput? frame;
@@ -1659,12 +1673,17 @@ internal sealed partial class PluginHostManager
 
     internal void NotifyConfigurationChanged() => RefreshPluginEnablement();
 
+    private bool IsBuiltInPluginEnabled(string pluginId)
+    {
+        if (_pluginEnabledResolver is not null) return _pluginEnabledResolver(pluginId);
+        return _runtimeConfiguration?.IsPluginEnabled(pluginId) ?? true;
+    }
+
     private bool IsPluginDisabledLock(string pluginId)
     {
-        if (Volatile.Read(ref _pluginEnabledResolver) is not { } resolver) return false;
         if (_descriptors.FirstOrDefault(descriptor => descriptor.Id == pluginId) is not { IsBuiltIn: true })
             return false;
-        return !resolver(pluginId);
+        return !IsBuiltInPluginEnabled(pluginId);
     }
 
     private bool IsPluginDisabled(string pluginId)
@@ -1674,7 +1693,7 @@ internal sealed partial class PluginHostManager
 
     private bool IsPluginActiveLock(PluginDescriptor descriptor) =>
         !IsApprovalBlockedLock(descriptor.Id) &&
-        (!descriptor.IsBuiltIn || Volatile.Read(ref _pluginEnabledResolver)?.Invoke(descriptor.Id) != false);
+        (!descriptor.IsBuiltIn || IsBuiltInPluginEnabled(descriptor.Id));
 
     private bool IsPluginActiveLock(string pluginId) =>
         !IsApprovalBlockedLock(pluginId) && !IsPluginDisabledLock(pluginId);
@@ -1781,7 +1800,8 @@ internal sealed partial class PluginHostManager
         await _lifetime.CancelAsync().ConfigureAwait(false);
         _connection.FailPending("The plugin host is stopping.");
         await _watcher.StopAsync(shutdownBudget.Token).ConfigureAwait(false);
-        await _capabilities.DrainAsync(shutdownBudget.Token).ConfigureAwait(false);
+        if (_externallyStopped)
+            _capabilityQueue.Writer.TryComplete();
 
         PluginMcpCoordinator? coordinator;
         PluginToolCoordinator? tools;
@@ -1971,10 +1991,7 @@ internal sealed partial class PluginHostManager
         if (_toolCoordinator is not null) return;
         _toolCoordinator = new PluginToolCoordinator(
             InvokeExtensionPointAsync,
-            () =>
-            {
-                lock (_gate) return _reservedToolNames;
-            },
+            () => _reservedToolNames,
             _logger);
     }
 
@@ -2228,7 +2245,9 @@ internal sealed partial class PluginHostManager
         switch (envelope.Type)
         {
             case ReplMessageType.CapabilityInvoke:
-                _capabilities.Dispatch(envelope, _lifetime.Token);
+                if (_connection.Socket is { } socket)
+                    _capabilityQueue.Writer.TryWrite(
+                        new PluginCapabilityInvocation(socket, envelope, _lifetime.Token));
                 break;
             case ReplMessageType.ExtensionRegistry:
                 UpdateRegistry(ParsePayload<ExtensionRegistryPayload>(envelope));
@@ -2365,7 +2384,7 @@ internal sealed partial class PluginHostManager
     /// approval gate is re-checked here as depth: grants are rebuilt per reconcile, and a
     /// call racing a revoke must not slip through the microsecond between the state flip
     /// and the grant clear.</summary>
-    private bool IsCapabilityGranted(string pluginId, string capability)
+    internal bool IsCapabilityGranted(string pluginId, string capability)
     {
         lock (_gate)
         {
@@ -2673,11 +2692,7 @@ internal sealed partial class PluginHostManager
         McpServerDefinition definition,
         CancellationToken cancellationToken)
     {
-        IReadOnlySet<string> reservedNames;
-        lock (_gate)
-        {
-            reservedNames = _reservedToolNames;
-        }
+        var reservedNames = _reservedToolNames;
 
         // The same capability wiring the kernel-level servers used (ADR 0029): roots are
         // answered with the live workspace root when the definition opted in, and

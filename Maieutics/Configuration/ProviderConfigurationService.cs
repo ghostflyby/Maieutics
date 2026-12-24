@@ -130,7 +130,14 @@ internal sealed class ProviderConfigurationConflictException(string message) : I
 ///     to <c>maieutics.json</c>; API keys are stored in the secret store and referenced by
 ///     <c>ApiKeySecret</c>.
 /// </summary>
-internal sealed class ProviderConfigurationService : IDisposable
+internal sealed class ProviderConfigurationService(
+    MaieuticsConfigurationFile configurationFile,
+    IConfiguration configuration,
+    MaieuticsRuntimeConfiguration runtimeConfiguration,
+    MaieuticsModelCatalog modelCatalog,
+    MaieuticsConfigurationReloader reloader,
+    ApiKeySecretStore apiKeySecrets,
+    ILogger<ProviderConfigurationService> logger) : IDisposable
 {
     private static readonly TimeSpan CrossProcessLockTimeout = TimeSpan.FromSeconds(5);
 
@@ -145,26 +152,7 @@ internal sealed class ProviderConfigurationService : IDisposable
         Indented = true
     };
 
-    private readonly MaieuticsConfigurationFile _configurationFile;
-    private readonly IConfiguration _configuration;
-    private readonly MaieuticsRuntimeConfiguration _runtimeConfiguration;
-    private readonly ApiKeySecretStore _apiKeySecrets;
-    private readonly ILogger<ProviderConfigurationService>? _logger;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
-
-    internal ProviderConfigurationService(
-        MaieuticsConfigurationFile configurationFile,
-        IConfiguration configuration,
-        MaieuticsRuntimeConfiguration runtimeConfiguration,
-        ApiKeySecretStore apiKeySecrets,
-        ILogger<ProviderConfigurationService>? logger = null)
-    {
-        _configurationFile = configurationFile ?? throw new ArgumentNullException(nameof(configurationFile));
-        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-        _runtimeConfiguration = runtimeConfiguration ?? throw new ArgumentNullException(nameof(runtimeConfiguration));
-        _apiKeySecrets = apiKeySecrets ?? throw new ArgumentNullException(nameof(apiKeySecrets));
-        _logger = logger;
-    }
 
     public void Dispose()
     {
@@ -173,10 +161,10 @@ internal sealed class ProviderConfigurationService : IDisposable
 
     internal async Task<ProviderConfigSnapshot> GetSnapshotAsync(CancellationToken cancellationToken)
     {
-        var fileRoot = TryReadConfigDocument(_configurationFile.Path, out var fileExists, out var configFingerprint);
+        var fileRoot = TryReadConfigDocument(configurationFile.Path, out var fileExists, out var configFingerprint);
         var maieuticsNode = fileRoot is null ? null : TryGetObject(fileRoot, MaieuticsOptions.SectionName);
         var usesLegacySchema = HasLegacySchema(maieuticsNode) || HasLegacySchemaInConfiguration();
-        var writable = !string.IsNullOrWhiteSpace(_configurationFile.Path) && !usesLegacySchema;
+        var writable = !string.IsNullOrWhiteSpace(configurationFile.Path) && !usesLegacySchema;
 
         var configSources = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
         if (TryGetObject(maieuticsNode, "Sources") is { } sourcesObj)
@@ -198,11 +186,11 @@ internal sealed class ProviderConfigurationService : IDisposable
             }
         }
 
-        var runtimeSources = _runtimeConfiguration.GetRuntimeSourceSummaries();
+        var runtimeSources = modelCatalog.GetRuntimeSourceSummaries();
         var runtimeSourceMap = runtimeSources.ToDictionary(
             static item => item.Id,
             StringComparer.OrdinalIgnoreCase);
-        var cachedBySource = _runtimeConfiguration.GetCachedAutomaticModelProfiles()
+        var cachedBySource = modelCatalog.GetCachedAutomaticModelProfiles()
             .GroupBy(static profile => profile.SourceId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(
                 static group => group.Key,
@@ -294,8 +282,8 @@ internal sealed class ProviderConfigurationService : IDisposable
                 CachedModels: cachedModels ?? []));
         }
 
-        var selection = _runtimeConfiguration.GetModelProfileSelection();
-        var status = _runtimeConfiguration.GetStatus();
+        var selection = modelCatalog.GetModelProfileSelection();
+        var lastReload = runtimeConfiguration.LastReload;
         var profileEntries = new List<ProviderProfileEntry>();
         var seenProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -313,7 +301,7 @@ internal sealed class ProviderConfigurationService : IDisposable
                 Synthetic: !inFile,
                 MaxOutputTokens: inFile ? GetInt(entry, "MaxOutputTokens") : null,
                 ReasoningEffort: inFile ? GetString(entry, "ReasoningEffort") : null,
-                ContextWindow: inFile ? GetLong(entry, "ContextWindow") : _runtimeConfiguration.GetContextWindow(runtimeProfile.Id),
+                ContextWindow: inFile ? GetLong(entry, "ContextWindow") : modelCatalog.GetContextWindow(runtimeProfile.Id),
                 EnableWebFetch: inFile && (GetBool(entry, "EnableWebFetch") ?? false),
                 EnableCodeInterpreter: inFile && (GetBool(entry, "EnableCodeInterpreter") ?? false),
                 FileSearchVectorStoreId: inFile ? GetString(entry, "FileSearchVectorStoreId") : null));
@@ -347,16 +335,16 @@ internal sealed class ProviderConfigurationService : IDisposable
 
         _ = fileExists;
         return new ProviderConfigSnapshot(
-            _configurationFile.Path,
+            configurationFile.Path,
             writable,
             usesLegacySchema,
-            _apiKeySecrets.StorageBackendWireName,
-            _apiKeySecrets.IsNativeProtected,
+            apiKeySecrets.StorageBackendWireName,
+            apiKeySecrets.IsNativeProtected,
             selection.DefaultProfileId,
             selection.SelectedProfileId,
-            status.Version,
+            runtimeConfiguration.Version,
             configFingerprint,
-            status.LastReload.Outcome.ToString(),
+            lastReload.Outcome.ToString(),
             sourceEntries,
             profileEntries);
     }
@@ -416,7 +404,7 @@ internal sealed class ProviderConfigurationService : IDisposable
                 }
                 else if (!string.IsNullOrWhiteSpace(existingSecretName))
                 {
-                    var existingSecret = await _apiKeySecrets.TryGetAsync(existingSecretName, cancellationToken).ConfigureAwait(false);
+                    var existingSecret = await apiKeySecrets.TryGetAsync(existingSecretName, cancellationToken).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(existingSecret))
                     {
                         resolvedValidationKey = existingSecret;
@@ -453,8 +441,8 @@ internal sealed class ProviderConfigurationService : IDisposable
 
                 if (targetApiKeySecret is not null && !string.IsNullOrWhiteSpace(request.ApiKey))
                 {
-                    previousSecretValue = await _apiKeySecrets.TryGetAsync(targetApiKeySecret, cancellationToken).ConfigureAwait(false);
-                    await _apiKeySecrets.SetAsync(targetApiKeySecret, request.ApiKey.Trim(), cancellationToken).ConfigureAwait(false);
+                    previousSecretValue = await apiKeySecrets.TryGetAsync(targetApiKeySecret, cancellationToken).ConfigureAwait(false);
+                    await apiKeySecrets.SetAsync(targetApiKeySecret, request.ApiKey.Trim(), cancellationToken).ConfigureAwait(false);
                     secretMutated = true;
                 }
 
@@ -596,7 +584,7 @@ internal sealed class ProviderConfigurationService : IDisposable
                 var maieutics = GetOrCreateObject(root, MaieuticsOptions.SectionName);
                 EnsureNotLegacySchema(maieutics);
 
-                var knownSources = new HashSet<string>(_runtimeConfiguration.GetModelSourceIds(), StringComparer.OrdinalIgnoreCase);
+                var knownSources = new HashSet<string>(modelCatalog.GetModelSourceIds(), StringComparer.OrdinalIgnoreCase);
                 if (TryGetObject(maieutics, "Sources") is { } sourcesObj)
                 {
                     foreach (var (key, _) in sourcesObj) knownSources.Add(key);
@@ -723,7 +711,7 @@ internal sealed class ProviderConfigurationService : IDisposable
                 var maieutics = GetOrCreateObject(root, MaieuticsOptions.SectionName);
                 EnsureNotLegacySchema(maieutics);
 
-                var knownSources = new HashSet<string>(_runtimeConfiguration.GetModelSourceIds(), StringComparer.OrdinalIgnoreCase);
+                var knownSources = new HashSet<string>(modelCatalog.GetModelSourceIds(), StringComparer.OrdinalIgnoreCase);
                 if (TryGetObject(maieutics, "Sources") is { } sourcesObj)
                 {
                     foreach (var (key, _) in sourcesObj) knownSources.Add(key);
@@ -737,7 +725,7 @@ internal sealed class ProviderConfigurationService : IDisposable
 
                 var profiles = GetOrCreateObject(maieutics, "Profiles");
                 var readOnlyRuntimeProfileIds = new HashSet<string>(
-                    _runtimeConfiguration.GetModelProfileSelection().Profiles.Select(static p => p.Id),
+                    modelCatalog.GetModelProfileSelection().Profiles.Select(static p => p.Id),
                     StringComparer.OrdinalIgnoreCase);
                 foreach (var (existingProfileKey, _) in profiles)
                     readOnlyRuntimeProfileIds.Remove(existingProfileKey);
@@ -898,7 +886,7 @@ internal sealed class ProviderConfigurationService : IDisposable
                 var maieutics = GetOrCreateObject(root, MaieuticsOptions.SectionName);
                 EnsureNotLegacySchema(maieutics);
 
-                var selection = _runtimeConfiguration.GetModelProfileSelection();
+                var selection = modelCatalog.GetModelProfileSelection();
                 var profiles = TryGetObject(maieutics, "Profiles");
                 var existsInFile = FindPropertyName(profiles, profileId) is not null;
                 var existsInRuntime = selection.Profiles.Any(p =>
@@ -1077,7 +1065,7 @@ internal sealed class ProviderConfigurationService : IDisposable
         {
             WriteJsonAtomically(configPath, root, originalUnixMode);
             fileWritten = true;
-            var reload = await _runtimeConfiguration.ReloadNowAsync(cancellationToken).ConfigureAwait(false);
+            var reload = await reloader.ReloadNowAsync(cancellationToken).ConfigureAwait(false);
             if (reload.Outcome == MaieuticsConfigurationReloadOutcome.Rejected)
             {
                 rolledBack = true;
@@ -1128,18 +1116,18 @@ internal sealed class ProviderConfigurationService : IDisposable
             .ConfigureAwait(false);
         try
         {
-            await _runtimeConfiguration.ReloadNowAsync(CancellationToken.None).ConfigureAwait(false);
+            await reloader.ReloadNowAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            _logger?.LogWarning(exception, "Failed to re-sync runtime configuration after rolling back maieutics.json.");
+            logger.LogWarning(exception, "Failed to re-sync runtime configuration after rolling back maieutics.json.");
         }
     }
 
     private (string ConfigPath, byte[]? OriginalBytes, bool FileExisted, UnixFileMode? OriginalUnixMode, JsonObject Root)
         ReadWritableDocument()
     {
-        var path = _configurationFile.Path;
+        var path = configurationFile.Path;
         if (string.IsNullOrWhiteSpace(path))
             throw new InvalidOperationException("No writable maieutics.json configuration path is configured.");
 
@@ -1243,7 +1231,7 @@ internal sealed class ProviderConfigurationService : IDisposable
 
     private async Task<T> ExecuteWithFileLockAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
     {
-        var path = _configurationFile.Path;
+        var path = configurationFile.Path;
         if (string.IsNullOrWhiteSpace(path))
             throw new InvalidOperationException("No writable maieutics.json configuration path is configured.");
 
@@ -1417,7 +1405,7 @@ internal sealed class ProviderConfigurationService : IDisposable
         }
         catch (Exception exception)
         {
-            _logger?.LogWarning(exception, "Failed to restore maieutics.json after a rejected update.");
+            logger.LogWarning(exception, "Failed to restore maieutics.json after a rejected update.");
         }
     }
 
@@ -1426,13 +1414,13 @@ internal sealed class ProviderConfigurationService : IDisposable
         try
         {
             if (string.IsNullOrWhiteSpace(previousValue))
-                await _apiKeySecrets.DeleteAsync(secretName, CancellationToken.None).ConfigureAwait(false);
+                await apiKeySecrets.DeleteAsync(secretName, CancellationToken.None).ConfigureAwait(false);
             else
-                await _apiKeySecrets.SetAsync(secretName, previousValue, CancellationToken.None).ConfigureAwait(false);
+                await apiKeySecrets.SetAsync(secretName, previousValue, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            _logger?.LogWarning(exception, "Failed to restore API key secret '{SecretName}' after rollback.", secretName);
+            logger.LogWarning(exception, "Failed to restore API key secret '{SecretName}' after rollback.", secretName);
         }
     }
 
@@ -1440,11 +1428,11 @@ internal sealed class ProviderConfigurationService : IDisposable
     {
         try
         {
-            await _apiKeySecrets.DeleteAsync(secretName, CancellationToken.None).ConfigureAwait(false);
+            await apiKeySecrets.DeleteAsync(secretName, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            _logger?.LogWarning(exception, "Failed to remove API key secret '{SecretName}'.", secretName);
+            logger.LogWarning(exception, "Failed to remove API key secret '{SecretName}'.", secretName);
         }
     }
 
@@ -1499,7 +1487,7 @@ internal sealed class ProviderConfigurationService : IDisposable
 
         if (!string.IsNullOrWhiteSpace(secretName))
         {
-            var exists = await _apiKeySecrets.HasSecretAsync(secretName, cancellationToken).ConfigureAwait(false);
+            var exists = await apiKeySecrets.HasSecretAsync(secretName, cancellationToken).ConfigureAwait(false);
             return ("secret-store", exists);
         }
 
@@ -1511,7 +1499,7 @@ internal sealed class ProviderConfigurationService : IDisposable
 
     private string? TryGetEnvironmentApiKey(string sourceId, JsonObject? existingFileEntry)
     {
-        var configured = _configuration[$"{MaieuticsOptions.SectionName}:Sources:{sourceId}:ApiKey"];
+        var configured = configuration[$"{MaieuticsOptions.SectionName}:Sources:{sourceId}:ApiKey"];
         if (string.IsNullOrWhiteSpace(configured)) return null;
 
         var fileKey = GetString(existingFileEntry, "ApiKey");
@@ -1544,14 +1532,14 @@ internal sealed class ProviderConfigurationService : IDisposable
         }
         catch (Exception exception)
         {
-            _logger?.LogWarning(exception, "Failed to read active maieutics.json for provider configuration snapshot.");
+            logger.LogWarning(exception, "Failed to read active maieutics.json for provider configuration snapshot.");
             return null;
         }
     }
 
     private bool HasLegacySchemaInConfiguration()
     {
-        var root = _configuration.GetSection(MaieuticsOptions.SectionName);
+        var root = configuration.GetSection(MaieuticsOptions.SectionName);
         return root.GetSection("Model").GetChildren().Any() ||
                root.GetSection("Providers").GetChildren().Any();
     }

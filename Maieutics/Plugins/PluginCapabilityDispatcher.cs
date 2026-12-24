@@ -9,18 +9,16 @@ using static Maieutics.Plugins.PluginHostConnection;
 namespace Maieutics.Plugins;
 
 internal sealed class PluginCapabilityDispatcher(
-    PluginHostConnection connection,
+    PluginHostManager pluginHosts,
     ILogger logger,
-    Func<string, string, bool> isCapabilityGranted,
-    Func<SkillsContributionDelivery?> skills,
-    PluginWorkspaceCapabilities? workspace,
-    PluginModelCapabilities? modelCapabilities,
-    PluginSessionCapabilities? sessionCapabilities,
-    PluginMemoryCapabilities? memoryCapabilities)
+    PluginWorkspaceCapabilities? workspace = null,
+    PluginModelCapabilities? modelCapabilities = null,
+    PluginSessionCapabilities? sessionCapabilities = null,
+    PluginMemoryCapabilities? memoryCapabilities = null,
+    PluginCapabilityExecutor? capabilityExecutor = null,
+    PluginUiFrameSink? uiFrameSink = null)
 {
     private readonly Lock _gate = new();
-    internal PluginCapabilityExecutor? CapabilityExecutor { get; set; }
-    internal PluginUiFrameSink? UiFrameSink { get; set; }
 
     /// <summary>The read-only IDE tools `ide.query` may invoke (ADR 0042 decision 8's
     /// read group, as tool names): hover, navigation, symbols, the aggregate and
@@ -40,9 +38,9 @@ internal sealed class PluginCapabilityDispatcher(
 
     private readonly List<Task> _capabilityCalls = [];
 
-    internal void Dispatch(ReplEnvelope envelope, CancellationToken generation)
+    internal void Dispatch(WebSocket socket, ReplEnvelope envelope, CancellationToken generation)
     {
-        if (connection.Socket is not { } socket || envelope.CorrelationId is null) return;
+        if (envelope.CorrelationId is null) return;
 
         lock (_gate)
         {
@@ -127,7 +125,7 @@ internal sealed class PluginCapabilityDispatcher(
                 return;
             }
 
-            if (!isCapabilityGranted(request.PluginId, request.Capability))
+            if (!pluginHosts.IsCapabilityGranted(request.PluginId, request.Capability))
             {
                 await PushCapabilityErrorAsync(
                     socket,
@@ -253,7 +251,7 @@ internal sealed class PluginCapabilityDispatcher(
                     return;
                 }
 
-                var uiSink = UiFrameSink;
+                var uiSink = uiFrameSink;
                 if (uiSink is null)
                 {
                     await PushCapabilityErrorAsync(
@@ -314,9 +312,7 @@ internal sealed class PluginCapabilityDispatcher(
                     return;
                 }
 
-                var publishedCount = skills() is { } delivery
-                    ? delivery.Publish(request.PluginId, published)
-                    : null;
+                var publishedCount = pluginHosts.PublishPluginSkills(request.PluginId, published);
                 if (publishedCount is null)
                 {
                     await PushCapabilityErrorAsync(
@@ -343,7 +339,7 @@ internal sealed class PluginCapabilityDispatcher(
                 return;
             }
 
-            var executor = CapabilityExecutor;
+            var executor = capabilityExecutor;
             if (executor is null)
             {
                 await PushCapabilityErrorAsync(
@@ -478,6 +474,6 @@ internal sealed class PluginCapabilityDispatcher(
         ReplEnvelope envelope,
         CancellationToken cancellationToken)
     {
-        await connection.PushAsync(socket, envelope, cancellationToken).ConfigureAwait(false);
+        await pluginHosts.SendCapabilityReplyAsync(socket, envelope, cancellationToken).ConfigureAwait(false);
     }
 }

@@ -476,7 +476,7 @@ internal sealed class FrontendConversationView(string sessionId)
         status.ValueKind == JsonValueKind.String && status.GetString() == "error" ? "error" : "ok";
 
     private FrontendViewTool ReadTool(string id) =>
-        _byId.GetValueOrDefault(id)?.Presentation?.Value?.Deserialize(FrontendJsonContext.Default.FrontendViewTool)
+        _byId.GetValueOrDefault(id)?.Presentation?.Value?.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool)
         ?? new FrontendViewTool(id, "tool", "running");
 
     private void PutToolLocked(string id, string run, FrontendViewTool tool, List<FrontendViewOperation> operations)
@@ -493,7 +493,7 @@ internal sealed class FrontendConversationView(string sessionId)
         }
         PutLocked(id, run, "tool", $"{tool.Tool}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}",
             tool.Status == "running" ? "open" : "sealed", operations,
-            new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendJsonContext.Default.FrontendViewTool)),
+            new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool)),
             fetch: ReadFetchDiagnostics(tool));
     }
 

@@ -4,9 +4,14 @@ using Maieutics.DenoExecution;
 
 namespace Maieutics.Plugins;
 
-internal sealed class PluginHostModule(DenoModuleCache? cache = null)
+internal sealed class PluginHostModule(DenoModuleCache cache)
 {
-    private readonly DenoModuleCache _cache = cache ?? DenoModuleCache.Default;
+    internal PluginHostModule()
+        : this(DenoModuleCache.Default)
+    {
+    }
+
+    private readonly DenoModuleCache _cache = cache;
 
     /// <summary>Import-map keys owned by the host materialization itself. Plugin
     /// imports colliding with these are skipped: overriding them would redirect the

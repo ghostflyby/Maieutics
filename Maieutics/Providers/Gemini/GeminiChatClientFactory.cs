@@ -16,13 +16,17 @@ internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
     private readonly ApiKeySecretStore? _apiKeySecrets;
 
     public GeminiChatClientFactory(
-        EndpointProbeStore? probes = null,
-        ILoggerFactory? loggerFactory = null,
-        ApiKeySecretStore? apiKeySecrets = null)
+        EndpointProbeStore probes,
+        ILoggerFactory loggerFactory,
+        ApiKeySecretStore apiKeySecrets)
     {
         _probes = probes;
-        _logger = loggerFactory?.CreateLogger("Maieutics.Providers.Gemini");
+        _logger = loggerFactory.CreateLogger("Maieutics.Providers.Gemini");
         _apiKeySecrets = apiKeySecrets;
+    }
+
+    internal GeminiChatClientFactory()
+    {
     }
 
     public string ProviderName => "Google";

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Channels;
 using Maieutics.Agent;
@@ -7,7 +8,6 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
-using System.Runtime.CompilerServices;
 
 namespace Maieutics.Product.Tests;
 
@@ -27,7 +27,7 @@ public sealed class FrontendRunStreamTests
             displayId: null,
             JsonSerializer.SerializeToElement(
                 new FrontendInputRequest("input-abc-1", "Name:", true),
-                FrontendJsonContext.Default.FrontendInputRequest),
+                FrontendEventJsonContext.Default.FrontendInputRequest),
             TestContext.Current.CancellationToken);
 
         var (frames, channel) = stream.Subscribe(sinceSequence: 0);
@@ -62,7 +62,7 @@ public sealed class FrontendRunStreamTests
                     Kind: FrontendInputKind.Approval,
                     Tool: "remove_file",
                     Reason: "It may destroy data."),
-                FrontendJsonContext.Default.FrontendInputRequest),
+                FrontendEventJsonContext.Default.FrontendInputRequest),
             TestContext.Current.CancellationToken);
 
         var (frames, channel) = stream.Subscribe(sinceSequence: 0);
@@ -100,7 +100,7 @@ public sealed class FrontendRunStreamTests
                     Kind: FrontendInputKind.Approval,
                     Tool: "remove_file",
                     Reason: "It may destroy data."),
-                FrontendJsonContext.Default.FrontendInputRequest),
+                FrontendEventJsonContext.Default.FrontendInputRequest),
             TestContext.Current.CancellationToken);
 
         // The reconnecting client resumes from the last sequence it observed. The request
@@ -158,7 +158,7 @@ public sealed class FrontendRunStreamTests
             Tool: "remove_file",
             Reason: "It may destroy data.");
 
-        var json = JsonSerializer.Serialize(frame, FrontendJsonContext.Default.FrontendEventFrame);
+        var json = JsonSerializer.Serialize(frame, FrontendEventJsonContext.Default.FrontendEventFrame);
 
         Assert.Contains("\"kind\":\"approval\"", json);
         Assert.Contains("\"tool\":\"remove_file\"", json);
@@ -221,7 +221,7 @@ public sealed class FrontendRunStreamTests
                 displayId: null,
                 JsonSerializer.SerializeToElement(
                     new FrontendInputRequest("approve-replay-1", "Allow?", Password: false),
-                    FrontendJsonContext.Default.FrontendInputRequest),
+                    FrontendEventJsonContext.Default.FrontendInputRequest),
                 deadline.Token);
             var (active, channel) = stream.Subscribe(sinceSequence: 0);
             try
@@ -248,7 +248,7 @@ public sealed class FrontendRunStreamTests
         Assert.Contains(settled, frame => frame.Type == "run.completed");
         Assert.Contains("\"runActive\":false", JsonSerializer.Serialize(
             historical,
-            FrontendJsonContext.Default.FrontendEventFrame));
+            FrontendEventJsonContext.Default.FrontendEventFrame));
     }
 
     [Fact(Timeout = 30_000)]

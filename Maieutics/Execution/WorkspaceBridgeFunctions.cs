@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Agent;
+using Maieutics.DenoRepl;
 using Maieutics.Permissions;
 using Microsoft.Extensions.AI;
 
@@ -37,6 +38,16 @@ internal sealed class WorkspaceBridgeFunctions
     private readonly PermissionPolicyAcquirer? _acquirer;
     private readonly Func<string, EffectivePolicy?>? _replPolicyLookup;
     private readonly InstructionSurfaceRegistry _instructionSurfaces;
+
+    public WorkspaceBridgeFunctions(
+        Workspace workspace,
+        IWorkspaceIoBridge bridge,
+        PermissionPolicyAcquirer acquirer,
+        ReplOwnerPolicyCache ownerPolicies,
+        InstructionSurfaceRegistry instructionSurfaces)
+        : this(workspace, bridge, acquirer, ownerPolicies.TryGet, instructionSurfaces)
+    {
+    }
 
     internal WorkspaceBridgeFunctions(
         Workspace workspace,

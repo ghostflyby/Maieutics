@@ -6,6 +6,7 @@ using System.Text.Json.Serialization.Metadata;
 using Maieutics.Agent;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Plugins;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -27,20 +28,43 @@ internal sealed partial class ReplControlHost : IDisposable
     private const string AuthorizedIdentityItem = "Maieutics.Control.AuthorizedIdentity";
 
     private readonly ConcurrentDictionary<string, SessionBusConnection> _connections = new(StringComparer.Ordinal);
+    private readonly ControlChannelEndpoint _endpoint;
+    private readonly ReplCommConnections _commConnections;
     private readonly Func<string, ReplCommMessage, CancellationToken, ValueTask>? _commFrontendSink;
     private readonly ILogger<ReplControlHost> _logger;
     private readonly ReplControlCredentialRegistry? _credentialRegistry;
-    private readonly IWindowsPipeBootstrap? _windowsPipeBootstrap;
     private readonly ResourceRegistry? _resources;
-
-    private readonly ReplOperationRegistry _operations = new();
     private readonly PluginHostManager? _pluginHosts;
     private readonly ReplControlSessionRegistry _registry;
-    private readonly IReadOnlyList<AIFunction> _scriptTools;
+    private readonly ReplScriptToolExecutor _toolExecutor;
     private readonly ModelOrchestrationSurface? _orchestration;
-    private string? _controlAddress;
 
     public ReplControlHost(
+        ControlChannelEndpoint endpoint,
+        ReplControlSessionRegistry registry,
+        ILogger<ReplControlHost> logger,
+        ReplScriptToolExecutor toolExecutor,
+        PluginHostManager pluginHosts,
+        ReplControlCredentialRegistry credentials,
+        FrontendOptions frontendOptions,
+        FrontendCommRouter commRouter,
+        ResourceRegistry resources,
+        ModelOrchestrationSurface orchestration,
+        ReplCommConnections commConnections)
+    {
+        _endpoint = endpoint;
+        _registry = registry;
+        _logger = logger;
+        _toolExecutor = toolExecutor;
+        _pluginHosts = pluginHosts;
+        _credentialRegistry = credentials;
+        _commFrontendSink = frontendOptions.Enabled ? commRouter.AcceptFromReplAsync : null;
+        _resources = resources;
+        _orchestration = orchestration;
+        _commConnections = commConnections;
+    }
+
+    internal ReplControlHost(
         string socketPath,
         ReplControlSessionRegistry registry,
         ILogger<ReplControlHost> logger,
@@ -50,36 +74,35 @@ internal sealed partial class ReplControlHost : IDisposable
         IWindowsPipeBootstrap? windowsPipeBootstrap = null,
         Func<string, ReplCommMessage, CancellationToken, ValueTask>? commFrontendSink = null,
         ResourceRegistry? resources = null,
-        ModelOrchestrationSurface? orchestration = null)
+        ModelOrchestrationSurface? orchestration = null,
+        ReplCommConnections? commConnections = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
-        SocketPath = socketPath;
+        _endpoint = new ControlChannelEndpoint(socketPath, windowsPipeBootstrap);
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _scriptTools = scriptTools ?? [];
         _pluginHosts = pluginHosts;
+        _toolExecutor = new ReplScriptToolExecutor(scriptTools ?? [], _logger, pluginHosts);
         _credentialRegistry = credentials;
-        _windowsPipeBootstrap = windowsPipeBootstrap;
         _commFrontendSink = commFrontendSink;
         _resources = resources;
         _orchestration = orchestration;
+        _commConnections = commConnections ?? new ReplCommConnections();
     }
 
     /// <summary>Gets the Unix socket path used by the process-wide channel on Unix.</summary>
-    public string SocketPath { get; }
+    public string SocketPath => _endpoint.SocketPath;
 
     /// <summary>Address REPL and plugin-host children use for the process-wide control channel.</summary>
-    public string ControlAddress => _controlAddress ?? SocketPath;
+    public string ControlAddress => _endpoint.ControlAddress;
 
     /// <summary>Gets the Windows named pipe used only for credential bootstrap.</summary>
-    public string? WindowsPipeName => _windowsPipeBootstrap?.PipeName;
+    public string? WindowsPipeName => _endpoint.WindowsPipeName;
 
     /// <summary>Updates the concrete loopback address after Kestrel binds its Windows endpoint.</summary>
-    internal void SetControlAddress(string address)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(address);
-        _controlAddress = address;
-    }
+    internal void SetControlAddress(string address) => _endpoint.SetControlAddress(address);
+
+    internal ControlChannelEndpoint Endpoint => _endpoint;
 
     public void Dispose()
     {
@@ -548,7 +571,7 @@ internal sealed partial class ReplControlHost : IDisposable
                     break;
                 }
 
-                var cancelled = _operations.TryCancel(cancel.CorrelationId);
+                var cancelled = _toolExecutor.TryCancel(cancel.CorrelationId);
                 await PushAsync(
                     connection,
                     new ReplEnvelope(
@@ -832,72 +855,26 @@ internal sealed partial class ReplControlHost : IDisposable
     /// <summary>Nested capability callbacks skip hooks to prevent recursion.</summary>
     internal Task<JsonElement> InvokeScriptToolAsync(string tool, JsonElement arguments,
         CancellationToken cancellationToken) =>
-        InvokeToolAsync(tool, arguments, null, null, cancellationToken, capabilityCallback: true);
+        _toolExecutor.InvokeCapabilityToolAsync(tool, arguments, cancellationToken);
 
     /// <summary>User submissions run the script tool policy and audit chain in the owning session.</summary>
     internal Task<JsonElement> InvokeFormToolAsync(string tool, JsonElement arguments, string sessionId,
         CancellationToken cancellationToken) =>
-        InvokeToolAsync(tool, arguments, Guid.NewGuid().ToString("N"), null, cancellationToken, sessionId,
-            AgentSessionId.TryParse(sessionId, out var owner) ? owner : null);
+        _toolExecutor.InvokeFormToolAsync(tool, arguments, sessionId, cancellationToken);
 
-    private async Task<JsonElement> InvokeToolAsync(
+    private Task<JsonElement> InvokeToolAsync(
         string tool,
         JsonElement requestArguments,
         string? correlationId,
         SessionBusConnection? progressConnection,
         CancellationToken cancellationToken,
         string? sessionId = null,
-        AgentSessionId? processOwner = null, bool capabilityCallback = false)
+        AgentSessionId? processOwner = null,
+        bool capabilityCallback = false)
     {
-        var function = _scriptTools.FirstOrDefault(candidate => candidate.Name == tool);
-        if (function is null)
-            return ToolJson.CreateFailureEnvelope(
-                "tool_not_found",
-                $"Tool '{tool}' is not available to scripts.");
-
-        var argumentValues = requestArguments.EnumerateObject().ToDictionary(
-            static property => property.Name,
-            static property => (object?)property.Value.Clone());
-
-        using var operation = new CancellationTokenSource();
-        using var invoke = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operation.Token);
-        var invokeToken = cancellationToken;
-        if (!string.IsNullOrWhiteSpace(correlationId))
-        {
-            if (!_operations.TryRegister(correlationId, operation))
-                return ToolJson.CreateFailureEnvelope(
-                    "duplicate_correlation",
-                    "The correlationId is already in use.");
-
-            invokeToken = invoke.Token;
-        }
-
-        JsonElement envelope;
-        try
-        {
-            if (!capabilityCallback)
-            {
-                argumentValues = await RunPreHooksAsync(tool, argumentValues, correlationId, invokeToken)
-                    .ConfigureAwait(false);
-            }
-            var arguments = new AIFunctionArguments(argumentValues);
-            if (!string.IsNullOrWhiteSpace(sessionId))
-            {
-                // Session-scoped gates (the IDE workspace bridge, ADR 0042 decision 12)
-                // read the calling connection's owning session from here instead of
-                // degrading to the process level.
-                arguments.Context ??= new Dictionary<object, object?>();
-                arguments.Context[typeof(ScriptInvocationContext)] = new ScriptInvocationContext(sessionId);
-            }
-            if (processOwner is { } owner)
-            {
-                arguments.Context ??= new Dictionary<object, object?>();
-                arguments.Context[typeof(AgentSessionId)] = owner;
-            }
-            if (progressConnection is not null && !string.IsNullOrWhiteSpace(correlationId))
-            {
-                arguments.Context ??= new Dictionary<object, object?>();
-                arguments.Context[typeof(ReplToolProgress)] = new ReplToolProgress((progress, ct) => new ValueTask(
+        Func<ToolProgressPayload, CancellationToken, ValueTask>? progressSink =
+            progressConnection is not null && !string.IsNullOrWhiteSpace(correlationId)
+                ? (progress, ct) => new ValueTask(
                     PushAsync(
                         progressConnection,
                         new ReplEnvelope(
@@ -905,220 +882,18 @@ internal sealed partial class ReplControlHost : IDisposable
                             ReplMessageType.ToolProgress,
                             correlationId,
                             Payload(progress)),
-                        ct)));
-            }
+                        ct))
+                : null;
 
-            var result = await function.InvokeAsync(arguments, invokeToken).ConfigureAwait(false);
-            envelope = result switch
-            {
-                null => ToolJson.CreateSuccessEnvelope(null),
-                JsonElement element => ToolJson.CreateSuccessEnvelope(element),
-                _ => ToolJson.CreateFailureEnvelope(
-                    "tool_invalid_result",
-                    "Script tools must return a structured JSON value.")
-            };
-        }
-        catch (OperationCanceledException) when (!string.IsNullOrWhiteSpace(correlationId) &&
-                                                 operation.IsCancellationRequested)
-        {
-            envelope = ToolJson.CreateCancelledEnvelope();
-        }
-        catch (AgentToolException exception)
-        {
-            envelope = ToolJson.CreateFailureEnvelope(exception.Code, exception.Message);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(exception, "Script tool '{Tool}' failed.", LogText.Escape(tool));
-            envelope = ToolJson.CreateFailureEnvelope("tool_failed", exception.Message);
-        }
-        finally
-        {
-            if (!string.IsNullOrWhiteSpace(correlationId)) _operations.Remove(correlationId);
-        }
-
-        if (!capabilityCallback)
-        {
-            await RunPostHooksAsync(
-                tool, argumentValues, correlationId, envelope,
-                sessionId, cancellationToken).ConfigureAwait(false);
-        }
-
-        return envelope;
-    }
-
-    /// <summary>
-    ///     Runs the pre-invoke hook chain. Hooks may reject the call or replace the arguments;
-    ///     failures fail the call rather than silently changing behavior.
-    /// </summary>
-    private async Task<Dictionary<string, object?>> RunPreHooksAsync(
-        string tool,
-        Dictionary<string, object?> arguments,
-        string? correlationId,
-        CancellationToken cancellationToken)
-    {
-        if (_pluginHosts is not { } hosts) return arguments;
-
-        var registrations = hosts.GetRegistrations(ReplExtensionPointName.ToolPreInvoke);
-        var current = arguments;
-        foreach (var registration in registrations)
-        {
-            var context = new ToolHookContextPayload(tool, SerializeArguments(current), correlationId ?? string.Empty);
-            var outcome = await hosts
-                .InvokeExtensionPointAsync(
-                    registration.PluginId,
-                    registration.ExportName,
-                    ReplExtensionPointName.ToolPreInvoke,
-                    JsonSerializer.SerializeToElement(context, ReplControlJsonContext.Default.ToolHookContextPayload),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (outcome.IsError)
-                throw new AgentToolException(
-                    "tool_hook_failed",
-                    $"A pre-invoke hook failed: {outcome.Message}");
-
-            var (action, replaced, code, message) = ParseHookDecision(outcome.Value);
-            switch (action)
-            {
-                case "reject":
-                    throw new AgentToolException(code, message);
-                case "replace":
-                    if (replaced is { } replacement) current = DeserializeArguments(replacement);
-
-                    break;
-                case "continue":
-                    break;
-                default:
-                    throw new AgentToolException(
-                        "tool_hook_invalid",
-                        $"A pre-invoke hook returned an unknown decision '{action}'.");
-            }
-        }
-
-        return current;
-    }
-
-    private async Task RunPostHooksAsync(
-        string tool,
-        Dictionary<string, object?> arguments,
-        string? correlationId,
-        JsonElement envelope,
-        string? sessionId,
-        CancellationToken cancellationToken)
-    {
-        if (_pluginHosts is not { } hosts) return;
-
-        var registrations = hosts.GetRegistrations(ReplExtensionPointName.ToolPostInvoke);
-        if (registrations.Count == 0) return;
-
-        var status = ResolvePostStatus(envelope);
-        var result = ResolvePostResult(envelope);
-        foreach (var registration in registrations)
-            try
-            {
-                // Content observation is a declared surface (ADR 0032): a plugin without the
-                // inspections declaration sees the hook without the result payload. Origin is
-                // always tool — these are script tool invocations from the Deno side.
-                var deliversContent = _pluginHosts.DeliversContent(registration.PluginId);
-                var context = new ToolPostHookContextPayload(
-                    tool,
-                    SerializeArguments(arguments),
-                    correlationId ?? string.Empty,
-                    status,
-                    deliversContent ? result : null,
-                    Origin: "tool",
-                    SessionId: sessionId);
-                _ = await hosts
-                    .InvokeExtensionPointAsync(
-                        registration.PluginId,
-                        registration.ExportName,
-                        ReplExtensionPointName.ToolPostInvoke,
-                        JsonSerializer.SerializeToElement(
-                            context,
-                            ReplControlJsonContext.Default.ToolPostHookContextPayload),
-                        cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "A post-invoke hook failed for tool '{Tool}'.", LogText.Escape(tool));
-            }
-    }
-
-    private static (string Action, JsonElement? Arguments, string Code, string Message) ParseHookDecision(
-        JsonElement? value)
-    {
-        if (value is not { ValueKind: JsonValueKind.Object } decision ||
-            !decision.TryGetProperty("action", out var action) ||
-            action.ValueKind != JsonValueKind.String ||
-            action.GetString() is not { } actionValue)
-            return ("invalid", null, "tool_hook_invalid", "A hook returned a non-object decision.");
-
-        JsonElement? arguments = null;
-        if (decision.TryGetProperty("arguments", out var replaced) && replaced.ValueKind == JsonValueKind.Object)
-            arguments = replaced;
-
-        var code = "tool_hook_rejected";
-        var message = "A hook rejected the tool call.";
-        if (!decision.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
-            return (actionValue, arguments, code, message);
-        if (error.TryGetProperty("code", out var codeValue)
-            && codeValue.ValueKind == JsonValueKind.String
-            && codeValue.GetString() is { } s
-           )
-            code = s;
-
-        if (error.TryGetProperty("message", out var messageValue) &&
-            messageValue.ValueKind == JsonValueKind.String
-            && messageValue.GetString() is { } mes)
-            message = mes;
-
-        return (actionValue, arguments, code, message);
-    }
-
-    private static JsonElement SerializeArguments(IReadOnlyDictionary<string, object?> arguments)
-    {
-        var copy = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var pair in arguments)
-            if (pair.Value is JsonElement element)
-                copy[pair.Key] = element.Clone();
-
-        return JsonSerializer.SerializeToElement(copy, ReplControlJsonContext.Default.DictionaryStringJsonElement);
-    }
-
-    private static Dictionary<string, object?> DeserializeArguments(JsonElement arguments)
-    {
-        if (arguments.ValueKind != JsonValueKind.Object) return new Dictionary<string, object?>(StringComparer.Ordinal);
-
-        return arguments.EnumerateObject().ToDictionary(
-            static property => property.Name,
-            static property => (object?)property.Value.Clone());
-    }
-
-    private static string ResolvePostStatus(JsonElement envelope)
-    {
-        if (!envelope.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String)
-            return "error";
-
-        return status.GetString() switch
-        {
-            "ok" => "ok",
-            "cancelled" => "cancelled",
-            _ => "error"
-        };
-    }
-
-    private static JsonElement? ResolvePostResult(JsonElement envelope)
-    {
-        if (!envelope.TryGetProperty("value", out var value) ||
-            value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            return null;
-
-        return value.Clone();
+        return _toolExecutor.InvokeToolAsync(
+            tool,
+            requestArguments,
+            correlationId,
+            progressSink,
+            cancellationToken,
+            sessionId,
+            processOwner,
+            capabilityCallback);
     }
 
     private static async Task WriteEnvelopeAsync(

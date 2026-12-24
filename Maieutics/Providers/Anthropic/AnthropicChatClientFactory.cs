@@ -16,13 +16,17 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
     private readonly ApiKeySecretStore? _apiKeySecrets;
 
     public AnthropicChatClientFactory(
-        EndpointProbeStore? probes = null,
-        ILoggerFactory? loggerFactory = null,
-        ApiKeySecretStore? apiKeySecrets = null)
+        EndpointProbeStore probes,
+        ILoggerFactory loggerFactory,
+        ApiKeySecretStore apiKeySecrets)
     {
         _probes = probes;
-        _logger = loggerFactory?.CreateLogger("Maieutics.Providers.Anthropic");
+        _logger = loggerFactory.CreateLogger("Maieutics.Providers.Anthropic");
         _apiKeySecrets = apiKeySecrets;
+    }
+
+    internal AnthropicChatClientFactory()
+    {
     }
 
     public string ProviderName => "Anthropic";

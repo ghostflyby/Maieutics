@@ -1,9 +1,17 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using Maieutics.Configuration;
+using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Processes;
+
+/// <summary>Startup-fixed protection paths for <see cref="PolicyProcessSandboxPolicy" />.</summary>
+internal sealed record ProcessSandboxHostOptions(
+    IReadOnlyList<string> ProtectedPaths,
+    IReadOnlyList<string> OptionalProtectedPaths);
 
 /// <summary>Applies run rules and derives the platform sandbox from the same effective policy.
 /// A launch that needs sandbox bypass is returned as a pending approval, never a launch plan.</summary>
@@ -12,20 +20,61 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     internal sealed record Settings(ProcessSandboxMode Mode, MaieuticsProcessSandboxReadMode ReadMode,
         Func<string?> ResolveBubblewrap, IReadOnlyList<string> BuildCachePaths);
 
-    private Settings _settings;
-    private Func<SandboxRoots[]>? _profiles;
+    private readonly IMaieuticsRuntimeConfiguration? _configuration;
+    private readonly Settings? _fixedSettings;
+    private readonly Func<SandboxRoots[]>? _profiles;
 
-    internal void SetProfileSource(Func<SandboxRoots[]> source) => Volatile.Write(ref _profiles, source);
+    private Settings CurrentSettings()
+    {
+        if (_configuration is not { } configuration)
+            return _fixedSettings ?? throw new InvalidOperationException("Sandbox settings are not initialized.");
 
-    private SandboxRoots[] Profiles() => Volatile.Read(ref _profiles)?.Invoke() ?? [];
+        var options = configuration.ProcessSandboxOptions;
+        var launcher = options.BubblewrapPath;
+        var mode = options.Mode switch
+        {
+            MaieuticsProcessSandboxMode.Prefer => ProcessSandboxMode.Prefer,
+            MaieuticsProcessSandboxMode.Require => ProcessSandboxMode.Require,
+            _ => ProcessSandboxMode.Off
+        };
+        return new Settings(
+            mode,
+            options.ReadMode,
+            () => LocateBubblewrap(launcher),
+            options.BuildCachePaths
+                .Where(static path => !string.IsNullOrWhiteSpace(path))
+                .Select(Path.GetFullPath)
+                .ToArray());
+    }
 
-    private readonly bool _nativeRunEnabled;
+    private SandboxRoots[] Profiles() => _profiles?.Invoke() ?? [];
+
     private readonly Func<string?> _locateSeatbelt;
     private readonly Func<string> _createTemporaryDirectory;
     private readonly IReadOnlyList<string> _protectedPaths;
     private readonly IReadOnlyList<string> _optionalProtectedPaths;
     private readonly Func<IReadOnlyList<string>>? _trustedProjectRoots;
     private readonly Func<string?>? _workspaceRoot;
+
+    public PolicyProcessSandboxPolicy(
+        ProcessSandboxHostOptions hostOptions,
+        IMaieuticsRuntimeConfiguration configuration,
+        Workspace workspace,
+        PluginHostManager pluginHosts)
+    {
+        ArgumentNullException.ThrowIfNull(hostOptions);
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(pluginHosts);
+        _configuration = configuration;
+        _protectedPaths = hostOptions.ProtectedPaths.Select(Path.GetFullPath).ToArray();
+        _optionalProtectedPaths = hostOptions.OptionalProtectedPaths;
+        _locateSeatbelt = LocateSeatbelt;
+        _createTemporaryDirectory = static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName;
+        _trustedProjectRoots = () => WorkspacePermissionSurface.MountedProjectRoots(workspace.Capture());
+        _workspaceRoot = () => workspace.Capture().RootPath;
+        _profiles = pluginHosts.SnapshotSandboxProfiles;
+    }
 
     internal PolicyProcessSandboxPolicy(
         ProcessSandboxMode mode,
@@ -38,9 +87,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         IReadOnlyList<string>? optionalProtectedPaths = null,
         Func<IReadOnlyList<string>>? trustedProjectRoots = null,
         IReadOnlyList<string>? buildCachePaths = null,
-        Func<string?>? workspaceRoot = null)
+        Func<string?>? workspaceRoot = null,
+        Func<SandboxRoots[]>? profiles = null)
     {
-        _nativeRunEnabled = mode == ProcessSandboxMode.Off;
         _protectedPaths = protectedPaths?.Select(Path.GetFullPath).ToArray() ?? [];
         _optionalProtectedPaths = optionalProtectedPaths ?? [];
         _locateSeatbelt = locateSeatbelt ?? LocateSeatbelt;
@@ -48,33 +97,16 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             (static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName);
         _trustedProjectRoots = trustedProjectRoots;
         _workspaceRoot = workspaceRoot;
-        _settings = new Settings(mode, readMode, locateBubblewrap ?? (() => LocateBubblewrap(bubblewrapPath)), buildCachePaths?
+        _profiles = profiles;
+        _fixedSettings = new Settings(mode, readMode, locateBubblewrap ?? (() => LocateBubblewrap(bubblewrapPath)), buildCachePaths?
             .Where(static path => !string.IsNullOrWhiteSpace(path))
             .Select(Path.GetFullPath)
             .ToArray() ?? []);
     }
 
-    internal Settings Prepare(MaieuticsProcessSandboxOptions options)
-    {
-        options.Validate();
-        if ((options.Mode == MaieuticsProcessSandboxMode.Off) != _nativeRunEnabled)
-            throw new ArgumentException("Changing native REPL execution requires restarting Maieutics.");
-        var launcher = options.BubblewrapPath;
-        var mode = options.Mode switch
-        {
-            MaieuticsProcessSandboxMode.Prefer => ProcessSandboxMode.Prefer,
-            MaieuticsProcessSandboxMode.Require => ProcessSandboxMode.Require,
-            _ => ProcessSandboxMode.Off
-        };
-        return new Settings(mode, options.ReadMode,
-            () => LocateBubblewrap(launcher), options.BuildCachePaths.Select(Path.GetFullPath).ToArray());
-    }
-
-    internal void Publish(Settings settings) => Volatile.Write(ref _settings, settings);
-
     public ProcessSandboxStatus GetStatus()
     {
-        var settings = Volatile.Read(ref _settings);
+        var settings = CurrentSettings();
         var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
             OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
         var detail = DescribeLauncher(settings.Mode, launcher, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
@@ -135,7 +167,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         string? workingDirectory = null,
         bool hasTerminal = false)
     {
-        var settings = Volatile.Read(ref _settings);
+        var settings = CurrentSettings();
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         ArgumentNullException.ThrowIfNull(arguments);

@@ -64,7 +64,7 @@ internal static class IdeMethodCatalog
 ///     reaches the model (untranslatable entries pass through unmapped, where no read tool
 ///     can address them).
 /// </summary>
-internal sealed class IdeFunctions : IWorkspaceSavePreparation
+internal sealed class IdeFunctions
 {
     private const int MaxTranslationDepth = 32;
     private const string WorkspaceUriPrefix = "workspace://local/";
@@ -214,7 +214,7 @@ internal sealed class IdeFunctions : IWorkspaceSavePreparation
     /// timeout. Internal-settable so integration tests shrink the wait.</summary>
     internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    async Task IWorkspaceSavePreparation.SaveAllAsync(AgentSessionId sessionId, CancellationToken cancellationToken)
+    internal async Task SaveAllForSessionAsync(AgentSessionId sessionId, CancellationToken cancellationToken)
     {
         var arguments = new AIFunctionArguments
         {

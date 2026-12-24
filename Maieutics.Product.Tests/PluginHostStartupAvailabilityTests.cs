@@ -1,7 +1,7 @@
-using Microsoft.Extensions.Logging.Abstractions;
 using Maieutics.Control;
 using Maieutics.DenoRepl;
 using Maieutics.Plugins;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
 

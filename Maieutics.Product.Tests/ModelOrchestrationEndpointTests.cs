@@ -288,15 +288,13 @@ public sealed class ModelOrchestrationEndpointTests
             new TerminalTaskResourceSource(terminals)
         ]);
         var surface = new ModelOrchestrationSurface(
-            () => manager,
+            manager,
             _ => manager.Id,
-            () => new AgentSessionOptions { Subagents = subagents },
-            () => [],
-            () => overrides,
-            profiles is null ? null : () => profiles)
-        {
-            TaskResources = () => taskResources
-        };
+            new AgentSessionOptions { Subagents = subagents },
+            [],
+            taskResources,
+            overrides,
+            profiles);
         var socketPath = ReplControlHost.CreateSocketPath();
         var host = new ReplControlHost(
             socketPath,

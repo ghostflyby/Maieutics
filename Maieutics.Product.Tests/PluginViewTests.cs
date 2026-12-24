@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Maieutics.Frontend;
+using Maieutics.Plugins;
 
 namespace Maieutics.Product.Tests;
 
@@ -29,33 +30,35 @@ public sealed class PluginViewTests
         {
             await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, token, approvals);
             var manager = harness.Manager;
-            var adapter = new FrontendPluginSurfaceAdapter(manager);
-            var plugin = Assert.Single(adapter.GetPluginSurfaces());
-            Assert.Equal(0, Assert.Single(manager.ListPluginApprovals()).WorkerCount);
-            Assert.Equal(scope, plugin.Scope);
-            Assert.Equal(4, plugin.Slots?.Count);
             var session = Guid.NewGuid().ToString("N");
             var other = Guid.NewGuid().ToString("N");
-            Task<FrontendPluginViewResponse> Change(string action, string? id = null, JsonElement? values = null,
-                string? address = null, string workspace = "project") =>
-                adapter.ChangeViewAsync(plugin.Id, address ?? session, workspace, new(action, id, values), token);
             var calls = 0;
             var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var nextBegan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var nextRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            manager.FormToolExecutor = async (tool, arguments, caller, cancel) =>
-            {
-                var call = Interlocked.Increment(ref calls);
-                Assert.Equal("inspect", tool);
-                Assert.Equal("hello", arguments.GetProperty("note").GetString());
-                Assert.Equal(session, caller);
-                var entered = call == 1 ? began : nextBegan;
-                var released = call == 1 ? release : nextRelease;
-                entered.TrySetResult();
-                await released.Task.WaitAsync(cancel);
-                return JsonSerializer.SerializeToElement(new { ok = true });
-            };
+            using var views = new PluginViewService(
+                manager,
+                formToolExecutor: async (tool, arguments, caller, cancel) =>
+                {
+                    var call = Interlocked.Increment(ref calls);
+                    Assert.Equal("inspect", tool);
+                    Assert.Equal("hello", arguments.GetProperty("note").GetString());
+                    Assert.Equal(session, caller);
+                    var entered = call == 1 ? began : nextBegan;
+                    var released = call == 1 ? release : nextRelease;
+                    entered.TrySetResult();
+                    await released.Task.WaitAsync(cancel);
+                    return JsonSerializer.SerializeToElement(new { ok = true });
+                });
+            var adapter = new FrontendPluginSurface(manager, views);
+            var plugin = Assert.Single(adapter.GetPluginSurfaces());
+            Assert.Equal(0, Assert.Single(manager.ListPluginApprovals()).WorkerCount);
+            Assert.Equal(scope, plugin.Scope);
+            Assert.Equal(4, plugin.Slots?.Count);
+            Task<FrontendPluginViewResponse> Change(string action, string? id = null, JsonElement? values = null,
+                string? address = null, string workspace = "project") =>
+                adapter.ChangeViewAsync(plugin.Id, address ?? session, workspace, new(action, id, values), token);
             var first = (await Change("mount")).ViewId;
             var second = (await Change("mount")).ViewId;
             Assert.NotEqual(first, second);

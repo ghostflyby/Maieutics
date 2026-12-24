@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
@@ -32,11 +31,8 @@ public sealed class PluginProviderTests
             SeedApprovals(root.Path, approvals.Path));
         var manager = harness.Manager;
         var id = Path.GetFileName(root.Path);
-        var registryRef = new StrongBox<ResourceRegistry?>(null);
-        var provider = new PluginResourceProvider(() => manager,
-            () => registryRef.Value ?? throw new InvalidOperationException());
+        var provider = new PluginResourceProvider(manager);
         var registry = new ResourceRegistry([provider]);
-        registryRef.Value = registry;
         Assert.Empty(provider.Claims);
         Register(manager, id, 0);
         Assert.Equal("issue", Assert.Single(provider.Claims).Scheme);
@@ -90,7 +86,7 @@ public sealed class PluginProviderTests
         await using var sessions = new MaieuticsAgentSessionManager(
             new FixedProfileProvider(new AgentRunProfile(new StubChatClient(), new AgentSessionOptions())),
             familiesRoot: null, storeFactory: null, NullLogger<MaieuticsAgentSessionManager>.Instance);
-        var service = new FrontendSessionService(sessions, new MaieuticsCommandExecutor(sessions, null, null, null, null, manager),
+        var service = new FrontendSessionService(sessions, MaieuticsCommandExecutor.CreateForTesting(sessionManager: sessions, pluginHosts: manager),
             new FrontendDenoReplPresentationRouter(), NullLogger<FrontendSessionService>.Instance,
             new SearchTextProjector());
         var session = sessions.Id;
@@ -148,7 +144,7 @@ public sealed class PluginProviderTests
             SeedApprovals(root.Path, approvals.Path), clock);
         var manager = harness.Manager;
         Register(manager, Path.GetFileName(root.Path), 0);
-        var command = new MaieuticsCommandExecutor(null, null, null, null, null, manager);
+        var command = MaieuticsCommandExecutor.CreateForTesting(pluginHosts: manager);
         var execution = command.ExecuteAsync("/review", null, budget.Token);
         var call = await ReadInvokeAsync(harness, "Command", budget.Token);
         var id = call.Payload?.GetProperty("request").GetProperty("callId").GetString();

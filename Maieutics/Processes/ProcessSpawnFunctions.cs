@@ -41,7 +41,7 @@ internal sealed class ProcessSpawnFunctions
     private readonly PermissionPolicyAcquirer _acquirer;
     private readonly Workspace _workspace;
 
-    internal ProcessSpawnFunctions(
+    public ProcessSpawnFunctions(
         ProcessExecution execution,
         PermissionPolicyAcquirer acquirer,
         Workspace workspace)

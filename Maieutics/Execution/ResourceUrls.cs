@@ -83,6 +83,10 @@ internal interface IResourceProvider
 /// space (the workspace plane is enumerated by <c>list_directory</c> instead).</summary>
 internal interface IResourceCatalogProvider : IResourceProvider
 {
+    /// <summary>When true, the registry filters catalog entries to URIs that currently
+    /// resolve to this provider (used by dynamic plugin providers).</summary>
+    bool FilterCatalogByOwnership => false;
+
     /// <summary>Enumerates the provider's resources and templates. Conflicts are
     /// reported by the registry, not mixed into the catalog.</summary>
     ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken);
@@ -147,6 +151,26 @@ internal sealed class ResourceRegistry
     }
 
     internal IReadOnlyList<IResourceProvider> Providers => _providers;
+
+    internal async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListCatalogAsync(CancellationToken cancellationToken)
+    {
+        var resources = ImmutableArray.CreateBuilder<ResourceCatalogEntry>();
+        foreach (var provider in _providers)
+        {
+            if (provider is not IResourceCatalogProvider catalogProvider) continue;
+            var entries = await catalogProvider.ListAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var entry in entries)
+            {
+                if (catalogProvider.FilterCatalogByOwnership &&
+                    TryParseUri(entry.Uri, out var address) &&
+                    Resolve(address) != provider)
+                    continue;
+                resources.Add(entry);
+            }
+        }
+
+        return resources.ToImmutable();
+    }
 
     /// <summary>Parses an absolute resource URI. Query and fragment are rejected so
     /// the full URI stays one opaque resource identifier for the owning provider.</summary>

@@ -582,17 +582,17 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
                 if (method == "maieutics/documents/dirty")
                     return IdeRequestAnswer.FromValue(JsonSerializer.SerializeToElement(new
                     {
-                        documents = new[] {new {uri=first,version=7,kind="text"},new {uri=second,version=3,kind="notebook"}}
+                        documents = new[] { new { uri = first, version = 7, kind = "text" }, new { uri = second, version = 3, kind = "notebook" } }
                     }));
                 Assert.Equal("maieutics/documents/save", method);
                 Assert.Equal(2, parameters.GetProperty("documents").GetArrayLength());
                 Assert.Equal(7, parameters.GetProperty("documents")[0].GetProperty("version").GetInt32());
-                return IdeRequestAnswer.FromValue(JsonSerializer.SerializeToElement(new {status="saved",saved=new[] {first,second}}));
+                return IdeRequestAnswer.FromValue(JsonSerializer.SerializeToElement(new { status = "saved", saved = new[] { first, second } }));
             }, TestContext.Current.CancellationToken, sockets);
-        Assert.Equal(new[] {"maieutics/documents/dirty","maieutics/documents/save"},requests);
-        Assert.Equal(new[] {"workspace://local/a.ts","workspace://local/b.maieuticsnb"},
-            invocation.Result.GetProperty("saved").EnumerateArray().Select(static entry=>entry.GetString()));
-        Assert.False(File.Exists(Path.Combine(workspace.Path,"a.ts")),"The kernel must never save documents through filesystem fallback.");
+        Assert.Equal(new[] { "maieutics/documents/dirty", "maieutics/documents/save" }, requests);
+        Assert.Equal(new[] { "workspace://local/a.ts", "workspace://local/b.maieuticsnb" },
+            invocation.Result.GetProperty("saved").EnumerateArray().Select(static entry => entry.GetString()));
+        Assert.False(File.Exists(Path.Combine(workspace.Path, "a.ts")), "The kernel must never save documents through filesystem fallback.");
     }
 
     [Theory(Timeout = 30_000)]
@@ -603,14 +603,14 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
         using var workspace = TemporaryWorkspace.Create();
         var (functions, registry, gate, sockets) = CreateFunctions(workspace.Path);
         gate.Connected = true;
-        var failure = await Assert.ThrowsAsync<AgentToolException>(()=> InvokeAnsweringByMethodAsync(
-            Function(functions.Functions,"ide_save_all"),"{}",registry,
-            (method,_)=>IdeRequestAnswer.FromValue(method=="maieutics/documents/dirty"
-                ? JsonSerializer.SerializeToElement(new {documents=Array.Empty<object>()})
-                : JsonSerializer.SerializeToElement(new {status="failed",saved=Array.Empty<string>(),reason})),
-            TestContext.Current.CancellationToken,sockets));
-        Assert.Equal(code,failure.Code);
-        Assert.Contains("not started",failure.Message);
+        var failure = await Assert.ThrowsAsync<AgentToolException>(() => InvokeAnsweringByMethodAsync(
+            Function(functions.Functions, "ide_save_all"), "{}", registry,
+            (method, _) => IdeRequestAnswer.FromValue(method == "maieutics/documents/dirty"
+                ? JsonSerializer.SerializeToElement(new { documents = Array.Empty<object>() })
+                : JsonSerializer.SerializeToElement(new { status = "failed", saved = Array.Empty<string>(), reason })),
+            TestContext.Current.CancellationToken, sockets));
+        Assert.Equal(code, failure.Code);
+        Assert.Contains("not started", failure.Message);
     }
 
     [Fact]
@@ -669,7 +669,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
                     Assert.Equal(7, document.GetProperty("version").GetInt32());
                     Assert.Equal(64, document.GetProperty("expectedHash").GetString()?.Length);
                 });
-                return IdeRequestAnswer.FromValue(JsonSerializer.SerializeToElement(new {applied = true}));
+                return IdeRequestAnswer.FromValue(JsonSerializer.SerializeToElement(new { applied = true }));
             }, budget.Token, sockets);
         Assert.Equal(1, transactions);
         Assert.Equal("disk a", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.cs"), budget.Token));
@@ -736,7 +736,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
                 var document = Assert.Single(parameters.GetProperty("documents").EnumerateArray());
                 Assert.Equal("x\n", document.GetProperty("content").GetString());
                 Assert.Equal(7, document.GetProperty("version").GetInt32());
-                return IdeRequestAnswer.FromValue(JsonSerializer.SerializeToElement(new {applied = true}));
+                return IdeRequestAnswer.FromValue(JsonSerializer.SerializeToElement(new { applied = true }));
             }, cancellationToken, sockets);
         Assert.Equal("applied", invocation.Result.GetProperty("status").GetString());
         Assert.Equal("disk\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.cs"), cancellationToken));
@@ -1401,7 +1401,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
                 cancellationToken);
             Assert.True(gate.IsIdeFrontendConnected(sessionId), "the announce registration precedes the hello frame");
             Assert.True(gate.HasIdeFrontend);
-            Assert.Contains("ide_diagnostics", harness.RuntimeConfiguration.ReservedToolNames);
+            Assert.Contains("ide_diagnostics", (IReadOnlySet<string>)BuiltInToolClassifications.ReservedToolNames);
         }
         finally
         {

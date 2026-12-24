@@ -540,6 +540,34 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         submittedTurns.length === 1 && submittedTurns[0] === "command draft",
         "the send command reached the active conversation once",
       );
+      const waitForTabState = async (
+        predicate: () => boolean,
+        label: string,
+        extra?: vscode.Event<unknown>,
+      ) => {
+        const reached = Promise.withResolvers<void>();
+        const check = () => {
+          if (predicate()) reached.resolve();
+        };
+        const tabs = vscode.window.tabGroups.onDidChangeTabs(check);
+        const groups = vscode.window.tabGroups.onDidChangeTabGroups(check);
+        const other = extra?.(check);
+        try {
+          check();
+          await waitForStartup(reached.promise, signal);
+        } catch (error) {
+          throw new Error(
+            `${label}: activeGroup=${vscode.window.tabGroups.activeTabGroup.viewColumn}, tabs=${
+              liveTabs().map((tab) => `${tab.label}@${tab.group.viewColumn}`).join(", ")
+            }`,
+            { cause: error },
+          );
+        } finally {
+          other?.dispose();
+          tabs.dispose();
+          groups.dispose();
+        }
+      };
       const cover = vscode.window.createWebviewPanel(
         "maieutics.active-editor-cover",
         "Active editor cover",
@@ -548,6 +576,14 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       );
       try {
         await expectActiveConversation(activeSession, false);
+        await waitForTabState(
+          () =>
+            cover.active &&
+            cover.viewColumn === vscode.ViewColumn.Two &&
+            vscode.window.tabGroups.activeTabGroup.viewColumn === vscode.ViewColumn.Two,
+          "the split cover panel did not become active in group 2",
+          cover.onDidChangeViewState,
+        );
         await waitForStartup(
           Promise.resolve(
             vscode.commands.executeCommand("maieutics.openSessionConversation", splitSession),
@@ -555,7 +591,22 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
           signal,
         );
         await expectActiveConversation(splitSession, true);
+        await waitForTabState(
+          () =>
+            new Set(liveTabs().map((tab) => tab.group.viewColumn)).size === 2 &&
+            vscode.window.tabGroups.activeTabGroup.viewColumn === vscode.ViewColumn.Two,
+          "the split conversation did not open in group 2 alongside the active conversation",
+        );
         cover.dispose();
+        await waitForTabState(
+          () =>
+            !vscode.window.tabGroups.all.some((group) =>
+              group.tabs.some((tab) => tab.label === "Active editor cover")
+            ) &&
+            new Set(liveTabs().map((tab) => tab.group.viewColumn)).size === 2 &&
+            vscode.window.tabGroups.activeTabGroup.viewColumn === vscode.ViewColumn.Two,
+          "disposing the split cover did not leave both conversations open with group 2 active",
+        );
         const selecting = Promise.resolve(
           vscode.commands.executeCommand("maieutics.selectModel"),
         );

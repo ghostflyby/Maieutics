@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Maieutics.Commands;
 using Maieutics.Execution;
 using static Maieutics.Product.Tests.WorkspaceToolInvocations;
 
@@ -215,12 +216,7 @@ public sealed class WorkspaceLinksTests
         using var workspace = TemporaryWorkspace.Create();
         var project = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "cli project")).FullName;
         var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
-        var executor = new Commands.MaieuticsCommandExecutor(
-            null,
-            null,
-            Workspace.Create(home),
-            null,
-            null);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(workspace: Workspace.Create(home));
 
         var opened = await executor.ExecuteAsync(
             $"%workspace open {project} as work",
@@ -242,7 +238,7 @@ public sealed class WorkspaceLinksTests
             TestContext.Current.CancellationToken);
         Assert.Contains("Projects: none", closed.Markdown);
 
-        await Assert.ThrowsAnyAsync<Commands.MaieuticsCommandException>(async () =>
+        await Assert.ThrowsAnyAsync<MaieuticsCommandException>(async () =>
         {
             await executor.ExecuteAsync(
                 "%workspace use somewhere",

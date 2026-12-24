@@ -6,20 +6,19 @@ using Maieutics.Agent;
 
 namespace Maieutics.Execution;
 
-internal sealed class AgentRequestRegistry(TimeProvider? clock = null)
+internal sealed class AgentRequestRegistry(TimeProvider clock)
 {
     private const int MaximumPending = 128;
     private const int MaximumPerRequester = 4;
     private const int MaximumPerRecipient = 8;
     private const int MaximumHumanAnswerBytes = 64 * 1024;
     private readonly Lock _gate = new();
-    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Dictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private readonly List<Subscription> _subscribers = [];
     private TaskCompletionSource _runChanged = NewSignal();
     private long _sequence;
 
-    internal TimeProvider Clock => _clock;
+    internal TimeProvider Clock => clock;
 
     internal async Task<AgentRequestOutcome> RequestAsync(
         AgentToolContext caller, string prompt, JsonElement schema, TimeSpan timeout,
@@ -49,7 +48,7 @@ internal sealed class AgentRequestRegistry(TimeProvider? clock = null)
 
             pending = new Pending(
                 request, recipient, caller.RunId, checked(++_sequence),
-                _clock.GetTimestamp(), timeout, caller.MaxToolResultBytes, cancellationToken, caller.ParentRun?.IsClosing);
+                clock.GetTimestamp(), timeout, caller.MaxToolResultBytes, cancellationToken, caller.ParentRun?.IsClosing);
             _pending.Add(request.RequestId, pending);
             Publish(pending, resolved: false);
         }
@@ -74,7 +73,7 @@ internal sealed class AgentRequestRegistry(TimeProvider? clock = null)
 
             var scoped = _subscribers.Any(subscriber => subscriber.Session == session);
             pending = new Pending(request with { Scoped = scoped }, recipient, requester, checked(++_sequence),
-                _clock.GetTimestamp(), timeout, 0, cancellationToken, null);
+                clock.GetTimestamp(), timeout, 0, cancellationToken, null);
             _pending.Add(request.RequestId, pending);
             Publish(pending, resolved: false);
         }
@@ -84,7 +83,7 @@ internal sealed class AgentRequestRegistry(TimeProvider? clock = null)
             if (pending.Request.Scoped)
                 return await WaitAsync(pending, cancellationToken).ConfigureAwait(false);
 
-            using var expiry = new CancellationTokenSource(timeout, _clock);
+            using var expiry = new CancellationTokenSource(timeout, clock);
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
             var presentation = await presentLegacy(budget.Token).ConfigureAwait(false);
             await using var form = presentation.Form;
@@ -121,12 +120,12 @@ internal sealed class AgentRequestRegistry(TimeProvider? clock = null)
 
     private async Task<AgentRequestOutcome> WaitAsync(Pending pending, CancellationToken cancellationToken)
     {
-        var remaining = pending.Timeout - _clock.GetElapsedTime(pending.StartedAt);
+        var remaining = pending.Timeout - clock.GetElapsedTime(pending.StartedAt);
         if (remaining <= TimeSpan.Zero) return Cancel(pending);
 
         try
         {
-            return await pending.Completion.Task.WaitAsync(remaining, _clock, cancellationToken).ConfigureAwait(false);
+            return await pending.Completion.Task.WaitAsync(remaining, clock, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -285,7 +284,7 @@ internal sealed class AgentRequestRegistry(TimeProvider? clock = null)
     private bool IsOpen(Pending pending) =>
         !pending.Cancellation.IsCancellationRequested &&
         pending.RecipientClosing?.Invoke() != true &&
-        _clock.GetElapsedTime(pending.StartedAt) < pending.Timeout;
+        clock.GetElapsedTime(pending.StartedAt) < pending.Timeout;
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 

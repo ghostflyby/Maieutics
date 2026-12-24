@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Execution;
 
 namespace Maieutics.Memory;
 
@@ -52,6 +53,11 @@ internal sealed class MemoryStore
     private readonly Dictionary<string, List<MemoryNote>> _scopes = new(StringComparer.Ordinal);
     private string? _loadedProject;
     private bool _loaded;
+
+    public MemoryStore(ApplicationPaths paths, Workspace? workspace = null)
+        : this(paths.AgentMemoryPath, () => workspace?.RootPath)
+    {
+    }
 
     internal MemoryStore(string path, Func<string?> projectAccessor)
     {

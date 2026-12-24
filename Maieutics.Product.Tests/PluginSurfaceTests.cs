@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Maieutics.Control;
 using Maieutics.Frontend;
+using Maieutics.Plugins;
 
 namespace Maieutics.Product.Tests;
 
@@ -66,8 +67,9 @@ public sealed class PluginSurfaceTests
                     ReplControlJsonContext.Default.ExtensionRegistryPayload));
             harness.Manager.HandleHostMessage(JsonSerializer.Serialize(frame, ReplControlJsonContext.Default.ReplEnvelope));
             Assert.Equal("scoped-token", Assert.Single(Assert.IsType<PluginHttpGatewayPayload>(harness.Manager.GetHttpGateway()).Mounts).AccessToken);
+            using var views = new PluginViewService(harness.Manager);
             Assert.Equal($"http://127.0.0.1:1234/scoped-token/plugins/{id}/",
-                Assert.Single(new FrontendPluginSurfaceAdapter(harness.Manager).GetPluginSurfaces()).PageUrl);
+                Assert.Single(new FrontendPluginSurface(harness.Manager, views).GetPluginSurfaces()).PageUrl);
             Assert.Equal($"http://127.0.0.1:1234/scoped-token/plugins/{id}/",
                 Assert.Single(harness.Manager.GetPluginSurfaces(scoped)).PageUrl);
             Assert.Null(Assert.Single(harness.Manager.GetPluginSurfaces(scoped with

@@ -53,7 +53,7 @@ public sealed class CompanionCapabilityTests
     [Fact]
     public void MemoryCapabilityRejectsInvalidPayloadsAndReportsMissingStore()
     {
-        var capabilities = new PluginMemoryCapabilities(store: null);
+        var capabilities = new PluginMemoryCapabilities();
         var noStore = Assert.Throws<PluginCapabilityException>(() =>
             capabilities.Execute("plugin-1", write: false,
                 JsonSerializer.SerializeToElement(new { method = "list", scope = "user" })));
@@ -304,9 +304,10 @@ public sealed class CompanionCapabilityTests
         try
         {
             var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+            var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
             var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
             await pluginHosts.StartAsync(token);
-            await runtime.InitializeAsync(pluginHosts, token);
+            await reloader.InitializeAsync(token);
 
             Assert.Equal("test:title", runtime.GetSessionTitleProviderId());
             Assert.False(runtime.IsCompactionContributorEnabled("builtin:compaction"));
@@ -358,9 +359,10 @@ public sealed class CompanionCapabilityTests
         try
         {
             var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+            var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
             var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
             await pluginHosts.StartAsync(token);
-            await runtime.InitializeAsync(pluginHosts, token);
+            await reloader.InitializeAsync(token);
             Assert.False(runtime.ResolvePromptContributor("builtin:subagent-profiles-prompt")?.Enabled);
             Assert.Null(runtime.ResolvePromptContributor("builtin:subagent-profiles"));
             var registry = new SubagentProfileRegistry(() => pluginHosts, () => runtime);

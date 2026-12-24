@@ -19,7 +19,8 @@ public sealed class DenoReplRegistryTests
             new DenoReplOptions(),
             new DenoReplSessionTests.ControlledFactory(),
             new UnusedPresentationRouter(),
-            NullLogger<DenoReplSession>.Instance);
+            NullLogger<DenoReplSession>.Instance,
+            new ReplOwnerPolicyCache());
 
         var functions = new DenoReplFunctions(registry).Functions;
 
@@ -54,7 +55,8 @@ public sealed class DenoReplRegistryTests
             new DenoReplOptions { MaxSessionsPerAgent = 2 },
             factory,
             new UnusedPresentationRouter(),
-            NullLogger<DenoReplSession>.Instance);
+            NullLogger<DenoReplSession>.Instance,
+            new ReplOwnerPolicyCache());
         var owner = AgentSessionId.Create();
 
         try
@@ -162,7 +164,8 @@ public sealed class DenoReplRegistryTests
             new DenoReplOptions(),
             factory,
             new UnusedPresentationRouter(),
-            NullLogger<DenoReplSession>.Instance);
+            NullLogger<DenoReplSession>.Instance,
+            new ReplOwnerPolicyCache());
         var owner = AgentSessionId.Create();
 
         try
@@ -205,7 +208,8 @@ public sealed class DenoReplRegistryTests
             new DenoReplOptions(),
             factory,
             new UnusedPresentationRouter(),
-            NullLogger<DenoReplSession>.Instance);
+            NullLogger<DenoReplSession>.Instance,
+            new ReplOwnerPolicyCache());
         var owner = AgentSessionId.Create();
 
         try
@@ -246,7 +250,8 @@ public sealed class DenoReplRegistryTests
             new DenoReplOptions(),
             factory,
             new UnusedPresentationRouter(),
-            NullLogger<DenoReplSession>.Instance);
+            NullLogger<DenoReplSession>.Instance,
+            new ReplOwnerPolicyCache());
 
         try
         {

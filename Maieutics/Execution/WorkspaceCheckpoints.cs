@@ -105,6 +105,14 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
     private SqliteConnection? _connection;
     private bool _disposed;
 
+    public WorkspaceCheckpointStore(
+        MaieuticsAgentPersistenceOptions persistence,
+        ApplicationPaths paths,
+        ObjectStore? objectStore = null)
+        : this(persistence.Enabled ? paths.AgentCheckpointsPath : null, objectStore)
+    {
+    }
+
     internal WorkspaceCheckpointStore(string? databasePath = null, ObjectStore? objectStore = null)
     {
         _databasePath = databasePath;

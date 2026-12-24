@@ -1,16 +1,28 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
+using Maieutics.Plugins;
 
 namespace Maieutics.Execution;
 
 /// <summary>Classifies workspace-relative instruction surfaces: the kernel's core
 /// AGENTS.md and <c>.agents/</c> rules plus the active approved plugins' declarative
 /// patterns. Core rules are evaluated first and can never be removed by a plugin.</summary>
-internal sealed class InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? declaredPatterns = null)
+internal sealed class InstructionSurfaceRegistry
 {
+    private readonly Func<IReadOnlyList<string>>? _declaredPatterns;
     private readonly ConcurrentDictionary<string, Regex> _matchers = new(StringComparer.Ordinal);
     private const int MaximumCachedMatchers = 256;
+
+    public InstructionSurfaceRegistry(PluginHostManager pluginHosts)
+        : this(pluginHosts.GetInstructionSurfacePatterns)
+    {
+    }
+
+    internal InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? declaredPatterns = null)
+    {
+        _declaredPatterns = declaredPatterns;
+    }
 
     internal static InstructionSurfaceRegistry Core { get; } = new();
 
@@ -19,8 +31,8 @@ internal sealed class InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? de
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
         var normalized = Normalize(relativePath);
         if (IsCoreInstructionSurface(normalized)) return true;
-        if (declaredPatterns is null) return false;
-        foreach (var pattern in declaredPatterns())
+        if (_declaredPatterns is null) return false;
+        foreach (var pattern in _declaredPatterns())
         {
             if (pattern.Length == 0) continue;
             if (_matchers.Count >= MaximumCachedMatchers) _matchers.Clear();

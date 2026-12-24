@@ -58,15 +58,15 @@ public sealed class FrontendOutputRendererTests
             Assert.Equal("demo", output.DocumentId);
             using var compact = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
                 new FrontendRenderMarkdown(1, "demo", "compact", ExternalStyles: true),
-                FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+                FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
             var snapshot = await compact.Content.ReadFromJsonAsync(
-                FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+                FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
             Assert.NotNull(snapshot);
             Assert.Equal(string.Empty, snapshot.Css);
             Assert.NotNull(snapshot.StyleVersion);
             var path = $"/v1/render/styles/{snapshot.StyleVersion}";
             var styles = await harness.Client.GetFromJsonAsync(path,
-                FrontendJsonContext.Default.FrontendRenderStyles, budget.Token);
+                FrontendViewJsonContext.Default.FrontendRenderStyles, budget.Token);
             Assert.Equal(output.Css, styles?.Css);
             using var missing = await harness.Client.GetAsync(path + "unknown", budget.Token);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
@@ -79,7 +79,7 @@ public sealed class FrontendOutputRendererTests
             Assert.Equal(7, diagnostic.Line);
             using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
                 new FrontendRenderMarkdown(1, "demo", "# Heading\n\n<script setup>const broken = ;</script>\n\n<p>Template</p>"),
-                FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+                FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
             using var failure = JsonDocument.Parse(await invalid.Content.ReadAsStringAsync(budget.Token));
             Assert.Equal(3, failure.RootElement.GetProperty("diagnostics")[0].GetProperty("line").GetInt32());
@@ -115,10 +115,10 @@ public sealed class FrontendOutputRendererTests
         using var denied = await anonymous.PostAsJsonAsync("/v1/render/markdown", new { }, budget.Token);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
         using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
-            new FrontendRenderMarkdown(1, "invalid/id", "text"), FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            new FrontendRenderMarkdown(1, "invalid/id", "text"), FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var forged = await harness.Client.PostAsJsonAsync("/v1/render/ready",
-            new FrontendRendererReady(1, 1234, "not-the-child"), FrontendJsonContext.Default.FrontendRendererReady, budget.Token);
+            new FrontendRendererReady(1, 1234, "not-the-child"), FrontendViewJsonContext.Default.FrontendRendererReady, budget.Token);
         Assert.Equal(HttpStatusCode.Conflict, forged.StatusCode);
         Assert.Null(harness.OutputRenderer.ProcessId);
     }
@@ -135,10 +135,10 @@ public sealed class FrontendOutputRendererTests
             [new("report", "pending"), new("empty", "ready", Undefined: true)]);
         var request = new FrontendRenderMarkdown(1, "template", source, template);
         using var pendingResponse = await harness.Client.PostAsJsonAsync("/v1/render/template", request,
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, pendingResponse.StatusCode);
         var pending = await pendingResponse.Content.ReadFromJsonAsync(
-            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
         Assert.NotNull(pending);
         Assert.Contains("data-template-state=\"pending\"", pending.Html);
         Assert.Contains("Later prose", pending.Html);
@@ -154,22 +154,22 @@ public sealed class FrontendOutputRendererTests
             }
         };
         using var readyResponse = await harness.Client.PostAsJsonAsync("/v1/render/template", readyRequest,
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         var ready = await readyResponse.Content.ReadFromJsonAsync(
-            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
         Assert.NotNull(ready);
         Assert.Contains(">42.00</span>", ready.Html);
         Assert.DoesNotContain("data-template-state=\"pending\"", ready.Html);
         using var passiveResponse = await harness.Client.PostAsJsonAsync("/v1/render/markdown", readyRequest,
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         var passive = await passiveResponse.Content.ReadFromJsonAsync(
-            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
         Assert.NotNull(passive);
         Assert.Contains("{{ report.total.toFixed(2) }}", passive.Html);
         Assert.Null(passive.Expressions);
         using var invalidResponse = await harness.Client.PostAsJsonAsync("/v1/render/template",
             request with { Template = new FrontendTemplateContext(1, [new("report", "ready")]) },
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.BadRequest, invalidResponse.StatusCode);
         Assert.Equal(0, harness.SessionService.DescribeSession().Turns);
     }
@@ -184,9 +184,9 @@ public sealed class FrontendOutputRendererTests
         const string source = "<script setup lang=\"ts\">import { ref } from 'vue'; const count = ref<number>(0);</script>\n<template><button class=\"counter\" @click=\"count++\">Count</button><span>{{ count }}</span></template>\n<style scoped>.counter { color:red; }</style>";
         var request = new FrontendRenderMarkdown(1, "counter", source, Vue: new FrontendVueRequest(1, "sfc"));
         using var response = await harness.Client.PostAsJsonAsync("/v1/render/vue", request,
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var result = await response.Content.ReadFromJsonAsync(FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+        var result = await response.Content.ReadFromJsonAsync(FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
         Assert.NotNull(result);
         Assert.Contains(">0</span>", result.Html);
         Assert.Contains("[data-v-counter]", result.Css);
@@ -195,7 +195,7 @@ public sealed class FrontendOutputRendererTests
         Assert.Contains("component.render", result.Vue.Code);
         using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/vue",
             request with { Source = "<script setup>import x from 'node:fs'</script><template/>" },
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.Equal(0, harness.SessionService.DescribeSession().Turns);
     }
@@ -213,9 +213,9 @@ public sealed class FrontendOutputRendererTests
         const string source = "---\ntitle: Counter\n---\n# Counter\n\n<script setup>import { ref, computed } from 'vue'; const count = ref(0); const isZero = computed(() => count.value === 0);</script>\n\n<button @click=\"count++\">+</button><button :disabled=\"isZero\">−</button><span>{{ count }}</span>\n\n<style scoped>button { color:red; }</style>";
         var request = new FrontendRenderMarkdown(1, "assistant", source);
         using var response = await harness.Client.PostAsJsonAsync("/v1/render/assistant", request,
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var result = await response.Content.ReadFromJsonAsync(FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+        var result = await response.Content.ReadFromJsonAsync(FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
         Assert.NotNull(result);
         Assert.Contains(">0</span>", result.Html);
         Assert.Contains("disabled", result.Html);
@@ -223,8 +223,8 @@ public sealed class FrontendOutputRendererTests
         Assert.NotNull(result.Vue);
         Assert.Contains("--vp-c-brand-1", result.Css);
         using var passive = await harness.Client.PostAsJsonAsync("/v1/render/markdown", request,
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
-        var plain = await passive.Content.ReadFromJsonAsync(FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        var plain = await passive.Content.ReadFromJsonAsync(FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
         Assert.NotNull(plain);
         Assert.Null(plain.Vue);
         Assert.Contains("&lt;script setup&gt;", plain.Html);
@@ -242,7 +242,7 @@ public sealed class FrontendOutputRendererTests
             configureBuilder: builder => builder.Services.AddSingleton(services =>
                 ActivatorUtilities.CreateInstance<FrontendOutputRenderer>(services, options)));
         using var first = await harness.Client.PostAsJsonAsync("/v1/render/markdown", new FrontendRenderMarkdown(1, "demo", "Before retry"),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, first.StatusCode);
         Assert.Null(harness.OutputRenderer.ProcessId);
         options.Executable = "deno";
@@ -360,7 +360,7 @@ public sealed class FrontendOutputRendererTests
         var completion = Assert.IsAssignableFrom<Task>(harness.OutputRenderer.ProcessCompletion);
         using var result = await harness.Client.PostAsJsonAsync("/v1/render/vue",
             new FrontendRenderMarkdown(1, "control", $"<script setup>{control}</script><template><p>unreachable</p></template>",
-                Vue: new FrontendVueRequest(1, "sfc")), FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+                Vue: new FrontendVueRequest(1, "sfc")), FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
         Assert.False(completion.IsCompleted, "Worker process-control attempts must not terminate the renderer generation.");
         Assert.Equal(pid, harness.OutputRenderer.ProcessId);
@@ -380,7 +380,7 @@ public sealed class FrontendOutputRendererTests
         var completion = Assert.IsAssignableFrom<Task>(harness.OutputRenderer.ProcessCompletion);
         using var result = await harness.Client.PostAsJsonAsync("/v1/render/vue",
             new FrontendRenderMarkdown(1, "control", "<script setup>Deno.kill(Deno.pid, 'SIGKILL')</script><template/>",
-                Vue: new FrontendVueRequest(1, "sfc")), FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+                Vue: new FrontendVueRequest(1, "sfc")), FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
         await completion.WaitAsync(budget.Token);
         Assert.Null(harness.OutputRenderer.ProcessId);
@@ -402,9 +402,9 @@ public sealed class FrontendOutputRendererTests
         const string source = "<script setup lang=\"ts\">\nimport {ref,computed} from 'vue';\nconst count=ref(0);const doubled=computed(()=>count.value*2);\n</script>\n\n<button @click=\"count++\">{{ count }}</button>";
         using var initialResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
             new FrontendRenderMarkdown(1, "progressive", source, Progressive: true),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, initialResponse.StatusCode);
-        var initial = await initialResponse.Content.ReadFromJsonAsync(FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+        var initial = await initialResponse.Content.ReadFromJsonAsync(FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
             ?? throw new InvalidOperationException("Missing progressive initial snapshot.");
         var firstComponent = Assert.IsType<FrontendVueComponent>(initial.Vue);
         Assert.Equal(64, firstComponent.SetupKey?.Length);
@@ -413,7 +413,7 @@ public sealed class FrontendOutputRendererTests
         const string gatedSource = "<script setup>const stage=import.meta.env.SSR?'server':'client';const browser=()=>window.location.protocol;</script>\n\n<p>{{stage}}</p>\n\n<ClientOnly><span>{{browser()}}</span></ClientOnly>";
         using var gatedResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
             new FrontendRenderMarkdown(1, "clientonly", gatedSource, Progressive: true),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, gatedResponse.StatusCode);
         using var gated = JsonDocument.Parse(await gatedResponse.Content.ReadAsStringAsync(budget.Token));
         Assert.Contains(">server</p>", gated.RootElement.GetProperty("html").GetString());
@@ -422,9 +422,9 @@ public sealed class FrontendOutputRendererTests
         var updatedSource = source + "\n\n<p>{{ doubled }}</p>";
         using var updateResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
             new FrontendRenderMarkdown(1, "progressive", updatedSource, Progressive: true, CompileOnly: true),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, updateResponse.StatusCode);
-        var update = await updateResponse.Content.ReadFromJsonAsync(FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+        var update = await updateResponse.Content.ReadFromJsonAsync(FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
             ?? throw new InvalidOperationException("Missing progressive update.");
         var nextComponent = Assert.IsType<FrontendVueComponent>(update.Vue);
         Assert.Equal(firstComponent.SetupKey, nextComponent.SetupKey);
@@ -434,7 +434,7 @@ public sealed class FrontendOutputRendererTests
         Assert.Equal(updatedSource, update.RenderedSource);
         using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
             new FrontendRenderMarkdown(1, "progressive", source, Progressive: true),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.Equal(0, harness.SessionService.DescribeSession().Turns);
     }
@@ -449,30 +449,30 @@ public sealed class FrontendOutputRendererTests
         const string source = "<script setup>\nimport { ref } from 'vue';\nimport { onReplyServerOnce } from '@maieutics/output-client';\nconst count = ref(0);\nonReplyServerOnce('task-intent', async () => { await Promise.resolve(); count.value++; });\n</script>\n\n<p>Reply {{ count }}</p>";
         using var firstResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
             new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
         var first = await firstResponse.Content.ReadFromJsonAsync(
-            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
             ?? throw new InvalidOperationException("Missing first reply snapshot.");
         Assert.Equal(new[] { "task-intent" }, first.ReplyOnce);
         Assert.Contains("Reply 1", first.Html);
         using var repeatedResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
             new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1",
                 ReplyOnce: new[] { "task-intent" }),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, repeatedResponse.StatusCode);
         var repeated = await repeatedResponse.Content.ReadFromJsonAsync(
-            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
             ?? throw new InvalidOperationException("Missing repeated reply snapshot.");
         Assert.Null(repeated.ReplyOnce);
         Assert.Contains("Reply 0", repeated.Html);
         using var forgedResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
             new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply2",
                 ReplyOnce: new[] { "task-intent" }),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, forgedResponse.StatusCode);
         var forged = await forgedResponse.Content.ReadFromJsonAsync(
-            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
             ?? throw new InvalidOperationException("Missing forged reply snapshot.");
         Assert.Equal(new[] { "task-intent" }, forged.ReplyOnce);
         Assert.Contains("Reply 1", forged.Html);
@@ -480,21 +480,21 @@ public sealed class FrontendOutputRendererTests
         {
             using var filler = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
                 new FrontendRenderMarkdown(1, "filler", "plain filler", ReplyId: $"filler-{index}"),
-                FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+                FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
             Assert.Equal(HttpStatusCode.OK, filler.StatusCode);
         }
         using var afterFillers = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
             new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.OK, afterFillers.StatusCode);
         var unchanged = await afterFillers.Content.ReadFromJsonAsync(
-            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
             ?? throw new InvalidOperationException("Missing post-retention reply snapshot.");
         Assert.Null(unchanged.ReplyOnce);
         Assert.Contains("Reply 0", unchanged.Html);
         using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
             new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
-            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
 
@@ -785,10 +785,10 @@ public sealed class FrontendOutputRendererTests
         FrontendHarness harness, string source, CancellationToken cancellationToken)
     {
         using var response = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
-            new FrontendRenderMarkdown(1, "demo", source), FrontendJsonContext.Default.FrontendRenderMarkdown, cancellationToken);
+            new FrontendRenderMarkdown(1, "demo", source), FrontendViewJsonContext.Default.FrontendRenderMarkdown, cancellationToken);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return await response.Content.ReadFromJsonAsync(
-                   FrontendJsonContext.Default.FrontendRenderedMarkdown, cancellationToken)
+                   FrontendViewJsonContext.Default.FrontendRenderedMarkdown, cancellationToken)
                ?? throw new InvalidOperationException("The renderer returned no snapshot.");
     }
 
@@ -822,7 +822,7 @@ public sealed class FrontendOutputRendererTests
         try
         {
             using var result = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
-                new FrontendRenderMarkdown(1, "demo", "# Expected fallback"), FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+                new FrontendRenderMarkdown(1, "demo", "# Expected fallback"), FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
             Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
             using var error = JsonDocument.Parse(await result.Content.ReadAsStringAsync(budget.Token));
             Assert.Equal("render_unavailable", error.RootElement.GetProperty("code").GetString());

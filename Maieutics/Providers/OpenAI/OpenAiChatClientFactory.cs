@@ -23,6 +23,14 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
     private readonly ApiKeySecretStore? _apiKeySecrets;
 
     public OpenAiChatClientFactory(
+        EndpointProbeStore probes,
+        ILoggerFactory loggerFactory,
+        ApiKeySecretStore apiKeySecrets)
+        : this(probes, loggerFactory, null, apiKeySecrets)
+    {
+    }
+
+    internal OpenAiChatClientFactory(
         EndpointProbeStore? probes = null,
         ILoggerFactory? loggerFactory = null,
         IAzureOpenAiTokenProvider? azureTokens = null,

@@ -3,11 +3,13 @@ using System.Text.Json.Nodes;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
+using Maieutics.Control;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
+using Maieutics.Processes;
 using Maieutics.Prompts;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
@@ -16,6 +18,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace Maieutics.Product.Tests;
 
@@ -123,6 +126,47 @@ public sealed class MaieuticsConfigurationTests
         {
             await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
         }
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HostDependencyGraphValidatesOnBuildWithoutCyclesOrMissingServices(bool persistenceEnabled)
+    {
+        await using var root = TempArea.Create("di-graph-validate");
+        var configurationFile = Path.Combine(root.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configurationFile, "{}", TestContext.Current.CancellationToken);
+
+        var args = new List<string>
+        {
+            "--config", configurationFile,
+            "--Maieutics:DataRoot", Path.Combine(root.Path, "data")
+        };
+        if (!persistenceEnabled) args.Add("--ephemeral");
+
+        var builder = MaieuticsHost.CreateApplicationBuilder([.. args]);
+        builder.Host.UseDefaultServiceProvider(options =>
+        {
+            options.ValidateOnBuild = true;
+            options.ValidateScopes = true;
+        });
+
+        await using var app = builder.Build();
+        Assert.NotNull(app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>());
+        Assert.NotNull(app.Services.GetRequiredService<MaieuticsModelCatalog>());
+        Assert.NotNull(app.Services.GetRequiredService<MaieuticsConfigurationReloader>());
+        Assert.NotNull(app.Services.GetRequiredService<IMaieuticsRunProfileProvider>());
+        Assert.NotNull(app.Services.GetRequiredService<PluginHostManager>());
+        Assert.NotNull(app.Services.GetRequiredService<PluginViewService>());
+        Assert.NotNull(app.Services.GetRequiredService<ReplControlHost>());
+        Assert.NotNull(app.Services.GetRequiredService<MaieuticsAgentSessionManager>());
+        Assert.NotNull(app.Services.GetRequiredService<MaieuticsStatusProvider>());
+        Assert.NotNull(app.Services.GetRequiredService<MaieuticsCommandExecutor>());
+        Assert.NotNull(app.Services.GetRequiredService<FrontendToolApprovalPresenter>());
+        Assert.NotNull(app.Services.GetRequiredService<FrontendElicitationPresenter>());
+        Assert.NotNull(app.Services.GetRequiredService<FrontendHost>());
+        Assert.NotNull(app.Services.GetRequiredService<ProviderConfigurationService>());
+        Assert.NotNull(app.Services.GetRequiredService<IProcessSandboxPolicy>());
     }
 
     [Fact(Timeout = 30_000)]
@@ -294,10 +338,9 @@ public sealed class MaieuticsConfigurationTests
         var host = builder.Build();
         try
         {
-            var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-            var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+            var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => { await runtime.InitializeAsync(pluginHosts, cancellation.Token); });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => { await reloader.InitializeAsync(cancellation.Token); });
         }
         finally
         {
@@ -331,10 +374,9 @@ public sealed class MaieuticsConfigurationTests
         var host = builder.Build();
         try
         {
-            var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-            var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+            var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
 
-            var assertion15 = await Assert.ThrowsAnyAsync<InvalidOperationException>(async () => { await runtime.InitializeAsync(pluginHosts, deadline.Token); });
+            var assertion15 = await Assert.ThrowsAnyAsync<InvalidOperationException>(async () => { await reloader.InitializeAsync(deadline.Token); });
             Assert.Matches("(?is)^.*provider\\ creation\\ failure.*$", assertion15.Message);
         }
         finally
@@ -818,11 +860,11 @@ public sealed class MaieuticsConfigurationTests
         var host = builder.Build();
         try
         {
-            var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-            var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
-            await runtime.InitializeAsync(pluginHosts, deadline.Token);
+            var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
+            var runProfiles = host.Services.GetRequiredService<IMaieuticsRunProfileProvider>();
+            await reloader.InitializeAsync(deadline.Token);
 
-            var acquisition = runtime.AcquireAsync(cancellation.Token);
+            var acquisition = runProfiles.AcquireAsync(cancellation.Token);
             Assert.False(acquisition.IsCompleted);
             await cancellation.CancelAsync();
 
@@ -1261,8 +1303,8 @@ public sealed class MaieuticsConfigurationTests
             var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
             await using var host = builder.Build();
 
-            var assertion18 = Assert.ThrowsAny<InvalidOperationException>(() => host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>());
-            Assert.Contains(unknownField, assertion18.Message, StringComparison.OrdinalIgnoreCase);
+            var assertion18 = Assert.ThrowsAnyAsync<InvalidOperationException>(() => Task.FromResult(host.Services.GetRequiredService<MaieuticsModelCatalog>()));
+            Assert.Contains(unknownField, (await assertion18).Message, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -1488,9 +1530,10 @@ public sealed class MaieuticsConfigurationTests
         try
         {
             var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+            var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
             Assert.Null(runtime.ResolvePromptContributor("builtin:skills"));
             await InitializeRuntimeAsync(host.Services, deadline.Token);
-            await runtime.DisposeAsync();
+            await reloader.DisposeAsync();
             Assert.Null(runtime.ResolvePromptContributor("builtin:skills"));
         }
         finally
@@ -1861,7 +1904,7 @@ public sealed class MaieuticsConfigurationTests
             var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
             var waitTimeout = host.Services.GetRequiredService<ToolApprovalWaitTimeout>();
             Assert.Equal(TimeSpan.FromSeconds(30), waitTimeout.Value);
-            var sandbox = host.Services.GetRequiredService<Processes.IProcessSandboxPolicy>();
+            var sandbox = host.Services.GetRequiredService<IProcessSandboxPolicy>();
             var changed = JsonNode.Parse(WithToolApproval(CreateConfiguration("Fake", "one"),
                 ["guarded_tool"], requireForMutating: false, waitTimeout: "00:00:30"))?.AsObject()
                 ?? throw new InvalidOperationException();
@@ -2106,26 +2149,86 @@ public sealed class MaieuticsConfigurationTests
         }
     }
 
-    private static async Task<TrackingChatClient> AcquireClientAsync(MaieuticsRuntimeConfiguration runtime)
+    private sealed class TestRuntimeFacade(
+        MaieuticsRuntimeConfiguration config,
+        MaieuticsModelCatalog models,
+        MaieuticsConfigurationReloader reloader,
+        IMaieuticsRunProfileProvider runProfiles)
+    {
+        internal long Version => config.Version;
+        internal long ReloadRequest => reloader.ReloadRequest;
+        internal long CompletedReloadAttempt => reloader.CompletedReloadAttempt;
+
+        internal MaieuticsRuntimeStatus GetStatus() => new(
+            config.Version,
+            models.GetModelProfileSelection(),
+            config.LastReload,
+            models.GetCapabilityInfos());
+
+        internal PromptContributorConfig? ResolvePromptContributor(string contributorId) =>
+            config.ResolvePromptContributor(contributorId);
+
+        internal MaieuticsModelProfileSelection GetModelProfileSelection() =>
+            models.GetModelProfileSelection();
+
+        internal IReadOnlyList<string> GetModelSourceIds() => models.GetModelSourceIds();
+
+        internal IReadOnlyList<MaieuticsModelProfileInfo> GetCachedAutomaticModelProfiles() =>
+            models.GetCachedAutomaticModelProfiles();
+
+        internal long? GetContextWindow(string profileId) => models.GetContextWindow(profileId);
+
+        internal string PrepareProfileOverride(string profileId) =>
+            models.PrepareProfileOverride(profileId);
+
+        internal ValueTask<IReadOnlyList<DiscoveredModelGroup>> GetDiscoveredModelsAsync(
+            string? sourceId = null,
+            bool refresh = false,
+            CancellationToken cancellationToken = default) =>
+            models.GetDiscoveredModelsAsync(sourceId, refresh, cancellationToken);
+
+        internal ValueTask SelectModelProfileAsync(
+            string profileId,
+            CancellationToken cancellationToken = default) =>
+            models.SelectModelProfileAsync(profileId, cancellationToken);
+
+        internal void ResetModelProfile() => models.ResetModelProfile();
+
+        internal Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default) =>
+            runProfiles.AcquireAsync(cancellationToken);
+
+        internal Task<IAgentRunProfileLease?> AcquireProfileAsync(
+            string profileId,
+            CancellationToken cancellationToken = default) =>
+            runProfiles.AcquireProfileAsync(profileId, cancellationToken);
+
+        internal Task WaitForReloadCompletionAsync(long afterRequest, CancellationToken cancellationToken) =>
+            reloader.WaitForReloadCompletionAsync(afterRequest, cancellationToken);
+    }
+
+    private static async Task<TrackingChatClient> AcquireClientAsync(TestRuntimeFacade runtime)
     {
         await using var lease = await runtime.AcquireAsync(TestContext.Current.CancellationToken);
         return Assert.IsType<TrackingChatClient>(lease.Profile.ChatClient);
     }
 
-    private static async Task<MaieuticsRuntimeConfiguration> InitializeRuntimeAsync(
+    private static async Task<TestRuntimeFacade> InitializeRuntimeAsync(
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var runtime = services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+        var config = services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+        var models = services.GetRequiredService<MaieuticsModelCatalog>();
+        var reloader = services.GetRequiredService<MaieuticsConfigurationReloader>();
+        var runProfiles = services.GetRequiredService<IMaieuticsRunProfileProvider>();
         var pluginHosts = services.GetRequiredService<PluginHostManager>();
         await pluginHosts.StartAsync(cancellationToken);
-        await runtime.InitializeAsync(pluginHosts, cancellationToken);
-        return runtime;
+        await reloader.InitializeAsync(cancellationToken);
+        return new TestRuntimeFacade(config, models, reloader, runProfiles);
     }
 
     private static async Task WriteAndWaitForReloadAsync(
         IConfiguration configuration,
-        MaieuticsRuntimeConfiguration runtime,
+        TestRuntimeFacade runtime,
         string path,
         string contents,
         CancellationToken cancellationToken)

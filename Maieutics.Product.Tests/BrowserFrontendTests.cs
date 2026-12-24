@@ -39,14 +39,14 @@ public sealed class BrowserFrontendTests
             ?? throw new InvalidOperationException("Missing session metadata fixture.");
         using var fixture = JsonDocument.Parse(stream);
         var older = JsonSerializer.Deserialize(fixture.RootElement.GetProperty("old").GetRawText(),
-            FrontendJsonContext.Default.FrontendSessionInfo);
+            FrontendSessionJsonContext.Default.FrontendSessionInfo);
         var current = JsonSerializer.Deserialize(fixture.RootElement.GetProperty("current").GetRawText(),
-            FrontendJsonContext.Default.FrontendSessionInfo);
+            FrontendSessionJsonContext.Default.FrontendSessionInfo);
         Assert.NotNull(older);
         Assert.Null(older.ProfileId);
         Assert.NotNull(current);
         Assert.Equal("session-profile", current.ProfileId);
-        using var encoded = JsonDocument.Parse(JsonSerializer.Serialize(current, FrontendJsonContext.Default.FrontendSessionInfo));
+        using var encoded = JsonDocument.Parse(JsonSerializer.Serialize(current, FrontendSessionJsonContext.Default.FrontendSessionInfo));
         Assert.Equal("session-profile", encoded.RootElement.GetProperty("profileId").GetString());
         Assert.False(encoded.RootElement.TryGetProperty("futureField", out _));
     }

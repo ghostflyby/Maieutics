@@ -438,7 +438,7 @@ public sealed class FrontendRouteAuthenticationTests
                 response.IsSuccessStatusCode,
                 $"The foreground session could not be described: {(int)response.StatusCode}.");
             var session = await response.Content.ReadFromJsonAsync(
-                              FrontendJsonContext.Default.FrontendSessionInfo, cancellationToken)
+                              FrontendSessionJsonContext.Default.FrontendSessionInfo, cancellationToken)
                           ?? throw new InvalidOperationException("The session description body was empty.");
             return session.Id;
         }
@@ -475,7 +475,7 @@ public sealed class FrontendRouteAuthenticationTests
                 NullLogger<MaieuticsAgentSessionManager>.Instance);
             var service = new FrontendSessionService(
                 manager,
-                new MaieuticsCommandExecutor(manager, null, null, null, null),
+                MaieuticsCommandExecutor.CreateForTesting(sessionManager: manager),
                 new FrontendDenoReplPresentationRouter(),
                 NullLogger<FrontendSessionService>.Instance, new SearchTextProjector());
             var turnQueue = new FrontendTurnQueue(
@@ -485,10 +485,10 @@ public sealed class FrontendRouteAuthenticationTests
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, options.Port));
             var application = builder.Build();
-            var host = new FrontendHost(
+            var host = FrontendHost.CreateForTesting(
                 options, service, turnQueue, NullLogger<FrontendHost>.Instance, pluginSurface: plugins);
             host.MapEndpoints(application);
-            if (plugins is not null) new BrowserFrontend(options).MapEndpoints(application);
+            if (plugins is not null) new BrowserFrontend(options, TimeProvider.System).MapEndpoints(application);
             application.UseWebSockets();
             await application.StartAsync(cancellationToken);
             return new FrontendFixture(application, options, host, manager);

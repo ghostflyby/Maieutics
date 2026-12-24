@@ -30,6 +30,14 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
 
     public ChatGptChatClientFactory(
         ChatGptAuthService auth,
+        EndpointProbeStore probes,
+        ILoggerFactory loggerFactory)
+        : this(auth, probes, loggerFactory, null)
+    {
+    }
+
+    internal ChatGptChatClientFactory(
+        ChatGptAuthService auth,
         EndpointProbeStore? probes = null,
         ILoggerFactory? loggerFactory = null,
         Func<HttpMessageHandler>? innerHandlerFactory = null)

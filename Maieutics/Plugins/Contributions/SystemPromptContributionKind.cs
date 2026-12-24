@@ -28,6 +28,8 @@ internal interface ISystemPromptSource
     IReadOnlyCollection<string> ActiveExtensionPoints() => [];
 
     IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() => [];
+
+    bool IsBuiltInPluginAvailable(string pluginId) => false;
 }
 
 /// <summary>One plugin that can contribute system instructions, for the contributor catalog.</summary>

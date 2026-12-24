@@ -44,6 +44,25 @@ internal sealed class WorkspaceFunctions
     private readonly PermissionPolicyAcquirer? _acquirer;
     private readonly IAgentObjectStore? _images;
 
+    public WorkspaceFunctions(
+        Workspace workspace,
+        ResourceRegistry resources,
+        IWorkspaceIoBridge bridge,
+        PermissionPolicyAcquirer acquirer,
+        IAgentObjectStore? imageStore = null)
+        : this(
+            workspace,
+            DefaultMaximumFiles,
+            DefaultMaximumDirectoryEntries,
+            DefaultMaximumFileBytes,
+            DefaultMaximumSearchBytes,
+            resources,
+            bridge,
+            acquirer,
+            imageStore)
+    {
+    }
+
     internal WorkspaceFunctions(
         Workspace workspace,
         int maximumFiles = DefaultMaximumFiles,

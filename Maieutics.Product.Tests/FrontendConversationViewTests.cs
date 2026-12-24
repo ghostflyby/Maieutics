@@ -106,17 +106,17 @@ public sealed class FrontendConversationViewTests
         {
             var expected = fixture.RootElement.GetProperty(name);
             var extended = expected.GetRawText().Replace("\"type\":", "\"futureField\":true,\"type\":", StringComparison.Ordinal);
-            var frame = JsonSerializer.Deserialize(extended, FrontendJsonContext.Default.FrontendViewFrame);
+            var frame = JsonSerializer.Deserialize(extended, FrontendViewJsonContext.Default.FrontendViewFrame);
             Assert.NotNull(frame);
-            var actual = JsonSerializer.SerializeToElement(frame, FrontendJsonContext.Default.FrontendViewFrame);
+            var actual = JsonSerializer.SerializeToElement(frame, FrontendViewJsonContext.Default.FrontendViewFrame);
             Assert.True(JsonElement.DeepEquals(expected, actual), $"The {name} v1 wire fixture changed.");
         }
         foreach (var name in new[] { "content", "richContent" })
         {
             var content = fixture.RootElement.GetProperty(name);
-            var body = content.Deserialize(FrontendJsonContext.Default.FrontendViewContent);
+            var body = content.Deserialize(FrontendViewJsonContext.Default.FrontendViewContent);
             Assert.NotNull(body);
-            Assert.True(JsonElement.DeepEquals(content, JsonSerializer.SerializeToElement(body, FrontendJsonContext.Default.FrontendViewContent)));
+            Assert.True(JsonElement.DeepEquals(content, JsonSerializer.SerializeToElement(body, FrontendViewJsonContext.Default.FrontendViewContent)));
         }
     }
 
@@ -128,7 +128,7 @@ public sealed class FrontendConversationViewTests
             FrontendViewOperation.Append("run:message:answer", "7", "8", "delta"),
             FrontendViewOperation.Upsert(new FrontendViewEntry("run:message:answer", 1, "run", "message", "8", "preview", "open"))
         ]));
-        var operations = JsonSerializer.SerializeToElement(frame, FrontendJsonContext.Default.FrontendViewFrame)
+        var operations = JsonSerializer.SerializeToElement(frame, FrontendViewJsonContext.Default.FrontendViewFrame)
             .GetProperty("change").GetProperty("operations");
         var append = operations[0];
         Assert.Equal("append", append.GetProperty("type").GetString());
@@ -373,7 +373,7 @@ public sealed class FrontendConversationViewTests
         var page = view.Page(null, 80, null);
         var entry = Assert.Single(page.Entries, row => row.Kind == "tool");
         var content = view.Content(entry.Id, entry.ContentRevision, page.Epoch);
-        var tool = content.Presentation?.Value?.Deserialize(FrontendJsonContext.Default.FrontendViewTool);
+        var tool = content.Presentation?.Value?.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool);
         Assert.NotNull(tool);
         Assert.Equal("error", tool.Status);
         Assert.True(JsonElement.DeepEquals(arguments.RootElement, tool.Arguments ?? default));

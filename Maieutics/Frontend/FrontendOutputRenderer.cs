@@ -47,7 +47,7 @@ internal sealed class FrontendOutputRenderer(
     private const int MaximumProjectionRequestBytes = 2 * 1024 * 1024 - 4096;
     private static readonly int ProjectionRequestOverhead = JsonSerializer.SerializeToUtf8Bytes(
         new FrontendMarkdownProjectionRequest(1, Array.Empty<string>()),
-        FrontendJsonContext.Default.FrontendMarkdownProjectionRequest).Length;
+        FrontendViewJsonContext.Default.FrontendMarkdownProjectionRequest).Length;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
     {
         using var stream = OpenResource("styles.css");
@@ -180,7 +180,7 @@ internal sealed class FrontendOutputRenderer(
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", generation.Nonce);
             message.Content = JsonContent.Create(
                 replyLease is null ? request : request with { ReplyOnce = replyLease.Completed() },
-                FrontendJsonContext.Default.FrontendRenderMarkdown);
+                FrontendViewJsonContext.Default.FrontendRenderMarkdown);
             using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
@@ -188,7 +188,7 @@ internal sealed class FrontendOutputRenderer(
                 try
                 {
                     failure = await response.Content.ReadFromJsonAsync(
-                        FrontendJsonContext.Default.FrontendRenderFailure,
+                        FrontendViewJsonContext.Default.FrontendRenderFailure,
                         requestLifetime.Token).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is JsonException or NotSupportedException)
@@ -202,7 +202,7 @@ internal sealed class FrontendOutputRenderer(
                 throw Unavailable();
             }
             var result = await response.Content.ReadFromJsonAsync(
-                FrontendJsonContext.Default.FrontendRenderedMarkdown, requestLifetime.Token).ConfigureAwait(false);
+                FrontendViewJsonContext.Default.FrontendRenderedMarkdown, requestLifetime.Token).ConfigureAwait(false);
             if (result is not null) RecordReplyOnce(replyLease, result.ReplyOnce);
             if (result is null || result.Version != 1 || result.DocumentId != request.DocumentId ||
                 result.Html is null || result.Html.Length > 4_000_000 ||
@@ -311,7 +311,7 @@ internal sealed class FrontendOutputRenderer(
     }
 
     private static int ProjectionSourceBytes(string source) =>
-        JsonEncodedText.Encode(source, FrontendJsonContext.Default.Options.Encoder).EncodedUtf8Bytes.Length + 2;
+        JsonEncodedText.Encode(source, FrontendViewJsonContext.Default.Options.Encoder).EncodedUtf8Bytes.Length + 2;
 
     private async Task<SearchTextProjection[]> ProjectSearchTextBatchesAsync(IReadOnlyList<string> sources,
         CancellationToken cancellationToken)
@@ -381,7 +381,7 @@ internal sealed class FrontendOutputRenderer(
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", generation.Nonce);
             message.Content = JsonContent.Create(
                 new FrontendMarkdownProjectionRequest(1, sources.ToArray()),
-                FrontendJsonContext.Default.FrontendMarkdownProjectionRequest);
+                FrontendViewJsonContext.Default.FrontendMarkdownProjectionRequest);
             using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
@@ -392,7 +392,7 @@ internal sealed class FrontendOutputRenderer(
                 throw Unavailable();
             }
             var result = await response.Content.ReadFromJsonAsync(
-                FrontendJsonContext.Default.FrontendMarkdownProjectionResponse,
+                FrontendViewJsonContext.Default.FrontendMarkdownProjectionResponse,
                 requestLifetime.Token).ConfigureAwait(false);
             if (result is null || result.Version != 1 || result.Results is null ||
                 result.Results.Length != sources.Count)

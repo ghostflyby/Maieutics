@@ -111,7 +111,7 @@ internal sealed class FrontendFormModel : IFrontendKernelCommOwner, IAsyncDispos
                 FrontendUiUplinkPayload? payload;
                 try
                 {
-                    payload = message.Data.Value.Deserialize(FrontendJsonContext.Default.FrontendUiUplinkPayload);
+                    payload = message.Data.Value.Deserialize(FrontendPluginJsonContext.Default.FrontendUiUplinkPayload);
                 }
                 catch (JsonException)
                 {
@@ -172,7 +172,7 @@ internal sealed class FrontendFormModel : IFrontendKernelCommOwner, IAsyncDispos
         var model = new FrontendFormModel(router, sessionId, handlers);
         var open = JsonSerializer.SerializeToElement(
             new Dictionary<string, object?> { ["state"] = state },
-            FrontendJsonContext.Default.DictionaryStringObject);
+            FrontendPluginJsonContext.Default.DictionaryStringObject);
         await router.PublishFromKernelAsync(
             sessionId.ToString(),
             new ReplCommMessage(ReplCommKind.Open, model._commId, FrontendUiWire.FormTarget, open, null, []),
@@ -192,7 +192,7 @@ internal sealed class FrontendFormModel : IFrontendKernelCommOwner, IAsyncDispos
             "repl.display",
             JsonSerializer.SerializeToElement(
                 announcement,
-                FrontendJsonContext.Default.DictionaryStringObject));
+                FrontendPluginJsonContext.Default.DictionaryStringObject));
         if (!published)
         {
             // No live run stream to announce on (the run already settled): close the

@@ -6,8 +6,15 @@ using Maieutics.Memory;
 namespace Maieutics.Plugins;
 
 /// <summary>Scoped persistent memory access for approved plugins, split into read and write capabilities.</summary>
-internal sealed class PluginMemoryCapabilities(MemoryStore? store)
+internal sealed class PluginMemoryCapabilities
 {
+    private readonly MemoryStore? _store;
+
+    public PluginMemoryCapabilities(MemoryStore store) => _store = store;
+
+    internal PluginMemoryCapabilities()
+    {
+    }
     internal JsonElement Execute(string pluginId, bool write, JsonElement payload)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
@@ -50,7 +57,7 @@ internal sealed class PluginMemoryCapabilities(MemoryStore? store)
     }
 
     private MemoryStore RequireStore() =>
-        store ?? throw new PluginCapabilityException(
+        _store ?? throw new PluginCapabilityException(
             "memory_unavailable", "The kernel memory store is not available.");
 
     private static MemoryScope ParseScope(string? scope)

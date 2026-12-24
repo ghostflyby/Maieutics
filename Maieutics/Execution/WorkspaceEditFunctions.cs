@@ -44,6 +44,25 @@ internal sealed class WorkspaceEditFunctions
 
     internal WorkspaceCheckpointStore Checkpoints => Changes.Checkpoints;
 
+    public WorkspaceEditFunctions(
+        Workspace workspace,
+        PermissionPolicyAcquirer acquirer,
+        IWorkspaceIoBridge bridge,
+        WorkspaceCheckpointStore checkpoints,
+        InstructionSurfaceRegistry instructionSurfaces)
+        : this(
+            workspace,
+            acquirer,
+            DefaultMaximumWriteBytes,
+            DefaultMaximumEditedFileBytes,
+            DefaultMaximumDiffBytes,
+            DefaultMaximumDiffLines,
+            bridge,
+            checkpoints,
+            instructionSurfaces)
+    {
+    }
+
     internal WorkspaceEditFunctions(
         Workspace workspace,
         PermissionPolicyAcquirer? acquirer = null,

@@ -11,21 +11,12 @@ namespace Maieutics.Mcp;
 /// templates in the live catalogs, resolves a URI by exact resource before
 /// template match in <c>mcp.json</c> server order, and reads through
 /// <c>resources/read</c> under the connection lease and request timeout.</summary>
-internal sealed class McpResourceProvider : IResourceCatalogProvider
+internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IResourceCatalogProvider
 {
     private const string EscapeHatchScheme = "mcp";
     private const string EscapeHatchPrefix = "mcp://";
 
-    private readonly Func<IMcpResourceCatalogSource> _sourceFactory;
-
-    internal McpResourceProvider(Func<IMcpResourceCatalogSource> sourceFactory)
-    {
-        _sourceFactory = sourceFactory ?? throw new ArgumentNullException(nameof(sourceFactory));
-    }
-
-    /// <summary>Resolved on first use: the composition root wires this provider into the
-    /// registry while the runtime configuration itself is still being constructed.</summary>
-    private IMcpResourceCatalogSource Source => field ??= _sourceFactory();
+    private IMcpResourceCatalogSource Source => source;
 
     public string Id => "mcp";
 

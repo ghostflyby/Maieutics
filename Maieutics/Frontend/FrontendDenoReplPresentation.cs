@@ -250,7 +250,7 @@ internal sealed class FrontendDenoReplPresentationSink(IFrontendPresentationTarg
             null,
             JsonSerializer.SerializeToElement(
                 new FrontendInputRequest(requestId, prompt, password),
-                FrontendJsonContext.Default.FrontendInputRequest),
+                FrontendEventJsonContext.Default.FrontendInputRequest),
             cancellationToken);
 
         try
@@ -333,7 +333,7 @@ internal sealed class FrontendDenoReplPresentationSink(IFrontendPresentationTarg
                 displayId?.Value,
                 JsonSerializer.SerializeToElement(
                     StripBinaryMimes(data.Data),
-                    FrontendJsonContext.Default.IReadOnlyDictionaryStringJsonElement),
+                    FrontendEventJsonContext.Default.IReadOnlyDictionaryStringJsonElement),
                 cancellationToken);
         }
         finally

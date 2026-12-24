@@ -8,13 +8,12 @@ using Microsoft.AspNetCore.Http;
 namespace Maieutics.Frontend;
 
 /// <summary>Public inert assets and a one-use, same-origin bootstrap for the local browser host.</summary>
-internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clock = null)
+internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider clock)
 {
     private readonly Lock _gate = new();
     private byte[]? _grantHash;
     private long _issuedAt;
     private int _attempts;
-    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private string Origin => $"http://127.0.0.1:{options.Port}";
 
     internal string IssueLaunchLink()
@@ -23,7 +22,7 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         lock (_gate)
         {
             _grantHash = SHA256.HashData(Encoding.UTF8.GetBytes(grant));
-            _issuedAt = _clock.GetTimestamp();
+            _issuedAt = clock.GetTimestamp();
             _attempts = 0;
         }
         return $"{Origin}/ui/#grant={grant}";
@@ -87,7 +86,7 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         lock (_gate)
         {
             if (_grantHash is not { } expected || ++_attempts > 8 ||
-                _clock.GetElapsedTime(_issuedAt) > TimeSpan.FromMinutes(5) ||
+                clock.GetElapsedTime(_issuedAt) > TimeSpan.FromMinutes(5) ||
                 !CryptographicOperations.FixedTimeEquals(expected, hash))
                 return Results.Unauthorized();
             _grantHash = null;

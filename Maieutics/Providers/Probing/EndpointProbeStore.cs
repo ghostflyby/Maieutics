@@ -54,6 +54,11 @@ internal sealed class EndpointProbeStore
     private readonly TimeProvider _timeProvider;
     private Dictionary<string, EndpointProbeEntry>? _entries;
 
+    public EndpointProbeStore(ApplicationPaths paths, TimeProvider timeProvider)
+        : this(paths.EndpointProbesPath, timeProvider)
+    {
+    }
+
     internal EndpointProbeStore(string path, TimeProvider? timeProvider = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics;
@@ -120,6 +121,16 @@ internal static class BuiltInToolClassifications
 
     /// <summary>Every classified built-in tool name.</summary>
     internal static IReadOnlyCollection<string> Names => ByName.Keys;
+
+    /// <summary>Every kernel-owned tool name (classified built-ins plus runtime interaction
+    /// and title tools) that MCP and plugin tools must never shadow.</summary>
+    internal static FrozenSet<string> ReservedToolNames { get; } = new[]
+    {
+        "set_task_title",
+        AgentRequestFunctions.RequestToolName,
+        AgentRequestFunctions.ListToolName,
+        AgentRequestFunctions.AnswerToolName
+    }.Concat(ByName.Keys).ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Returns the classification one built-in tool must declare.</summary>
     /// <exception cref="InvalidOperationException">The tool is not in the classification table;

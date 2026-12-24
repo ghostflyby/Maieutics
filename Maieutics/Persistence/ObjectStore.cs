@@ -24,6 +24,11 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
     private readonly string _objectsRoot;
     private readonly string _stagingRoot;
 
+    public ObjectStore(ApplicationPaths paths)
+        : this(paths.AgentObjectsRoot)
+    {
+    }
+
     public ObjectStore(string objectsRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectsRoot);

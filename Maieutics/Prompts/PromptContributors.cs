@@ -10,8 +10,23 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Prompts;
 
 /// <summary>The skill catalog, paired with the <c>read_text</c> tool it points into.</summary>
-internal sealed class SkillsPromptContributor(SkillCatalog skills, AIFunction? readText) : IPromptContributor
+internal sealed class SkillsPromptContributor : IPromptContributor
 {
+    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs;
+    private readonly AIFunction? _readText;
+
+    internal SkillsPromptContributor(SessionWorkspaceRouter workspaces, AIFunction? readText)
+    {
+        _catalogs = workspaces.ResolveSkillCatalog;
+        _readText = readText;
+    }
+
+    internal SkillsPromptContributor(SkillCatalog skills, AIFunction? readText)
+    {
+        _catalogs = _ => skills;
+        _readText = readText;
+    }
+
     public string Id => "builtin:skills";
     public string Source => "builtin:skills";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
@@ -24,10 +39,10 @@ internal sealed class SkillsPromptContributor(SkillCatalog skills, AIFunction? r
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (readText is null ||
-            !context.Tools.Any(tool => ReferenceEquals(tool, readText)) ||
-            SkillPromptComposer.Compose(null, skills.Current, context.ToolNames, context.Capabilities,
-                context.OutputTarget?.Kind) is not { } section)
+        if (_readText is null ||
+            !context.Tools.Any(tool => ReferenceEquals(tool, _readText)) ||
+            SkillPromptComposer.Compose(null, _catalogs(context.SessionId).Current, context.ToolNames,
+                context.Capabilities, context.OutputTarget?.Kind) is not { } section)
             return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
 
         return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
@@ -50,7 +65,7 @@ internal sealed class MemoryPromptContributor(MemoryStore memory) : IPromptContr
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var section = memory.ComposePromptSection();
+        var section = memory.ComposePromptSection(context.SessionId);
         return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
             section.Length == 0 ? [] : [new PromptSegmentCandidate("memory", section)]);
     }

@@ -15,7 +15,7 @@ public sealed class DenoReplRegistryTests
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
         var workspace = Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory());
         await using var registry = new DenoReplRegistry(
-            workspace,
+            SessionWorkspaceRouter.Fixed(workspace),
             new DenoReplOptions(),
             new DenoReplSessionTests.ControlledFactory(),
             new UnusedPresentationRouter(),
@@ -51,7 +51,7 @@ public sealed class DenoReplRegistryTests
         var workspace = Workspace.Create(firstRoot, root);
         var factory = new DenoReplSessionTests.ControlledFactory();
         await using var registry = new DenoReplRegistry(
-            workspace,
+            SessionWorkspaceRouter.Fixed(workspace),
             new DenoReplOptions { MaxSessionsPerAgent = 2 },
             factory,
             new UnusedPresentationRouter(),
@@ -113,7 +113,7 @@ public sealed class DenoReplRegistryTests
         var workspace = Workspace.Create(root, root);
         var ownerCache = new ReplOwnerPolicyCache();
         await using var registry = new DenoReplRegistry(
-            workspace,
+            SessionWorkspaceRouter.Fixed(workspace),
             new DenoReplOptions { MaxSessionsPerAgent = 2 },
             new DenoReplSessionTests.ControlledFactory(),
             new UnusedPresentationRouter(),
@@ -160,7 +160,7 @@ public sealed class DenoReplRegistryTests
         Directory.CreateDirectory(root);
         var factory = new FailOnceFactory();
         await using var registry = new DenoReplRegistry(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             new DenoReplOptions(),
             factory,
             new UnusedPresentationRouter(),
@@ -204,7 +204,7 @@ public sealed class DenoReplRegistryTests
         var generation = new DenoReplSessionTests.ControlledGeneration { BlockDisposal = true };
         var factory = new DenoReplSessionTests.ControlledFactory(() => generation);
         await using var registry = new DenoReplRegistry(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             new DenoReplOptions(),
             factory,
             new UnusedPresentationRouter(),
@@ -246,7 +246,7 @@ public sealed class DenoReplRegistryTests
         var generation = new DenoReplSessionTests.ControlledGeneration { BlockDisposal = true };
         var factory = new DenoReplSessionTests.ControlledFactory(() => generation);
         var registry = new DenoReplRegistry(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             new DenoReplOptions(),
             factory,
             new UnusedPresentationRouter(),

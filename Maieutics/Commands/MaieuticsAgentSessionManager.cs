@@ -85,6 +85,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly PromptOrchestrator _promptOrchestrator;
     private readonly CompactionPromptOrchestrator _compactionPromptOrchestrator;
     private readonly ISystemPromptSource? _systemPrompts;
+    private readonly SessionWorkspaceRouter? _workspaces;
     private readonly Func<string?>? _workspaceRootAccessor;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
@@ -114,9 +115,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         IMaieuticsRuntimeConfiguration runtimeConfiguration,
         IMaieuticsModelProfileController modelProfiles,
         ApplicationPaths paths,
-        SkillCatalog skillCatalog,
+        SessionWorkspaceRouter workspaces,
         AgentPlanStore plans,
-        Workspace workspace,
         PromptCompositionReportStore promptReports,
         SubagentProfileRegistry subagentProfiles,
         IAgentObjectStore? objectStore = null,
@@ -134,7 +134,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             modelProfiles,
             profileProvider,
             subagentSettings.Options,
-            skillCatalog,
+            skillCatalog: null,
             SessionTitleService.ValidateMode(configuration["Maieutics:Agent:Title:Mode"] ??
                 (configuration.GetValue<bool?>("Maieutics:Agent:AutoTitle") == false ? "manual" : "auto")),
             systemPrompts,
@@ -147,7 +147,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             memory,
             checkpoints,
             plans,
-            () => workspace.RootPath,
+            workspaces,
+            workspaceRootAccessor: null,
             promptReports,
             subagentProfiles)
     {
@@ -202,6 +203,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             memory,
             checkpoints,
             plans,
+            workspaces: null,
             workspaceRootAccessor,
             promptReports,
             subagentProfiles)
@@ -231,12 +233,13 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         MemoryStore? memory,
         WorkspaceCheckpointStore? checkpoints,
         AgentPlanStore? plans,
+        SessionWorkspaceRouter? workspaces,
         Func<string?>? workspaceRootAccessor,
         PromptCompositionReportStore? promptReports,
         SubagentProfileRegistry? subagentProfiles)
     {
-        _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
-        _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+        _profileProvider = profileProvider;
+        _sessionRegistry = sessionRegistry;
         _ownsSessionRegistry = ownsSessionRegistry;
         _modelProfiles = modelProfiles;
         _runProfileProvider = runProfileProvider;
@@ -246,12 +249,13 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _plans = plans;
         _viewSessionsRoot = viewSessionsRoot;
         _objectsRoot = objectsRoot;
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _logger = logger;
         _subagents = subagents;
         _interactionTools = interactionTools;
         _systemPrompts = systemPrompts;
         Titles = new SessionTitleService(
             this, titleMode, logger, sessionTitles, runtimeConfiguration);
+        _workspaces = workspaces;
         _workspaceRootAccessor = workspaceRootAccessor;
         _compactionPromptOrchestrator = new CompactionPromptOrchestrator(
             compactionPrompts, runtimeConfiguration, _logger);
@@ -262,7 +266,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             new SubagentTaskPromptContributor(),
             new OutputTargetFallbackPromptContributor(OutputTargetFallbackNeeded)
         };
-        if (skillCatalog is not null) contributors.Add(new SkillsPromptContributor(skillCatalog, readTextTool));
+        if (workspaces is not null) contributors.Add(new SkillsPromptContributor(workspaces, readTextTool));
+        else if (skillCatalog is not null) contributors.Add(new SkillsPromptContributor(skillCatalog, readTextTool));
         if (memory is not null) contributors.Add(new MemoryPromptContributor(memory));
         if (systemPrompts is not null)
             contributors.Add(new PluginPromptContributor(systemPrompts, runtimeConfiguration));
@@ -445,7 +450,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     /// <summary>Replaces the foreground session with a fresh one. The previous session stays
     /// live until evicted; its stored history remains.</summary>
-    public AgentSessionId StartNew(SessionWorkspaceAssociation? workspace = null)
+    public AgentSessionId StartNew(
+        SessionWorkspaceAssociation? workspace = null,
+        string? workspaceRoot = null)
     {
         var sessionId = AgentSessionId.Create();
         var wrapper = CreateWrapper();
@@ -456,11 +463,27 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             objectStore: _objectStore,
             sessionId: sessionId);
         IAgentSession session = new TitledAgentSession(runtimeSession, this);
+
+        Workspace? boundWorkspace = null;
+        if (_workspaces is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(workspaceRoot))
+                boundWorkspace = _workspaces.BindWorkspaceRoot(
+                    sessionId,
+                    workspaceRoot,
+                    label: workspace?.Label,
+                    editorWorkspaceId: workspace?.Id);
+            else if (workspace is not null)
+                boundWorkspace = _workspaces.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label);
+            else
+                boundWorkspace = _workspaces.CreateAndBindManaged(sessionId);
+        }
+
         if (workspace is not null)
         {
             if (store is not null)
             {
-                if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label))
+                if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, boundWorkspace?.RootPath))
                     throw new InvalidOperationException("The new session could not record its workspace association.");
             }
             else
@@ -468,6 +491,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 lock (_gate) _volatileWorkspaces[sessionId] = workspace;
             }
         }
+        else if (boundWorkspace is not null && store is not null)
+        {
+            store.BindWorkspaceRoot(sessionId, boundWorkspace.RootPath);
+        }
+
         lock (_gate)
         {
             _live[sessionId.Value.ToString("N")] = new LiveSession(session, wrapper);
@@ -496,14 +524,22 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         lock (_gate) return _volatileWorkspaces.GetValueOrDefault(sessionId);
     }
 
+    /// <summary>Returns the resolved workspace root directory path bound to one session, or null
+    /// when no workspace is bound yet.</summary>
+    internal string? GetSessionWorkspaceRoot(AgentSessionId sessionId) =>
+        _workspaces is not null
+            ? _workspaces.TryGetWorkspaceRoot(sessionId)
+            : _workspaceRootAccessor?.Invoke();
+
     /// <summary>Associates an unassociated session with an editor workspace without claiming
     /// sessions that already carry an association.</summary>
     internal bool AssignWorkspace(AgentSessionId sessionId, SessionWorkspaceAssociation workspace)
     {
+        var bound = _workspaces?.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label);
         if (PersistenceEnabled)
         {
             var family = ResolveFamily(sessionId) ?? sessionId;
-            return RequiredStore(family).AssignWorkspace(sessionId, workspace.Id, workspace.Label);
+            return RequiredStore(family).AssignWorkspace(sessionId, workspace.Id, workspace.Label, bound?.RootPath);
         }
 
         lock (_gate)
@@ -562,6 +598,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             forkPointSeq,
             objectStore: _objectStore);
         var inherited = GetTitleState(sourceId);
+        if (_workspaces?.TryGetWorkspaceRoot(sourceId) is { } sourceWorkspaceRoot)
+            _workspaces.BindWorkspaceRoot(forkId, sourceWorkspaceRoot);
         IAgentSession forked = new TitledAgentSession(runtimeFork, this);
         lock (_gate)
         {
@@ -913,6 +951,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         }
 
         if (wasForeground) StartNew(replacementWorkspace);
+        _workspaces?.ForgetSession(sessionId);
         _plans?.Forget(sessionId);
         _logger.LogInformation("Deleted session {SessionId}.", sessionId.Value.ToString("N"));
         return SessionDeleteOutcome.Deleted;
@@ -1127,8 +1166,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private IAgentRunProfileProvider ProviderFor(MaieuticsSessionProfileProvider? wrapper, AgentSessionId sessionId)
     {
         var inner = wrapper ?? _profileProvider;
+        Func<string?> workspaceRoot = () => _workspaces is not null
+            ? _workspaces.Resolve(sessionId).RootPath
+            : _workspaceRootAccessor?.Invoke();
         var composed = new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptOrchestrator,
-            _compactionPromptOrchestrator, _systemPrompts, _workspaceRootAccessor, () => InteractionFor(sessionId),
+            _compactionPromptOrchestrator, _systemPrompts, workspaceRoot, () => InteractionFor(sessionId),
             _objectStore is not null, BuildPromptHostState);
         return new TitleProfileProvider(composed, Titles, sessionId);
     }

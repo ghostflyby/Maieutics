@@ -75,7 +75,7 @@ public sealed class TerminalWorkspaceSaveTests
     }
 
     private static TerminalRegistry Registry(string root, Factory factory) => new(
-        Workspace.Create(root, root), new TerminalOptions(), factory,
+        SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)), new TerminalOptions(), factory,
         NullLogger<TerminalSession>.Instance, TestPermissionPolicies.Unconfigured(),
         TestPermissionPolicies.ProcessSandboxOff());
 

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
+using Maieutics.Agent;
 
 namespace Maieutics.Execution;
 
@@ -36,7 +37,7 @@ internal sealed record ResourceClaim(string Scheme, string? Authority = null)
 /// the returned body; providers that know the length up front must refuse larger
 /// bodies with <see cref="ResourceException"/>.</summary>
 /// <param name="MaxBytes">Maximum number of body bytes the caller will accept.</param>
-internal readonly record struct ResourceReadRequest(long MaxBytes);
+internal readonly record struct ResourceReadRequest(long MaxBytes, AgentSessionId? SessionId = null);
 
 /// <summary>A successfully opened resource body. The caller owns and disposes
 /// <see cref="Content"/>; binary stays binary (invariant 26).</summary>
@@ -90,6 +91,11 @@ internal interface IResourceCatalogProvider : IResourceProvider
     /// <summary>Enumerates the provider's resources and templates. Conflicts are
     /// reported by the registry, not mixed into the catalog.</summary>
     ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken);
+
+    /// <summary>Enumerates the provider's resources for one calling session when known.</summary>
+    ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
+        CancellationToken cancellationToken,
+        AgentSessionId? sessionId) => ListAsync(cancellationToken);
 }
 
 /// <summary>One entry of the <c>list_resources</c> catalog.</summary>
@@ -152,13 +158,15 @@ internal sealed class ResourceRegistry
 
     internal IReadOnlyList<IResourceProvider> Providers => _providers;
 
-    internal async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListCatalogAsync(CancellationToken cancellationToken)
+    internal async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListCatalogAsync(
+        CancellationToken cancellationToken,
+        AgentSessionId? sessionId = null)
     {
         var resources = ImmutableArray.CreateBuilder<ResourceCatalogEntry>();
         foreach (var provider in _providers)
         {
             if (provider is not IResourceCatalogProvider catalogProvider) continue;
-            var entries = await catalogProvider.ListAsync(cancellationToken).ConfigureAwait(false);
+            var entries = await catalogProvider.ListAsync(cancellationToken, sessionId).ConfigureAwait(false);
             foreach (var entry in entries)
             {
                 if (catalogProvider.FilterCatalogByOwnership &&

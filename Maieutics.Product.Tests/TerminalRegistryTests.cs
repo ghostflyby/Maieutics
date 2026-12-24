@@ -10,7 +10,7 @@ public sealed class TerminalRegistryTests
     private static TerminalRegistry CreateRegistry(FakeTerminalProcess process, int maxSessions = 2)
     {
         return new TerminalRegistry(
-            Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory()),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())),
             new TerminalOptions
             {
                 MaxSessionsPerAgent = maxSessions,
@@ -100,7 +100,7 @@ public sealed class TerminalRegistryTests
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer);
         var approval = new ProcessExecution(sandbox, new AllowOnce());
         await using var registry = new TerminalRegistry(
-            Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory()),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())),
             new TerminalOptions(), new FakeTerminalProcessFactory(process), NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(), approval);
 

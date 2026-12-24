@@ -608,13 +608,10 @@ public sealed class ModelCapabilityTests
             {
                 var configurationFile = await WriteConfigurationAsync(
                     area, timeoutSeconds, disableBuiltInCompanions, cancellationToken);
-                var workspaceRoot = Path.Combine(area.Path, "workspace");
-                Directory.CreateDirectory(workspaceRoot);
                 var host = MaieuticsHost.CreateApplication(
                     [
                         "--config", configurationFile,
-                        "--Maieutics:DataRoot", Path.Combine(area.Path, "data"),
-                        "--workspace", workspaceRoot
+                        "--Maieutics:DataRoot", Path.Combine(area.Path, "data")
                     ],
                     builder =>
                     {

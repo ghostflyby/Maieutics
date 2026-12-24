@@ -1,3 +1,4 @@
+using Maieutics.Agent;
 using Maieutics.Permissions;
 
 namespace Maieutics.Processes;
@@ -98,9 +99,10 @@ internal interface IProcessSandboxPolicy
         IReadOnlyList<string> arguments,
         bool outsideSandbox = false,
         string? workingDirectory = null,
-        bool hasTerminal = false);
+        bool hasTerminal = false,
+        AgentSessionId? sessionId = null);
 
     /// <summary>The launcher availability and mode this policy enforces; a management surface
     /// reports it instead of leaving a launch failure opaque.</summary>
-    ProcessSandboxStatus GetStatus();
+    ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null);
 }

@@ -25,7 +25,7 @@ public sealed class TaskResourceTests
     {
         _ = TestContext.Current.CancellationToken;
         var registry = new ResourceRegistry([
-            new WorkspaceResourceProvider(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())),
+            new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory()))),
             new TaskResourceProvider([new TerminalTaskResourceSource(CreateBareRegistry())])
         ]);
 
@@ -354,7 +354,7 @@ public sealed class TaskResourceTests
     private static TerminalRegistry CreateBareRegistry()
     {
         return new TerminalRegistry(
-            Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory()),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())),
             new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(30) },
             new FakeTerminalProcessFactory(new FakeTerminalProcess()),
             NullLogger<TerminalSession>.Instance,
@@ -427,8 +427,9 @@ public sealed class TaskResourceTests
             WorkspaceRoot = TemporaryWorkspace.Create();
             Process = new FakeTerminalProcess();
             var workspace = Workspace.Create(WorkspaceRoot.Path, WorkspaceRoot.Path);
+            var router = SessionWorkspaceRouter.Fixed(workspace);
             Registry = new TerminalRegistry(
-                workspace,
+                router,
                 new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(30) },
                 new FakeTerminalProcessFactory(Process),
                 NullLogger<TerminalSession>.Instance,
@@ -437,7 +438,7 @@ public sealed class TaskResourceTests
             Provider = new TaskResourceProvider([new TerminalTaskResourceSource(Registry)]);
             Resources = new ResourceRegistry(
             [
-                new WorkspaceResourceProvider(workspace),
+                new WorkspaceResourceProvider(router),
                 Provider
             ]);
             WorkspaceFunctions = new WorkspaceFunctions(workspace, resources: Resources);

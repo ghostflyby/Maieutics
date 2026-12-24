@@ -99,7 +99,6 @@ public static partial class MaieuticsHost
             {
                 ["--config"] = "Maieutics:ConfigurationFile",
                 ["--frontend-discovery"] = "Maieutics:Frontend:DiscoveryFile",
-                ["--workspace"] = "Maieutics:Workspace:Root",
                 ["--profile"] = "Maieutics:DefaultProfile",
                 ["--provider"] = "Maieutics:Model:Provider",
                 ["--model"] = "Maieutics:Model:Name",
@@ -191,11 +190,6 @@ public static partial class MaieuticsHost
             .GetSection($"{MaieuticsOptions.SectionName}:Secrets")
             .Bind(secretsOptions);
         secretsOptions.Validate();
-        // The workspace root is the fixed home; external projects open as managed links
-        // under projects/ inside it (ADR 0027).
-        var workspaceHome = WorkspaceHome.Ensure(
-            builder.Configuration["Maieutics:Workspace:Root"],
-            applicationPaths.DataRoot);
         var agentPersistenceOptions = new MaieuticsAgentPersistenceOptions();
         builder.Configuration
             .GetSection($"{MaieuticsOptions.SectionName}:Agent:Persistence")
@@ -219,10 +213,10 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton(fileErrors);
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(applicationPaths);
-        builder.Services.AddSingleton(workspaceHome);
-        builder.Services.AddSingleton(Workspace.Create(workspaceHome));
-        builder.Services.AddSingleton<IPermissionVariableSource>(static services =>
-            services.GetRequiredService<Workspace>());
+        builder.Services.AddSingleton<WorkspaceRegistry>();
+        builder.Services.AddSingleton<AgentSessionRegistry>();
+        builder.Services.AddSingleton<SessionWorkspaceRouter>();
+        builder.Services.AddSingleton<IPermissionVariableSource, WorkspacePermissionVariableSource>();
         builder.Services.AddSingleton<IMcpWorkspaceRootsSource, WorkspaceRootsSource>();
         builder.Services.AddSingleton<EndpointProbeStore>();
         builder.Services.AddSingleton(services => SecretStoreFactory.Create(
@@ -265,15 +259,7 @@ public static partial class MaieuticsHost
         {
             Timeout = Timeout.InfiniteTimeSpan
         });
-        // The skill catalog owns one watcher per declared root and disposes with the host
-        // (IAsyncDisposable singleton); the resource plane and the profile decorator share
-        // this one instance.
-        builder.Services.AddSingleton(static services => SkillCatalog.Create(
-            ComposeSkillRoots(services),
-            services.GetRequiredService<TimeProvider>(),
-            services.GetRequiredService<ILogger<SkillCatalog>>(), includeBuiltIns: true));
         builder.Services.AddSingleton<MemoryStore>();
-        builder.Services.AddSingleton<AgentSessionRegistry>();
         builder.Services.AddSingleton<FrontendDenoReplPresentationRouter>();
         builder.Services.AddSingleton<IDenoReplPresentationRouter>(static services =>
             services.GetRequiredService<FrontendDenoReplPresentationRouter>());
@@ -423,32 +409,6 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<ResourceFunctions>();
     }
 
-    /// <summary>Resolves the declared skill roots (ADR 0039): the workspace root's
-    /// <c>.agents/skills</c> and the user profile's <c>~/.agents/skills</c>, each overridable
-    /// and both disabled when discovery is off. The user source is skipped when the platform
-    /// profile path is unresolvable rather than failing startup.</summary>
-    private static IEnumerable<(SkillSource Source, string RootDirectory)> ComposeSkillRoots(
-        IServiceProvider services)
-    {
-        var options = services.GetRequiredService<SkillsOptions>();
-        if (!options.Enabled) yield break;
-
-        var workspaceRoot = options.WorkspaceRoot is { Length: > 0 } workspaceConfigured
-            ? workspaceConfigured
-            : Path.Combine(services.GetRequiredService<Workspace>().RootPath, ".agents", "skills");
-        yield return (SkillSource.Workspace, workspaceRoot);
-
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (options.UserRoot is { Length: > 0 } userConfigured)
-        {
-            yield return (SkillSource.User, userConfigured);
-        }
-        else if (!string.IsNullOrWhiteSpace(userProfile))
-        {
-            yield return (SkillSource.User, Path.Combine(userProfile, ".agents", "skills"));
-        }
-    }
-
     /// <summary>Composes the task plane's subagent source over the live session registry.</summary>
     [SupportedOSPlatform("windows")]
     private static WindowsPipeBootstrap CreateWindowsBootstrap(IServiceProvider services)
@@ -473,7 +433,6 @@ public static partial class MaieuticsHost
         AddAlias(aliases, "MAIEUTICS_PROFILE", "Maieutics:DefaultProfile");
         AddAlias(aliases, "MAIEUTICS_PROVIDER", "Maieutics:Model:Provider");
         AddAlias(aliases, "MAIEUTICS_MODEL", "Maieutics:Model:Name");
-        AddAlias(aliases, "MAIEUTICS_WORKSPACE", "Maieutics:Workspace:Root");
         AddAlias(aliases, "MAIEUTICS_OPENAI_API", "Maieutics:Sources:openai:ApiFlavor");
         AddAlias(aliases, "OPENAI_API_KEY", "Maieutics:Sources:openai:ApiKey");
         AddAlias(aliases, "OPENAI_BASE_URL", "Maieutics:Sources:openai:Endpoint");
@@ -572,7 +531,8 @@ internal sealed class FrontendPluginManagement(
         }
     }
 
-    public void SetEnabled(bool enabled) => manager.SetContributionsEnabled(enabled);
+    public void SetEnabled(bool enabled, string? workspaceRoot = null) =>
+        manager.SetContributionsEnabled(enabled, workspaceRoot);
 
     public async Task RevokeAsync(string pluginId, CancellationToken cancellationToken)
     {
@@ -715,10 +675,11 @@ internal sealed class FrontendPluginSurface(
         views.PublishUiFormAsync(pluginId, cancellationToken);
 }
 
-/// <summary>Exposes the live workspace root to MCP servers granted the roots capability
-/// (ADR 0029 decision 2): every query reads the current capture, so a workspace switch
-/// takes effect at the server's next query.</summary>
-internal sealed class WorkspaceRootsSource(Workspace workspace) : IMcpWorkspaceRootsSource
+/// <summary>Exposes all known workspace roots to MCP servers granted the roots capability
+/// (ADR 0029 decision 2), read live on every server query.</summary>
+internal sealed class WorkspaceRootsSource(WorkspaceRegistry workspaces) : IMcpWorkspaceRootsSource
 {
-    public string GetRootPath() => workspace.Capture().RootPath;
+    public string? GetRootPath() => workspaces.ListKnownRoots().FirstOrDefault();
+
+    public IReadOnlyList<string> GetRootPaths() => workspaces.ListKnownRoots();
 }

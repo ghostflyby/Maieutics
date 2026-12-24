@@ -21,23 +21,154 @@ internal sealed class FrontendManagement(
     PermissionOverrideRegistry overrides,
     IProcessSandboxPolicy sandboxPolicy,
     AgentToolApprovalMemory approvalMemory,
-    Workspace workspaceState,
+    SessionWorkspaceRouter workspaces,
     IMaieuticsMcpController mcp,
     MaieuticsAgentSessionManager sessionManager)
 {
+    internal FrontendWorkspaceList ListWorkspaces()
+    {
+        var items = workspaces.Registry.ListWorkspaces()
+            .Select(static entry => ToWorkspaceInfo(entry.Info, entry.Workspace))
+            .ToArray();
+        return new FrontendWorkspaceList(workspaces.Registry.ManagedRoot, items);
+    }
+
+    internal FrontendWorkspaceInfo CreateOrOpenWorkspace(FrontendWorkspaceCreateRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        try
+        {
+            Workspace workspace;
+            if (!string.IsNullOrWhiteSpace(request.RootPath))
+            {
+                workspace = workspaces.Registry.OpenOrCreateAtPath(
+                    request.RootPath,
+                    request.Label,
+                    request.EditorWorkspaceId);
+            }
+            else if (!string.IsNullOrWhiteSpace(request.EditorWorkspaceId))
+            {
+                workspace = workspaces.Registry.GetOrCreateForEditor(
+                    request.EditorWorkspaceId,
+                    request.Label);
+            }
+            else
+            {
+                workspace = workspaces.Registry.CreateManaged(
+                    request.Name,
+                    request.Label,
+                    failIfExists: !string.IsNullOrWhiteSpace(request.Name));
+            }
+
+            var info = workspaces.Registry.TryGetInfo(workspace.RootPath)
+                       ?? new WorkspaceInfo(
+                           workspace.RootPath,
+                           Path.GetFileName(workspace.RootPath),
+                           workspaces.Registry.IsManagedPath(workspace.RootPath),
+                           request.EditorWorkspaceId,
+                           DateTimeOffset.UtcNow);
+            return ToWorkspaceInfo(info, workspace);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
+        }
+    }
+
+    internal FrontendWorkspaceInfo MountWorkspaceProject(string workspaceRoot, string path, string? alias)
+    {
+        var workspace = workspaces.Registry.TryGetByPath(workspaceRoot)
+                        ?? throw new FrontendFailureException(
+                            FrontendErrors.NotFound,
+                            $"No registered workspace matches '{workspaceRoot}'.");
+        try
+        {
+            workspace.OpenLink(path, alias);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
+        }
+
+        var info = workspaces.Registry.TryGetInfo(workspace.RootPath)
+                   ?? new WorkspaceInfo(
+                       workspace.RootPath,
+                       Path.GetFileName(workspace.RootPath),
+                       workspaces.Registry.IsManagedPath(workspace.RootPath),
+                       null,
+                       DateTimeOffset.UtcNow);
+        return ToWorkspaceInfo(info, workspace);
+    }
+
+    internal FrontendWorkspaceInfo UnmountWorkspaceProject(string workspaceRoot, string name)
+    {
+        var workspace = workspaces.Registry.TryGetByPath(workspaceRoot)
+                        ?? throw new FrontendFailureException(
+                            FrontendErrors.NotFound,
+                            $"No registered workspace matches '{workspaceRoot}'.");
+        try
+        {
+            workspace.CloseLink(name);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
+        }
+
+        var info = workspaces.Registry.TryGetInfo(workspace.RootPath)
+                   ?? new WorkspaceInfo(
+                       workspace.RootPath,
+                       Path.GetFileName(workspace.RootPath),
+                       workspaces.Registry.IsManagedPath(workspace.RootPath),
+                       null,
+                       DateTimeOffset.UtcNow);
+        return ToWorkspaceInfo(info, workspace);
+    }
+
+    private static FrontendWorkspaceInfo ToWorkspaceInfo(WorkspaceInfo info, Workspace workspace)
+    {
+        var snapshot = workspace.Capture();
+        var projects = snapshot.Links;
+        return new FrontendWorkspaceInfo(
+            info.RootPath,
+            info.Label,
+            info.Managed,
+            info.EditorWorkspaceId,
+            info.CreatedUtc,
+            projects?.Records.Take(256).Select(project => new FrontendProject(
+                project.Name,
+                project.Target,
+                projects.HealthByName.GetValueOrDefault(project.Name)?.State.ToString() ?? "Unknown")).ToArray() ?? []);
+    }
+
     internal FrontendManagementSnapshot Capture(string sessionId)
     {
         var session = sessions.DescribeSession(sessionId);
         if (!AgentSessionId.TryParse(session.Id, out var id))
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid session id.");
-        var snapshot = status.Capture();
-        var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot.Workspace, permissions.Preset), id);
-        var projects = snapshot.Workspace.Links;
+        var workspaceSnapshot = workspaces.Resolve(id).Capture();
+        var snapshot = status.Capture(id);
+        var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspaceSnapshot, permissions.Preset), id);
+        var projects = workspaceSnapshot.Links;
         return new(
             snapshot.Runtime.Version, snapshot.Runtime.LastReload.Outcome.ToString(),
             snapshot.Runtime.LastReload.Attempt,
             new(session.OverrideProfileId, session.EffectiveProfileId),
-            snapshot.Workspace.RootPath,
+            workspaceSnapshot.RootPath,
             projects?.Records.Take(256).Select(project => new FrontendProject(
                 project.Name, project.Target, projects.HealthByName.GetValueOrDefault(project.Name)?.State.ToString() ??
                     "Unknown")).ToArray() ?? [],
@@ -49,7 +180,7 @@ internal sealed class FrontendManagement(
                 pair.Value.Allow.Count, pair.Value.Deny.Count)).ToArray(),
             snapshot.Plugins.State.ToString(),
             plugins.GetStatus(),
-            ToSandbox(sandboxPolicy.GetStatus()),
+            ToSandbox(sandboxPolicy.GetStatus(id)),
             ToPromptOrchestration(sessionManager, id),
             snapshot.SubagentProfiles?
                 .Select(static profile => new FrontendSubagentProfile(
@@ -102,10 +233,10 @@ internal sealed class FrontendManagement(
     /// different project (<c>invalid_request</c>).</exception>
     internal FrontendManagementSnapshot MountProject(string sessionId, string path, string? alias)
     {
-        _ = sessions.DescribeSession(sessionId);
+        var id = ResolveSession(sessionId);
         try
         {
-            workspaceState.OpenLink(path, alias);
+            workspaces.Resolve(id).OpenLink(path, alias);
         }
         catch (Exception exception) when (
             exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
@@ -126,10 +257,10 @@ internal sealed class FrontendManagement(
     /// (<c>not_found</c>) or the link cannot be removed (<c>workspace_write_forbidden</c>).</exception>
     internal FrontendManagementSnapshot UnmountProject(string sessionId, string name)
     {
-        _ = sessions.DescribeSession(sessionId);
+        var id = ResolveSession(sessionId);
         try
         {
-            workspaceState.CloseLink(name);
+            workspaces.Resolve(id).CloseLink(name);
         }
         catch (ArgumentException exception)
         {
@@ -192,14 +323,14 @@ internal sealed class FrontendManagement(
 
     private FrontendPermissionReport BuildPermissions(AgentSessionId sessionId)
     {
-        var snapshot = status.Capture();
+        var workspaceSnapshot = workspaces.Resolve(sessionId).Capture();
         var preset = permissions.Preset;
         var effective = permissions.Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(snapshot.Workspace, preset), sessionId);
+            WorkspacePermissionSurface.ModelToolBaseline(workspaceSnapshot, preset), sessionId);
         return FrontendPermissionReportBuilder.Build(
             sessionId,
             effective,
-            snapshot.Workspace,
+            workspaceSnapshot,
             preset,
             permissionLayers.ConfiguredPreset,
             permissionLayers.PresetOverride is not null,
@@ -277,7 +408,7 @@ internal sealed class FrontendManagement(
         try
         {
             var composed = PermissionLayerStore.Build([layer], VariableTable.Expanded);
-            permissions.Acquire(new PermissionLayer { Kinds = composed.Kinds });
+            permissions.Acquire(new PermissionLayer { Kinds = composed.Kinds }, sessionId);
         }
         catch (PermissionException exception)
         {
@@ -361,11 +492,17 @@ internal sealed class FrontendManagement(
                approvalMemory.Revoke(id, allowance.Tool, allowance.Classification, allowance.Scope);
     }
 
-    internal FrontendSandboxStatus SandboxStatus() => ToSandbox(sandboxPolicy.GetStatus());
-
-    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled)
+    internal FrontendSandboxStatus SandboxStatus(string? sessionId = null)
     {
-        plugins.SetEnabled(enabled);
+        AgentSessionId? addressed = null;
+        if (!string.IsNullOrWhiteSpace(sessionId))
+            addressed = ResolveSession(sessionId);
+        return ToSandbox(sandboxPolicy.GetStatus(addressed));
+    }
+
+    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled, string? workspaceRoot = null)
+    {
+        plugins.SetEnabled(enabled, workspaceRoot);
         return plugins.GetStatus();
     }
 
@@ -426,7 +563,7 @@ internal sealed class FrontendManagement(
         var id = ResolveSession(sessionId);
         var file = edits.Changes.Find(id, fileId) ??
             throw new FrontendFailureException(FrontendErrors.NotFound, "This file change is no longer retained.");
-        var workspace = status.Capture().Workspace;
+        var workspace = workspaces.Resolve(id).Capture();
         var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace, permissions.Preset), id);
         if (!WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, file.PhysicalPath))
             throw new FrontendFailureException("workspace_read_forbidden", "The current workspace policy denies reading this file.");
@@ -478,8 +615,8 @@ internal sealed class FrontendManagement(
         Guid checkpointId,
         CancellationToken cancellationToken)
     {
-        var (_, review) = ResolveCheckpoint(sessionId, checkpointId);
-        var workspace = status.Capture().Workspace;
+        var (id, review) = ResolveCheckpoint(sessionId, checkpointId);
+        var workspace = workspaces.Resolve(id).Capture();
         var git = await WorkspaceGitProbe.InspectAsync(workspace,
             review.Files.Select(static file => file.PhysicalPath).ToArray(), cancellationToken)
             .ConfigureAwait(false);
@@ -503,7 +640,7 @@ internal sealed class FrontendManagement(
         var restored = await RestoreCheckpointFilesAsync(id, checkpointId, expectedRevision, cancellationToken)
             .ConfigureAwait(false);
 
-        var workspace = status.Capture().Workspace;
+        var workspace = workspaces.Resolve(id).Capture();
         var git = await WorkspaceGitProbe.InspectAsync(workspace,
             restored.Files.Select(static file => file.PhysicalPath).ToArray(), cancellationToken)
             .ConfigureAwait(false);
@@ -566,8 +703,8 @@ internal sealed class FrontendManagement(
 
     internal async Task<FrontendGitStatus> WorkspaceGitStatusAsync(string sessionId, CancellationToken cancellationToken)
     {
-        _ = ResolveSession(sessionId);
-        var workspace = status.Capture().Workspace;
+        var id = ResolveSession(sessionId);
+        var workspace = workspaces.Resolve(id).Capture();
         var git = await WorkspaceGitProbe.InspectAsync(workspace, [], cancellationToken).ConfigureAwait(false);
         return ToGit(git);
     }

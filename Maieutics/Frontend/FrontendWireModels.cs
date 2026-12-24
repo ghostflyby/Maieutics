@@ -37,10 +37,52 @@ internal sealed record FrontendCapabilities(
     FrontendMemoryCapability? Memory = null,
     FrontendTerminalCapability? Terminal = null,
     FrontendProvidersCapability? Providers = null,
-    FrontendWorkspaceOwnershipCapability? WorkspaceOwnership = null);
+    FrontendWorkspaceOwnershipCapability? WorkspaceOwnership = null,
+    FrontendWorkspacesCapability? Workspaces = null,
+    [property: JsonPropertyName("workspacesRoot")]
+    string? WorkspacesRoot = null);
 
 /// <summary>Advertises optional editor workspace ownership on sessions.</summary>
 internal sealed record FrontendWorkspaceOwnershipCapability(int Version);
+
+/// <summary>Advertises multi-workspace management endpoints (managed prefix + manual paths).</summary>
+internal sealed record FrontendWorkspacesCapability(int Version);
+
+/// <summary>Summary of one workspace directory and its mounted projects.</summary>
+internal sealed record FrontendWorkspaceInfo(
+    [property: JsonPropertyName("rootPath")] string RootPath,
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("managed")] bool Managed,
+    [property: JsonPropertyName("editorWorkspaceId")] string? EditorWorkspaceId,
+    [property: JsonPropertyName("createdAt")] DateTimeOffset CreatedAt,
+    [property: JsonPropertyName("projects")] FrontendProject[] Projects);
+
+/// <summary>All known workspaces and the default managed workspaces prefix.</summary>
+internal sealed record FrontendWorkspaceList(
+    [property: JsonPropertyName("managedRoot")] string ManagedRoot,
+    [property: JsonPropertyName("workspaces")] FrontendWorkspaceInfo[] Workspaces);
+
+/// <summary>Creates a managed workspace or opens/creates a manually located workspace path.</summary>
+internal sealed record FrontendWorkspaceCreateRequest(
+    [property: JsonPropertyName("rootPath")] string? RootPath = null,
+    [property: JsonPropertyName("name")] string? Name = null,
+    [property: JsonPropertyName("label")] string? Label = null,
+    [property: JsonPropertyName("editorWorkspaceId")] string? EditorWorkspaceId = null);
+
+/// <summary>Mounts one external directory into an explicitly addressed workspace.</summary>
+internal sealed record FrontendWorkspaceProjectMountRequest(
+    [property: JsonRequired]
+    [property: JsonPropertyName("workspaceRoot")] string WorkspaceRoot,
+    [property: JsonRequired]
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("alias")] string? Alias = null);
+
+/// <summary>Unmounts one project link from an explicitly addressed workspace.</summary>
+internal sealed record FrontendWorkspaceProjectUnmountRequest(
+    [property: JsonRequired]
+    [property: JsonPropertyName("workspaceRoot")] string WorkspaceRoot,
+    [property: JsonRequired]
+    [property: JsonPropertyName("name")] string Name);
 
 /// <summary>Advertises the provider and profile configuration management endpoints.</summary>
 internal sealed record FrontendProvidersCapability(int Version);
@@ -187,7 +229,9 @@ internal sealed record FrontendDeclarationItem(string Kind, string Name, string?
 internal sealed record FrontendPluginDeclaration(string Id, string Name, string State, string Fingerprint,
     string? ApprovedFingerprint, FrontendDeclarationItem[] Proposed, FrontendDeclarationItem[]? Approved);
 internal sealed record FrontendPluginApprovalRequest([property: JsonRequired] string Fingerprint);
-internal sealed record FrontendPluginEnabledRequest([property: JsonRequired] bool Enabled);
+internal sealed record FrontendPluginEnabledRequest(
+    [property: JsonRequired] bool Enabled,
+    [property: JsonPropertyName("workspaceRoot")] string? WorkspaceRoot = null);
 internal sealed record FrontendFileChange(string Id, string RunId, string Path, string BeforeRevision,
     string AfterRevision, bool CanRevert, bool Reverted);
 internal sealed record FrontendFileReview(FrontendFileChange File, string? Diff, bool DiffTruncated,
@@ -494,7 +538,8 @@ internal sealed record FrontendSessionInfo(
     bool Pinned = false,
     [property: JsonPropertyName("plan")] FrontendPlanState? Plan = null,
     [property: JsonPropertyName("workspaceId")] string? WorkspaceId = null,
-    [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null);
+    [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null,
+    [property: JsonPropertyName("workspaceRoot")] string? WorkspaceRoot = null);
 
 internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
 internal sealed record FrontendSessionProfile(
@@ -531,7 +576,8 @@ internal sealed record FrontendStoredSession(
 /// explicit unassigned-session assignment.</summary>
 internal sealed record FrontendSessionWorkspaceRequest(
     [property: JsonPropertyName("workspaceId")] string? WorkspaceId = null,
-    [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null);
+    [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null,
+    [property: JsonPropertyName("workspaceRoot")] string? WorkspaceRoot = null);
 
 /// <summary>Mounts one external directory as a managed project link.</summary>
 internal sealed record FrontendProjectMountRequest(

@@ -46,7 +46,7 @@ public sealed class FrontendApiIntegrationTests
         var id = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
         var runId = AgentRunId.Create();
         var changeName = $"review-{Guid.NewGuid():N}.txt";
-        var root = Assert.IsType<string>(harness.SessionService.WorkspaceRoot);
+        var root = harness.Workspaces.Resolve(id).RootPath;
         var local = Path.Combine(root, changeName);
         var arguments = new AIFunctionArguments
         {
@@ -140,7 +140,7 @@ public sealed class FrontendApiIntegrationTests
         var sessionId = await harness.GetSessionIdAsync(token);
         var id = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
         var runId = AgentRunId.Create();
-        var root = Assert.IsType<string>(harness.SessionService.WorkspaceRoot);
+        var root = harness.Workspaces.Resolve(id).RootPath;
         var first = $"checkpoint-a-{Guid.NewGuid():N}.txt";
         var second = $"checkpoint-b-{Guid.NewGuid():N}.txt";
         var firstPath = Path.Combine(root, first);
@@ -566,7 +566,7 @@ public sealed class FrontendApiIntegrationTests
         public bool Approved { get; private set; }
         public bool Enabled { get; private set; } = true;
         public FrontendPluginStatus[] GetStatus() => [];
-        public void SetEnabled(bool enabled) => Enabled = enabled;
+        public void SetEnabled(bool enabled, string? workspaceRoot = null) => Enabled = enabled;
         public FrontendPluginDeclaration? Review(string id) => id == "test"
             ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
                 Approved ? Fingerprint : null, [], Approved ? [] : null)
@@ -2254,10 +2254,17 @@ public sealed class FrontendApiIntegrationTests
         using var client = harness.CreateClient();
 
         var capabilities = await client.GetFromJsonAsync<JsonElement>("/v1/agent/capabilities", TestContext.Current.CancellationToken);
-        Assert.False(string.IsNullOrEmpty(capabilities.GetProperty("workspaceRoot").GetString()));
+        Assert.False(string.IsNullOrEmpty(capabilities.GetProperty("workspacesRoot").GetString()));
+        Assert.Equal(1, capabilities.GetProperty("workspaces").GetProperty("version").GetInt32());
 
-        // Renaming the active session before any turn creates its zero-turn row.
-        var sessionId = await harness.GetSessionIdAsync(TestContext.Current.CancellationToken);
+        // Creating a session binds a managed workspace and supports renaming before any turn.
+        using var createdResponse = await client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, createdResponse.StatusCode);
+        var createdSession = await createdResponse.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        var sessionId = Assert.IsType<string>(createdSession.GetProperty("id").GetString());
         var rename = await client.PostAsJsonAsync(
             $"/v1/agent/sessions/{sessionId}/rename",
             new { title = "Design review" },
@@ -2990,16 +2997,18 @@ public sealed class FrontendApiIntegrationTests
         var harness = await FrontendHarness.StartAsync(
             TestContext.Current.CancellationToken, provider, hanging: false, configureBuilder: null,
             transformConfiguration: body => DeclareEndpointCapability(
-                body
-                    .Replace("ChatCompletions", "Responses")
-                    .Replace(
-                        "\"Model\"",
-                        $"\"Workspace\": {{ \"Root\": {JsonSerializer.Serialize(workspace)} }},\n            \"Model\""),
+                body.Replace("ChatCompletions", "Responses"),
                 provider.Endpoint,
                 "ApplyPatch"));
         try
         {
-            var sessionId = await harness.GetSessionIdAsync(TestContext.Current.CancellationToken);
+            using var createSession = await harness.Client.PostAsJsonAsync(
+                "/v1/agent/sessions",
+                new { workspaceRoot = workspace },
+                TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, createSession.StatusCode);
+            var created = await createSession.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+            var sessionId = Assert.IsType<string>(created.GetProperty("id").GetString());
 
             await using var events = await harness.OpenEventsAsync(sessionId, TestContext.Current.CancellationToken);
             await events.ReceiveFrameAsync(TestContext.Current.CancellationToken);
@@ -3827,6 +3836,7 @@ public sealed class FrontendApiIntegrationTests
             _host.Services.GetRequiredService<FrontendSessionService>();
 
         internal WorkspaceEditFunctions WorkspaceEdits => _host.Services.GetRequiredService<WorkspaceEditFunctions>();
+        internal SessionWorkspaceRouter Workspaces => _host.Services.GetRequiredService<SessionWorkspaceRouter>();
         internal PermissionOverrideRegistry PermissionOverrides => _host.Services.GetRequiredService<PermissionOverrideRegistry>();
         internal string FamiliesRoot => _host.Services.GetRequiredService<ApplicationPaths>().AgentFamiliesRoot;
 

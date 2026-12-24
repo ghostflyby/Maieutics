@@ -4,6 +4,16 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Skills;
 
+/// <summary>Receives plugin skill contributions and enablement updates from the plugin host.</summary>
+internal interface IPluginSkillSink
+{
+    void UpdatePluginSkillContribution(string pluginId, IReadOnlyList<SkillDescriptor> descriptors);
+
+    void RemovePluginSkillContribution(string pluginId);
+
+    void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null);
+}
+
 /// <summary>The published catalog state: the active (non-inert) skills merged across
 /// sources, and the human-readable diagnostics collected on the way. Immutable; swapped
 /// atomically by <see cref="SkillCatalog" />.</summary>
@@ -37,7 +47,7 @@ internal sealed record SkillCatalogSnapshot(
 ///     recomputed on watched changes, so consumers that read <see cref="Current" /> per run
 ///     see changes at their next run boundary.
 /// </summary>
-internal sealed class SkillCatalog : IAsyncDisposable
+internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
 {
     /// <summary>The settle window a watched root waits after the last event before
     /// rescanning, collapsing a write burst into one scan.</summary>
@@ -272,6 +282,15 @@ internal sealed class SkillCatalog : IAsyncDisposable
             RebuildSnapshot();
         }
     }
+
+    void IPluginSkillSink.UpdatePluginSkillContribution(string pluginId, IReadOnlyList<SkillDescriptor> descriptors) =>
+        UpdatePluginContribution(pluginId, descriptors);
+
+    void IPluginSkillSink.RemovePluginSkillContribution(string pluginId) =>
+        RemovePluginContribution(pluginId);
+
+    void IPluginSkillSink.SetPluginContributionsEnabled(bool enabled, string? workspaceRoot) =>
+        SetPluginContributionsEnabled(enabled);
 
     /// <summary>Clears one plugin's contribution (approval revoked, plugin removed, or
     /// host shutdown).</summary>

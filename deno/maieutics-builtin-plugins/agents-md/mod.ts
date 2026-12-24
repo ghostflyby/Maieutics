@@ -74,9 +74,12 @@ function formatSection(
 
 export const instructions: SystemPrompt = defineExtensionPoint("SystemPrompt", async (context) => {
   const options = readPromptOptions(context.options);
+  const workspaceOptions = context.workspaceRoot
+    ? { workspaceRoot: context.workspaceRoot }
+    : undefined;
   let roots: readonly { uri: string; kind: "workspace" | "project"; name: string }[];
   try {
-    roots = (await capabilities.workspace.getRoots()).roots;
+    roots = (await capabilities.workspace.getRoots(workspaceOptions)).roots;
   } catch {
     return [];
   }
@@ -91,6 +94,7 @@ export const instructions: SystemPrompt = defineExtensionPoint("SystemPrompt", a
       let content: string;
       try {
         content = (await capabilities.workspace.readText(fileUri, {
+          ...workspaceOptions,
           maxBytes: MAXIMUM_READ_BYTES,
         })).text;
       } catch {
@@ -174,11 +178,12 @@ export const readInstructions: Tool = defineTool({
     idempotent: true,
     openWorld: false,
   },
-  async handler(input) {
+  async handler(input, context) {
     const requested = normalizeInstructionUri(input.uri);
+    const workspaceOptions = context.sessionId ? { sessionId: context.sessionId } : undefined;
     let stat;
     try {
-      stat = await capabilities.workspace.stat(requested);
+      stat = await capabilities.workspace.stat(requested, workspaceOptions);
     } catch (error) {
       const code = capabilityErrorCode(error);
       if (code === "workspace_read_forbidden") {
@@ -205,6 +210,7 @@ export const readInstructions: Tool = defineTool({
       let content: string;
       try {
         content = (await capabilities.workspace.readText(agentsUri, {
+          ...workspaceOptions,
           maxBytes: MAXIMUM_READ_BYTES,
         })).text;
       } catch (error) {

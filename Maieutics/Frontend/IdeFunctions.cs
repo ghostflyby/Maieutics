@@ -73,24 +73,24 @@ internal sealed class IdeFunctions
 
     private static readonly JsonSerializerOptions SerializerOptions = IdeFunctionJsonContext.Default.Options;
 
-    private readonly Workspace _workspace;
+    private readonly SessionWorkspaceRouter _workspaces;
     private readonly IdeRequestRegistry _requests;
     private readonly IIdeFrontendGate _gate;
     private readonly WorkspaceEditFunctions _workspaceEdits;
     private readonly FrontendIdeSockets _sockets;
 
     public IdeFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         IdeRequestRegistry requests,
         IIdeFrontendGate gate,
         WorkspaceEditFunctions workspaceEdits,
         FrontendIdeSockets sockets)
     {
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
-        _requests = requests ?? throw new ArgumentNullException(nameof(requests));
-        _gate = gate ?? throw new ArgumentNullException(nameof(gate));
-        _workspaceEdits = workspaceEdits ?? throw new ArgumentNullException(nameof(workspaceEdits));
-        _sockets = sockets ?? throw new ArgumentNullException(nameof(sockets));
+        _workspaces = workspaces;
+        _requests = requests;
+        _gate = gate;
+        _workspaceEdits = workspaceEdits;
+        _sockets = sockets;
 
         Functions =
         [
@@ -237,6 +237,7 @@ internal sealed class IdeFunctions
         if (answer.ValueKind != JsonValueKind.Object || !answer.TryGetProperty("documents", out var entries) ||
             entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() > 256)
             throw new AgentToolException("ide_result_invalid", "The editor returned an invalid save target list.");
+        var snapshot = CaptureWorkspace(arguments);
         var uris = new HashSet<string>(StringComparer.Ordinal);
         var targets = new List<IdeDocumentSaveTarget>(entries.GetArrayLength());
         foreach (var entry in entries.EnumerateArray())
@@ -246,7 +247,7 @@ internal sealed class IdeFunctions
             catch (JsonException) { throw new AgentToolException("ide_result_invalid", "The editor returned malformed save targets."); }
             if (payload is null || payload.Uri is null || payload.Version < 1 || payload.Kind is not ("text" or "notebook") ||
                 !Uri.TryCreate(payload.Uri, UriKind.Absolute, out var physical) || physical.Scheme != "file" ||
-                !uris.Add(payload.Uri) || !_workspace.Capture().TryMapPhysicalToWorkspaceUri(physical.LocalPath, out var workspaceUri) || workspaceUri is null)
+                !uris.Add(payload.Uri) || !snapshot.TryMapPhysicalToWorkspaceUri(physical.LocalPath, out var workspaceUri) || workspaceUri is null)
                 throw new AgentToolException("ide_edit_rejected", "A save target is invalid or outside the agent workspace.");
             targets.Add(new IdeDocumentSaveTarget(payload.Uri, payload.Version, payload.Kind));
             _workspaceEdits.AuthorizeDocumentSave(workspaceUri, arguments);
@@ -269,14 +270,14 @@ internal sealed class IdeFunctions
         {
             var conflict = result.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String && reason.GetString() == "conflict";
             var failedUri = result.TryGetProperty("failedUri", out var failed) && failed.ValueKind == JsonValueKind.String
-                ? TranslateString(failed.GetString() ?? "unknown document", outgoing: false)
+                ? TranslateString(snapshot, failed.GetString() ?? "unknown document", outgoing: false)
                 : "unknown document";
             if (failedUri.Length > 512) failedUri = failedUri[..512];
             throw new AgentToolException(conflict ? "ide_document_conflict" : "ide_save_failed",
                 $"Workspace save failed for '{failedUri}' after {saved.GetArrayLength()} successful save(s); unsaved documents remain. " +
                 "The dependent command was not started. Re-read the IDE state and retry saving before building/testing.");
         }
-        return TranslateIncoming(result);
+        return TranslateIncoming(snapshot, result);
     }
 
     [Description("Reads the IDE Problems list for the workspace or one document.")]
@@ -290,12 +291,13 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveAnnouncer(arguments);
         EnsureConnected(arguments);
+        var snapshot = CaptureWorkspace(arguments);
         var threshold = ParseSeverity(minSeverity);
         JsonElement parameters;
         string? requestedUri = null;
         if (uri is not null)
         {
-            var resolved = ResolveDocumentUri(uri);
+            var resolved = ResolveDocumentUri(snapshot, uri);
             requestedUri = resolved.WorkspaceUri;
             parameters = BuildObject(("uri", resolved.FileUri));
         }
@@ -306,8 +308,8 @@ internal sealed class IdeFunctions
 
         var answer = await SendAsync(announce, "maieutics/problems", parameters, cancellationToken).ConfigureAwait(false);
         return requestedUri is null
-            ? BuildWorkspaceDiagnostics(answer, threshold)
-            : BuildDocumentDiagnostics(answer, requestedUri, threshold);
+            ? BuildWorkspaceDiagnostics(snapshot, answer, threshold)
+            : BuildDocumentDiagnostics(snapshot, answer, requestedUri, threshold);
     }
 
     [Description("Returns the language service's hover information at one position.")]
@@ -321,12 +323,13 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveAnnouncer(arguments);
         EnsureConnected(arguments);
-        var resolved = ResolveDocumentUri(uri);
+        var snapshot = CaptureWorkspace(arguments);
+        var resolved = ResolveDocumentUri(snapshot, uri);
         var (line, character) = await ResolvePositionAsync(resolved, select, announce, cancellationToken);
         var parameters = BuildPositionParams(resolved.FileUri, line, character);
         var answer = await SendAsync(announce, "textDocument/hover", parameters, cancellationToken)
             .ConfigureAwait(false);
-        return TranslateIncoming(answer);
+        return TranslateIncoming(snapshot, answer);
     }
 
     [Description("Navigates the language service from one position.")]
@@ -342,6 +345,7 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveAnnouncer(arguments);
         EnsureConnected(arguments);
+        var snapshot = CaptureWorkspace(arguments);
         var method = kind switch
         {
             "definition" => "textDocument/definition",
@@ -354,7 +358,7 @@ internal sealed class IdeFunctions
                 "ide_kind_unknown",
                 $"Unknown navigate kind '{kind}'. Use definition, type_definition, declaration, implementation, references, or highlights."),
         };
-        var resolved = ResolveDocumentUri(uri);
+        var resolved = ResolveDocumentUri(snapshot, uri);
         var (line, character) = await ResolvePositionAsync(resolved, select, announce, cancellationToken);
         var parameters = method == "textDocument/references"
             ? BuildPositionParams(
@@ -364,7 +368,7 @@ internal sealed class IdeFunctions
                 [("context", JsonDocument.Parse("""{"includeDeclaration":true}""").RootElement)])
             : BuildPositionParams(resolved.FileUri, line, character);
         var answer = await SendAsync(announce, method, parameters, cancellationToken).ConfigureAwait(false);
-        return TranslateIncoming(answer);
+        return TranslateIncoming(snapshot, answer);
     }
 
     [Description("Returns the language service's symbol outline of one document.")]
@@ -376,11 +380,12 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveAnnouncer(arguments);
         EnsureConnected(arguments);
-        var resolved = ResolveDocumentUri(uri);
+        var snapshot = CaptureWorkspace(arguments);
+        var resolved = ResolveDocumentUri(snapshot, uri);
         var parameters = BuildObject(("uri", resolved.FileUri));
         var answer = await SendAsync(announce, "textDocument/documentSymbol", parameters, cancellationToken)
             .ConfigureAwait(false);
-        return TranslateIncoming(answer);
+        return TranslateIncoming(snapshot, answer);
     }
 
     [Description("Searches the language service's workspace-wide symbol index by query.")]
@@ -392,11 +397,12 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveAnnouncer(arguments);
         EnsureConnected(arguments);
+        var snapshot = CaptureWorkspace(arguments);
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         var parameters = BuildObject(("query", query));
         var answer = await SendAsync(announce, "workspace/symbol", parameters, cancellationToken)
             .ConfigureAwait(false);
-        return TranslateIncoming(answer);
+        return TranslateIncoming(snapshot, answer);
     }
 
     [Description("Calls one read-catalog IDE request the dedicated tools do not cover.")]
@@ -410,6 +416,7 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveAnnouncer(arguments);
         EnsureConnected(arguments);
+        var snapshot = CaptureWorkspace(arguments);
         if (!IdeMethodCatalog.ReadMethods.Contains(method))
             throw new AgentToolException(
                 "ide_method_unsupported",
@@ -417,9 +424,9 @@ internal sealed class IdeFunctions
         if (parameters.ValueKind != JsonValueKind.Object)
             throw new AgentToolException("ide_invalid_arguments", "The parameters must be a JSON object.");
 
-        var answer = await SendAsync(announce, method, TranslateOutgoing(parameters), cancellationToken)
+        var answer = await SendAsync(announce, method, TranslateOutgoing(snapshot, parameters), cancellationToken)
             .ConfigureAwait(false);
-        return TranslateIncoming(answer);
+        return TranslateIncoming(snapshot, answer);
     }
 
     [Description("Renames a symbol; returns the workspace edit as data without writing.")]
@@ -435,13 +442,14 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveDocumentAnnouncer(arguments);
         EnsureConnected(arguments);
+        var snapshot = CaptureWorkspace(arguments);
         ArgumentException.ThrowIfNullOrWhiteSpace(newName);
-        var resolved = ResolveDocumentUri(uri, documentBased: true);
+        var resolved = ResolveDocumentUri(snapshot, uri, documentBased: true);
         var (line, character) = await ResolvePositionAsync(resolved, select, announce, cancellationToken, documentBased: true).ConfigureAwait(true);
         var parameters = BuildRenameParams(resolved.FileUri, line, character, newName);
         var answer = await SendAsync(announce, "textDocument/rename", parameters, cancellationToken)
             .ConfigureAwait(false);
-        return TranslateIncoming(answer);
+        return TranslateIncoming(snapshot, answer);
     }
 
     [Description("Returns the code actions at one position as data without applying anything.")]
@@ -455,7 +463,8 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveDocumentAnnouncer(arguments);
         EnsureConnected(arguments);
-        var resolved = ResolveDocumentUri(uri, documentBased: true);
+        var snapshot = CaptureWorkspace(arguments);
+        var resolved = ResolveDocumentUri(snapshot, uri, documentBased: true);
         var (line, character) = await ResolvePositionAsync(resolved, select, announce, cancellationToken, documentBased: true).ConfigureAwait(true);
         var parameters = BuildPositionParams(
             resolved.FileUri,
@@ -464,7 +473,7 @@ internal sealed class IdeFunctions
             [("context", EmptyDiagnosticsContext())]);
         var answer = await SendAsync(announce, "textDocument/codeAction", parameters, cancellationToken)
             .ConfigureAwait(false);
-        return TranslateIncoming(answer);
+        return TranslateIncoming(snapshot, answer);
     }
 
     [Description("Formats the current editor document without saving it.")]
@@ -480,12 +489,13 @@ internal sealed class IdeFunctions
     {
         var announce = ResolveDocumentAnnouncer(arguments);
         EnsureConnected(arguments);
-        var resolved = ResolveDocumentUri(uri, documentBased: true);
+        var workspaceSnapshot = CaptureWorkspace(arguments);
+        var resolved = ResolveDocumentUri(workspaceSnapshot, uri, documentBased: true);
         var snapshot = await ReadDocumentAsync(announce, resolved, cancellationToken).ConfigureAwait(false);
         var parameters = BuildFormatParams(resolved.FileUri, tabSize ?? 4, insertSpaces ?? true);
         var answer = await SendAsync(announce, "textDocument/formatting", parameters, cancellationToken)
             .ConfigureAwait(false);
-        var edits = TranslateIncoming(answer);
+        var edits = TranslateIncoming(workspaceSnapshot, answer);
         if (edits.ValueKind != JsonValueKind.Array)
             throw new AgentToolException("ide_result_invalid", "The formatting answer is not an edit list.");
         if (edits.GetArrayLength() == 0)
@@ -531,12 +541,13 @@ internal sealed class IdeFunctions
         CancellationToken cancellationToken,
         IdeDocumentSnapshot? computedSnapshot = null)
     {
+        var workspaceSnapshot = CaptureWorkspace(arguments);
         var documents = new List<IdeDocumentReplacement>();
         var applied = new List<WriteTextResult>();
         long transactionBytes = 0;
         foreach (var target in targets)
         {
-            var resolved = ResolveDocumentUri(target.WorkspaceUri, documentBased: true);
+            var resolved = ResolveDocumentUri(workspaceSnapshot, target.WorkspaceUri, documentBased: true);
             var snapshot = await ReadDocumentAsync(announce, resolved, cancellationToken).ConfigureAwait(false);
             if (target.Version is { } version && version != snapshot.Version)
                 throw new AgentToolException("ide_document_conflict", "The document changed since the edit was computed; recompute the edit.");
@@ -1020,19 +1031,30 @@ internal sealed class IdeFunctions
                 "extension host's events socket (ide=1). Reconnect the frontend or work from the workspace tools.");
     }
 
-    private ResolvedDocument ResolveDocumentUri(string uri, bool documentBased = false)
+    private WorkspaceSnapshot CaptureWorkspace(AIFunctionArguments arguments)
+    {
+        var sessionId = WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
+                        AgentSessionId.TryParse(text, out var parsed)
+            ? parsed
+            : (AgentSessionId?)null;
+        return _workspaces.Resolve(sessionId).Capture();
+    }
+
+    private static ResolvedDocument ResolveDocumentUri(
+        WorkspaceSnapshot workspace,
+        string uri,
+        bool documentBased = false)
     {
         try
         {
             if (!documentBased)
             {
-                var resolved = _workspace.Capture().Resolve(uri);
+                var resolved = workspace.Resolve(uri);
                 if (resolved.IsDirectory)
                     throw new WorkspaceException("ide_invalid_arguments", "The uri must address a file, not a directory.");
                 return new ResolvedDocument(resolved.FullPath, ToFileUri(resolved.FullPath), resolved.Uri,
                     WorkspaceSnapshot.ToDisplayPath(resolved.Segments));
             }
-            var workspace = _workspace.Capture();
             var logical = workspace.ResolveLogical(uri, allowRoot: false);
             var fullPath = workspace.ToPhysicalPath(logical.Segments);
             return new ResolvedDocument(fullPath, ToFileUri(fullPath), logical.Uri, logical.DisplayPath);
@@ -1151,7 +1173,10 @@ internal sealed class IdeFunctions
         };
     }
 
-    private JsonElement BuildWorkspaceDiagnostics(JsonElement answer, int? threshold)
+    private static JsonElement BuildWorkspaceDiagnostics(
+        WorkspaceSnapshot snapshot,
+        JsonElement answer,
+        int? threshold)
     {
         var documents = ReadDocuments(answer, out var analyzedDocuments);
         var totals = new DiagnosticsTotals(0, 0, 0, 0);
@@ -1160,7 +1185,7 @@ internal sealed class IdeFunctions
 
         foreach (var document in documents)
         {
-            if (!TryMapDocumentUri(document, out var mapped) || mapped is null)
+            if (!TryMapDocumentUri(snapshot, document, out var mapped) || mapped is null)
             {
                 unmappedFiles++;
                 continue;
@@ -1214,16 +1239,20 @@ internal sealed class IdeFunctions
             IdeFunctionJsonContext.Default.WorkspaceDiagnosticsValue);
     }
 
-    private JsonElement BuildDocumentDiagnostics(JsonElement answer, string requestedUri, int? threshold)
+    private static JsonElement BuildDocumentDiagnostics(
+        WorkspaceSnapshot snapshot,
+        JsonElement answer,
+        string requestedUri,
+        int? threshold)
     {
         var documents = ReadDocuments(answer, out var analyzedDocuments);
         var diagnostics = new List<JsonElement>();
         foreach (var document in documents)
         {
-            if (!TryMapDocumentUri(document, out _)) continue;
+            if (!TryMapDocumentUri(snapshot, document, out _)) continue;
             foreach (var diagnostic in EnumerateDiagnostics(document))
             {
-                if (PassesSeverity(diagnostic, threshold)) diagnostics.Add(TranslateIncoming(diagnostic));
+                if (PassesSeverity(diagnostic, threshold)) diagnostics.Add(TranslateIncoming(snapshot, diagnostic));
             }
         }
 
@@ -1248,7 +1277,10 @@ internal sealed class IdeFunctions
         return [.. documents.EnumerateArray()];
     }
 
-    private bool TryMapDocumentUri(JsonElement document, out string? workspaceUri)
+    private static bool TryMapDocumentUri(
+        WorkspaceSnapshot snapshot,
+        JsonElement document,
+        out string? workspaceUri)
     {
         workspaceUri = null;
         if (document.ValueKind != JsonValueKind.Object ||
@@ -1259,7 +1291,7 @@ internal sealed class IdeFunctions
         var physical = uriElement.GetString();
         if (physical is null || !physical.StartsWith(FileUriPrefix, StringComparison.Ordinal)) return false;
         if (!Uri.TryCreate(physical, UriKind.Absolute, out var parsed) || parsed.Scheme != "file") return false;
-        return _workspace.Capture().TryMapPhysicalToWorkspaceUri(parsed.LocalPath, out workspaceUri);
+        return snapshot.TryMapPhysicalToWorkspaceUri(parsed.LocalPath, out workspaceUri);
     }
 
     private static IEnumerable<JsonElement> EnumerateDiagnostics(JsonElement document)
@@ -1294,27 +1326,34 @@ internal sealed class IdeFunctions
     /// results map physical URIs back to workspace URIs and rewrite positions to 1-based.
     /// Untranslatable strings pass through unchanged — a file URI outside the workspace
     /// reaches the model only where no read tool can follow it.</summary>
-    private JsonElement TranslateOutgoing(JsonElement element) => Translate(element, outgoing: true);
+    private static JsonElement TranslateOutgoing(WorkspaceSnapshot snapshot, JsonElement element) =>
+        Translate(snapshot, element, outgoing: true);
 
-    private JsonElement TranslateIncoming(JsonElement element) => Translate(element, outgoing: false);
+    private static JsonElement TranslateIncoming(WorkspaceSnapshot snapshot, JsonElement element) =>
+        Translate(snapshot, element, outgoing: false);
 
-    private JsonElement Translate(JsonElement element, bool outgoing)
+    private static JsonElement Translate(WorkspaceSnapshot snapshot, JsonElement element, bool outgoing)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
-            WriteTranslated(element, writer, outgoing, depth: 0);
+            WriteTranslated(snapshot, element, writer, outgoing, depth: 0);
 
         buffer.Position = 0;
         using var document = JsonDocument.Parse(buffer);
         return document.RootElement.Clone();
     }
 
-    private void WriteTranslated(JsonElement element, Utf8JsonWriter writer, bool outgoing, int depth)
+    private static void WriteTranslated(
+        WorkspaceSnapshot snapshot,
+        JsonElement element,
+        Utf8JsonWriter writer,
+        bool outgoing,
+        int depth)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.String:
-                writer.WriteStringValue(TranslateString(element.GetString() ?? string.Empty, outgoing));
+                writer.WriteStringValue(TranslateString(snapshot, element.GetString() ?? string.Empty, outgoing));
                 return;
             case JsonValueKind.Object:
                 writer.WriteStartObject();
@@ -1322,9 +1361,9 @@ internal sealed class IdeFunctions
                 {
                     // Property names carry URIs too (an LSP changes map is keyed
                     // by them), so names pass through the same translation.
-                    writer.WritePropertyName(TranslateString(property.Name, outgoing));
+                    writer.WritePropertyName(TranslateString(snapshot, property.Name, outgoing));
                     if (IsPositionValue(property.Value)) WriteShiftedPosition(property.Value, writer, outgoing);
-                    else if (depth < MaxTranslationDepth) WriteTranslated(property.Value, writer, outgoing, depth + 1);
+                    else if (depth < MaxTranslationDepth) WriteTranslated(snapshot, property.Value, writer, outgoing, depth + 1);
                     else property.Value.WriteTo(writer);
                 }
 
@@ -1334,7 +1373,7 @@ internal sealed class IdeFunctions
                 writer.WriteStartArray();
                 foreach (var item in element.EnumerateArray())
                 {
-                    if (depth < MaxTranslationDepth) WriteTranslated(item, writer, outgoing, depth + 1);
+                    if (depth < MaxTranslationDepth) WriteTranslated(snapshot, item, writer, outgoing, depth + 1);
                     else item.WriteTo(writer);
                 }
 
@@ -1371,7 +1410,7 @@ internal sealed class IdeFunctions
         writer.WriteEndObject();
     }
 
-    private string TranslateString(string value, bool outgoing)
+    private static string TranslateString(WorkspaceSnapshot snapshot, string value, bool outgoing)
     {
         if (outgoing)
         {
@@ -1380,7 +1419,7 @@ internal sealed class IdeFunctions
                 return value;
             try
             {
-                return ToFileUri(_workspace.Capture().Resolve(value).FullPath);
+                return ToFileUri(snapshot.Resolve(value).FullPath);
             }
             catch (WorkspaceException exception)
             {
@@ -1392,7 +1431,7 @@ internal sealed class IdeFunctions
 
         if (!value.StartsWith(FileUriPrefix, StringComparison.Ordinal)) return value;
         if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) || parsed.Scheme != "file") return value;
-        return _workspace.Capture().TryMapPhysicalToWorkspaceUri(parsed.LocalPath, out var mapped) && mapped is not null
+        return snapshot.TryMapPhysicalToWorkspaceUri(parsed.LocalPath, out var mapped) && mapped is not null
             ? mapped
             : value;
     }

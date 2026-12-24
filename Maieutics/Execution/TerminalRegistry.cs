@@ -9,7 +9,7 @@ namespace Maieutics.Execution;
 /// their Agent session or the process. Each session captures the effective policy of its owning Agent
 /// session at reserve time (ADR 0018 §7); the policy never changes mid-operation.</summary>
 internal sealed class TerminalRegistry(
-    Workspace workspace,
+    SessionWorkspaceRouter workspaces,
     TerminalOptions options,
     ITerminalProcessFactory factory,
     ILogger<TerminalSession> logger,
@@ -70,7 +70,7 @@ internal sealed class TerminalRegistry(
         AgentToolContext? run = null)
     {
         var kind = timeout.HasValue ? TerminalSessionKind.OneShot : TerminalSessionKind.Persistent;
-        var workspaceSnapshot = workspace.Capture();
+        var workspaceSnapshot = workspaces.Resolve(ownerSessionId).Capture();
         var workingDirectory = workspaceSnapshot.RootPath;
         var policy = acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(workspaceSnapshot, acquirer.Preset), ownerSessionId);
         // Authorization may suspend for user input. Resolve it before reserving a live PTY.
@@ -406,7 +406,7 @@ internal sealed class TerminalRegistry(
                 throw NotFound(resolvedSessionId);
         }
 
-        var snapshot = workspace.Capture();
+        var snapshot = workspaces.Resolve(ownerSessionId).Capture();
         var workingDirectory = snapshot.RootPath;
         var policy = acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(snapshot, acquirer.Preset), ownerSessionId);
         return Reserve(ownerSessionId, DefaultSessionId, true, TerminalSessionKind.Persistent, options.Shell,

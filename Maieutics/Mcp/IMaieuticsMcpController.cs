@@ -9,13 +9,16 @@ internal interface IMaieuticsMcpController
     Task<bool> ReloadMcpServersAsync(CancellationToken cancellationToken);
 }
 
-/// <summary>Supplies the current workspace root path to MCP servers that were granted the
-/// roots capability (ADR 0029): one root, read live on every server query so workspace
-/// switches take effect without notification machinery.</summary>
+/// <summary>Supplies registered workspace root paths to MCP servers that were granted the
+/// roots capability (ADR 0029), read live on every server query.</summary>
 internal interface IMcpWorkspaceRootsSource
 {
-    /// <summary>Gets the current workspace root path, or null when no workspace is open.</summary>
+    /// <summary>Gets the primary workspace root path, or null when no workspace is open.</summary>
     string? GetRootPath();
+
+    /// <summary>Gets all known workspace root paths.</summary>
+    IReadOnlyList<string> GetRootPaths() =>
+        GetRootPath() is { Length: > 0 } single ? [single] : [];
 }
 
 internal sealed record MaieuticsMcpServerInfo(

@@ -163,7 +163,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly string _socketPath;
     private readonly IMcpWorkspaceRootsSource? _workspaceRootsSource;
     private readonly IMcpElicitationPresenter? _elicitationPresenter;
-    private readonly SkillCatalog? _skillCatalog;
+    private readonly IPluginSkillSink? _skillCatalog;
+    private readonly Dictionary<string, bool> _workspaceContributionsEnabled =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly VariableTable? _manifestVariables;
     private readonly Func<string?>? _workspaceRootAccessor;
     private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
@@ -189,11 +191,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         TimeProvider timeProvider,
         IMaieuticsRuntimeConfiguration runtimeConfiguration,
         PluginManifestVariables manifestVariables,
-        Workspace workspace,
+        WorkspaceRegistry workspaces,
         IMcpWorkspaceRootsSource workspaceRootsSource,
         IMcpElicitationPresenter elicitationPresenter,
         DenoPermissionBroker broker,
-        SkillCatalog skillCatalog,
         IWindowsPipeBootstrap? windowsPipeBootstrap = null)
         : this(
             options.PluginsRoot,
@@ -209,9 +210,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             elicitationPresenter,
             broker,
             options.PluginApprovalsPath,
-            skillCatalog,
+            workspaces,
             manifestVariables.Table,
-            () => workspace.RootPath,
+            () => workspaces.FixedWorkspace?.RootPath,
             options.IncludeBuiltInPlugins,
             windowsPipeBootstrap,
             runtimeConfiguration)
@@ -232,7 +233,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         IMcpElicitationPresenter? elicitationPresenter = null,
         DenoPermissionBroker? broker = null,
         string? pluginApprovalsPath = null,
-        SkillCatalog? skillCatalog = null,
+        IPluginSkillSink? skillCatalog = null,
         VariableTable? manifestVariables = null,
         Func<string?>? workspaceRootAccessor = null,
         bool includeBuiltInPlugins = false,
@@ -242,16 +243,16 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         Func<string, JsonElement?>? settingsResolver = null,
         Func<string, bool>? pluginEnabledResolver = null)
     {
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
-        _modules = modules ?? throw new ArgumentNullException(nameof(modules));
-        _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
+        _logger = logger;
+        _loggerFactory = loggerFactory;
+        _modules = modules;
+        _denoOptions = denoOptions;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
             manifestVariables, logger);
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
-        _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+        _sessionRegistry = sessionRegistry;
         _broker = broker;
-        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _timeProvider = timeProvider;
         _runtimeConfiguration = runtimeConfiguration;
         _settingsResolver = settingsResolver;
         _pluginEnabledResolver = pluginEnabledResolver;
@@ -1616,11 +1617,20 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         ];
     }
 
-    /// <summary>Whether plugin contributions reach Agent turns. A frontend may disable them
-    /// for an untrusted workspace without stopping the plugin host: the contribution snapshot
-    /// methods then return nothing, and enabling again restores the already-approved
-    /// contributions for the next run.</summary>
+    /// <summary>Whether plugin contributions reach Agent turns for the given workspace (or
+    /// host-wide default when <paramref name="workspaceRoot" /> is omitted).</summary>
     internal bool ContributionsEnabled => _contributionsEnabled;
+
+    internal bool IsContributionsEnabled(string? workspaceRoot = null)
+    {
+        lock (_gate)
+        {
+            if (!string.IsNullOrWhiteSpace(workspaceRoot) &&
+                _workspaceContributionsEnabled.TryGetValue(WorkspaceRegistry.NormalizePath(workspaceRoot), out var specific))
+                return specific;
+            return _contributionsEnabled;
+        }
+    }
 
     internal SandboxRoots[] SnapshotSandboxProfiles()
     {
@@ -1634,10 +1644,29 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
     }
 
-    /// <summary>Enables or disables plugin contributions process-wide. The plugin host keeps
-    /// running; tool, MCP, skill, prompt, and plugin-UI snapshots are filtered until enabled.</summary>
-    internal void SetContributionsEnabled(bool enabled)
+    /// <summary>Enables or disables plugin contributions either for a single workspace or
+    /// host-wide. The plugin host keeps running; untrusted workspaces disable their own
+    /// contribution visibility without affecting other workspaces.</summary>
+    internal void SetContributionsEnabled(bool enabled, string? workspaceRoot = null)
     {
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+            lock (_gate)
+            {
+                if (_workspaceContributionsEnabled.TryGetValue(normalized, out var existing) && existing == enabled)
+                    return;
+                _workspaceContributionsEnabled[normalized] = enabled;
+            }
+            BumpGenerationEpoch();
+            _skillCatalog?.SetPluginContributionsEnabled(enabled, normalized);
+            _logger.LogInformation(
+                "Plugin contributions for workspace '{WorkspaceRoot}' are {State}.",
+                normalized,
+                enabled ? "enabled" : "disabled");
+            return;
+        }
+
         lock (_gate)
         {
             if (_contributionsEnabled == enabled) return;
@@ -2481,7 +2510,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate)
         {
             foreach (var pluginId in skills.ClearAll())
-                _skillCatalog.RemovePluginContribution(pluginId);
+                _skillCatalog.RemovePluginSkillContribution(pluginId);
         }
     }
 

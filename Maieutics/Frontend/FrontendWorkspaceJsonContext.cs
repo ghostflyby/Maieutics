@@ -8,6 +8,11 @@ namespace Maieutics.Frontend;
     AllowOutOfOrderMetadataProperties = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(FrontendManagementSnapshot))]
+[JsonSerializable(typeof(FrontendWorkspaceInfo))]
+[JsonSerializable(typeof(FrontendWorkspaceList))]
+[JsonSerializable(typeof(FrontendWorkspaceCreateRequest))]
+[JsonSerializable(typeof(FrontendWorkspaceProjectMountRequest))]
+[JsonSerializable(typeof(FrontendWorkspaceProjectUnmountRequest))]
 [JsonSerializable(typeof(FrontendProjectMountRequest))]
 [JsonSerializable(typeof(FrontendPermissionReport))]
 [JsonSerializable(typeof(FrontendPermissionUpdateRequest))]

@@ -1,3 +1,4 @@
+using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
@@ -14,21 +15,21 @@ internal sealed class MaieuticsStatusProvider(
     IMaieuticsRuntimeConfiguration runtimeConfiguration,
     MaieuticsModelCatalog modelCatalog,
     IProcessSandboxPolicy processSandbox,
-    Workspace workspace,
+    SessionWorkspaceRouter workspaces,
     PluginHostManager pluginHosts,
     IMaieuticsMcpController mcpController,
     DenoReplRegistry replRegistry,
-    SkillCatalog skillCatalog,
     SubagentProfileRegistry subagentProfiles)
 {
-    internal MaieuticsStatusSnapshot Capture()
+    internal MaieuticsStatusSnapshot Capture(AgentSessionId? sessionId = null)
     {
-        var skills = skillCatalog.Current;
+        var addressed = sessionId ?? session.Id;
+        var skills = workspaces.ResolveSkillCatalog(addressed).Current;
         var contributors = session.PromptOrchestrator.DescribeContributors();
         var prompts = new PromptStatus(
             contributors.Count,
             contributors.Count(static contributor => contributor.Enabled),
-            session.PromptReports.Get(session.Id));
+            session.PromptReports.Get(addressed));
         var profiles = subagentProfiles.Snapshot()
             .Select(static profile => new SubagentProfileStatus(
                 profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
@@ -40,15 +41,15 @@ internal sealed class MaieuticsStatusProvider(
             runtimeConfiguration.LastReload,
             modelCatalog.GetCapabilityInfos())
         {
-            Sandbox = processSandbox.GetStatus()
+            Sandbox = processSandbox.GetStatus(addressed)
         };
 
         return new MaieuticsStatusSnapshot(
             runtimeStatus,
-            workspace.Capture(),
+            workspaces.TryResolve(addressed)?.Capture(),
             pluginHosts.GetStatus(),
             mcpController.GetMcpServers(),
-            replRegistry.List(session.Id),
+            replRegistry.List(addressed),
             new SkillCatalogStatus(
                 skills.Skills.Length,
                 skills.Count(SkillSource.Workspace),
@@ -81,7 +82,7 @@ internal sealed record SubagentProfileStatus(
 
 internal sealed record MaieuticsStatusSnapshot(
     MaieuticsRuntimeStatus Runtime,
-    WorkspaceSnapshot Workspace,
+    WorkspaceSnapshot? Workspace,
     PluginHostStatus Plugins,
     IReadOnlyList<MaieuticsMcpServerInfo> McpServers,
     DenoReplListResult Repls,

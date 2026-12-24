@@ -50,6 +50,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     internal FrontendCommRouter? CommRouter => _commRouter;
 
     private readonly IFrontendPluginSurface? _pluginSurface;
+    private readonly SessionWorkspaceRouter? _workspaces;
     private readonly SkillCatalog? _skillCatalog;
     private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly PluginHostManager? _pluginHosts;
@@ -75,7 +76,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         FrontendElicitationPresenter elicitationPresenter,
         FrontendCommRouter commRouter,
         IFrontendPluginSurface pluginSurface,
-        SkillCatalog skillCatalog,
+        SessionWorkspaceRouter workspaces,
         IMcpPromptServerSource promptServers,
         IdeRequestRegistry ideRequests,
         FrontendIdeSockets ideSockets,
@@ -98,7 +99,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             objectStore,
             commRouter,
             pluginSurface,
-            skillCatalog,
+            skillCatalog: null,
             promptServers,
             ideRequests,
             ideSockets,
@@ -113,6 +114,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             providerConfig,
             testing: false)
     {
+        _workspaces = workspaces;
     }
 
     internal static FrontendHost CreateForTesting(
@@ -428,6 +430,36 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapGet("/v1/status", HandleStatus);
         if (_management is { } management)
         {
+            frontend.MapGet("/v1/workspaces",
+                (Func<HttpContext, Task>)(context => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.ListWorkspaces(), FrontendWorkspaceJsonContext.Default.FrontendWorkspaceList)))));
+            frontend.MapPost("/v1/workspaces", (Func<HttpContext, Task>)(async context =>
+            {
+                var request = await ReadJsonAsync(context,
+                    FrontendWorkspaceJsonContext.Default.FrontendWorkspaceCreateRequest);
+                if (request is null) return;
+                await GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.CreateOrOpenWorkspace(request),
+                        FrontendWorkspaceJsonContext.Default.FrontendWorkspaceInfo)));
+            }));
+            frontend.MapPost("/v1/workspaces/projects/mount", (Func<HttpContext, Task>)(async context =>
+            {
+                var request = await ReadJsonAsync(context,
+                    FrontendWorkspaceJsonContext.Default.FrontendWorkspaceProjectMountRequest);
+                if (request is null) return;
+                await GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.MountWorkspaceProject(request.WorkspaceRoot, request.Path, request.Alias),
+                        FrontendWorkspaceJsonContext.Default.FrontendWorkspaceInfo)));
+            }));
+            frontend.MapPost("/v1/workspaces/projects/unmount", (Func<HttpContext, Task>)(async context =>
+            {
+                var request = await ReadJsonAsync(context,
+                    FrontendWorkspaceJsonContext.Default.FrontendWorkspaceProjectUnmountRequest);
+                if (request is null) return;
+                await GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.UnmountWorkspaceProject(request.WorkspaceRoot, request.Name),
+                        FrontendWorkspaceJsonContext.Default.FrontendWorkspaceInfo)));
+            }));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/management",
                 (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Capture(sessionId), FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot))));
@@ -474,14 +506,14 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 }));
             frontend.MapGet("/v1/sandbox/status",
                 (Delegate)((HttpContext context) => GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.SandboxStatus(),
+                    Results.Json(management.SandboxStatus(context.Request.Query["sessionId"].ToString()),
                         FrontendWorkspaceJsonContext.Default.FrontendSandboxStatus)))));
             frontend.MapPut("/v1/plugins/enabled", (Func<HttpContext, Task>)(async context =>
             {
                 var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginEnabledRequest);
                 if (request is null) return;
                 await GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.SetPluginsEnabled(request.Enabled),
+                    Results.Json(management.SetPluginsEnabled(request.Enabled, request.WorkspaceRoot),
                         FrontendPluginJsonContext.Default.FrontendPluginStatusArray)));
             }));
             frontend.MapDelete("/v1/plugins/{pluginId}/approval", async (HttpContext context, string pluginId) =>
@@ -652,7 +684,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             if (_pluginSurface is null) throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var session = _service.ResolveSessionId(sessionId).Value.ToString("N");
-            var result = await _pluginSurface.ChangeViewAsync(pluginId, session, _service.WorkspaceRoot,
+            var result = await _pluginSurface.ChangeViewAsync(pluginId, session, _service.GetSessionWorkspaceRoot(sessionId),
                 request, context.RequestAborted).ConfigureAwait(false);
             return Results.Json(result, FrontendPluginJsonContext.Default.FrontendPluginViewResponse);
         }).ConfigureAwait(false);
@@ -826,9 +858,33 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// skills only (name, description, source), mirroring what the prompt section carries.
     /// A null catalog (no skills host) answers an empty list rather than an error, so a
     /// frontend built for skills degrades to "no skills offered" on hosts without them.</summary>
-    private IResult HandleSkills()
+    private IResult HandleSkills(HttpContext context)
     {
-        var snapshot = _skillCatalog?.Current ?? SkillCatalogSnapshot.Empty;
+        SkillCatalogSnapshot snapshot;
+        if (_workspaces is not null)
+        {
+            var sessionParam = context.Request.Query["sessionId"].ToString();
+            var workspaceParam = context.Request.Query["workspaceRoot"].ToString();
+            if (!string.IsNullOrWhiteSpace(workspaceParam) &&
+                _workspaces.Registry.TryGetByPath(workspaceParam) is { } explicitWorkspace)
+            {
+                snapshot = _workspaces.Registry.GetSkillCatalog(explicitWorkspace.RootPath).Current;
+            }
+            else if (!string.IsNullOrWhiteSpace(sessionParam) &&
+                     AgentSessionId.TryParse(sessionParam, out var sessionId))
+            {
+                snapshot = _workspaces.ResolveSkillCatalog(sessionId).Current;
+            }
+            else
+            {
+                snapshot = _workspaces.Registry.GetSharedSkillCatalog().Current;
+            }
+        }
+        else
+        {
+            snapshot = _skillCatalog?.Current ?? SkillCatalogSnapshot.Empty;
+        }
+
         var skills = snapshot.Skills
             .Select(static skill => new FrontendSkillInfo(
                 skill.Name,
@@ -914,7 +970,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             Memory: _service.HasMemory ? new FrontendMemoryCapability(1) : null,
             Terminal: _terminals is null ? null : new FrontendTerminalCapability(1),
             Providers: _providerConfig is null ? null : new FrontendProvidersCapability(1),
-            WorkspaceOwnership: new FrontendWorkspaceOwnershipCapability(1)),
+            WorkspaceOwnership: new FrontendWorkspaceOwnershipCapability(1),
+            Workspaces: _management is null ? null : new FrontendWorkspacesCapability(1),
+            WorkspacesRoot: _service.WorkspacesRoot),
             FrontendCoreJsonContext.Default.FrontendCapabilities);
     }
 

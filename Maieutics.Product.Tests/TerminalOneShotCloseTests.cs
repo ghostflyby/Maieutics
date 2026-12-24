@@ -49,7 +49,7 @@ public sealed class TerminalOneShotCloseTests
     {
         var fake = new FakeTerminalProcess();
         await using var registry = new TerminalRegistry(
-            Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory()),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())),
             new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(30) },
             new FakeTerminalProcessFactory(fake),
             NullLogger<TerminalSession>.Instance,

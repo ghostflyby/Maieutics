@@ -1075,7 +1075,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             debugRegistry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var start = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_start");
 
         const string bothKinds = """{"launchName":"probe","configuration":{"type":"node","request":"launch"}}""";
@@ -1107,7 +1107,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             registry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var start = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_start");
         debugSockets.Announce("probe", (_, _) => Task.CompletedTask);
 
@@ -1138,7 +1138,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             registry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var state = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_state");
         debugSockets.Announce("probe", (_, _) => Task.CompletedTask);
         var control = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_control");
@@ -1174,7 +1174,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             debugRegistry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var variables = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_variables");
 
         var failure = await InvokeAsync(
@@ -1285,7 +1285,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             registry,
             gate,
             new FrontendIdeSockets(),
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var breakpoints = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_breakpoints");
 
         const string patch = "*** Begin Patch\n*** Update File: src/app.ts\n@@\n-const b = 2;\n+const b = 20;\n*** End Patch\n";
@@ -1617,7 +1617,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
         var registry = new IdeRequestRegistry();
         var gate = new FakeGate();
         var functions = new IdeFunctions(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             registry,
             gate,
             new WorkspaceEditFunctions(Workspace.Create(root, root)),

@@ -38,29 +38,29 @@ internal sealed class WorkspaceFunctions
     private readonly int _maximumFileBytes;
     private readonly int _maximumFiles;
     private readonly long _maximumSearchBytes;
-    private readonly Workspace _workspace;
+    private readonly SessionWorkspaceRouter _workspaces;
     private readonly ResourceRegistry? _resources;
     private readonly IWorkspaceIoBridge? _bridge;
     private readonly PermissionPolicyAcquirer? _acquirer;
     private readonly IAgentObjectStore? _images;
 
     public WorkspaceFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         ResourceRegistry resources,
         IWorkspaceIoBridge bridge,
         PermissionPolicyAcquirer acquirer,
         IAgentObjectStore? imageStore = null)
-        : this(
-            workspace,
-            DefaultMaximumFiles,
-            DefaultMaximumDirectoryEntries,
-            DefaultMaximumFileBytes,
-            DefaultMaximumSearchBytes,
-            resources,
-            bridge,
-            acquirer,
-            imageStore)
     {
+        _workspaces = workspaces;
+        _resources = resources;
+        _bridge = bridge;
+        _acquirer = acquirer;
+        _images = imageStore;
+        _maximumFiles = DefaultMaximumFiles;
+        _maximumDirectoryEntries = DefaultMaximumDirectoryEntries;
+        _maximumFileBytes = DefaultMaximumFileBytes;
+        _maximumSearchBytes = DefaultMaximumSearchBytes;
+        Functions = BuildFunctions();
     }
 
     internal WorkspaceFunctions(
@@ -74,7 +74,7 @@ internal sealed class WorkspaceFunctions
         PermissionPolicyAcquirer? acquirer = null,
         IAgentObjectStore? imageStore = null)
     {
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _workspaces = SessionWorkspaceRouter.Fixed(workspace);
         _resources = resources;
         _bridge = bridge;
         _acquirer = acquirer;
@@ -87,8 +87,10 @@ internal sealed class WorkspaceFunctions
         _maximumDirectoryEntries = maximumDirectoryEntries;
         _maximumFileBytes = maximumFileBytes;
         _maximumSearchBytes = maximumSearchBytes;
+        Functions = BuildFunctions();
+    }
 
-        Functions =
+    private IReadOnlyList<AIFunction> BuildFunctions() =>
         [
             CreateFunction(
                 (Func<AIFunctionArguments, string?, string?, int?, CancellationToken, ValueTask<ListDirectoryResult>>)ListDirectoryAsync,
@@ -110,13 +112,12 @@ internal sealed class WorkspaceFunctions
                 "scan serves the search; otherwise the local disk scan does. Search reads saved file state either " +
                 "way — even when an IDE frontend serves read_text from unsaved editor buffers — so the two may " +
                 "disagree on files with unsaved changes."),
-            .. (imageStore is null ? [] : new[]
+            .. (_images is null ? [] : new[]
             {
                 CreateFunction((Func<AIFunctionArguments, string, CancellationToken, ValueTask<JsonElement>>)ReadImageAsync,
                     "read_image", "Reads a saved PNG, JPEG, GIF, or WebP from a workspace URI. Returns a resource reference and supplies native image input to a compatible model.")
             })
         ];
-    }
 
     internal IReadOnlyList<AIFunction> Functions { get; }
 
@@ -141,7 +142,9 @@ internal sealed class WorkspaceFunctions
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var snapshot = _workspace.Capture();
+            var sessionId = ParseSession(arguments);
+            var workspace = _workspaces.Resolve(sessionId);
+            var snapshot = workspace.Capture();
             var requestedPageSize = pageSize ?? DefaultPageSize;
             if (requestedPageSize is < 1 or > MaximumPageSize)
                 throw new WorkspaceException(
@@ -149,7 +152,7 @@ internal sealed class WorkspaceFunctions
                     $"pageSize must be between 1 and {MaximumPageSize}.");
 
             var logicalRoot = snapshot.ResolveLogical(uri, allowRoot: true);
-            EnforceRead(snapshot, logicalRoot.Segments, logicalRoot.DisplayPath, arguments);
+            EnforceRead(workspace, snapshot, logicalRoot.Segments, logicalRoot.DisplayPath, sessionId);
             List<WorkspaceDirectoryEntry> entries;
             var bridgedChannel = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             if (bridgedChannel is { } channel)
@@ -220,18 +223,19 @@ internal sealed class WorkspaceFunctions
     /// configuration denials, so a denial bites the same whichever path — bridge or disk —
     /// serves the call.</summary>
     private void EnforceRead(
+        Workspace workspace,
         WorkspaceSnapshot snapshot,
         IReadOnlyList<string> segments,
         string displayPath,
-        AIFunctionArguments arguments)
+        AgentSessionId? sessionId)
     {
         WorkspacePermissionSurface.Enforce(
             _acquirer,
-            _workspace,
+            workspace,
             PermissionKind.Read,
             snapshot.ToPhysicalPath(segments),
             displayPath,
-            ParseSession(arguments));
+            sessionId);
     }
 
     private static AgentSessionId? ParseSession(AIFunctionArguments arguments)
@@ -319,21 +323,24 @@ internal sealed class WorkspaceFunctions
                     "workspace_invalid_arguments",
                     $"startLine must be positive and maxLines must be between 1 and {MaximumLines}.");
 
+            var sessionId = ParseSession(arguments);
             if (_resources is not null)
             {
                 var resource = await ResolveResourceAsync(
                     uri,
                     requestedStartLine,
                     maximumLines,
+                    sessionId,
                     cancellationToken).ConfigureAwait(false);
                 if (resource is { } result) return result;
             }
 
-            var snapshot = _workspace.Capture();
+            var workspace = _workspaces.Resolve(sessionId);
+            var snapshot = workspace.Capture();
             var logical = snapshot.ResolveLogical(uri, allowRoot: false);
             // The workspace-plane read is judged against the session's policy before the
             // bridge or the disk serves it; registered resource URIs are their own plane.
-            EnforceRead(snapshot, logical.Segments, logical.DisplayPath, arguments);
+            EnforceRead(workspace, snapshot, logical.Segments, logical.DisplayPath, sessionId);
             var bridgedChannel = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             if (bridgedChannel is { } channel)
             {
@@ -401,9 +408,11 @@ internal sealed class WorkspaceFunctions
 
         try
         {
-            var snapshot = _workspace.Capture();
+            var sessionId = ParseSession(arguments);
+            var workspace = _workspaces.Resolve(sessionId);
+            var snapshot = workspace.Capture();
             var logical = snapshot.ResolveLogical(uri, allowRoot: false);
-            EnforceRead(snapshot, logical.Segments, logical.DisplayPath, arguments);
+            EnforceRead(workspace, snapshot, logical.Segments, logical.DisplayPath, sessionId);
             var file = snapshot.Resolve(uri, false);
             var content = await snapshot.ReadAsync(file.FullPath, file.Segments, AgentMedia.MaximumImageBytes,
                 cancellationToken).ConfigureAwait(false);
@@ -440,6 +449,7 @@ internal sealed class WorkspaceFunctions
         string uri,
         int requestedStartLine,
         int maximumLines,
+        AgentSessionId? sessionId,
         CancellationToken cancellationToken)
     {
         if (!ResourceRegistry.TryParseUri(uri, out var parsed))
@@ -457,7 +467,7 @@ internal sealed class WorkspaceFunctions
 
         var read = await provider.ReadAsync(
             uri,
-            new ResourceReadRequest(MaximumReadScanBytes),
+            new ResourceReadRequest(MaximumReadScanBytes, sessionId),
             cancellationToken).ConfigureAwait(false);
         return await ReadTextCoreAsync(
             uri,
@@ -527,14 +537,16 @@ internal sealed class WorkspaceFunctions
                 }
             }
 
-            var snapshot = _workspace.Capture();
+            var sessionId = ParseSession(arguments);
+            var workspace = _workspaces.Resolve(sessionId);
+            var snapshot = workspace.Capture();
             var searchRoot = snapshot.Resolve(uri);
             // The session's read policy gates the whole search: the root is enforced once,
             // and one composed snapshot judges every file the scan visits or the frontend
             // returns, so a denied subtree cannot leak through match previews.
             var readPolicy = _acquirer is null
                 ? null
-                : WorkspacePermissionSurface.Acquire(_acquirer, _workspace, ParseSession(arguments));
+                : WorkspacePermissionSurface.Acquire(_acquirer, workspace, sessionId);
             var searchLogicalRoot = snapshot.ResolveLogical(uri, allowRoot: true);
             if (readPolicy is not null &&
                 !WorkspacePermissionSurface.IsAllowed(

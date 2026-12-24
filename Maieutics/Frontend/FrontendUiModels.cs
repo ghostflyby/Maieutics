@@ -348,5 +348,5 @@ internal interface IFrontendPluginManagement
 
     /// <summary>Enables or disables plugin contributions process-wide (the untrusted-workspace
     /// control). The plugin host stays running; Agent-facing snapshots are filtered.</summary>
-    void SetEnabled(bool enabled);
+    void SetEnabled(bool enabled, string? workspaceRoot = null);
 }

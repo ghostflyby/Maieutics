@@ -86,7 +86,7 @@ internal sealed class PermissionPolicyAcquirer
         if (sessionId is { } id && source.GetSessionOverride(id) is { } sessionOverride)
             composed.Add(sessionOverride);
 
-        return PermissionLayerStore.Build(composed, new VariableTable(_variables));
+        return PermissionLayerStore.Build(composed, new VariableTable(_variables, sessionId: sessionId));
     }
 }
 

@@ -19,7 +19,7 @@ public sealed class ResourceReadToolTests
         _ = TestContext.Current.CancellationToken;
         using var workspace = TemporaryWorkspace.Create();
         var registry = new ResourceRegistry([
-            new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path)),
+            new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path))),
             new FakeProvider([
                 new ResourceCatalogEntry("fake", "notes://team/idea", "idea", null, "text/plain", "resource", null)
             ])
@@ -49,7 +49,7 @@ public sealed class ResourceReadToolTests
             Encoding.UTF8,
             TestContext.Current.CancellationToken);
         var registry = new ResourceRegistry([
-            new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path))
+            new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)))
         ]);
         var functions = CreateFunctions(workspace.Path, registry);
 
@@ -72,7 +72,7 @@ public sealed class ResourceReadToolTests
         _ = TestContext.Current.CancellationToken;
         using var workspace = TemporaryWorkspace.Create();
         var registry = new ResourceRegistry([
-            new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path))
+            new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)))
         ]);
         var functions = CreateFunctions(workspace.Path, registry);
         var readText = Function(functions, "read_text");
@@ -111,7 +111,7 @@ public sealed class ResourceReadToolTests
             [new ResourceCatalogEntry("shadowed", "notes://shadow", null, null, null, "resource", null)],
             "shadowed");
         var registry = new ResourceRegistry([
-            new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path)),
+            new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path))),
             catalogProvider,
             shadowed
         ]);

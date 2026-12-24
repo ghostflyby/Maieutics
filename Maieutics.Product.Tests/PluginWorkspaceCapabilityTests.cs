@@ -100,7 +100,7 @@ public sealed class PluginWorkspaceCapabilityTests : IDisposable
                 }
             }),
             new NullVariableSource());
-        var capabilities = new PluginWorkspaceCapabilities(CreateWorkspace(), acquirer);
+        var capabilities = new PluginWorkspaceCapabilities(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer);
 
         // A plugin-provided session id cannot relax the global workspace policy.
         var denied = await Assert.ThrowsAnyAsync<PluginCapabilityException>(() =>

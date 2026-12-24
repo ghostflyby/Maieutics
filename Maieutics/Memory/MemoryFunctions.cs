@@ -23,21 +23,21 @@ internal sealed class MemoryFunctions
 
     public MemoryFunctions(MemoryStore store)
     {
-        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _store = store;
         Functions =
         [
             CreateFunction(
-                (Func<string?, CancellationToken, ValueTask<MemoryListView>>)ListAsync,
+                (Func<AIFunctionArguments, string?, CancellationToken, ValueTask<MemoryListView>>)ListAsync,
                 "memory_list",
                 "Lists durable memory notes. scope is 'user' (follows the user across workspaces) " +
                 "or 'project' (belongs to the current workspace); omit it to list both."),
             CreateFunction(
-                (Func<string, string, string?, CancellationToken, ValueTask<MemoryWriteResult>>)WriteAsync,
+                (Func<AIFunctionArguments, string, string, string?, CancellationToken, ValueTask<MemoryWriteResult>>)WriteAsync,
                 "memory_write",
                 "Creates a durable note, or replaces one when id is supplied. scope is 'user' or " +
                 "'project'. Notes are injected into future turns; keep them short and factual."),
             CreateFunction(
-                (Func<string, string, CancellationToken, ValueTask<MemoryDeleteResult>>)DeleteAsync,
+                (Func<AIFunctionArguments, string, string, CancellationToken, ValueTask<MemoryDeleteResult>>)DeleteAsync,
                 "memory_delete",
                 "Deletes one durable note by scope and id.")
         ];
@@ -52,18 +52,26 @@ internal sealed class MemoryFunctions
             BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
+    private static AgentSessionId? ParseSession(AIFunctionArguments arguments) =>
+        WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
+        AgentSessionId.TryParse(text, out var parsed)
+            ? parsed
+            : null;
+
     [Description("Lists durable memory notes.")]
     private ValueTask<MemoryListView> ListAsync(
+        AIFunctionArguments arguments,
         [Description("'user', 'project', or omitted for both.")]
         string? scope = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var sessionId = ParseSession(arguments);
         if (scope is null)
         {
-            var all = _store.List(MemoryScope.User)
+            var all = _store.List(MemoryScope.User, sessionId)
                 .Select(static note => ToView(MemoryScope.User, note))
-                .Concat(_store.List(MemoryScope.Project)
+                .Concat(_store.List(MemoryScope.Project, sessionId)
                     .Select(static note => ToView(MemoryScope.Project, note)))
                 .ToArray();
             return ValueTask.FromResult(new MemoryListView(all, Truncated: false));
@@ -71,12 +79,13 @@ internal sealed class MemoryFunctions
 
         var parsed = MemoryStore.ParseScope(scope) ??
                      throw new AgentToolException("memory_scope_invalid", "scope must be 'user' or 'project'.");
-        var notes = _store.List(parsed).Select(note => ToView(parsed, note)).ToArray();
+        var notes = _store.List(parsed, sessionId).Select(note => ToView(parsed, note)).ToArray();
         return ValueTask.FromResult(new MemoryListView(notes, Truncated: false));
     }
 
     [Description("Creates or replaces one durable memory note.")]
     private ValueTask<MemoryWriteResult> WriteAsync(
+        AIFunctionArguments arguments,
         [Description("'user' or 'project'.")]
         string scope,
         [Description("The note text; bounded to a few thousand characters.")]
@@ -86,11 +95,12 @@ internal sealed class MemoryFunctions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var sessionId = ParseSession(arguments);
         var parsed = MemoryStore.ParseScope(scope) ??
                      throw new AgentToolException("memory_scope_invalid", "scope must be 'user' or 'project'.");
         try
         {
-            return ValueTask.FromResult(new MemoryWriteResult(ToView(parsed, _store.Write(parsed, id, text))));
+            return ValueTask.FromResult(new MemoryWriteResult(ToView(parsed, _store.Write(parsed, id, text, sessionId))));
         }
         catch (ArgumentException exception)
         {
@@ -104,6 +114,7 @@ internal sealed class MemoryFunctions
 
     [Description("Deletes one durable memory note.")]
     private ValueTask<MemoryDeleteResult> DeleteAsync(
+        AIFunctionArguments arguments,
         [Description("'user' or 'project'.")]
         string scope,
         [Description("The note id to delete.")]
@@ -111,9 +122,10 @@ internal sealed class MemoryFunctions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var sessionId = ParseSession(arguments);
         var parsed = MemoryStore.ParseScope(scope) ??
                      throw new AgentToolException("memory_scope_invalid", "scope must be 'user' or 'project'.");
-        var deleted = _store.Delete(parsed, id);
+        var deleted = _store.Delete(parsed, id, sessionId);
         return ValueTask.FromResult(new MemoryDeleteResult(deleted, deleted ? id : null));
     }
 
@@ -147,7 +159,7 @@ internal sealed class MemoryResourceProvider(MemoryStore store) : IResourceCatal
     {
         cancellationToken.ThrowIfCancellationRequested();
         var (scope, id) = Parse(uri);
-        var note = store.Find(scope, id) ??
+        var note = store.Find(scope, id, request.SessionId) ??
                    throw new ResourceException("memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
         var bytes = Utf8.GetBytes(note.Text);
         if (bytes.LongLength > request.MaxBytes)
@@ -159,12 +171,16 @@ internal sealed class MemoryResourceProvider(MemoryStore store) : IResourceCatal
     }
 
     public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => ListAsync(cancellationToken, sessionId: null);
+
+    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
+        CancellationToken cancellationToken,
+        AgentSessionId? sessionId)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var entries = new List<ResourceCatalogEntry>();
         foreach (var scope in new[] { MemoryScope.User, MemoryScope.Project })
-            foreach (var note in store.List(scope))
+            foreach (var note in store.List(scope, sessionId))
             {
                 var name = note.Text.Split('\n', 2)[0];
                 entries.Add(new ResourceCatalogEntry(

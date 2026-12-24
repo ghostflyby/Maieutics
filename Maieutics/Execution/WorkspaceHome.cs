@@ -131,6 +131,26 @@ internal sealed class WorkspaceHome
                 "The workspace home cannot be a symbolic link.",
                 nameof(configuredHome));
 
+        return EnsureDirectoryCore(homePath);
+    }
+
+    /// <summary>Ensures one workspace home directory (<c>projects/</c>, <c>scratch/</c>,
+    /// <c>.maieutics/</c>), loads its link registry, and remounts open links.</summary>
+    internal static WorkspaceHome EnsureDirectory(string homePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(homePath);
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(homePath));
+        Directory.CreateDirectory(normalized);
+        if ((File.GetAttributes(normalized) & FileAttributes.ReparsePoint) != 0)
+            throw new ArgumentException(
+                "The workspace home cannot be a symbolic link.",
+                nameof(homePath));
+
+        return EnsureDirectoryCore(normalized);
+    }
+
+    private static WorkspaceHome EnsureDirectoryCore(string homePath)
+    {
         var projectsRoot = Path.Combine(homePath, ProjectsDirectoryName);
         Directory.CreateDirectory(projectsRoot);
         Directory.CreateDirectory(Path.Combine(homePath, ScratchDirectoryName));

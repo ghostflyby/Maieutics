@@ -24,14 +24,12 @@ internal sealed class AgentSessionRegistry : IDisposable
 
     public AgentSessionRegistry(
         MaieuticsAgentPersistenceOptions persistence,
-        ApplicationPaths paths,
-        Workspace workspace)
+        ApplicationPaths paths)
         : this(
             persistence.Enabled ? paths.AgentFamiliesRoot : null,
             persistence.Enabled
                 ? familyId => new SqliteTranscriptStore(
-                    SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId),
-                    () => workspace.RootPath)
+                    SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId))
                 : null)
     {
     }
@@ -158,6 +156,14 @@ internal sealed class AgentSessionRegistry : IDisposable
         }
 
         return null;
+    }
+
+    internal AgentSessionDescriptor? FindSessionDescriptor(AgentSessionId sessionId)
+    {
+        if (_storeFactory is null || ResolveFamily(sessionId) is not { } family) return null;
+        var store = RequiredStore(family);
+        if (store.IsSessionDeleted(sessionId)) return null;
+        return store.ListSessions().FirstOrDefault(descriptor => descriptor.Id == sessionId);
     }
 
     internal IReadOnlyList<AgentChildRunReport> ReadChildReports(

@@ -150,13 +150,15 @@ internal static class BuiltInToolClassifications
         string description,
         JsonSerializerOptions? serializerOptions = null,
         AgentToolClassificationResolver? resolver = null,
-        Func<JsonElement, AgentToolApprovalScope?>? scope = null)
+        Func<JsonElement, AgentToolApprovalScope?>? scope = null,
+        Func<JsonElement, AgentSessionId?, AgentToolApprovalScope?>? sessionScope = null)
     {
         var properties = Properties(For(name));
         if (name is "process_spawn" or "terminal_run")
             resolver = static arguments => arguments.TryGetProperty("outsideSandbox", out var outside)
                 && outside.ValueKind != JsonValueKind.False ? Destructive : null;
-        if (scope is not null) properties[AgentToolApprovalScope.ResolverKey] = scope;
+        if (sessionScope is not null) properties[AgentToolApprovalScope.ResolverKey] = sessionScope;
+        else if (scope is not null) properties[AgentToolApprovalScope.ResolverKey] = scope;
         if (resolver is not null)
             properties[AgentToolClassification.ResolverPropertiesKey] = resolver;
         return new AIFunctionFactoryOptions

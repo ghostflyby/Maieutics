@@ -46,6 +46,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly IMaieuticsModelProfileController? _modelProfiles;
     private readonly MaieuticsConfigurationReloader? _reloader;
     private readonly Func<string?>? _workspaceRootAccessor;
+    private readonly SessionWorkspaceRouter? _workspaces;
     private readonly SubagentEventBuffer? _subagentEvents;
     private readonly SkillCatalog? _skillCatalog;
     private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
@@ -158,9 +159,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         IMaieuticsModelProfileController modelProfiles,
         MaieuticsConfigurationReloader reloader,
         MaieuticsStatusProvider statusProvider,
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         SubagentEventBuffer subagentEvents,
-        SkillCatalog skillCatalog,
         IMcpPromptServerSource promptServers,
         MemoryStore memory,
         AgentPlanStore plans,
@@ -173,9 +173,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             searchTextProjector,
             runtimeConfiguration,
             statusProvider,
-            () => workspace.RootPath,
+            workspaceRootAccessor: null,
             subagentEvents,
-            skillCatalog,
+            skillCatalog: null,
             promptServers.GetPromptServers,
             memory,
             plans,
@@ -183,6 +183,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             modelProfiles,
             reloader)
     {
+        _workspaces = workspaces;
     }
 
     internal FrontendSessionService(
@@ -207,7 +208,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         _sessionManager = sessionManager;
         _commandExecutor = commandExecutor;
         _presentationRouter = presentationRouter;
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _logger = logger;
         _runtimeConfiguration = runtimeConfiguration;
         _modelProfiles = modelProfiles;
         _reloader = reloader;
@@ -338,9 +339,17 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return new FrontendCompleteResponse(completion.Matches, completion.TokenStart, completion.TokenEnd);
     }
 
-    /// <summary>Gets the process workspace root for capabilities; the accessor is live so a
-    /// <c>%workspace use</c> switch is reflected without a restart.</summary>
-    public string? WorkspaceRoot => _workspaceRootAccessor?.Invoke();
+    /// <summary>Gets the managed workspaces container root, or null in single-workspace test hosts.</summary>
+    public string? WorkspacesRoot => _workspaces?.Registry.ManagedRoot;
+
+    /// <summary>Gets the foreground session's workspace root when bound.</summary>
+    public string? WorkspaceRoot =>
+        _workspaces is not null
+            ? _sessionManager.GetSessionWorkspaceRoot(_sessionManager.Id)
+            : _workspaceRootAccessor?.Invoke();
+
+    internal string? GetSessionWorkspaceRoot(string sessionId) =>
+        _sessionManager.GetSessionWorkspaceRoot(ResolveSession(sessionId).Id);
 
     /// <summary>Gets the foreground session's wire description — the compatibility alias
     /// behind <c>GET /v1/agent/session</c> and the capabilities payload. Identity and turn
@@ -352,6 +361,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var profile = DescribeProfile(id);
         var retention = _sessionManager.GetSessionRetention(id);
         var workspace = _sessionManager.GetSessionWorkspace(id);
+        var workspaceRoot = _sessionManager.GetSessionWorkspaceRoot(id);
         return new FrontendSessionInfo(
             id.Value.ToString("N"),
             turns,
@@ -361,7 +371,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             DescribeContextUsage(_sessionManager, profile),
             Archived: retention.Archived, Pinned: retention.Pinned,
             Plan: DescribePlan(id.Value.ToString("N")),
-            WorkspaceId: workspace?.Id, WorkspaceLabel: workspace?.Label);
+            WorkspaceId: workspace?.Id, WorkspaceLabel: workspace?.Label, WorkspaceRoot: workspaceRoot);
     }
 
     internal IDisposable ReserveWorkspaceMutation(AgentSessionId sessionId)
@@ -408,6 +418,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var profile = DescribeProfile(session.Id);
         var retention = _sessionManager.GetSessionRetention(session.Id);
         var workspace = _sessionManager.GetSessionWorkspace(session.Id);
+        var workspaceRoot = _sessionManager.GetSessionWorkspaceRoot(session.Id);
         return new FrontendSessionInfo(
             session.Id.Value.ToString("N"),
             session.GetTranscriptSnapshot().Turns.Length,
@@ -418,7 +429,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             FrontendTranscriptMapper.ToSessionUsage(_sessionManager.ReadSessionTurnUsages(session.Id)),
             retention.Archived, retention.Pinned,
             DescribePlan(session.Id.Value.ToString("N")),
-            WorkspaceId: workspace?.Id, WorkspaceLabel: workspace?.Label);
+            WorkspaceId: workspace?.Id, WorkspaceLabel: workspace?.Label, WorkspaceRoot: workspaceRoot);
     }
 
     /// <summary>Subscribes one socket to the session's typed history notifications. The session
@@ -448,23 +459,23 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// keeps the same typed 404 as every other session-addressed endpoint.</summary>
     internal FrontendMemoryList ListMemory(string sessionId)
     {
-        _ = ResolveSession(sessionId);
+        var session = ResolveSession(sessionId);
         var store = RequireMemory();
         var notes = new List<FrontendMemoryNote>();
         foreach (var scope in new[] { MemoryScope.User, MemoryScope.Project })
-            notes.AddRange(store.List(scope).Select(note => ToMemoryNote(scope, note)));
+            notes.AddRange(store.List(scope, session.Id).Select(note => ToMemoryNote(scope, note)));
         return new FrontendMemoryList([.. notes]);
     }
 
     internal FrontendMemoryWriteResponse WriteMemory(string sessionId, FrontendMemoryWriteRequest request)
     {
-        _ = ResolveSession(sessionId);
+        var session = ResolveSession(sessionId);
         var scope = MemoryStore.ParseScope(request.Scope) ??
                     throw new FrontendFailureException(
                         FrontendErrors.InvalidRequest, "Memory scope must be 'user' or 'project'.");
         try
         {
-            var note = RequireMemory().Write(scope, request.Id, request.Text);
+            var note = RequireMemory().Write(scope, request.Id, request.Text, session.Id);
             return new FrontendMemoryWriteResponse(ToMemoryNote(scope, note));
         }
         catch (ArgumentException exception)
@@ -479,11 +490,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
     internal FrontendMemoryDeleteResponse DeleteMemory(string sessionId, string id, string? scopeText)
     {
-        _ = ResolveSession(sessionId);
+        var session = ResolveSession(sessionId);
         var scope = MemoryStore.ParseScope(scopeText) ??
                     throw new FrontendFailureException(
                         FrontendErrors.InvalidRequest, "Memory scope must be 'user' or 'project'.");
-        return new FrontendMemoryDeleteResponse(RequireMemory().Delete(scope, id));
+        return new FrontendMemoryDeleteResponse(RequireMemory().Delete(scope, id, session.Id));
     }
 
     private MemoryStore RequireMemory()
@@ -722,8 +733,18 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     public FrontendSessionInfo StartNew(FrontendSessionWorkspaceRequest? request = null)
     {
         var workspace = ParseWorkspace(request, allowAbsent: true);
-        var id = _sessionManager.StartNew(workspace);
-        return DescribeSession(id.Value.ToString("N"));
+        var workspaceRoot = request?.WorkspaceRoot?.Trim();
+        if (workspaceRoot is { Length: 0 }) workspaceRoot = null;
+        try
+        {
+            var id = _sessionManager.StartNew(workspace, workspaceRoot);
+            return DescribeSession(id.Value.ToString("N"));
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
     }
 
     /// <summary>Associates an unassociated session with an editor workspace. Sessions that
@@ -1642,7 +1663,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 contents.Add(new TextContent(expanded));
             }
         }
-        if (_skillCatalog is { } catalog)
+        var parsedSessionId = AgentSessionId.TryParse(sessionId, out var addressedSession)
+            ? addressedSession
+            : (AgentSessionId?)null;
+        var resolvedCatalog = _workspaces is not null
+            ? _workspaces.ResolveSkillCatalog(parsedSessionId)
+            : _skillCatalog;
+        if (resolvedCatalog is { } catalog)
         {
             var skillParts = await FrontendSkillExpansion.ExpandAsync(
                 new SkillResourceProvider(catalog),

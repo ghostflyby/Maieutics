@@ -274,7 +274,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer,
             locateSeatbelt: () => null, locateBubblewrap: () => null);
         var functions = new ProcessSpawnFunctions(new ProcessExecution(sandbox, presenter),
-            TestPermissionPolicies.Unconfigured(), Workspace.Create(_workspace.Path, _workspace.Path));
+            TestPermissionPolicies.Unconfigured(), SessionWorkspaceRouter.Fixed(Workspace.Create(_workspace.Path, _workspace.Path)));
         var owner = AgentSessionId.Create();
         const string command = """{"executable":"sh","arguments":["-c","printf '已启动' >> canary.txt"],"environmentNames":["PATH"]}""";
         var canary = Path.Combine(_workspace.Path, "canary.txt");
@@ -743,7 +743,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var acquirer = new PermissionPolicyAcquirer(
             () => new FixedLayerSource(new PermissionLayer()), new NullVariableSource());
         var functions = new ProcessSpawnFunctions(
-            new ProcessExecution(new MissingLauncherSandbox(temporary)), acquirer, Workspace.Create(_workspace.Path, _workspace.Path));
+            new ProcessExecution(new MissingLauncherSandbox(temporary)), acquirer, SessionWorkspaceRouter.Fixed(Workspace.Create(_workspace.Path, _workspace.Path)));
         var failure = await Assert.ThrowsAnyAsync<AgentToolException>(() => InvokeAsync(
             functions, "process_spawn", """{"executable":"unused"}"""));
         Assert.Equal("process_spawn_failed", failure.Code);
@@ -830,11 +830,12 @@ public sealed class ProcessSandboxTests : IDisposable
     private sealed class MissingLauncherSandbox(string temporary) : IProcessSandboxPolicy
     {
         public ProcessLaunchPlan Plan(EffectivePolicy policy, string executable, IReadOnlyList<string> arguments,
-            bool outsideSandbox = false, string? workingDirectory = null, bool hasTerminal = false) =>
+            bool outsideSandbox = false, string? workingDirectory = null, bool hasTerminal = false,
+            AgentSessionId? sessionId = null) =>
             ProcessLaunchPlan.Launch([Path.Combine(temporary, "missing-launcher")],
                 new Dictionary<string, string?>(), sandboxed: true, temporary);
 
-        public ProcessSandboxStatus GetStatus() =>
+        public ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null) =>
             new("Prefer", LauncherAvailable: false, Launcher: null, "No launcher.");
     }
 
@@ -866,7 +867,7 @@ public sealed class ProcessSandboxTests : IDisposable
         return new ProcessSpawnFunctions(
             new ProcessExecution(new PolicyProcessSandboxPolicy(mode)),
             acquirer,
-            Workspace.Create(_workspace.Path, _workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(_workspace.Path, _workspace.Path)));
     }
 
     private static EffectivePolicy Policy(

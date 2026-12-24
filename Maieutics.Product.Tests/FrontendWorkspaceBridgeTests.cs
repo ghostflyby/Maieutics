@@ -8,6 +8,7 @@ using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
 
@@ -121,7 +122,7 @@ public sealed class FrontendWorkspaceBridgeTests
         await using var harness = BridgeHarness.Create();
         var logger = new BridgeLogger();
         harness.DiskFrontend.AnswerText["private-file"] = "private-result-content";
-        var bridge = new FrontendWorkspaceBridge(harness.Sockets, harness.Registry, harness.Workspace, logger);
+        var bridge = new FrontendWorkspaceBridge(harness.Sockets, harness.Registry, SessionWorkspaceRouter.Fixed(harness.Workspace), logger);
         var channel = bridge.Acquire(BridgeHarness.SessionId)
                       ?? throw new InvalidOperationException("The test frontend did not acquire the bridge.");
 
@@ -159,7 +160,7 @@ public sealed class FrontendWorkspaceBridgeTests
         });
         try
         {
-            var bridge = new FrontendWorkspaceBridge(sockets, registry, harness.Workspace, logger)
+            var bridge = new FrontendWorkspaceBridge(sockets, registry, SessionWorkspaceRouter.Fixed(harness.Workspace), logger)
             {
                 RequestTimeout = TimeSpan.Zero
             };
@@ -800,14 +801,14 @@ public sealed class FrontendWorkspaceBridgeTests
             Directory.CreateDirectory(Root);
             Workspace = Workspace.Create(Root, Root);
             DiskFrontend = new FakeDiskFrontend(Root);
-            Bridge = new FrontendWorkspaceBridge(Sockets, Registry, Workspace) { RequestTimeout = BridgeTimeout };
+            Bridge = new FrontendWorkspaceBridge(Sockets, Registry, SessionWorkspaceRouter.Fixed(Workspace), NullLogger<FrontendWorkspaceBridge>.Instance) { RequestTimeout = BridgeTimeout };
             AttachFrontend();
         }
 
         public static BridgeHarness Create() => new();
 
         public FrontendWorkspaceBridge CreateBridge() =>
-            new(Sockets, Registry, Workspace) { RequestTimeout = BridgeTimeout };
+            new(Sockets, Registry, SessionWorkspaceRouter.Fixed(Workspace), NullLogger<FrontendWorkspaceBridge>.Instance) { RequestTimeout = BridgeTimeout };
 
         /// <summary>Announces one socket whose send delegate plays the answering
         /// extension host: parse the ide.request frame, serve from the local disk

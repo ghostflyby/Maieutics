@@ -22,7 +22,7 @@ internal sealed class MaieuticsCommandExecutor
 {
     private readonly MaieuticsAgentSessionManager? _sessionManager;
     private readonly IMaieuticsModelProfileController? _runtimeConfiguration;
-    private readonly Workspace? _workspace;
+    private readonly SessionWorkspaceRouter? _workspaces;
     private readonly MaieuticsStatusProvider? _statusProvider;
     private readonly IMaieuticsMcpController? _mcpController;
     private readonly PluginHostManager? _pluginHosts;
@@ -33,7 +33,7 @@ internal sealed class MaieuticsCommandExecutor
     public MaieuticsCommandExecutor(
         MaieuticsAgentSessionManager sessionManager,
         IMaieuticsModelProfileController runtimeConfiguration,
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         MaieuticsStatusProvider statusProvider,
         IMaieuticsMcpController mcpController,
         PluginHostManager pluginHosts,
@@ -43,7 +43,7 @@ internal sealed class MaieuticsCommandExecutor
         : this(
             sessionManager,
             runtimeConfiguration,
-            workspace,
+            workspaces,
             statusProvider,
             mcpController,
             pluginHosts,
@@ -67,7 +67,7 @@ internal sealed class MaieuticsCommandExecutor
         new(
             sessionManager,
             runtimeConfiguration,
-            workspace,
+            workspace is null ? null : SessionWorkspaceRouter.Fixed(workspace),
             statusProvider,
             mcpController,
             pluginHosts,
@@ -79,7 +79,7 @@ internal sealed class MaieuticsCommandExecutor
     private MaieuticsCommandExecutor(
         MaieuticsAgentSessionManager? sessionManager,
         IMaieuticsModelProfileController? runtimeConfiguration,
-        Workspace? workspace,
+        SessionWorkspaceRouter? workspaces,
         MaieuticsStatusProvider? statusProvider,
         IMaieuticsMcpController? mcpController,
         PluginHostManager? pluginHosts,
@@ -91,7 +91,7 @@ internal sealed class MaieuticsCommandExecutor
         _ = testing;
         _sessionManager = sessionManager;
         _runtimeConfiguration = runtimeConfiguration;
-        _workspace = workspace;
+        _workspaces = workspaces;
         _statusProvider = statusProvider;
         _mcpController = mcpController;
         _pluginHosts = pluginHosts;
@@ -149,7 +149,7 @@ internal sealed class MaieuticsCommandExecutor
                     ? 3
                     : 2;
                 return new MaieuticsCommandAnswer(
-                    ExecuteWorkspaceCommand(code, arguments, pathTokenCount), MovedForeground: false);
+                    ExecuteWorkspaceCommand(code, arguments, pathTokenCount, session), MovedForeground: false);
             }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Auth, StringComparison.OrdinalIgnoreCase))
@@ -182,7 +182,7 @@ internal sealed class MaieuticsCommandExecutor
             }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Status, StringComparison.OrdinalIgnoreCase))
-                return new MaieuticsCommandAnswer(ExecuteStatusCommand(arguments), MovedForeground: false);
+                return new MaieuticsCommandAnswer(ExecuteStatusCommand(arguments, session), MovedForeground: false);
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Permissions, StringComparison.OrdinalIgnoreCase))
                 return new MaieuticsCommandAnswer(
@@ -506,19 +506,21 @@ internal sealed class MaieuticsCommandExecutor
         }
     }
 
-    private string ExecuteWorkspaceCommand(string code, string[] arguments, int pathTokenCount)
+    private string ExecuteWorkspaceCommand(string code, string[] arguments, int pathTokenCount, AgentSessionId? session)
     {
-        if (_workspace is null)
+        if (_workspaces is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Workspace commands are not available in this host.");
 
+        var targetSession = session ?? _sessionManager?.Id;
+        var workspace = _workspaces.Resolve(targetSession);
         if (arguments.Length == 2 ||
             (arguments.Length == 3 && string.Equals(
                 arguments[2],
                 MaieuticsCommandLanguage.Current,
                 StringComparison.OrdinalIgnoreCase)))
         {
-            return RenderWorkspace(_workspace.Capture());
+            return RenderWorkspace(workspace.Capture());
         }
 
         if (arguments.Length >= 4 &&
@@ -529,13 +531,13 @@ internal sealed class MaieuticsCommandExecutor
             if (path.Length == 0 || path.IndexOfAny(['\r', '\n']) >= 0)
                 throw new ArgumentException("A single-line workspace path is required.");
 
-            return RenderWorkspace(_workspace.OpenLink(path, alias));
+            return RenderWorkspace(workspace.OpenLink(path, alias));
         }
 
         if (arguments.Length == 4 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Close, StringComparison.OrdinalIgnoreCase))
         {
-            return RenderWorkspace(_workspace.CloseLink(arguments[3]));
+            return RenderWorkspace(workspace.CloseLink(arguments[3]));
         }
 
         throw new MaieuticsCommandException(
@@ -569,7 +571,7 @@ internal sealed class MaieuticsCommandExecutor
     // The parameter exists to reject unexpected arguments — the precondition is the
     // status command's whole use of it.
     // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
-    private string ExecuteStatusCommand(string[] arguments)
+    private string ExecuteStatusCommand(string[] arguments, AgentSessionId? session)
     {
         if (arguments.Length != 2)
             throw new MaieuticsCommandException(
@@ -579,7 +581,7 @@ internal sealed class MaieuticsCommandExecutor
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Status is not available in this host.");
 
-        return MaieuticsStatusRenderer.Render(_statusProvider.Capture());
+        return MaieuticsStatusRenderer.Render(_statusProvider.Capture(session));
     }
 
     /// <summary>Executes the <c>%permissions</c> family (ADR 0018 Phase 5 session overrides —
@@ -676,7 +678,7 @@ internal sealed class MaieuticsCommandExecutor
                 // The passthrough merge validates shape (empty, stray '*', comma); the
                 // acquisition below resolves every token so a bad variable fails here.
                 composed = PermissionLayerStore.Build([current, delta], VariableTable.Expanded);
-                _permissionAcquirer.Acquire(new PermissionLayer { Kinds = composed.Kinds });
+                _permissionAcquirer.Acquire(new PermissionLayer { Kinds = composed.Kinds }, addressed);
             }
             catch (PermissionException exception)
             {

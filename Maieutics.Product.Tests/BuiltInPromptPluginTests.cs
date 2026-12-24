@@ -188,7 +188,9 @@ public sealed class BuiltInPromptPluginTests
         await WaitForRegistrationsAsync(host.Manager, "builtin:agents-md", ReplExtensionPointName.Tool,
             deadline.Token);
 
-        var session = AgentSessionId.Create().ToString();
+        var sessionId = AgentSessionId.Create();
+        host.Workspaces.BindWorkspaceRoot(sessionId, workspace.RootPath);
+        var session = sessionId.ToString();
         var result = await InvokeToolAsync(host.Manager,
             new { uri = "workspace://local/src" }, session, "call-1", deadline.Token);
         Assert.Equal("ok", result.GetProperty("outcome").GetString());
@@ -301,8 +303,10 @@ public sealed class BuiltInPromptPluginTests
         await WaitForRegistrationsAsync(host.Manager, "builtin:agents-md", ReplExtensionPointName.Tool,
             deadline.Token);
 
+        var sessionId = AgentSessionId.Create();
+        host.Workspaces.BindWorkspaceRoot(sessionId, workspace.RootPath);
         var result = await InvokeToolAsync(host.Manager,
-            new { uri = "workspace://local/src" }, AgentSessionId.Create().ToString(), "call-bounded",
+            new { uri = "workspace://local/src" }, sessionId.ToString(), "call-bounded",
             deadline.Token);
         Assert.Equal("ok", result.GetProperty("outcome").GetString());
         var value = result.GetProperty("value");
@@ -372,13 +376,15 @@ public sealed class BuiltInPromptPluginTests
             TempArea area,
             PluginHostManager manager,
             string configurationFile,
-            MaieuticsConfigurationReloader reloader)
+            MaieuticsConfigurationReloader reloader,
+            SessionWorkspaceRouter workspaces)
         {
             _application = application;
             _area = area;
             Manager = manager;
             ConfigurationFile = configurationFile;
             Reloader = reloader;
+            Workspaces = workspaces;
         }
 
         internal PluginHostManager Manager { get; }
@@ -386,6 +392,8 @@ public sealed class BuiltInPromptPluginTests
         internal string ConfigurationFile { get; }
 
         internal MaieuticsConfigurationReloader Reloader { get; }
+
+        internal SessionWorkspaceRouter Workspaces { get; }
 
         internal static async Task<BuiltInHost> StartAsync(Workspace workspace, CancellationToken cancellationToken)
         {
@@ -399,15 +407,16 @@ public sealed class BuiltInPromptPluginTests
                 var host = MaieuticsHost.CreateApplication(
                     [
                         "--config", configurationFile,
-                        "--Maieutics:DataRoot", Path.Combine(area.Path, "data"),
-                        "--workspace", workspace.RootPath
+                        "--Maieutics:DataRoot", Path.Combine(area.Path, "data")
                     ]);
                 application = host;
                 await host.StartAsync(cancellationToken);
+                var workspaces = host.Services.GetRequiredService<SessionWorkspaceRouter>();
+                _ = workspaces.Registry.OpenOrCreateAtPath(workspace.RootPath);
                 var manager = host.Services.GetRequiredService<PluginHostManager>();
                 var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
                 await manager.WaitUntilReadyAsync(cancellationToken);
-                return new BuiltInHost(host, area, manager, configurationFile, reloader);
+                return new BuiltInHost(host, area, manager, configurationFile, reloader, workspaces);
             }
             catch
             {

@@ -22,12 +22,12 @@ internal sealed class ResourceFunctions
 
     public ResourceFunctions(ResourceRegistry registry)
     {
-        _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+        _registry = registry;
 
         Functions =
         [
             AIFunctionFactory.Create(
-                (Func<CancellationToken, ValueTask<ResourceCatalogResult>>)ListResourcesAsync,
+                (Func<AIFunctionArguments, CancellationToken, ValueTask<ResourceCatalogResult>>)ListResourcesAsync,
                 BuiltInToolClassifications.Options(
                     "list_resources",
                     "Lists virtual resources and resource templates exposed by registered " +
@@ -39,11 +39,17 @@ internal sealed class ResourceFunctions
     internal IReadOnlyList<AIFunction> Functions { get; }
 
     [Description("Lists virtual resources and resource templates from registered providers.")]
-    private async ValueTask<ResourceCatalogResult> ListResourcesAsync(CancellationToken cancellationToken)
+    private async ValueTask<ResourceCatalogResult> ListResourcesAsync(
+        AIFunctionArguments arguments,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var resources = await _registry.ListCatalogAsync(cancellationToken).ConfigureAwait(false);
+            var sessionId = WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
+                            AgentSessionId.TryParse(text, out var parsed)
+                ? parsed
+                : (AgentSessionId?)null;
+            var resources = await _registry.ListCatalogAsync(cancellationToken, sessionId).ConfigureAwait(false);
             return new ResourceCatalogResult(resources, _registry.GetConflicts());
         }
         catch (ResourceException exception)

@@ -1796,7 +1796,7 @@ public sealed class AgentSession : IAgentSession
             if (!requiresApproval && escalationReason is null)
                 return AgentToolApprovalDecision.Allow("The policy does not require approval.");
 
-            var scope = approval.Memory is null ? null : AgentToolApprovalScope.Resolve(function, record.Arguments);
+            var scope = approval.Memory is null ? null : AgentToolApprovalScope.Resolve(function, record.Arguments, owner.Id);
             if (escalationReason is null && scope is not null &&
                 approval.Memory?.IsAllowed(owner.Id, function.Name, classification, scope) == true)
                 return AgentToolApprovalDecision.Allow("The session already approved this target.");
@@ -1847,7 +1847,7 @@ public sealed class AgentSession : IAgentSession
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (decision.Approved && scope is not null && AgentToolApprovalScope.Resolve(function, record.Arguments) != scope)
+            if (decision.Approved && scope is not null && AgentToolApprovalScope.Resolve(function, record.Arguments, owner.Id) != scope)
                 decision = AgentToolApprovalDecision.Deny("The approval target changed while waiting for a decision.");
 
             // Report "remembered" only when something actually remembers it: a host that

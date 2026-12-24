@@ -1,4 +1,5 @@
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Execution;
 
 namespace Maieutics.Permissions;
@@ -22,18 +23,21 @@ internal sealed class VariableTable
     private readonly IReadOnlyDictionary<string, string> _fixedVariables;
     private readonly Func<string, string?> _getEnvironmentVariable;
     private readonly bool _passthrough;
+    private readonly AgentSessionId? _sessionId;
 
     internal VariableTable(
         IPermissionVariableSource source,
         IReadOnlyDictionary<string, string>? fixedVariables = null,
         Func<string, string?>? getEnvironmentVariable = null,
-        bool passthrough = false)
+        bool passthrough = false,
+        AgentSessionId? sessionId = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         _source = source;
         _fixedVariables = fixedVariables ?? new Dictionary<string, string>(StringComparer.Ordinal);
         _getEnvironmentVariable = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
         _passthrough = passthrough;
+        _sessionId = sessionId;
     }
 
     /// <summary>Expands every <c>${...}</c> token in <paramref name="pattern"/>. Patterns without
@@ -85,7 +89,7 @@ internal sealed class VariableTable
 
             if (_fixedVariables.TryGetValue(variableName, out var fixedValue)) return fixedValue;
 
-            var liveValue = _source.GetVariable(variableName);
+            var liveValue = _source.GetVariable(variableName, _sessionId);
             if (liveValue is not null) return liveValue;
 
             throw Unknown($"Internal variable {variableName} is not defined.");

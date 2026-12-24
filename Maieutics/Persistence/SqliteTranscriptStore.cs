@@ -401,7 +401,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                     id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
                     parent_session_id, fork_point_seq, title_manual, title_mode, title_source, title_initial,
                     workspace_id, workspace_label)
-                SELECT $id, $now, $now, 0, $title, NULL, $workspace, $parent, $forkPoint, $manual, $mode,
+                SELECT $id, $now, $now, 0, $title, NULL, COALESCE(workspace_root, $workspace), $parent, $forkPoint, $manual, $mode,
                     CASE WHEN $manual = 1 THEN 'manual' ELSE 'derived' END,
                     CASE WHEN $manual = 1 THEN 'settled' ELSE 'eligible' END,
                     workspace_id, workspace_label
@@ -423,9 +423,14 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     /// <summary>Associates an unassociated session row with an editor workspace, creating a
     /// zero-turn row when the live session has not persisted yet. An existing association is
     /// never replaced.</summary>
-    internal bool AssignWorkspace(AgentSessionId sessionId, string workspaceId, string workspaceLabel)
+    internal bool AssignWorkspace(
+        AgentSessionId sessionId,
+        string workspaceId,
+        string workspaceLabel,
+        string? workspaceRoot = null)
     {
         var id = sessionId.Value.ToString("N");
+        var effectiveRoot = workspaceRoot ?? _workspaceRootAccessor?.Invoke();
         using var reservation = Reserve();
         lock (_gate)
         {
@@ -440,23 +445,53 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 """;
             ensure.Parameters.AddWithValue("$id", id);
             ensure.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-            ensure.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            ensure.Parameters.AddWithValue("$workspace", (object?)effectiveRoot ?? DBNull.Value);
             ensure.ExecuteNonQuery();
 
             using var update = _connection.CreateCommand();
             update.Transaction = transaction;
             update.CommandText = """
                 UPDATE sessions
-                SET workspace_id = $workspaceId, workspace_label = $workspaceLabel
+                SET workspace_id = $workspaceId,
+                    workspace_label = $workspaceLabel,
+                    workspace_root = COALESCE($workspaceRoot, workspace_root)
                 WHERE id = $id AND deleted_at IS NULL
                     AND (workspace_id IS NULL OR workspace_id = '');
                 """;
             update.Parameters.AddWithValue("$id", id);
             update.Parameters.AddWithValue("$workspaceId", workspaceId);
             update.Parameters.AddWithValue("$workspaceLabel", workspaceLabel);
+            update.Parameters.AddWithValue("$workspaceRoot", (object?)workspaceRoot ?? DBNull.Value);
             var changed = update.ExecuteNonQuery() == 1;
             transaction.Commit();
             return changed;
+        }
+    }
+
+    /// <summary>Persists the workspace root path for a session row, creating a zero-turn row when
+    /// the session has not committed turns yet.</summary>
+    internal void BindWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO sessions(id, created_at, last_activity_at, turn_count, workspace_root)
+                VALUES($id, $now, $now, 0, $workspaceRoot)
+                ON CONFLICT(id) DO UPDATE SET
+                    workspace_root = COALESCE(NULLIF(sessions.workspace_root, ''), excluded.workspace_root);
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
+            command.ExecuteNonQuery();
+            transaction.Commit();
         }
     }
 

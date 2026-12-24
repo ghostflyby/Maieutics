@@ -47,18 +47,18 @@ internal sealed class IdeDebugTools
     private readonly IdeRequestRegistry _requests;
     private readonly IIdeFrontendGate _gate;
     private readonly FrontendIdeSockets _sockets;
-    private readonly Workspace _workspace;
+    private readonly SessionWorkspaceRouter _workspaces;
 
     public IdeDebugTools(
         IdeRequestRegistry requests,
         IIdeFrontendGate gate,
         FrontendIdeSockets sockets,
-        Workspace workspace)
+        SessionWorkspaceRouter workspaces)
     {
-        _requests = requests ?? throw new ArgumentNullException(nameof(requests));
-        _gate = gate ?? throw new ArgumentNullException(nameof(gate));
-        _sockets = sockets ?? throw new ArgumentNullException(nameof(sockets));
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _requests = requests;
+        _gate = gate;
+        _sockets = sockets;
+        _workspaces = workspaces;
 
         Functions =
         [
@@ -372,15 +372,16 @@ internal sealed class IdeDebugTools
 
         // Decision 4's translation authority: the kernel maps the workspace URI to
         // the physical address before the request crosses.
+        var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
         string fullPath;
-        var logicalRoot = _workspace.Capture().ResolveLogical(uri, allowRoot: false);
+        var logicalRoot = snapshot.ResolveLogical(uri, allowRoot: false);
         var displayPath = logicalRoot.DisplayPath;
         if (uri.StartsWith("workspace://local/", StringComparison.Ordinal))
         {
             try
             {
-                var logical = _workspace.Capture().ResolveLogical(uri, allowRoot: false);
-                fullPath = _workspace.Capture().ToPhysicalPath(logical.Segments);
+                var logical = snapshot.ResolveLogical(uri, allowRoot: false);
+                fullPath = snapshot.ToPhysicalPath(logical.Segments);
                 uri = new Uri(fullPath).AbsoluteUri;
             }
             catch (WorkspaceException exception)
@@ -390,7 +391,7 @@ internal sealed class IdeDebugTools
         }
         else
         {
-            fullPath = _workspace.Capture().ToPhysicalPath(logicalRoot.Segments);
+            fullPath = snapshot.ToPhysicalPath(logicalRoot.Segments);
         }
 
         // Selector resolution is kernel-side (the translation authority, decision
@@ -498,6 +499,12 @@ internal sealed class IdeDebugTools
             parameters,
             cancellationToken).ConfigureAwait(false);
     }
+
+    private static AgentSessionId? ParseSession(AIFunctionArguments arguments) =>
+        WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
+        AgentSessionId.TryParse(text, out var parsed)
+            ? parsed
+            : null;
 
     private Func<AIContent, CancellationToken, ValueTask>? ResolveAnnouncer(AIFunctionArguments arguments)
     {

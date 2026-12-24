@@ -33,7 +33,7 @@ internal sealed class SkillsContributionDelivery(
     string extensionPointName,
     ContributionSlotTable table,
     ContributionCoordinator engine,
-    SkillCatalog? skillCatalog,
+    IPluginSkillSink? skillCatalog,
     VariableTable? manifestVariables,
     Func<string?>? workspaceRootAccessor,
     ILogger logger) : IContributionDelivery
@@ -170,7 +170,7 @@ internal sealed class SkillsContributionDelivery(
                 if (input.InvokeToken.IsCancellationRequested || _host.IsApprovalBlockedLock(pluginId)) return;
                 _engine.SetRetryPending(KindName, pluginId, invokeFailed);
                 _table.SetDeclared(pluginId, Wrap(contribution));
-                skillCatalog.UpdatePluginContribution(pluginId, Unwrap(_table.Compose(pluginId)));
+                skillCatalog.UpdatePluginSkillContribution(pluginId, Unwrap(_table.Compose(pluginId)));
                 _table.MarkSlotHeld(pluginId);
             }
         }
@@ -200,7 +200,7 @@ internal sealed class SkillsContributionDelivery(
             if (!_table.Remove(pluginId)) return;
             // The slot is gone (blocked or removed): no retry can succeed anymore.
             _engine.SetRetryPending(KindName, pluginId, pending: false);
-            skillCatalog.RemovePluginContribution(pluginId);
+            skillCatalog.RemovePluginSkillContribution(pluginId);
         }
     }
 
@@ -216,7 +216,7 @@ internal sealed class SkillsContributionDelivery(
         lock (_host.Gate)
         {
             _table.SetPublished(pluginId, Wrap(published));
-            skillCatalog.UpdatePluginContribution(pluginId, Unwrap(_table.Compose(pluginId)));
+            skillCatalog.UpdatePluginSkillContribution(pluginId, Unwrap(_table.Compose(pluginId)));
             _table.MarkSlotHeld(pluginId);
         }
 

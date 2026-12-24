@@ -741,7 +741,7 @@ internal sealed class McpServerGeneration
         }
     }
 
-    /// <summary>Answers a roots query with the single live workspace root (ADR 0029 decision 2);
+    /// <summary>Answers a roots query with all known workspace roots (ADR 0029 decision 2);
     /// no open workspace yields an empty result, never an error.</summary>
 #pragma warning disable MCP9005
     private static ValueTask<ListRootsResult> BuildRootsAsync(
@@ -749,28 +749,33 @@ internal sealed class McpServerGeneration
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var rootPath = rootsSource.GetRootPath();
-        if (string.IsNullOrWhiteSpace(rootPath))
+        var rootPaths = rootsSource.GetRootPaths();
+        if (rootPaths.Count == 0)
             return ValueTask.FromResult(new ListRootsResult { Roots = [] });
 
-        try
+        var roots = new List<Root>(rootPaths.Count);
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var rootPath in rootPaths)
         {
-            var fullPath = Path.GetFullPath(rootPath);
-            if (!Directory.Exists(fullPath))
-                return ValueTask.FromResult(new ListRootsResult { Roots = [] });
-
-            var name = Path.GetFileName(fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            var root = new Root
+            if (string.IsNullOrWhiteSpace(rootPath)) continue;
+            try
             {
-                Uri = new Uri(fullPath).AbsoluteUri,
-                Name = string.IsNullOrEmpty(name) ? fullPath : name
-            };
-            return ValueTask.FromResult(new ListRootsResult { Roots = [root] });
+                var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
+                if (!seen.Add(fullPath) || !Directory.Exists(fullPath)) continue;
+
+                var name = Path.GetFileName(fullPath);
+                roots.Add(new Root
+                {
+                    Uri = new Uri(fullPath).AbsoluteUri,
+                    Name = string.IsNullOrEmpty(name) ? fullPath : name
+                });
+            }
+            catch (Exception exception) when (exception is ArgumentException or UriFormatException or IOException)
+            {
+            }
         }
-        catch (Exception exception) when (exception is ArgumentException or UriFormatException or IOException)
-        {
-            return ValueTask.FromResult(new ListRootsResult { Roots = [] });
-        }
+
+        return ValueTask.FromResult(new ListRootsResult { Roots = roots });
     }
 #pragma warning restore MCP9005
 

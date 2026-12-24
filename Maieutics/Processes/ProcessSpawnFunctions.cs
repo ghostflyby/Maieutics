@@ -39,16 +39,16 @@ internal sealed class ProcessSpawnFunctions
 
     private readonly ProcessExecution _execution;
     private readonly PermissionPolicyAcquirer _acquirer;
-    private readonly Workspace _workspace;
+    private readonly SessionWorkspaceRouter _workspaces;
 
     public ProcessSpawnFunctions(
         ProcessExecution execution,
         PermissionPolicyAcquirer acquirer,
-        Workspace workspace)
+        SessionWorkspaceRouter workspaces)
     {
-        _execution = execution ?? throw new ArgumentNullException(nameof(execution));
-        _acquirer = acquirer ?? throw new ArgumentNullException(nameof(acquirer));
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _execution = execution;
+        _acquirer = acquirer;
+        _workspaces = workspaces;
         Functions =
         [
             CreateFunction(
@@ -140,7 +140,7 @@ internal sealed class ProcessSpawnFunctions
                     "An argument contains a NUL character.");
         }
 
-        var snapshot = _workspace.Capture();
+        var snapshot = _workspaces.Resolve(session).Capture();
         var root = snapshot.RootPath;
         var workingDirectory = cwd is null ? root : ResolveAuthorizedWorkingDirectory(cwd, snapshot);
         var policy = _acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(snapshot, _acquirer.Preset), session);

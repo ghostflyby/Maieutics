@@ -29,7 +29,7 @@ internal sealed class WorkspaceEditFunctions
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         };
 
-    private readonly Workspace _workspace;
+    private readonly SessionWorkspaceRouter _workspaces;
     private readonly PermissionPolicyAcquirer? _acquirer;
     private readonly int _maximumWriteBytes;
     private readonly int _maximumEditedFileBytes;
@@ -45,22 +45,22 @@ internal sealed class WorkspaceEditFunctions
     internal WorkspaceCheckpointStore Checkpoints => Changes.Checkpoints;
 
     public WorkspaceEditFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         PermissionPolicyAcquirer acquirer,
         IWorkspaceIoBridge bridge,
         WorkspaceCheckpointStore checkpoints,
         InstructionSurfaceRegistry instructionSurfaces)
-        : this(
-            workspace,
-            acquirer,
-            DefaultMaximumWriteBytes,
-            DefaultMaximumEditedFileBytes,
-            DefaultMaximumDiffBytes,
-            DefaultMaximumDiffLines,
-            bridge,
-            checkpoints,
-            instructionSurfaces)
     {
+        _workspaces = workspaces;
+        _acquirer = acquirer;
+        _bridge = bridge;
+        Changes = new WorkspaceChangeJournal(checkpoints);
+        _instructionSurfaces = instructionSurfaces;
+        _maximumWriteBytes = DefaultMaximumWriteBytes;
+        _maximumEditedFileBytes = DefaultMaximumEditedFileBytes;
+        _maximumDiffBytes = DefaultMaximumDiffBytes;
+        _maximumDiffLines = DefaultMaximumDiffLines;
+        Functions = BuildFunctions();
     }
 
     internal WorkspaceEditFunctions(
@@ -75,7 +75,7 @@ internal sealed class WorkspaceEditFunctions
         InstructionSurfaceRegistry? instructionSurfaces = null)
     {
         Changes = new WorkspaceChangeJournal(checkpoints);
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _workspaces = SessionWorkspaceRouter.Fixed(workspace);
         _acquirer = acquirer;
         _bridge = bridge;
         _instructionSurfaces = instructionSurfaces ?? InstructionSurfaceRegistry.Core;
@@ -87,8 +87,10 @@ internal sealed class WorkspaceEditFunctions
         _maximumEditedFileBytes = maximumEditedFileBytes;
         _maximumDiffBytes = maximumDiffBytes;
         _maximumDiffLines = maximumDiffLines;
+        Functions = BuildFunctions();
+    }
 
-        Functions =
+    private IReadOnlyList<AIFunction> BuildFunctions() =>
         [
             CreateFunction(
                 (Func<string, AIFunctionArguments, string, CancellationToken, ValueTask<WriteTextResult>>)WriteTextAsync,
@@ -113,7 +115,6 @@ internal sealed class WorkspaceEditFunctions
                 "workspace-relative and must not escape the workspace root.",
                 ClassifyApplyPatchCall)
         ];
-    }
 
     internal IReadOnlyList<AIFunction> Functions { get; }
 
@@ -124,11 +125,11 @@ internal sealed class WorkspaceEditFunctions
         AgentToolClassificationResolver? resolver = null)
     {
         var options = BuiltInToolClassifications.Options(name, description, SerializerOptions, resolver,
-            arguments => TargetScope(name, arguments));
+            sessionScope: (arguments, sessionId) => TargetScope(name, arguments, sessionId));
         return AIFunctionFactory.Create(method, options);
     }
 
-    private AgentToolApprovalScope? TargetScope(string tool, JsonElement arguments)
+    private AgentToolApprovalScope? TargetScope(string tool, JsonElement arguments, AgentSessionId? sessionId)
     {
         string? uri;
         if (tool == "apply_patch")
@@ -141,12 +142,18 @@ internal sealed class WorkspaceEditFunctions
         }
         else uri = arguments.GetProperty("uri").GetString();
 
-        var snapshot = _workspace.Capture();
+        var snapshot = _workspaces.Resolve(sessionId).Capture();
         var target = snapshot.ResolveLogical(uri, allowRoot: false);
         var physical = snapshot.ToPhysicalPath(target.Segments);
         return new AgentToolApprovalScope("file", JsonSerializer.Serialize(
             new[] { snapshot.RootPath, physical }, WorkspaceEditJsonSerializerContext.Default.StringArray));
     }
+
+    private static AgentSessionId? ParseSession(AIFunctionArguments arguments) =>
+        WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
+        AgentSessionId.TryParse(text, out var parsed)
+            ? parsed
+            : null;
 
     /// <summary>Per-invocation risk for <c>apply_patch</c>: only a parsed document carrying a
     /// file deletion is destructive; an ordinary add/update stays the tool's mutating
@@ -191,11 +198,8 @@ internal sealed class WorkspaceEditFunctions
             return;
         }
 
-        var sessionId = WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-                        AgentSessionId.TryParse(text, out var parsed)
-            ? parsed
-            : (AgentSessionId?)null;
-        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relativePath, sessionId,
+        var sessionId = ParseSession(arguments);
+        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspaces.Resolve(sessionId), relativePath, sessionId,
             _instructionSurfaces);
     }
 
@@ -208,18 +212,17 @@ internal sealed class WorkspaceEditFunctions
     {
         if (_acquirer is null) return;
 
-        var snapshot = _workspace.Capture();
+        var sessionId = ParseSession(arguments);
+        var workspace = _workspaces.Resolve(sessionId);
+        var snapshot = workspace.Capture();
         var logical = snapshot.ResolveLogical(uri, allowRoot: false);
         WorkspacePermissionSurface.Enforce(
             _acquirer,
-            _workspace,
+            workspace,
             PermissionKind.Write,
             snapshot.ToPhysicalPath(logical.Segments),
             logical.DisplayPath,
-            WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-                AgentSessionId.TryParse(text, out var sessionId)
-                ? sessionId
-                : null);
+            sessionId);
     }
 
     [Description("Creates or overwrites one workspace UTF-8 text file.")]
@@ -244,7 +247,7 @@ internal sealed class WorkspaceEditFunctions
     {
         try
         {
-            var snapshot = _workspace.Capture();
+            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
             var logical = snapshot.ResolveLogical(uri, allowRoot: false);
             _ = snapshot.ToPhysicalPath(logical.Segments);
             GateInstructionSurface(WorkspaceRelativePath(uri), arguments);
@@ -298,7 +301,7 @@ internal sealed class WorkspaceEditFunctions
                     "workspace_file_too_large",
                     $"write_text writes at most {_maximumWriteBytes} UTF-8 bytes per file.");
 
-            var snapshot = _workspace.Capture();
+            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
             var bridgedChannel = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             if (bridgedChannel is { } channel)
             {
@@ -551,7 +554,7 @@ internal sealed class WorkspaceEditFunctions
                     "workspace_invalid_arguments",
                     "newText must differ from oldText.");
 
-            var snapshot = _workspace.Capture();
+            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
             var editBridged = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             if (editBridged is { } channel)
             {
@@ -658,16 +661,17 @@ internal sealed class WorkspaceEditFunctions
                 throw new WorkspaceException("workspace_change_not_found", "This file change is no longer retained.");
             if (!change.CanRevert || change.Reverted || change.AfterRevision != expectedRevision)
                 throw ReviewConflict();
-            var snapshot = _workspace.Capture();
+            var workspace = _workspaces.Resolve(sessionId);
+            var snapshot = workspace.Capture();
             var path = snapshot.ResolveLogical(change.Uri, allowRoot: false);
             if (snapshot.Version != change.WorkspaceVersion || snapshot.ToPhysicalPath(path.Segments) != change.PhysicalPath)
                 throw ReviewConflict();
             _ = snapshot.ResolveWriteTarget(change.Uri);
-            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, WorkspaceRelativePath(change.Uri) ?? "",
+            WorkspacePermissionSurface.EnforceInstructions(_acquirer, workspace, WorkspaceRelativePath(change.Uri) ?? "",
                 sessionId, _instructionSurfaces);
-            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
+            WorkspacePermissionSurface.Enforce(_acquirer, workspace, PermissionKind.Write,
                 change.PhysicalPath, change.Path, sessionId);
-            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,
+            WorkspacePermissionSurface.Enforce(_acquirer, workspace, PermissionKind.Read,
                 change.PhysicalPath, change.Path, sessionId);
 
             if (_bridge?.Acquire(sessionId.Value.ToString("N")) is { } channel)
@@ -734,7 +738,8 @@ internal sealed class WorkspaceEditFunctions
             review.Files.Any(static file => !file.CanRestore))
             throw CheckpointIncomplete();
 
-        var snapshot = _workspace.Capture();
+        var workspace = _workspaces.Resolve(sessionId);
+        var snapshot = workspace.Capture();
         var bridge = review.Files.Any(static file => file.Bridged)
             ? _bridge?.Acquire(sessionId.Value.ToString("N"))
             : null;
@@ -752,11 +757,11 @@ internal sealed class WorkspaceEditFunctions
             if (!string.Equals(physical, file.PhysicalPath, StringComparison.Ordinal))
                 throw CheckpointConflict();
             var relative = WorkspaceRelativePath(file.Uri) ?? "";
-            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relative, sessionId,
+            WorkspacePermissionSurface.EnforceInstructions(_acquirer, workspace, relative, sessionId,
                 _instructionSurfaces);
-            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
+            WorkspacePermissionSurface.Enforce(_acquirer, workspace, PermissionKind.Write,
                 physical, file.Path, sessionId);
-            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,
+            WorkspacePermissionSurface.Enforce(_acquirer, workspace, PermissionKind.Read,
                 physical, file.Path, sessionId);
 
             var before = file.BeforeRevision == "missing" ? null : Checkpoints.ReadBeforeBytes(checkpointId, file);
@@ -861,7 +866,7 @@ internal sealed class WorkspaceEditFunctions
             {
                 try
                 {
-                    await RollBackCheckpointAsync(written, maximumRead).ConfigureAwait(false);
+                    await RollBackCheckpointAsync(workspace, written, maximumRead).ConfigureAwait(false);
                 }
                 catch (Exception rollback)
                 {
@@ -908,7 +913,8 @@ internal sealed class WorkspaceEditFunctions
         return read.Bytes;
     }
 
-    private async Task RollBackCheckpointAsync(
+    private static async Task RollBackCheckpointAsync(
+        Workspace workspace,
         List<(CheckpointPlan Plan, bool Complete)> written,
         int maximumRead)
     {
@@ -925,7 +931,7 @@ internal sealed class WorkspaceEditFunctions
                     continue;
                 }
 
-                var current = _workspace.Capture();
+                var current = workspace.Capture();
                 var target = current.ResolveWriteTarget(plan.File.Uri);
                 if (!string.Equals(target.FullPath, plan.File.PhysicalPath, StringComparison.Ordinal))
                     throw CheckpointConflict();
@@ -985,7 +991,7 @@ internal sealed class WorkspaceEditFunctions
                 throw new WorkspaceException("workspace_invalid_arguments", "patch is required.");
 
             var document = ApplyPatchParser.Parse(patch);
-            var snapshot = _workspace.Capture();
+            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
             var channel = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             var files = ImmutableArray.CreateBuilder<ApplyPatchFileResult>(document.Files.Length);
             foreach (var change in document.Files)

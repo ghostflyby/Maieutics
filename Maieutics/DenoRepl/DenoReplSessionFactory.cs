@@ -52,7 +52,7 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
     private readonly DenoReplOptions _options;
     private readonly ReplOutputWebSocketHost _outputHost;
     private readonly PluginHostManager? _pluginHosts;
-    private readonly Workspace? _workspace;
+    private readonly SessionWorkspaceRouter? _workspaces;
     private readonly IReplPolicyRegistrar? _replPolicyRegistrar;
     private readonly ReplOwnerPolicyCache? _ownerPolicyCache;
     private readonly string? _processSandboxMode;
@@ -71,28 +71,27 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
         DenoPermissionBroker broker,
         PermissionPolicyAcquirer acquirer,
         DenoReplSandboxOptions sandboxOptions,
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         PluginHostManager pluginHosts,
         IReplPolicyRegistrar replPolicyRegistrar,
         ReplOwnerPolicyCache ownerPolicyCache)
-        : this(
-            options,
-            controlEndpoint,
-            modules,
-            evalHost,
-            outputHost,
-            sessionRegistry,
-            credentialRegistry,
-            logger,
-            broker,
-            acquirer,
-            workspace,
-            pluginHosts,
-            replPolicyRegistrar,
-            ownerPolicyCache,
-            sandboxOptions.RestrictNativeRun,
-            sandboxOptions.ProcessSandboxMode)
     {
+        _options = options;
+        _controlEndpoint = controlEndpoint;
+        _modules = modules;
+        _evalHost = evalHost;
+        _outputHost = outputHost;
+        _sessionRegistry = sessionRegistry;
+        _credentialRegistry = credentialRegistry;
+        _logger = logger;
+        _broker = broker;
+        _acquirer = acquirer;
+        _workspaces = workspaces;
+        _pluginHosts = pluginHosts;
+        _replPolicyRegistrar = replPolicyRegistrar;
+        _ownerPolicyCache = ownerPolicyCache;
+        _restrictNativeRun = sandboxOptions.RestrictNativeRun;
+        _processSandboxMode = sandboxOptions.ProcessSandboxMode;
     }
 
     internal LocalDenoReplSessionFactory(
@@ -160,7 +159,7 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
         _logger = logger;
         _broker = broker;
         _acquirer = acquirer;
-        _workspace = workspace;
+        _workspaces = workspace is null ? null : SessionWorkspaceRouter.Fixed(workspace);
         _pluginHosts = pluginHosts;
         _replPolicyRegistrar = replPolicyRegistrar;
         _ownerPolicyCache = ownerPolicyCache;
@@ -187,7 +186,7 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
             // The workspace plane is captured once per REPL generation: the broker baseline and
             // the host-derived shell both carry the snapshot's mounted targets, while a link
             // opened later applies at the next restart (capture-once semantics).
-            var workspaceSnapshot = _workspace?.Capture();
+            var workspaceSnapshot = _workspaces?.Resolve(ownerSessionId).Capture();
             var preset = _acquirer.Preset;
             // Pre-cache the effective REPL policy before the child starts (ADR 0020 decision 1):
             // the kernel is the permission authority and the host only enforces it. With the
@@ -543,7 +542,7 @@ internal sealed class HostDerivedDenoReplGeneration : IDenoReplGeneration
         _connection = connection;
         _sessionId = sessionId;
         _shutdownTimeout = shutdownTimeout;
-        _credentialRegistry = credentialRegistry ?? throw new ArgumentNullException(nameof(credentialRegistry));
+        _credentialRegistry = credentialRegistry;
         _replPolicyRegistrar = replPolicyRegistrar;
         Completion = ObserveCompletionAsync();
         OutputEvents = ReplOutputEvents.MapAsync(outputHost, sessionId, generation);

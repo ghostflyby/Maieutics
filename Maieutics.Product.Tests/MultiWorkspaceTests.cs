@@ -563,12 +563,19 @@ public sealed class MultiWorkspaceTests
         var dataRoot = Path.Combine(area.Path, "data");
         var legacyRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "workspaces")).FullName;
 
-        // Simulate an interrupted migration with partial contents in .legacy-migrating and remaining files in root.
+        // Simulate an interrupted migration where all marker directories (projects, scratch, .maieutics)
+        // already moved into .legacy-migrating and only loose files and .agents/ remain at the container root.
         var staging = Directory.CreateDirectory(Path.Combine(legacyRoot, ".legacy-migrating")).FullName;
         Directory.CreateDirectory(Path.Combine(staging, "projects"));
+        Directory.CreateDirectory(Path.Combine(staging, "scratch"));
+        Directory.CreateDirectory(Path.Combine(staging, ".maieutics"));
         await File.WriteAllTextAsync(Path.Combine(staging, "moved-first.txt"), "first\n", token);
-        Directory.CreateDirectory(Path.Combine(legacyRoot, "scratch"));
-        Directory.CreateDirectory(Path.Combine(legacyRoot, ".maieutics"));
+        var straySkillDir = Directory.CreateDirectory(
+            Path.Combine(legacyRoot, ".agents", "skills", "legacy-skill")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(straySkillDir, "SKILL.md"),
+            "---\nname: legacy-skill\ndescription: Legacy root skill\n---\nBody\n",
+            token);
         await File.WriteAllTextAsync(Path.Combine(legacyRoot, "remaining.txt"), "second\n", token);
 
         var paths = new ApplicationPaths(
@@ -607,17 +614,63 @@ public sealed class MultiWorkspaceTests
         var expectedLegacyRoot = Path.Combine(legacyRoot, WorkspaceRegistry.LegacyWorkspaceDirectoryName);
         Assert.Equal(expectedLegacyRoot, migrated.RootPath);
         Assert.False(Directory.Exists(staging));
+        Assert.False(File.Exists(Path.Combine(legacyRoot, "remaining.txt")));
+        Assert.False(Directory.Exists(Path.Combine(legacyRoot, ".agents")));
         Assert.Equal("first\n", await File.ReadAllTextAsync(Path.Combine(expectedLegacyRoot, "moved-first.txt"), token));
         Assert.Equal("second\n", await File.ReadAllTextAsync(Path.Combine(expectedLegacyRoot, "remaining.txt"), token));
+        Assert.True(File.Exists(Path.Combine(expectedLegacyRoot, ".agents", "skills", "legacy-skill", "SKILL.md")));
 
-        // CanonicalizeWorkspaceRoot normalizes pre-upgrade root consistently across APIs.
-        Assert.Equal(expectedLegacyRoot, registry.CanonicalizeWorkspaceRoot(legacyRoot));
+        // ListStoredSessions normalizes pre-upgrade workspace_root to legacy, and TryResolve updates SQLite via CAS.
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configPath, """{"Maieutics":{}}""", token);
+        await using (var managerHost = MaieuticsHost.CreateApplication([
+                         "--config", configPath,
+                         "--Maieutics:DataRoot", dataRoot
+                     ]))
+        {
+            var manager = managerHost.Services.GetRequiredService<MaieuticsAgentSessionManager>();
+            var listedLegacy = Assert.Single(manager.ListStoredSessions(), s => s.Id == legacySessionId);
+            Assert.Equal(expectedLegacyRoot, listedLegacy.WorkspaceRoot);
+        }
+
+        // TryResolve resolves legacySessionId and conditionally updates its stored workspace_root to legacy.
+        Assert.Equal(expectedLegacyRoot, router.TryResolve(legacySessionId)?.RootPath);
+        var persistedAfterResolve = sessionRegistry.FindSessionDescriptor(legacySessionId);
+        Assert.NotNull(persistedAfterResolve);
+        Assert.Equal(expectedLegacyRoot, persistedAfterResolve.WorkspaceRoot);
+
+        // A session with BOTH an external WorkspaceRoot and WorkspaceId must NOT silently switch to a new
+        // managed editor workspace when the external directory is temporarily unavailable.
+        var extDir = Directory.CreateDirectory(Path.Combine(area.Path, "ext-with-editor")).FullName;
+        var extMovedAside = Path.Combine(area.Path, "ext-with-editor-offline");
+        var extWorkspace = registry.OpenOrCreateAtPath(extDir, label: "External Editor", editorWorkspaceId: "folder:/ext-editor");
+        var extSessionId = AgentSessionId.Create();
+        using (var extStore = new SqliteTranscriptStore(
+                   SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, extSessionId)))
+        {
+            Assert.True(extStore.AssignWorkspace(extSessionId, "folder:/ext-editor", "External Editor", extWorkspace.RootPath));
+        }
+
+        Directory.Move(extDir, extMovedAside);
+        var workspacesBeforeOffline = registry.ListWorkspaces().Select(static w => w.Info.RootPath).ToHashSet(StringComparer.Ordinal);
+        Assert.Null(router.TryResolve(extSessionId));
+        Assert.Throws<InvalidOperationException>(() => router.Resolve(extSessionId));
+        Assert.Equal(workspacesBeforeOffline, registry.ListWorkspaces().Select(static w => w.Info.RootPath).ToHashSet(StringComparer.Ordinal));
+        var storedWhileOffline = sessionRegistry.FindSessionDescriptor(extSessionId);
+        Assert.NotNull(storedWhileOffline);
+        Assert.Equal(extWorkspace.RootPath, storedWhileOffline.WorkspaceRoot);
+
+        // Once the external directory returns, the session resolves back to its original external workspace.
+        Directory.Move(extMovedAside, extDir);
+        Assert.Equal(extWorkspace.RootPath, router.Resolve(extSessionId).RootPath);
 
         // Binding a brand-new session must not open or scan unrelated family databases.
-        Assert.Equal(0, sessionRegistry.OpenFamilyConnections);
+        using var freshSessionRegistry = new AgentSessionRegistry(persistence, paths);
+        var freshRouter = new SessionWorkspaceRouter(registry, freshSessionRegistry);
+        Assert.Equal(0, freshSessionRegistry.OpenFamilyConnections);
         var brandNewSessionId = AgentSessionId.Create();
-        _ = router.CreateAndBindManaged(brandNewSessionId);
-        Assert.Equal(0, sessionRegistry.OpenFamilyConnections);
+        _ = freshRouter.CreateAndBindManaged(brandNewSessionId);
+        Assert.Equal(0, freshSessionRegistry.OpenFamilyConnections);
 
         // Concurrent plugin skill updates and enablement stay ordered with SkillCatalog snapshots.
         var catalog = registry.GetSkillCatalog(expectedLegacyRoot);

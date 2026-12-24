@@ -567,27 +567,24 @@ internal sealed class WorkspaceRegistry : IAsyncDisposable, IPluginSkillSink
         if (!hasLegacyEntries && !hasStaging) return;
 
         Directory.CreateDirectory(staging);
-        if (hasLegacyEntries)
+        foreach (var entry in Directory.EnumerateFileSystemEntries(_managedRoot))
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(_managedRoot))
-            {
-                var name = Path.GetFileName(entry);
-                if (string.Equals(name, LegacyWorkspaceDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, LegacyMigrationStagingDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, LocationsFileName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, ExternalStateDirectoryName, StringComparison.OrdinalIgnoreCase))
-                    continue;
+            var name = Path.GetFileName(entry);
+            if (string.Equals(name, LegacyWorkspaceDirectoryName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, LegacyMigrationStagingDirectoryName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, LocationsFileName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, ExternalStateDirectoryName, StringComparison.OrdinalIgnoreCase))
+                continue;
 
-                if (Directory.Exists(entry) &&
-                    !IsReparsePoint(entry) &&
-                    !string.Equals(name, WorkspaceHome.StateDirectoryName, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(name, WorkspaceHome.ProjectsDirectoryName, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(name, WorkspaceHome.ScratchDirectoryName, StringComparison.OrdinalIgnoreCase) &&
-                    LooksLikeWorkspaceHome(entry))
-                    continue;
+            if (Directory.Exists(entry) &&
+                !IsReparsePoint(entry) &&
+                !string.Equals(name, WorkspaceHome.StateDirectoryName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(name, WorkspaceHome.ProjectsDirectoryName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(name, WorkspaceHome.ScratchDirectoryName, StringComparison.OrdinalIgnoreCase) &&
+                LooksLikeWorkspaceHome(entry))
+                continue;
 
-                MoveEntryResumable(entry, Path.Combine(staging, name));
-            }
+            MoveEntryResumable(entry, Path.Combine(staging, name));
         }
 
         var stagingMetadataPath = Path.Combine(staging, WorkspaceHome.StateDirectoryName, MetadataFileName);

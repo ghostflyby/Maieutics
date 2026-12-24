@@ -38,12 +38,14 @@ internal sealed class SessionWorkspaceRouter(
         if (sessionRegistry?.FindSessionDescriptor(addressed) is { } descriptor)
         {
             Workspace? resolved = null;
-            if (!string.IsNullOrWhiteSpace(descriptor.WorkspaceRoot))
-                resolved = registry.TryGetByPath(descriptor.WorkspaceRoot);
-            if (resolved is null && !string.IsNullOrWhiteSpace(descriptor.WorkspaceId))
+            var storedRoot = descriptor.WorkspaceRoot;
+            if (!string.IsNullOrWhiteSpace(storedRoot))
+                resolved = registry.TryGetByPath(storedRoot);
+            else if (!string.IsNullOrWhiteSpace(descriptor.WorkspaceId))
                 resolved = registry.GetOrCreateForEditor(
                     descriptor.WorkspaceId,
                     descriptor.WorkspaceLabel);
+
             if (resolved is not null)
             {
                 lock (_gate)
@@ -51,9 +53,19 @@ internal sealed class SessionWorkspaceRouter(
                     _bindings.TryAdd(addressed, resolved.RootPath);
                 }
 
-                if (!string.IsNullOrWhiteSpace(descriptor.WorkspaceRoot) &&
-                    !string.Equals(descriptor.WorkspaceRoot, resolved.RootPath, StringComparison.Ordinal))
-                    sessionRegistry.UpdateKnownWorkspaceRoot(addressed, resolved.RootPath);
+                if (!string.IsNullOrWhiteSpace(storedRoot) &&
+                    !string.Equals(storedRoot, resolved.RootPath, StringComparison.Ordinal) &&
+                    string.Equals(
+                        registry.CanonicalizeWorkspaceRoot(storedRoot),
+                        resolved.RootPath,
+                        StringComparison.Ordinal))
+                {
+                    sessionRegistry.CompareAndSetKnownWorkspaceRoot(
+                        addressed,
+                        storedRoot,
+                        resolved.RootPath);
+                }
+
                 return resolved;
             }
         }

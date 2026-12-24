@@ -555,6 +555,38 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         }
     }
 
+    /// <summary>Conditionally updates <c>workspace_root</c> only when the stored row still carries
+    /// <paramref name="expectedWorkspaceRoot" /> (used for legacy-path migration without clobbering
+    /// concurrent workspace assignments).</summary>
+    internal bool CompareAndSetWorkspaceRoot(
+        AgentSessionId sessionId,
+        string expectedWorkspaceRoot,
+        string newWorkspaceRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedWorkspaceRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newWorkspaceRoot);
+        var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE sessions
+                SET workspace_root = $newRoot
+                WHERE id = $id AND deleted_at IS NULL AND workspace_root = $expectedRoot;
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$expectedRoot", expectedWorkspaceRoot);
+            command.Parameters.AddWithValue("$newRoot", newWorkspaceRoot);
+            var changed = command.ExecuteNonQuery() == 1;
+            transaction.Commit();
+            return changed;
+        }
+    }
+
     /// <summary>Loads the committed transcript of one session, walking the fork parent chain:
     /// each ancestor contributes turns with <c>seq &lt; fork_point_seq</c> of the child that
     /// forked from it, then the session's own turns. A stored session with zero turns

@@ -109,15 +109,19 @@ internal sealed class AgentSessionRegistry : IDisposable
             RequiredStore(family).TryUpdateWorkspaceRoot(sessionId, workspaceRoot);
     }
 
-    internal void UpdateKnownWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    internal void CompareAndSetKnownWorkspaceRoot(
+        AgentSessionId sessionId,
+        string expectedWorkspaceRoot,
+        string newWorkspaceRoot)
     {
-        lock (_gate)
+        if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family &&
+            RequiredStore(family).CompareAndSetWorkspaceRoot(sessionId, expectedWorkspaceRoot, newWorkspaceRoot))
         {
-            _sessionWorkspaceRoots[sessionId] = workspaceRoot;
+            lock (_gate)
+            {
+                _sessionWorkspaceRoots[sessionId] = newWorkspaceRoot;
+            }
         }
-
-        if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family)
-            RequiredStore(family).SetWorkspaceRoot(sessionId, workspaceRoot);
     }
 
     private AgentSessionId? TryResolveKnownFamily(AgentSessionId sessionId)

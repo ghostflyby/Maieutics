@@ -313,14 +313,12 @@ export class FrontendClient {
     workspace?: WorkspaceAssociation,
     workspaceRoot?: string,
   ): Promise<SessionInfo> {
-    const body = workspace === undefined && workspaceRoot === undefined
-      ? undefined
-      : {
-        ...(workspace === undefined
-          ? {}
-          : { workspaceId: workspace.id, workspaceLabel: workspace.label }),
-        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
-      };
+    const body = workspace === undefined && workspaceRoot === undefined ? undefined : {
+      ...(workspace === undefined
+        ? {}
+        : { workspaceId: workspace.id, workspaceLabel: workspace.label }),
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+    };
     return await this.post("/v1/agent/sessions", body, signal);
   }
 

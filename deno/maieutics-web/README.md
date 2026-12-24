@@ -1,10 +1,10 @@
 # Local browser frontend
 
-Run `maieutics --web` with the normal model configuration. Open the
-terminal's five-minute, one-use link. No VS Code or separate UI server is needed: `dist/` ships
-inside the executable. The CLI prints the owner-only discovery file path separately. After refresh
-or expiry, explicitly select that same-process file on the authorization page. Credentials stay in
-tab memory; closing a tab does not stop accepted runs or the executable.
+Run `maieutics --web` with the normal model configuration. Open the terminal's five-minute, one-use
+link. No VS Code or separate UI server is needed: `dist/` ships inside the executable. The CLI
+prints the owner-only discovery file path separately. After refresh or expiry, explicitly select
+that same-process file on the authorization page. Credentials stay in tab memory; closing a tab does
+not stop accepted runs or the executable.
 
 See [ADR 0058](../../docs/architecture/decisions/0058-local-browser-frontend.md) and the
 [shell design](../../docs/browser-ui-shell-design.md).

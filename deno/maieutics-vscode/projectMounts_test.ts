@@ -387,8 +387,9 @@ Deno.test("multi-workspace servers ensure the editor workspace and mount via HTT
           projects: [],
         });
       },
-    } as Pick<FrontendClient, "capabilities" | "executeCommand"> &
-      Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
+    } as
+      & Pick<FrontendClient, "capabilities" | "executeCommand">
+      & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
     undefined,
     () => ({ id: "folder:/repo/demo", label: "demo" }),
   );

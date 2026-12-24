@@ -177,13 +177,17 @@ function ownConnection(
       capabilities = undefined;
       throw error;
     });
-  const projects = new ProjectMounts({
-    capabilities: getCapabilities,
-    executeCommand: (text, signal) => client.executeCommand(text, signal),
-    createOrOpenWorkspace: (request, signal) => client.createOrOpenWorkspace(request, signal),
-    mountWorkspaceProject: (workspaceRoot, path, alias, signal) =>
-      client.mountWorkspaceProject(workspaceRoot, path, alias, signal),
-  }, undefined, workspace);
+  const projects = new ProjectMounts(
+    {
+      capabilities: getCapabilities,
+      executeCommand: (text, signal) => client.executeCommand(text, signal),
+      createOrOpenWorkspace: (request, signal) => client.createOrOpenWorkspace(request, signal),
+      mountWorkspaceProject: (workspaceRoot, path, alias, signal) =>
+        client.mountWorkspaceProject(workspaceRoot, path, alias, signal),
+    },
+    undefined,
+    workspace,
+  );
   let disposal: Promise<void> | undefined;
   return {
     client,

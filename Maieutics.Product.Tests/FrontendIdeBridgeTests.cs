@@ -1446,18 +1446,18 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             toolName: "ide_hover",
             toolArgumentsJson: """{"uri":"workspace://local/a.cs","select":{"line":1,"column":1}}""",
             expectedToolResultText: "class C");
-        // Pin the composed workspace root to the throwaway directory so the model's
-        // workspace://local/a.cs call resolves against a file this test owns.
         await using var harness = await FrontendApiIntegrationTests.FrontendHarness.StartAsync(
             cancellationToken,
             provider,
-            hanging: false,
-            transformConfiguration: body => body.Replace(
-                "\"Maieutics\": {",
-                "\"Maieutics\": {\n    \"Workspace\": { \"Root\": " +
-                JsonSerializer.Serialize(workspace.Path) + " },"));
+            hanging: false);
 
-        var sessionId = await harness.GetSessionIdAsync(cancellationToken);
+        using var created = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceRoot = workspace.Path },
+            cancellationToken);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var createdSession = await created.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+        var sessionId = Assert.IsType<string>(createdSession.GetProperty("id").GetString());
         await using var events = await harness.OpenEventsAsync(sessionId, cancellationToken, announceIde: true);
         // The announce registration precedes the hello frame, so the hello frame is its
         // strict successor and the gate read after it is a synchronous state assertion.
@@ -1528,18 +1528,18 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             toolName: "read_text",
             toolArgumentsJson: """{"uri":"workspace://local/a.txt"}""",
             expectedToolResultText: "buffer state");
-        // Pin the composed workspace root to the throwaway directory so the model's
-        // workspace://local/a.txt call resolves against a file this test owns.
         await using var harness = await FrontendApiIntegrationTests.FrontendHarness.StartAsync(
             cancellationToken,
             provider,
-            hanging: false,
-            transformConfiguration: body => body.Replace(
-                "\"Maieutics\": {",
-                "\"Maieutics\": {\n    \"Workspace\": { \"Root\": " +
-                JsonSerializer.Serialize(workspace.Path) + " },"));
+            hanging: false);
 
-        var sessionId = await harness.GetSessionIdAsync(cancellationToken);
+        using var created = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceRoot = workspace.Path },
+            cancellationToken);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var createdSession = await created.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+        var sessionId = Assert.IsType<string>(createdSession.GetProperty("id").GetString());
         await using var events = await harness.OpenEventsAsync(sessionId, cancellationToken, announceIde: true);
         // The announce registration precedes the hello frame, so the hello frame is its
         // strict successor and the gate read after it is a synchronous state assertion.

@@ -1,10 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Skills;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
 
@@ -188,9 +187,7 @@ public sealed class FrontendStructuredInputTests
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(45));
         var provider = new GatedModelProvider(answer: "seen");
-        SkillCatalog? catalog = null;
-        await using var harness = await StartHostAsync(budget.Token, provider, value => catalog = value);
-        Assert.NotNull(catalog);
+        await using var harness = await StartHostAsync(budget.Token, provider);
         var sessionId = await harness.GetSessionIdAsync(budget.Token);
         var capabilities = await harness.Client.GetFromJsonAsync<JsonElement>("/v1/agent/capabilities", budget.Token);
         Assert.Equal(1, capabilities.GetProperty("structuredInput").GetProperty("version").GetInt32());
@@ -215,7 +212,7 @@ public sealed class FrontendStructuredInputTests
         Assert.False(pending.TryGetProperty("text", out _));
         Assert.Equal("alpha", pending.GetProperty("input").GetProperty("context")[0].GetProperty("name").GetString());
 
-        catalog.UpdatePluginContribution("test", [new SkillDescriptor("alpha", "Updated skill",
+        harness.WorkspaceRegistry.UpdatePluginSkillContribution("test", [new SkillDescriptor("alpha", "Updated skill",
             SkillSource.PluginGenerated, "generated", BodyText: "Fresh body at queue admission")]);
         provider.ReleaseNext();
         await provider.WaitForParkedAsync(budget.Token);
@@ -266,20 +263,20 @@ public sealed class FrontendStructuredInputTests
         Assert.Empty(queue.GetProperty("outcomes").EnumerateArray());
     }
 
-    private static Task<FrontendApiIntegrationTests.FrontendHarness> StartHostAsync(CancellationToken cancellationToken,
-        GatedModelProvider? provider = null, Action<SkillCatalog>? captureCatalog = null) =>
-        FrontendApiIntegrationTests.FrontendHarness.StartAsync(cancellationToken,
+    private static async Task<FrontendApiIntegrationTests.FrontendHarness> StartHostAsync(
+        CancellationToken cancellationToken,
+        GatedModelProvider? provider = null)
+    {
+        var harness = await FrontendApiIntegrationTests.FrontendHarness.StartAsync(
+            cancellationToken,
             provider ?? new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "seen"),
             hanging: false,
-            configureBuilder: builder => builder.Services.AddSingleton(_ =>
-            {
-                var catalog = SkillCatalog.Create([], TimeProvider.System, NullLogger<SkillCatalog>.Instance);
-                catalog.UpdatePluginContribution("test", [new SkillDescriptor("alpha", "Test skill",
-                    SkillSource.PluginGenerated, "generated", BodyText: "Alpha selected body"),
-                    new SkillDescriptor("gone", "Removed skill", SkillSource.PluginGenerated, "generated", BodyText: "Gone body")]);
-                captureCatalog?.Invoke(catalog);
-                return catalog;
-            }),
             transformConfiguration: body => body.Replace("\"Maieutics\": {",
                 "\"Maieutics\": { \"Agent\": { \"Persistence\": { \"Enabled\": true } },", StringComparison.Ordinal));
+        harness.WorkspaceRegistry.UpdatePluginSkillContribution("test", [
+            new SkillDescriptor("alpha", "Test skill", SkillSource.PluginGenerated, "generated", BodyText: "Alpha selected body"),
+            new SkillDescriptor("gone", "Removed skill", SkillSource.PluginGenerated, "generated", BodyText: "Gone body")
+        ]);
+        return harness;
+    }
 }

@@ -181,6 +181,7 @@ public sealed class FrontendQueueSessionKeyTests(ITestOutputHelper output)
         finally
         {
             harness.TurnQueue.RunningPublishGateForTests = null;
+            releaseRunning.TrySetResult();
             provider.ReleaseAll();
         }
     }

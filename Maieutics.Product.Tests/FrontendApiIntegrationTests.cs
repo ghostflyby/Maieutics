@@ -1820,7 +1820,11 @@ public sealed class FrontendApiIntegrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(50));
         await using var harness = await StartHostAsync(deadline.Token);
-        var status = await GetAsync(harness, "/v1/sandbox/status", deadline.Token);
+        using var created = await harness.Client.PostAsJsonAsync("/v1/agent/sessions", new { }, deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var session = await created.Content.ReadFromJsonAsync<JsonElement>(deadline.Token);
+        var sessionId = Assert.IsType<string>(session.GetProperty("id").GetString());
+        var status = await GetAsync(harness, $"/v1/sandbox/status?sessionId={sessionId}", deadline.Token);
 
         Assert.Equal("Prefer", status.GetProperty("mode").GetString());
         Assert.False(string.IsNullOrEmpty(status.GetProperty("readMode").GetString()));
@@ -3837,6 +3841,7 @@ public sealed class FrontendApiIntegrationTests
 
         internal WorkspaceEditFunctions WorkspaceEdits => _host.Services.GetRequiredService<WorkspaceEditFunctions>();
         internal SessionWorkspaceRouter Workspaces => _host.Services.GetRequiredService<SessionWorkspaceRouter>();
+        internal WorkspaceRegistry WorkspaceRegistry => _host.Services.GetRequiredService<WorkspaceRegistry>();
         internal PermissionOverrideRegistry PermissionOverrides => _host.Services.GetRequiredService<PermissionOverrideRegistry>();
         internal string FamiliesRoot => _host.Services.GetRequiredService<ApplicationPaths>().AgentFamiliesRoot;
 

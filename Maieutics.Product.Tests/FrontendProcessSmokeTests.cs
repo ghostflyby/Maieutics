@@ -192,7 +192,7 @@ public sealed class FrontendProcessSmokeTests
         using var client = new HttpClient();
         client.BaseAddress = new Uri(Assert.IsType<string>(discovery.GetProperty("url").GetString()));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var session = await client.GetFromJsonAsync<JsonElement>("/v1/agent/session", budget.Token);
+        var session = await CreateBoundSessionAsync(client, workspace.Path, budget.Token);
         var id = Assert.IsType<string>(session.GetProperty("id").GetString());
         using var submitted = await client.PostAsJsonAsync($"/v1/agent/sessions/{id}/queue",
             new { items = new[] { new { text = "Run the sandboxed commands" } } }, budget.Token);
@@ -582,7 +582,7 @@ public sealed class FrontendProcessSmokeTests
         using var client = new HttpClient();
         client.BaseAddress = new Uri(baseUrl);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var session = await client.GetFromJsonAsync<JsonElement>("/v1/agent/session", budget.Token);
+        var session = await CreateBoundSessionAsync(client, workspace.Path, budget.Token);
         var sessionId = session.GetProperty("id").GetString();
         using var events = new ClientWebSocket();
         events.Options.SetRequestHeader("Authorization", $"Bearer {token}");
@@ -689,8 +689,7 @@ public sealed class FrontendProcessSmokeTests
                 Assert.Equal(1, capabilities.GetProperty("protocolVersion").GetInt32());
                 Assert.Equal(1, capabilities.GetProperty("conversationView").GetProperty("version").GetInt32());
                 Assert.Equal(1, capabilities.GetProperty("structuredInput").GetProperty("version").GetInt32());
-                var session = await client.GetFromJsonAsync<JsonElement>(
-                    "/v1/agent/session", TestContext.Current.CancellationToken);
+                var session = await CreateBoundSessionAsync(client, workspace, TestContext.Current.CancellationToken);
                 Assert.False(session.GetProperty("persistenceEnabled").GetBoolean());
                 var sessionId = session.GetProperty("id").GetString()!;
 
@@ -868,12 +867,27 @@ public sealed class FrontendProcessSmokeTests
         }
     }
 
+    private static async Task<JsonElement> CreateBoundSessionAsync(
+        HttpClient client, string workspaceRoot, CancellationToken cancellationToken)
+    {
+        using var response = await client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceRoot },
+            cancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+    }
+
     private static SmokeHostProcess StartHostProcess(
         Uri endpoint,
         string workspaceRoot, bool autoTitle = false, string? dataRoot = null,
         MaieuticsProcessSandboxReadMode? readMode = null, string? relativeDiscoveryFile = null,
         bool browser = false, bool persistence = false)
     {
+        _ = workspaceRoot;
+        string? ownedDataRoot = null;
+        var effectiveDataRoot = dataRoot ?? (ownedDataRoot = Path.Combine(
+            Path.GetTempPath(), $"maieutics-smoke-data-{Guid.NewGuid():N}"));
         var nativeExecutable = Environment.GetEnvironmentVariable("MAIEUTICS_TEST_HOST_EXECUTABLE");
         var executablePath = string.IsNullOrWhiteSpace(nativeExecutable)
             ? null
@@ -905,7 +919,7 @@ public sealed class FrontendProcessSmokeTests
         startInfo.ArgumentList.Add("--frontend-discovery");
         startInfo.ArgumentList.Add(relativeDiscoveryFile ?? discoveryPath);
         startInfo.ArgumentList.Add("--Maieutics:DataRoot");
-        startInfo.ArgumentList.Add(dataRoot ?? Path.Combine(workspaceRoot, "data"));
+        startInfo.ArgumentList.Add(effectiveDataRoot);
         if (persistence)
         {
             startInfo.ArgumentList.Add("--Maieutics:Agent:Persistence:Enabled");
@@ -933,7 +947,6 @@ public sealed class FrontendProcessSmokeTests
         startInfo.Environment["Maieutics__Providers__OpenAI__Endpoint"] = endpoint.ToString();
         startInfo.Environment["Maieutics__Providers__OpenAI__ApiFlavor"] =
             nameof(OpenAiApiFlavor.ChatCompletions);
-        startInfo.Environment["Maieutics__Workspace__Root"] = workspaceRoot;
         startInfo.Environment.Remove("Maieutics__ProcessSandbox__Mode");
         startInfo.Environment.Remove("Maieutics__ProcessSandbox__ReadMode");
         startInfo.Environment.Remove("Maieutics__Model__Provider");
@@ -954,6 +967,7 @@ public sealed class FrontendProcessSmokeTests
             process,
             discoveryPath,
             configurationFile,
+            ownedDataRoot,
             () => $"{stdoutTail()}\n{stderrTail()}".Trim());
     }
 
@@ -1012,6 +1026,7 @@ public sealed class FrontendProcessSmokeTests
         Process process,
         string discoveryPath,
         string configurationFile,
+        string? ownedDataRoot,
         Func<string> outputTail) : IAsyncDisposable
     {
         // Teardown must run at most once: the explicit finally dispose would
@@ -1130,6 +1145,14 @@ public sealed class FrontendProcessSmokeTests
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
                     // Best-effort cleanup; a Windows lock can outlive the kill briefly.
+                }
+            if (ownedDataRoot is not null)
+                try
+                {
+                    await TempArea.DeleteAsync(ownedDataRoot, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
                 }
         }
     }

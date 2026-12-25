@@ -487,8 +487,8 @@ public static partial class MaieuticsHost
         IFrontendSessionFramePublisher framePublisher,
         string pluginId,
         PluginUiFramePayload frame,
-        CancellationToken cancellationToken,
-        string? workspaceRoot = null) =>
+        string? workspaceRoot,
+        CancellationToken cancellationToken) =>
         PluginUiFramePublisher.PublishAsync(
             manager,
             commRouter,
@@ -507,6 +507,14 @@ public static partial class MaieuticsHost
 internal sealed class FrontendPluginManagement(
     PluginHostManager manager) : IFrontendPluginManagement
 {
+    public async Task<FrontendPluginStatus[]> GetStatusAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken)
+    {
+        await manager.ForWorkspace(workspaceRoot).EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+        return GetStatus(workspaceRoot);
+    }
+
     public FrontendPluginStatus[] GetStatus(string? workspaceRoot)
     {
         var scoped = manager.ForWorkspace(workspaceRoot);
@@ -769,7 +777,7 @@ internal sealed class FrontendPluginSurface(
         string pluginId,
         string? workspaceRoot,
         CancellationToken cancellationToken) =>
-        views.PublishUiFormAsync(pluginId, cancellationToken, workspaceRoot);
+        views.PublishUiFormAsync(pluginId, workspaceRoot, cancellationToken);
 }
 
 /// <summary>Exposes a host-level workspace root only when the router wraps a single fixed

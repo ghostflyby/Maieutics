@@ -189,7 +189,10 @@ internal sealed class MaieuticsCommandExecutor
             }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Status, StringComparison.OrdinalIgnoreCase))
-                return new MaieuticsCommandAnswer(ExecuteStatusCommand(arguments, session), MovedForeground: false);
+            {
+                var markdown = await ExecuteStatusCommandAsync(arguments, session, cancellationToken).ConfigureAwait(false);
+                return new MaieuticsCommandAnswer(markdown, MovedForeground: false);
+            }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Permissions, StringComparison.OrdinalIgnoreCase))
                 return new MaieuticsCommandAnswer(
@@ -583,7 +586,10 @@ internal sealed class MaieuticsCommandExecutor
     // The parameter exists to reject unexpected arguments — the precondition is the
     // status command's whole use of it.
     // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
-    private string ExecuteStatusCommand(string[] arguments, AgentSessionId? session)
+    private async Task<string> ExecuteStatusCommandAsync(
+        string[] arguments,
+        AgentSessionId? session,
+        CancellationToken cancellationToken)
     {
         if (arguments.Length != 2)
             throw new MaieuticsCommandException(
@@ -593,7 +599,8 @@ internal sealed class MaieuticsCommandExecutor
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Status is not available in this host.");
 
-        return MaieuticsStatusRenderer.Render(_statusProvider.Capture(session));
+        var snapshot = await _statusProvider.CaptureAsync(session, cancellationToken).ConfigureAwait(false);
+        return MaieuticsStatusRenderer.Render(snapshot);
     }
 
     /// <summary>Executes the <c>%permissions</c> family (ADR 0018 Phase 5 session overrides —

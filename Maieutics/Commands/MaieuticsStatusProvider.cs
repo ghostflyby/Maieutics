@@ -21,6 +21,16 @@ internal sealed class MaieuticsStatusProvider(
     DenoReplRegistry replRegistry,
     SubagentProfileRegistry subagentProfiles)
 {
+    internal async Task<MaieuticsStatusSnapshot> CaptureAsync(
+        AgentSessionId? sessionId,
+        CancellationToken cancellationToken)
+    {
+        var addressed = sessionId ?? session.Id;
+        var workspaceRoot = workspaces.TryResolve(addressed)?.RootPath;
+        await pluginHosts.ForWorkspace(workspaceRoot).EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+        return Capture(addressed);
+    }
+
     internal MaieuticsStatusSnapshot Capture(AgentSessionId? sessionId = null)
     {
         var addressed = sessionId ?? session.Id;

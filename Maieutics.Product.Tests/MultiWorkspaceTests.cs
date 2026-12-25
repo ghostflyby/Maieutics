@@ -1486,6 +1486,9 @@ public sealed class MultiWorkspaceTests
         Assert.Equal(new Uri(Path.Combine(wsConsumerDir, "mod.ts")).AbsoluteUri, mergedImportMap["@test/consumer"]);
 
         var byId = plan.Enabled.ToDictionary(static d => d.Id, StringComparer.Ordinal);
+        // Workspace root overlay always retains Workspace scope and provenance for approval/auditing.
+        Assert.Equal(PluginScope.Workspace, byId["plugins"].Scope);
+        Assert.Equal(workspaceA.RootPath, byId["plugins"].WorkspaceRoot);
         Assert.Equal(PluginScope.User, byId["base"].Scope);
         Assert.Null(byId["base"].WorkspaceRoot);
 
@@ -1726,6 +1729,189 @@ public sealed class MultiWorkspaceTests
         var restoredA = catalogs.GetCatalog(workspaceA.RootPath).Current.Skills;
         Assert.Contains(restoredA, static s => s.Name == "alpha");
         Assert.DoesNotContain(restoredA, static s => s.Name == "beta");
+    }
+
+    [Fact]
+    public async Task WorkspaceOverlayBuildConfigIsolatesStorageAndSuppressesGlobalTriggers()
+    {
+        await using var area = TempArea.Create("workspace-overlay-build-config");
+        var globalDataRoot = Path.Combine(area.Path, "global-plugin-data");
+        var wsDataRoot = Path.Combine(area.Path, "ws-plugin-data");
+        var wsRoot = Directory.CreateDirectory(Path.Combine(area.Path, "ws-a")).FullName;
+        var wsPluginsRoot = Directory.CreateDirectory(Path.Combine(wsRoot, ".maieutics", "plugins")).FullName;
+        var userPluginsRoot = Directory.CreateDirectory(Path.Combine(area.Path, "user-plugins")).FullName;
+
+        var overlayConfig = new PluginHostOverlayConfig(
+            wsRoot,
+            wsPluginsRoot,
+            Path.Combine(wsRoot, ".maieutics", "plugin-approvals.json"),
+            wsDataRoot,
+            System.Threading.Channels.Channel.CreateUnbounded<PluginCapabilityInvocation>().Writer,
+            static _ => true,
+            static (_, _) => { });
+        await using var overlayHost = new PluginHostManager(
+            userPluginsRoot,
+            globalDataRoot,
+            Maieutics.Control.ReplControlHost.CreateSocketPath(),
+            new Maieutics.DenoRepl.DenoReplOptions { Executable = "deno" },
+            new PluginHostModule(),
+            new Maieutics.Control.ReplControlSessionRegistry(),
+            NullLogger<PluginHostManager>.Instance,
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            overlay: overlayConfig);
+
+        var userTrigger = new PluginTrigger("user-watch", "watch", PluginTriggerAction.Event, [Path.Combine(area.Path, "a.txt")], null, null, null);
+        var wsTrigger = new PluginTrigger("ws-watch", "watch", PluginTriggerAction.Event, [Path.Combine(wsRoot, "b.txt")], null, null, null);
+        var emptyPermissions = new PluginPermissionGrants(
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []));
+        var userDescriptor = new PluginDescriptor(
+            "builtin:global-helper",
+            "@maieutics/global-helper",
+            userPluginsRoot,
+            [],
+            emptyPermissions,
+            "auto",
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [userTrigger],
+            [],
+            false)
+        {
+            IsBuiltIn = true,
+            Scope = PluginScope.BuiltIn
+        };
+        var wsDescriptor = new PluginDescriptor(
+            "ws-helper",
+            "@ws/helper",
+            wsPluginsRoot,
+            [],
+            emptyPermissions,
+            "auto",
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [wsTrigger],
+            [],
+            false)
+        {
+            Scope = PluginScope.Workspace,
+            WorkspaceRoot = wsRoot
+        };
+
+        var config = overlayHost.BuildConfig([userDescriptor, wsDescriptor]);
+        Assert.Equal(wsDataRoot, config.StorageDataRoot);
+        var builtInEntry = Assert.Single(config.Plugins, static p => p.Id == "builtin:global-helper");
+        var wsEntry = Assert.Single(config.Plugins, static p => p.Id == "ws-helper");
+
+        // Every plugin in an overlay host writes into the workspace's isolated storage root,
+        // and inherited BuiltIn/User triggers are suppressed so global triggers do not duplicate.
+        Assert.NotNull(builtInEntry.Storage);
+        Assert.StartsWith(WorkspacePaths.Normalize(wsDataRoot), WorkspacePaths.Normalize(builtInEntry.Storage.DataDir), WorkspacePaths.PathComparison);
+        Assert.Empty(builtInEntry.Triggers ?? []);
+        Assert.NotNull(wsEntry.Storage);
+        Assert.StartsWith(WorkspacePaths.Normalize(wsDataRoot), WorkspacePaths.Normalize(wsEntry.Storage.DataDir), WorkspacePaths.PathComparison);
+        Assert.Single(wsEntry.Triggers ?? []);
+    }
+
+    [Fact(Timeout = 90_000)]
+    public async Task WorkspaceOverlayNegativelyCachesBrokenManifestsAndCapturesOnManagement()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(75));
+        var token = deadline.Token;
+        await using var area = TempArea.Create("workspace-overlay-broken-manifest");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var pluginsRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "plugins")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "deno.json"),
+            """{"name":"@maieutics/plugins","version":"0.1.0","imports":{"@maieutics/plugin-sdk":"jsr:@maieutics/plugin-sdk@^0.3"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configPath, """{"Maieutics":{}}""", token);
+        var discoveryPath = Path.Combine(area.Path, "discovery.json");
+
+        await using var host = MaieuticsHost.CreateApplication(
+            [
+                "--config", configPath,
+                "--frontend-discovery", discoveryPath,
+                "--Maieutics:DataRoot", dataRoot
+            ],
+            builder =>
+            {
+                var existing = builder.Services
+                    .Last(static descriptor => descriptor.ServiceType == typeof(PluginHostOptions))
+                    .ImplementationInstance as PluginHostOptions
+                    ?? throw new InvalidOperationException("Missing PluginHostOptions.");
+                builder.Services.AddSingleton(existing with { PluginsRoot = pluginsRoot });
+            });
+        await host.StartAsync(token);
+
+        var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
+        var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+        var workspace = registry.CreateManaged("ws-broken-then-fixed");
+        var wsPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspace.RootPath)).FullName;
+        var manifestPath = Path.Combine(wsPluginsRoot, "maieutics.json");
+        await File.WriteAllTextAsync(manifestPath, "{ invalid json", token);
+
+        // Broken workspace manifest yields no enabled workspace plugins: overlay retires and
+        // stays negatively cached across repeated calls instead of thrashing.
+        var firstHost = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
+        Assert.Same(pluginHosts, firstHost);
+        Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+        var secondHost = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
+        Assert.Same(pluginHosts, secondHost);
+        Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+
+        // Once the manifest is fixed on disk, GET /v1/agent/sessions/{id}/management lazily
+        // materializes the overlay host and surfaces the workspace plugin on the first snapshot.
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "deno.json"),
+            """{"name":"@ws/recovered"}""",
+            token);
+        await File.WriteAllTextAsync(
+            manifestPath,
+            """{"isolation":"auto","entrypoints":{"ui":"./ui.json"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "ui.json"),
+            """{"title":"Recovered Form","fields":[{"name":"q","type":"text"}]}""",
+            token);
+
+        var discovery = await FrontendDiscoveryFile.ReadAsync(discoveryPath, TimeSpan.FromSeconds(20), token);
+        var baseUrl = discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL.");
+        var bearer = discovery.GetProperty("token").GetString() ?? throw new InvalidOperationException("Missing token.");
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(baseUrl);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+
+        var session = await CreateSessionAsync(client, new { workspaceRoot = workspace.RootPath }, token);
+        var management = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{session.Id}/management", token);
+        Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
+        var recoveredPlugin = Assert.Single(
+            management.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "plugins");
+        Assert.Equal("workspace", recoveredPlugin.GetProperty("scope").GetString());
+        Assert.Equal(workspace.RootPath, recoveredPlugin.GetProperty("workspaceRoot").GetString());
     }
 
     private sealed class ScopedTestPermissionLayers(

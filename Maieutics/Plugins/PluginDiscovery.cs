@@ -340,16 +340,15 @@ internal sealed class PluginDiscovery(
 
                 // When both the user plugins root and workspace plugins root share the same
                 // directory id (for example "plugins"), carry over non-conflicting user imports
-                // and preserve user root entrypoints if the workspace root is a pure container.
+                // while keeping Workspace scope and WorkspaceRoot provenance so workspace import
+                // overrides always undergo workspace approval and auditing.
                 if (existing.Scope == PluginScope.User &&
                     string.Equals(existing.Id, descriptor.Id, StringComparison.Ordinal))
                 {
                     var mergedImports = MergeOverlayImports(
                         existing.RootDirectory, existing.Imports,
                         effective.RootDirectory, effective.Imports);
-                    effective = IsEmptyContainer(effective) && !IsEmptyContainer(existing)
-                        ? existing with { Imports = mergedImports }
-                        : effective with { Imports = mergedImports };
+                    effective = effective with { Imports = mergedImports };
                 }
 
                 logger?.LogInformation(
@@ -375,16 +374,6 @@ internal sealed class PluginDiscovery(
             result.Add(byId[id]);
         return result;
     }
-
-    private static bool IsEmptyContainer(PluginDescriptor descriptor) =>
-        descriptor.Workers.Count == 0 &&
-        descriptor.DataEntries.Count == 0 &&
-        descriptor.Extensions.Count == 0 &&
-        descriptor.Triggers.Count == 0 &&
-        descriptor.SsrFragments.Count == 0 &&
-        descriptor.Dependencies.Count == 0 &&
-        descriptor.McpServers.Count == 0 &&
-        descriptor.UiForm is null;
 
     private static IReadOnlyList<PluginImportEntry> MergeOverlayImports(
         string baseRootDirectory,

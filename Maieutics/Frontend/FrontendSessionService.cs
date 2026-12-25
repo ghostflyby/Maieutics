@@ -286,9 +286,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return (answer.Markdown, answer.MovedForeground);
     }
 
-    /// <summary>Renders the status snapshot as markdown.</summary>
+    /// <summary>Renders the status snapshot as markdown after ensuring the addressed workspace's
+    /// plugin overlay host is ready.</summary>
     /// <exception cref="FrontendFailureException">The status provider is unavailable.</exception>
-    public string CaptureStatusMarkdown(string? sessionId = null)
+    public async Task<string> CaptureStatusMarkdownAsync(
+        string? sessionId = null,
+        CancellationToken cancellationToken = default)
     {
         if (_statusProvider is null)
             throw new FrontendFailureException(
@@ -297,7 +300,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         AgentSessionId? addressed = null;
         if (!string.IsNullOrWhiteSpace(sessionId))
             addressed = ResolveSession(sessionId).Id;
-        return MaieuticsStatusRenderer.Render(_statusProvider.Capture(addressed));
+        var snapshot = await _statusProvider.CaptureAsync(addressed, cancellationToken).ConfigureAwait(false);
+        return MaieuticsStatusRenderer.Render(snapshot);
     }
 
     internal bool IsCommand(string text, AgentSessionId? sessionId = null) => _commandExecutor.IsCommand(text, sessionId);

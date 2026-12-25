@@ -20,8 +20,11 @@ internal sealed partial class PluginHostManager
 
         internal string? WorkspaceRoot { get; } = workspaceRoot;
 
-        internal Task<PluginHostManager> EnsureReadyAsync(CancellationToken cancellationToken) =>
+        private Task<PluginHostManager> EnsureHostReadyAsync(CancellationToken cancellationToken) =>
             root.EnsureWorkspaceHostReadyAsync(WorkspaceRoot, cancellationToken);
+
+        internal Task EnsureReadyAsync(CancellationToken cancellationToken) =>
+            EnsureHostReadyAsync(cancellationToken);
 
         internal bool IsContributionsEnabled => ActiveHost.IsContributionsEnabledCore(WorkspaceRoot);
 
@@ -48,7 +51,7 @@ internal sealed partial class PluginHostManager
 
         internal async Task<IReadOnlyList<Provider>> ProvidersAsync(string point, CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.ProvidersCore(point, WorkspaceRoot);
         }
 
@@ -57,7 +60,7 @@ internal sealed partial class PluginHostManager
 
         internal async Task<Provider?> FindCommandAsync(string text, CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.FindCommandCore(text, WorkspaceRoot);
         }
 
@@ -90,7 +93,7 @@ internal sealed partial class PluginHostManager
 
         internal async Task<IReadOnlyList<PluginSurfaceInfo>> GetPluginSurfacesAsync(CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.GetPluginSurfacesCore(host.GetOwnHttpGateway(WorkspaceRoot), WorkspaceRoot);
         }
 
@@ -103,7 +106,7 @@ internal sealed partial class PluginHostManager
             string pluginId,
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.TryGetPluginSurfaceCore(host.GetOwnHttpGateway(WorkspaceRoot), pluginId, WorkspaceRoot);
         }
 
@@ -112,16 +115,13 @@ internal sealed partial class PluginHostManager
 
         internal async Task<bool> IsPluginEndpointAccessibleAsync(string pluginId, CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.IsPluginEndpointAccessibleCore(pluginId, WorkspaceRoot);
         }
 
-        internal PluginViewContext? GetViewContext(string pluginId) =>
-            ActiveHost.GetOwnViewContext(pluginId, WorkspaceRoot);
-
         internal async Task<PluginViewContext?> GetViewContextAsync(string pluginId, CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.GetOwnViewContext(pluginId, WorkspaceRoot);
         }
 
@@ -132,7 +132,7 @@ internal sealed partial class PluginHostManager
             string pluginId,
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.GetOwnUiFormTemplate(pluginId, WorkspaceRoot);
         }
 
@@ -141,7 +141,7 @@ internal sealed partial class PluginHostManager
             string fragmentName,
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return await host.GetOwnSsrFragmentAsync(pluginId, fragmentName, cancellationToken).ConfigureAwait(false);
         }
 
@@ -150,7 +150,7 @@ internal sealed partial class PluginHostManager
             string fragmentName,
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return await host.AcquireOwnSsrFragmentGrantAsync(pluginId, fragmentName, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -165,7 +165,7 @@ internal sealed partial class PluginHostManager
             byte[] argumentsGraph,
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return await host.InvokeOwnActorAsync(
                 grantToken, routePluginId, specifier, actor, method, argumentCount, argumentsGraph, cancellationToken)
                 .ConfigureAwait(false);
@@ -182,7 +182,7 @@ internal sealed partial class PluginHostManager
             JsonElement request,
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             var exportName = host.FindUiEventExport(pluginId);
             if (exportName is null) return;
             await host.InvokeExtensionPointAsync(
@@ -201,7 +201,7 @@ internal sealed partial class PluginHostManager
 
         internal async Task<IReadOnlyList<PluginApprovalInfo>> ListPluginApprovalsAsync(CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.ListPluginApprovalsCore(WorkspaceRoot);
         }
 
@@ -212,7 +212,7 @@ internal sealed partial class PluginHostManager
             string pluginId,
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.ReviewOwnDeclaration(pluginId);
         }
 
@@ -232,14 +232,14 @@ internal sealed partial class PluginHostManager
 
         internal async Task EnsureDynamicMcpWorkspaceAsync(CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             await host.EnsureDynamicMcpWorkspaceCoreAsync(WorkspaceRoot, cancellationToken).ConfigureAwait(false);
         }
 
         internal async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
             CancellationToken cancellationToken)
         {
-            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return await host.AcquireDynamicMcpLeasesCoreAsync(WorkspaceRoot, cancellationToken).ConfigureAwait(false);
         }
 

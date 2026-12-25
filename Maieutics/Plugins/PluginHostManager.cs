@@ -95,6 +95,7 @@ internal delegate Task<JsonElement> PluginCapabilityExecutor(
 internal delegate ValueTask PluginUiFrameSink(
     string pluginId,
     PluginUiFramePayload frame,
+    string? workspaceRoot,
     CancellationToken cancellationToken);
 
 internal readonly record struct ExtensionCallOutcome(
@@ -266,7 +267,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _capabilityWriter = overlay?.CapabilityWriter ?? _capabilityQueue.Writer;
         _parentEnablementCheck = overlay?.ParentEnablementCheck;
         _parentApprovalChanged = overlay?.ParentApprovalChanged;
-        _onWorkspacePluginsEmptied = overlay?.OnWorkspacePluginsEmptied;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
             manifestVariables, logger, _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot);
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
@@ -1092,12 +1092,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                     ObjectDisposedException.ThrowIf(_stopping is not null, this);
                     Start(plan, hostSlot);
                     _readiness.TrySetResult();
-                }
-
-                if (_overlayWorkspaceRoot is not null &&
-                    !plan.Enabled.Any(static descriptor => descriptor.Scope == PluginScope.Workspace))
-                {
-                    _onWorkspacePluginsEmptied?.Invoke(_overlayWorkspaceRoot);
                 }
             }
             catch
@@ -2491,7 +2485,18 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// hosts isolate every plugin's storage under the workspace plugin data root and suppress
     /// inherited global triggers so global plugins never write concurrently to shared storage or
     /// fire duplicate background triggers across workspaces.</summary>
-    private PluginHostConfigFile BuildConfig(IReadOnlyList<PluginDescriptor> plugins)
+    internal bool HasEnabledWorkspacePlugins
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _descriptors.Any(static descriptor => descriptor.Scope == PluginScope.Workspace);
+            }
+        }
+    }
+
+    internal PluginHostConfigFile BuildConfig(IReadOnlyList<PluginDescriptor> plugins)
     {
         var storageRoot = _workspacePluginDataRoot ?? _pluginDataRoot;
         var storageDirs = PluginStoragePaths.Assign(

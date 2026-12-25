@@ -463,8 +463,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         FrontendWorkspaceJsonContext.Default.FrontendWorkspaceInfo)));
             }));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/management",
-                (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.Capture(sessionId), FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot))));
+                (HttpContext context, string sessionId) => GuardAsync(context, async () =>
+                    Results.Json(
+                        await management.CaptureAsync(sessionId, context.RequestAborted).ConfigureAwait(false),
+                        FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot)));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/permissions",
                 (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Permissions(sessionId),
@@ -502,9 +504,11 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             {
                 var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginEnabledRequest);
                 if (request is null) return;
-                await GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.SetPluginsEnabled(request.Enabled, request.WorkspaceRoot),
-                        FrontendPluginJsonContext.Default.FrontendPluginStatusArray)));
+                await GuardAsync(context, async () =>
+                    Results.Json(
+                        await management.SetPluginsEnabledAsync(request.Enabled, request.WorkspaceRoot, context.RequestAborted)
+                            .ConfigureAwait(false),
+                        FrontendPluginJsonContext.Default.FrontendPluginStatusArray));
             }));
             frontend.MapDelete("/v1/plugins/{pluginId}/approval", async (HttpContext context, string pluginId) =>
             {
@@ -2628,10 +2632,14 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private async Task HandleStatus(HttpContext context)
     {
         var sessionId = context.Request.Query["sessionId"].ToString();
-        await GuardAsync(context, () => Task.FromResult(
-            Results.Json(new FrontendStatusResponse(_service.CaptureStatusMarkdown(
-                    string.IsNullOrWhiteSpace(sessionId) ? null : sessionId)),
-                FrontendCoreJsonContext.Default.FrontendStatusResponse)));
+        await GuardAsync(context, async () =>
+            Results.Json(
+                new FrontendStatusResponse(
+                    await _service.CaptureStatusMarkdownAsync(
+                            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId,
+                            context.RequestAborted)
+                        .ConfigureAwait(false)),
+                FrontendCoreJsonContext.Default.FrontendStatusResponse));
     }
 
     private async Task HandleObject(HttpContext context, string objectId)

@@ -37,7 +37,7 @@ internal sealed class PluginCapabilityService : IHostedService, IAsyncDisposable
                 sessionCapabilities,
                 memoryCapabilities,
                 toolExecutor.InvokeCapabilityToolAsync,
-                scopedUiFrameSink: uiPublisher.PublishAsync),
+                uiPublisher.PublishAsync),
             timeProvider)
     {
     }

@@ -102,7 +102,7 @@ internal static class PluginImportMerger
                         continue;
                     }
                 }
-                else if (IsRegistryScheme(entry.Value))
+                else if (IsFileUri(entry.Value) || IsRegistryScheme(entry.Value))
                 {
                     value = entry.Value;
                 }
@@ -194,14 +194,16 @@ internal static class PluginImportMerger
         value.StartsWith("../", StringComparison.Ordinal) ||
         Path.IsPathRooted(value);
 
+    private static bool IsFileUri(string value) =>
+        value.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsRegistryScheme(string value) =>
         value.StartsWith("jsr:", StringComparison.Ordinal) ||
         value.StartsWith("npm:", StringComparison.Ordinal) ||
         value.StartsWith("http:", StringComparison.OrdinalIgnoreCase) ||
         value.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ||
         value.StartsWith("node:", StringComparison.Ordinal) ||
-        value.StartsWith("data:", StringComparison.Ordinal) ||
-        value.StartsWith("file:", StringComparison.Ordinal);
+        value.StartsWith("data:", StringComparison.Ordinal);
 
     /// <summary>True when two import-map sets carry identical key→value mappings
     /// (declaration order and array-vs-string shape are not runtime-visible).</summary>

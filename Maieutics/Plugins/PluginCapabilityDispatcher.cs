@@ -15,8 +15,7 @@ internal sealed class PluginCapabilityDispatcher(
     PluginSessionCapabilities? sessionCapabilities = null,
     PluginMemoryCapabilities? memoryCapabilities = null,
     PluginCapabilityExecutor? capabilityExecutor = null,
-    PluginUiFrameSink? uiFrameSink = null,
-    Func<string, PluginUiFramePayload, string?, CancellationToken, ValueTask>? scopedUiFrameSink = null)
+    PluginUiFrameSink? uiFrameSink = null)
 {
     private readonly Lock _gate = new();
 
@@ -278,7 +277,7 @@ internal sealed class PluginCapabilityDispatcher(
                     return;
                 }
 
-                if (scopedUiFrameSink is null && uiFrameSink is null)
+                if (uiFrameSink is null)
                 {
                     await PushCapabilityErrorAsync(
                         socket,
@@ -291,11 +290,8 @@ internal sealed class PluginCapabilityDispatcher(
 
                 try
                 {
-                    if (scopedUiFrameSink is not null)
-                        await scopedUiFrameSink(request.PluginId, frame, owner.OverlayWorkspaceRoot, budget.Token)
-                            .ConfigureAwait(false);
-                    else if (uiFrameSink is not null)
-                        await uiFrameSink(request.PluginId, frame, budget.Token).ConfigureAwait(false);
+                    await uiFrameSink(request.PluginId, frame, owner.OverlayWorkspaceRoot, budget.Token)
+                        .ConfigureAwait(false);
                 }
                 catch (InvalidOperationException exception)
                 {

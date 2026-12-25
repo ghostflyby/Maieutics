@@ -13,7 +13,6 @@ internal sealed class PluginViewService : IDisposable
     private readonly PluginHostManager _pluginHosts;
     private readonly Func<string, JsonElement, string, CancellationToken, Task<JsonElement>>? _formToolExecutor;
     private readonly PluginUiFrameSink? _uiFrameSink;
-    private readonly Func<string, PluginUiFramePayload, string?, CancellationToken, ValueTask>? _scopedUiFrameSink;
     private readonly TimeProvider _timeProvider;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, PluginView> _pluginViews = new(StringComparer.Ordinal);
@@ -27,9 +26,8 @@ internal sealed class PluginViewService : IDisposable
         : this(
             pluginHosts,
             toolExecutor.InvokeFormToolAsync,
-            uiFrameSink: null,
-            timeProvider,
-            uiPublisher.PublishAsync)
+            uiPublisher.PublishAsync,
+            timeProvider)
     {
     }
 
@@ -37,13 +35,11 @@ internal sealed class PluginViewService : IDisposable
         PluginHostManager pluginHosts,
         Func<string, JsonElement, string, CancellationToken, Task<JsonElement>>? formToolExecutor = null,
         PluginUiFrameSink? uiFrameSink = null,
-        TimeProvider? timeProvider = null,
-        Func<string, PluginUiFramePayload, string?, CancellationToken, ValueTask>? scopedUiFrameSink = null)
+        TimeProvider? timeProvider = null)
     {
         _pluginHosts = pluginHosts;
         _formToolExecutor = formToolExecutor;
         _uiFrameSink = uiFrameSink;
-        _scopedUiFrameSink = scopedUiFrameSink;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _pluginHosts.ApprovalSnapshotChanged += OnApprovalSnapshotChanged;
     }
@@ -101,8 +97,8 @@ internal sealed class PluginViewService : IDisposable
 
     internal async ValueTask PublishUiFormAsync(
         string pluginId,
-        CancellationToken cancellationToken,
-        string? workspaceRoot = null)
+        string? workspaceRoot,
+        CancellationToken cancellationToken)
     {
         var template = await _pluginHosts.ForWorkspace(workspaceRoot)
             .GetUiFormTemplateAsync(pluginId, cancellationToken)
@@ -111,7 +107,7 @@ internal sealed class PluginViewService : IDisposable
             throw new InvalidOperationException($"Plugin '{pluginId}' declares no ui data entry.");
         if (template.Error is { } error)
             throw new InvalidOperationException($"Plugin '{pluginId}' ui entry is unusable: {error}");
-        if (_scopedUiFrameSink is null && _uiFrameSink is null)
+        if (_uiFrameSink is null)
             throw new InvalidOperationException("The kernel UI frame sink is not available.");
 
         var commId = Guid.NewGuid().ToString("N");
@@ -128,10 +124,7 @@ internal sealed class PluginViewService : IDisposable
             new Dictionary<string, object?> { ["state"] = state },
             ReplControlJsonContext.Default.DictionaryStringJsonElement);
         var frame = new PluginUiFramePayload("open", commId, "maieutics.form", data);
-        if (_scopedUiFrameSink is not null)
-            await _scopedUiFrameSink(pluginId, frame, workspaceRoot, cancellationToken).ConfigureAwait(false);
-        else if (_uiFrameSink is not null)
-            await _uiFrameSink(pluginId, frame, cancellationToken).ConfigureAwait(false);
+        await _uiFrameSink(pluginId, frame, workspaceRoot, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<PluginViewResult> ChangePluginViewAsync(

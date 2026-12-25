@@ -67,7 +67,7 @@ public sealed class PluginUiCapabilityTests
         using var views = new PluginViewService(harness.Manager);
         var assertion30 = await Assert.ThrowsAnyAsync<InvalidOperationException>(async () =>
         {
-            await views.PublishUiFormAsync("plugin-without-ui", TestContext.Current.CancellationToken);
+            await views.PublishUiFormAsync("plugin-without-ui", workspaceRoot: null, TestContext.Current.CancellationToken);
         });
         Assert.Matches("(?is)^.*declares\\ no\\ ui\\ data\\ entry.*$", assertion30.Message);
     }
@@ -97,7 +97,7 @@ public sealed class PluginUiCapabilityTests
         // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             TestContext.Current.CancellationToken,
-            uiFrameSink: (pluginId, frame, _) =>
+            uiFrameSink: (pluginId, frame, _, _) =>
             {
                 Assert.Equal("plugin-1", pluginId);
                 frames.Add(frame);
@@ -128,7 +128,7 @@ public sealed class PluginUiCapabilityTests
         var sinkRan = false;
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             TestContext.Current.CancellationToken,
-            uiFrameSink: (_, _, _) =>
+            uiFrameSink: (_, _, _, _) =>
             {
                 sinkRan = true;
                 return ValueTask.CompletedTask;
@@ -153,7 +153,7 @@ public sealed class PluginUiCapabilityTests
         var sinkRan = false;
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             TestContext.Current.CancellationToken,
-            uiFrameSink: (_, _, _) =>
+            uiFrameSink: (_, _, _, _) =>
             {
                 sinkRan = true;
                 return ValueTask.CompletedTask;
@@ -179,7 +179,7 @@ public sealed class PluginUiCapabilityTests
 
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             TestContext.Current.CancellationToken,
-            uiFrameSink: (_, _, _) =>
+            uiFrameSink: (_, _, _, _) =>
                 throw new InvalidOperationException("No active session to publish plugin UI into."));
         harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.UiModels]);
 
@@ -214,6 +214,7 @@ public sealed class PluginUiCapabilityTests
             publisher,
             "plugin-1",
             new PluginUiFramePayload("open", "p1", "maieutics.form", state.RootElement.Clone()),
+            workspaceRoot: null,
             TestContext.Current.CancellationToken);
 
         Assert.Equal("maieutics.form", Assert.Single(router.PlaneFor(session.ToString()).SnapshotLive()).TargetName);
@@ -235,6 +236,7 @@ public sealed class PluginUiCapabilityTests
                 publisher,
                 "plugin-1",
                 new PluginUiFramePayload("open", "p2", "maieutics.form"),
+                workspaceRoot: null,
                 TestContext.Current.CancellationToken);
         });
         var live = router.PlaneFor(session.ToString()).SnapshotLive();

@@ -122,13 +122,15 @@ internal sealed class FrontendManagement(
                 projects.HealthByName.GetValueOrDefault(project.Name)?.State.ToString() ?? "Unknown")).ToArray() ?? []);
     }
 
-    internal FrontendManagementSnapshot Capture(string sessionId)
+    internal async Task<FrontendManagementSnapshot> CaptureAsync(string sessionId, CancellationToken cancellationToken)
     {
         var session = sessions.DescribeSession(sessionId);
         if (!AgentSessionId.TryParse(session.Id, out var id))
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid session id.");
         var workspaceSnapshot = workspaces.Resolve(id).Capture();
-        var snapshot = status.Capture(id);
+        var snapshot = await status.CaptureAsync(id, cancellationToken).ConfigureAwait(false);
+        var pluginStatuses = await plugins.GetStatusAsync(workspaceSnapshot.RootPath, cancellationToken)
+            .ConfigureAwait(false);
         var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspaceSnapshot, permissions.Preset), id);
         var projects = workspaceSnapshot.Links;
         return new(
@@ -146,7 +148,7 @@ internal sealed class FrontendManagement(
                 PermissionKinds.GetName(pair.Key), pair.Value.AllowAll, pair.Value.DenyAll,
                 pair.Value.Allow.Count, pair.Value.Deny.Count)).ToArray(),
             snapshot.Plugins.State.ToString(),
-            plugins.GetStatus(workspaceSnapshot.RootPath),
+            pluginStatuses,
             ToSandbox(sandboxPolicy.GetStatus(id)),
             ToPromptOrchestration(sessionManager, id),
             snapshot.SubagentProfiles?
@@ -205,7 +207,7 @@ internal sealed class FrontendManagement(
         if (!await mcp.ReloadMcpServersAsync(cancellationToken).ConfigureAwait(false))
             throw new FrontendFailureException(
                 "mcp_reload_unavailable", "No plugin host serves MCP servers in this process.");
-        return Capture(sessionId);
+        return await CaptureAsync(sessionId, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<FrontendPluginDeclaration> ReviewAsync(
@@ -440,7 +442,10 @@ internal sealed class FrontendManagement(
         }
     }
 
-    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled, string? workspaceRoot = null)
+    internal async Task<FrontendPluginStatus[]> SetPluginsEnabledAsync(
+        bool enabled,
+        string? workspaceRoot,
+        CancellationToken cancellationToken)
     {
         string? canonicalRoot = null;
         if (!string.IsNullOrWhiteSpace(workspaceRoot))
@@ -453,7 +458,7 @@ internal sealed class FrontendManagement(
         }
 
         plugins.SetEnabled(enabled, canonicalRoot);
-        return plugins.GetStatus(canonicalRoot);
+        return await plugins.GetStatusAsync(canonicalRoot, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<FrontendPluginDeclaration> RevokePluginAsync(

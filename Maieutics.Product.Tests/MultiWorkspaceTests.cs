@@ -1045,7 +1045,8 @@ public sealed class MultiWorkspaceTests
         var trigger = Assert.Single(discoveredWorkspacePlugin.Triggers);
         Assert.Contains(
             Path.Combine(workspaceA.RootPath, "README.md"),
-            trigger.WatchPaths);
+            trigger.WatchPaths.Select(WorkspacePaths.Normalize),
+            WorkspacePaths.PathComparer);
 
         // Hot-reloading a workspace plugin preserves its workspace id, scope, and workspaceRoot
         // instead of downgrading to User scope; changing its raw manifest id requires a full restart.

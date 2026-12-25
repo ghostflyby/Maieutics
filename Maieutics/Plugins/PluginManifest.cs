@@ -44,19 +44,13 @@ internal sealed record PluginDescriptor(
     /// built-in plugin set. Only kernel discovery sets it; manifests cannot.</summary>
     internal bool IsBuiltIn { get; init; }
 
-    /// <summary>The discovery layer that produced this plugin.</summary>
+    /// <summary>The discovery layer that produced this plugin, used for permission,
+    /// approval, storage isolation, and audit attribution.</summary>
     internal PluginScope Scope { get; init; } = PluginScope.User;
 
-    /// <summary>Unscoped plugin id declared in the manifest before workspace prefixing.</summary>
-    internal string RawId { get; init; } = Id;
-
-    /// <summary>Canonical workspace root for workspace-scoped plugins, or null for built-in
-    /// and user-layer plugins.</summary>
+    /// <summary>Canonical workspace root for workspace-origin plugins, or null for built-in
+    /// and user-layer plugins; used for permission, approval, and audit attribution.</summary>
     internal string? WorkspaceRoot { get; init; }
-
-    /// <summary>Structured identity separating discovery scope, raw manifest id, and owning
-    /// workspace root.</summary>
-    internal PluginKey Key => new(Scope, RawId, WorkspaceRoot);
 
     internal bool InspectionsUserInputRead { get; init; }
 

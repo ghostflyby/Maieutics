@@ -236,21 +236,23 @@ export function managementClient(
   signal: AbortSignal,
 ) {
   const session = `/v1/agent/sessions/${encodeURIComponent(sessionId)}`;
+  const sessionQuery = `sessionId=${encodeURIComponent(sessionId)}`;
   const plugin = (id: string) => `/v1/plugins/${encodeURIComponent(id)}`;
   const change = (id: string) => `${session}/changes/${encodeURIComponent(id)}`;
   return {
     status: () => request<ManagementSnapshot>(`${session}/management`, signal),
     reloadMcp: () => request<ManagementSnapshot>(`${session}/mcp/reload`, signal, "POST"),
-    declaration: (id: string) => request<PluginDeclaration>(`${plugin(id)}/declaration`, signal),
+    declaration: (id: string) =>
+      request<PluginDeclaration>(`${plugin(id)}/declaration?${sessionQuery}`, signal),
     approve: (review: PluginDeclaration) =>
-      request<PluginDeclaration>(`${plugin(review.id)}/approval`, signal, "POST", {
+      request<PluginDeclaration>(`${plugin(review.id)}/approval?${sessionQuery}`, signal, "POST", {
         fingerprint: review.fingerprint,
       }),
     revokePlugin: (id: string) =>
-      request<PluginDeclaration>(`${plugin(id)}/approval`, signal, "DELETE"),
+      request<PluginDeclaration>(`${plugin(id)}/approval?${sessionQuery}`, signal, "DELETE"),
     plugins: () =>
       request<PluginsResponse>(
-        `/v1/plugins?sessionId=${encodeURIComponent(sessionId)}`,
+        `/v1/plugins?${sessionQuery}`,
         signal,
       ),
     permissions: () => request<PermissionReport>(`${session}/permissions`, signal),

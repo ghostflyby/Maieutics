@@ -82,9 +82,10 @@ internal sealed class PluginViewService : IDisposable
 
     internal async ValueTask PublishUiFormAsync(
         string pluginId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
-        var template = _pluginHosts.GetUiFormTemplate(pluginId);
+        var template = _pluginHosts.GetUiFormTemplate(pluginId, workspaceRoot);
         if (template is null)
             throw new InvalidOperationException($"Plugin '{pluginId}' declares no ui data entry.");
         if (template.Error is { } error)
@@ -121,7 +122,7 @@ internal sealed class PluginViewService : IDisposable
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var viewContext = _pluginHosts.GetViewContext(plugin);
+        var viewContext = _pluginHosts.GetViewContext(plugin, workspace);
         if (viewContext is null || viewContext.Form is not { Error: null } form || viewContext.Fingerprint is not { } fingerprint)
             throw new PluginViewException("The approved form is unavailable.");
 

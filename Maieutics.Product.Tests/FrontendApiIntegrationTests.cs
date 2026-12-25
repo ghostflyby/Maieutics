@@ -567,11 +567,12 @@ public sealed class FrontendApiIntegrationTests
         public bool Enabled { get; private set; } = true;
         public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null) => [];
         public void SetEnabled(bool enabled, string? workspaceRoot = null) => Enabled = enabled;
-        public FrontendPluginDeclaration? Review(string id) => id == "test"
+        public FrontendPluginDeclaration? Review(string id, string? workspaceRoot = null) => id == "test"
             ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
                 Approved ? Fingerprint : null, [], Approved ? [] : null)
             : null;
-        public Task ApproveAsync(string id, string fingerprint, CancellationToken cancellationToken)
+        public Task ApproveAsync(string id, string fingerprint, CancellationToken cancellationToken,
+            string? workspaceRoot = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (fingerprint != Fingerprint) throw new FrontendFailureException("plugin_declaration_changed", "Stale review.");
@@ -579,7 +580,7 @@ public sealed class FrontendApiIntegrationTests
             return Task.CompletedTask;
         }
 
-        public Task RevokeAsync(string id, CancellationToken cancellationToken)
+        public Task RevokeAsync(string id, CancellationToken cancellationToken, string? workspaceRoot = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Approved = false;

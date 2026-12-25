@@ -513,7 +513,7 @@ internal sealed class FrontendPluginManagement(
             .Take(256)
             .Select(plugin =>
             {
-                var (schema, settings) = manager.DescribePluginSettings(plugin.PluginId);
+                var (schema, settings) = manager.DescribePluginSettings(plugin.PluginId, workspaceRoot);
                 return new FrontendPluginStatus(
                     plugin.PluginId,
                     plugin.Name,
@@ -532,20 +532,25 @@ internal sealed class FrontendPluginManagement(
             .ToArray();
     }
 
-    public FrontendPluginDeclaration? Review(string pluginId)
+    public FrontendPluginDeclaration? Review(string pluginId, string? workspaceRoot = null)
     {
         static FrontendDeclarationItem Convert(PluginDeclarationReviewItem item) => new(item.Kind, item.Name, item.Value);
-        return manager.ContributionsEnabled && manager.ReviewDeclaration(pluginId) is { } review
+        return manager.ForWorkspace(workspaceRoot).IsContributionsEnabled &&
+               manager.ReviewDeclaration(pluginId, workspaceRoot) is { } review
             ? new(review.Id, review.Name, review.State.ToString(), review.Fingerprint, review.ApprovedFingerprint,
                 review.Proposed.Select(Convert).ToArray(), review.Approved?.Select(Convert).ToArray())
             : null;
     }
 
-    public async Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken)
+    public async Task ApproveAsync(
+        string pluginId,
+        string fingerprint,
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
         try
         {
-            await manager.ApproveAsync(pluginId, cancellationToken, fingerprint).ConfigureAwait(false);
+            await manager.ApproveAsync(pluginId, cancellationToken, fingerprint, workspaceRoot).ConfigureAwait(false);
         }
         catch (PluginDeclarationChangedException exception)
         {
@@ -564,11 +569,14 @@ internal sealed class FrontendPluginManagement(
     public void SetEnabled(bool enabled, string? workspaceRoot = null) =>
         manager.SetContributionsEnabled(enabled, workspaceRoot);
 
-    public async Task RevokeAsync(string pluginId, CancellationToken cancellationToken)
+    public async Task RevokeAsync(
+        string pluginId,
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
         try
         {
-            await manager.RevokeAsync(pluginId, cancellationToken).ConfigureAwait(false);
+            await manager.RevokeAsync(pluginId, cancellationToken, workspaceRoot).ConfigureAwait(false);
         }
         catch (InvalidOperationException)
         {
@@ -600,14 +608,14 @@ internal sealed class FrontendPluginSurface(
 
     public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null)
     {
-        var gateway = manager.GetHttpGateway();
+        var gateway = manager.GetHttpGateway(workspaceRoot);
         var surfaces = manager.ForWorkspace(workspaceRoot).GetPluginSurfaces(gateway);
         return [.. surfaces.Select(ToSurfaceEntry)];
     }
 
     public FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot = null)
     {
-        var gateway = manager.GetHttpGateway();
+        var gateway = manager.GetHttpGateway(workspaceRoot);
         return manager.ForWorkspace(workspaceRoot).TryGetPluginSurface(gateway, pluginId) is { } surface
             ? ToSurfaceEntry(surface)
             : null;
@@ -648,9 +656,10 @@ internal sealed class FrontendPluginSurface(
     public async Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
         string pluginId,
         string fragmentName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
-        var fragment = await manager.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken)
+        var fragment = await manager.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken, workspaceRoot)
             .ConfigureAwait(false);
         return fragment is null ? null : new FrontendPluginSsrFragment(fragment.Name, fragment.Source);
     }
@@ -658,9 +667,10 @@ internal sealed class FrontendPluginSurface(
     public async Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
         string pluginId,
         string fragmentName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
-        var grant = await manager.AcquireSsrFragmentGrantAsync(pluginId, fragmentName, cancellationToken)
+        var grant = await manager.AcquireSsrFragmentGrantAsync(pluginId, fragmentName, cancellationToken, workspaceRoot)
             .ConfigureAwait(false);
         return grant is null
             ? null
@@ -681,7 +691,8 @@ internal sealed class FrontendPluginSurface(
         string method,
         int argumentCount,
         byte[] argumentsGraph,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
         var outcome = await manager.InvokeActorAsync(
             grantToken,
@@ -691,7 +702,8 @@ internal sealed class FrontendPluginSurface(
             method,
             argumentCount,
             argumentsGraph,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            workspaceRoot).ConfigureAwait(false);
         if (outcome.IsError)
             throw new FrontendFailureException(outcome.Code, outcome.Message);
         return new FrontendPluginActorResult(outcome.Kind, outcome.ValueGraph);
@@ -712,8 +724,11 @@ internal sealed class FrontendPluginSurface(
         }
     }
 
-    public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken) =>
-        views.PublishUiFormAsync(pluginId, cancellationToken);
+    public ValueTask PublishUiFormAsync(
+        string pluginId,
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null) =>
+        views.PublishUiFormAsync(pluginId, cancellationToken, workspaceRoot);
 }
 
 /// <summary>Exposes a host-level workspace root only when the router wraps a single fixed

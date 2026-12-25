@@ -38,26 +38,27 @@ internal sealed class PluginCapabilityDispatcher(
 
     private readonly List<Task> _capabilityCalls = [];
 
-    internal void Dispatch(WebSocket socket, ReplEnvelope envelope, CancellationToken generation)
+    internal void Dispatch(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager? owner = null)
     {
         if (envelope.CorrelationId is null) return;
 
+        var targetHost = owner ?? pluginHosts;
         lock (_gate)
         {
             if (generation.IsCancellationRequested) return;
             _capabilityCalls.RemoveAll(static call => call.IsCompleted);
-            _capabilityCalls.Add(RunAsync(socket, envelope, generation));
+            _capabilityCalls.Add(RunAsync(socket, envelope, generation, targetHost));
         }
     }
 
-    private async Task RunAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken generation)
+    private async Task RunAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager owner)
     {
         // Register ownership before entering an executor that may call back into the manager.
         await Task.Yield();
         try
         {
             generation.ThrowIfCancellationRequested();
-            await HandleCapabilityInvokeAsync(socket, envelope, generation).ConfigureAwait(false);
+            await HandleCapabilityInvokeAsync(socket, envelope, generation, owner).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (generation.IsCancellationRequested)
         {
@@ -91,9 +92,32 @@ internal sealed class PluginCapabilityDispatcher(
     /// (core-predefined capabilities only), the per-plugin grant gate (manifest-declared,
     /// deny-by-default), then the bound kernel executor. Replies echo the envelope's
     /// correlationId on the host connection.</summary>
-    private async Task HandleCapabilityInvokeAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken generation)
+    private async Task HandleCapabilityInvokeAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager owner)
     {
         if (envelope.CorrelationId is null) return;
+        Task PushCapabilityErrorAsync(
+            WebSocket replySocket,
+            string correlationId,
+            string code,
+            string message,
+            CancellationToken cancellationToken) =>
+            PushCapabilityReplyAsync(
+                replySocket,
+                new ReplEnvelope(
+                    EnvelopeVersion,
+                    ReplMessageType.CapabilityError,
+                    correlationId,
+                    JsonSerializer.SerializeToElement(
+                        new BusErrorPayload(code, message),
+                        ReplControlJsonContext.Default.BusErrorPayload)),
+                cancellationToken);
+
+        Task PushCapabilityReplyAsync(
+            WebSocket replySocket,
+            ReplEnvelope replyEnvelope,
+            CancellationToken cancellationToken) =>
+            owner.SendCapabilityReplyAsync(replySocket, replyEnvelope, cancellationToken);
+
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(generation);
         budget.CancelAfter(CapabilityCallTimeout);
         try
@@ -125,7 +149,7 @@ internal sealed class PluginCapabilityDispatcher(
                 return;
             }
 
-            if (!pluginHosts.IsCapabilityGranted(request.PluginId, request.Capability))
+            if (!owner.IsCapabilityGranted(request.PluginId, request.Capability))
             {
                 await PushCapabilityErrorAsync(
                     socket,
@@ -147,7 +171,7 @@ internal sealed class PluginCapabilityDispatcher(
                 return;
             }
 
-            var pluginWorkspaceRoot = pluginHosts.GetPluginWorkspaceRoot(request.PluginId);
+            var pluginWorkspaceRoot = owner.GetPluginWorkspaceRoot(request.PluginId);
 
             if (request.Capability == ReplCapabilityName.WorkspaceRead)
             {
@@ -315,7 +339,7 @@ internal sealed class PluginCapabilityDispatcher(
                     return;
                 }
 
-                var publishedCount = pluginHosts.PublishPluginSkills(request.PluginId, published);
+                var publishedCount = owner.PublishPluginSkills(request.PluginId, published);
                 if (publishedCount is null)
                 {
                     await PushCapabilityErrorAsync(
@@ -447,36 +471,5 @@ internal sealed class PluginCapabilityDispatcher(
                 "The capability call failed.",
                 budget.Token).ConfigureAwait(false);
         }
-    }
-
-    private Task PushCapabilityErrorAsync(
-        WebSocket socket,
-        string correlationId,
-        string code,
-        string message,
-        CancellationToken cancellationToken)
-    {
-        return PushCapabilityReplyAsync(
-            socket,
-            new ReplEnvelope(
-                EnvelopeVersion,
-                ReplMessageType.CapabilityError,
-                correlationId,
-                JsonSerializer.SerializeToElement(
-                    new BusErrorPayload(code, message),
-                    ReplControlJsonContext.Default.BusErrorPayload)),
-            cancellationToken);
-    }
-
-    /// <summary>Sends one capability reply. Delivery rides the bounded outbound queue under
-    /// the caller's budget linked with the host generation's lifetime, so a full queue can
-    /// never block past the budget (or past host stop); a reply whose generation is already
-    /// retired is dropped (the tracked call ends with the socket).</summary>
-    private async Task PushCapabilityReplyAsync(
-        WebSocket socket,
-        ReplEnvelope envelope,
-        CancellationToken cancellationToken)
-    {
-        await pluginHosts.SendCapabilityReplyAsync(socket, envelope, cancellationToken).ConfigureAwait(false);
     }
 }

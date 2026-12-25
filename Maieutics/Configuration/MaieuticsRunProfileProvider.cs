@@ -84,6 +84,7 @@ internal sealed class MaieuticsRunProfileProvider(
         var mcpLeases = new List<McpServerGeneration.McpServerLease>();
         try
         {
+            await scopedPlugins.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
             var dynamicLeases = await scopedPlugins
                 .AcquireDynamicMcpLeasesAsync(cancellationToken)
                 .ConfigureAwait(false);

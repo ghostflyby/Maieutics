@@ -219,7 +219,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             options.IncludeBuiltInPlugins,
             windowsPipeBootstrap,
             runtimeConfiguration,
-            workspacePluginRootsAccessor: workspaces.Registry.ListWorkspacePluginRoots,
             sessionWorkspaceRootResolver: workspaces.TryGetWorkspaceRoot,
             workspaceRegistry: workspaces.Registry)
     {
@@ -247,16 +246,34 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         IReadOnlySet<string>? reservedToolNames = null,
         Func<string, JsonElement?>? settingsResolver = null,
         Func<string, bool>? pluginEnabledResolver = null,
-        Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>>? workspacePluginRootsAccessor = null,
         Func<AgentSessionId, string?>? sessionWorkspaceRootResolver = null,
-        WorkspaceRegistry? workspaceRegistry = null)
+        WorkspaceRegistry? workspaceRegistry = null,
+        string? overlayWorkspaceRoot = null,
+        string? overlayWorkspacePluginsRoot = null,
+        string? workspaceApprovalsPath = null,
+        string? workspacePluginDataRoot = null,
+        ChannelWriter<PluginCapabilityInvocation>? capabilityWriter = null,
+        Func<string?, bool>? parentEnablementCheck = null,
+        Action<IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>>? parentApprovalChanged = null)
     {
         _logger = logger;
         _loggerFactory = loggerFactory;
         _modules = modules;
         _denoOptions = denoOptions;
+        _pluginsRoot = pluginsRoot;
+        _pluginApprovalsPath = pluginApprovalsPath;
+        _includeBuiltInPlugins = includeBuiltInPlugins;
+        _windowsPipeBootstrap = windowsPipeBootstrap;
+        _overlayWorkspaceRoot = string.IsNullOrWhiteSpace(overlayWorkspaceRoot)
+            ? null
+            : WorkspacePaths.Normalize(overlayWorkspaceRoot);
+        _overlayWorkspacePluginsRoot = overlayWorkspacePluginsRoot;
+        _workspacePluginDataRoot = workspacePluginDataRoot;
+        _capabilityWriter = capabilityWriter ?? _capabilityQueue.Writer;
+        _parentEnablementCheck = parentEnablementCheck;
+        _parentApprovalChanged = parentApprovalChanged;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
-            manifestVariables, logger, workspacePluginRootsAccessor);
+            manifestVariables, logger, _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot);
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
         _sessionRegistry = sessionRegistry;
         _broker = broker;
@@ -272,29 +289,31 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _connection = new PluginHostConnection(_logger);
         _contributions = new ContributionCoordinator(_logger);
         _invocations = new ContributionCoordinator.Invocations(_contributions, _gate,
-            id => _contributionsEnabled && !_lifetime.IsCancellationRequested && IsPluginActiveLock(id),
+            id => IsContributionsEnabledCore(_overlayWorkspaceRoot) && !_lifetime.IsCancellationRequested && IsPluginActiveLock(id),
             () => _connection.WhenConnected, InvokeExtensionPointAsync);
         _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
             pluginApprovalsPath, _timeProvider, _logger, NotifyApprovalSnapshotChangedLock,
-            blocked => ApplyApprovalSnapshotAsync(blocked));
+            blocked => ApplyApprovalSnapshotAsync(blocked),
+            workspaceApprovalsPath);
         _pluginDataRoot = pluginDataRoot;
         _socketPath = socketPath;
         _workspaceRootsSource = workspaceRootsSource;
         _elicitationPresenter = elicitationPresenter;
         _skillCatalog = skillCatalog;
-        _skillCatalog?.AttachEnablementSource(IsContributionsEnabledCore);
+        if (_overlayWorkspaceRoot is null)
+            _skillCatalog?.AttachEnablementSource(IsContributionsEnabledCore);
         _manifestVariables = manifestVariables;
         _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, pluginsRoot, _manifestVariables,
             _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
             () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock,
-            workspacePluginRootsAccessor);
+            _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot);
         if (_workspaceRegistry is not null)
             _workspaceRegistry.WorkspacesChanged += OnWorkspacesChanged;
     }
 
     private void OnWorkspacesChanged()
     {
-        _watcher.RequestWorkspacePluginRefresh();
+        ReconcileWorkspaceOverlays();
         if (_workspaceRegistry is not null)
             Volatile.Read(ref _dynamicMcpCoordinator)?.PruneMissingWorkspaces(_workspaceRegistry.ListKnownRoots());
     }
@@ -305,7 +324,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     private void NotifyApprovalSnapshotChangedLock()
     {
-        ApprovalSnapshotChanged?.Invoke(_approvals.SnapshotLock());
+        var snapshot = _approvals.SnapshotLock();
+        ApprovalSnapshotChanged?.Invoke(snapshot);
+        _parentApprovalChanged?.Invoke(snapshot);
     }
 
     internal int? PublishPluginSkills(string pluginId, IReadOnlyList<SkillDescriptor> skills) =>
@@ -317,11 +338,16 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         CancellationToken cancellationToken) =>
         _connection.PushAsync(socket, envelope, cancellationToken);
 
-    internal PluginViewContext? GetViewContext(string pluginId)
+    internal PluginViewContext? GetViewContext(string pluginId, string? workspaceRoot = null)
     {
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+            return target.GetViewContext(pluginId);
+
         lock (_gate)
         {
-            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return null;
+            if (!IsContributionsEnabledLock(workspaceRoot ?? _overlayWorkspaceRoot) || _lifetime.IsCancellationRequested)
+                return null;
             var state = _approvals.StateLock(pluginId);
             if (state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn)) return null;
             var form = PublishedDescriptorsLock().FirstOrDefault(item => item.Id == pluginId)?.UiForm;
@@ -333,9 +359,13 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
     }
 
-    internal PluginUiFormDefinition? GetUiFormTemplate(string pluginId)
+    internal PluginUiFormDefinition? GetUiFormTemplate(string pluginId, string? workspaceRoot = null)
     {
-        if (!_contributionsEnabled) return null;
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+            return target.GetUiFormTemplate(pluginId);
+
+        if (!IsContributionsEnabledCore(workspaceRoot ?? _overlayWorkspaceRoot)) return null;
         lock (_gate)
         {
             return _approvals.StateLock(pluginId) is PluginApprovalState.Approved or PluginApprovalState.BuiltIn
@@ -649,9 +679,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     internal async Task<PluginSsrFragmentSource?> GetSsrFragmentAsync(
         string pluginId,
         string fragmentName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
-        if (!_contributionsEnabled) return null;
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+        {
+            await target.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await target.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!IsContributionsEnabledCore(workspaceRoot ?? _overlayWorkspaceRoot)) return null;
         PluginDescriptor? descriptor;
         PluginApprovalState state;
         string? fingerprint;
@@ -739,8 +777,16 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     internal async Task<PluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
         string pluginId,
         string fragmentName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+        {
+            await target.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await target.AcquireSsrFragmentGrantAsync(pluginId, fragmentName, cancellationToken).ConfigureAwait(false);
+        }
+
         var source = await GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken)
             .ConfigureAwait(false);
         if (source is null) return null;
@@ -766,7 +812,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
     }
 
-    internal void RevokeSsrFragmentGrant(string token) => _ssrFragmentGrants.TryRemove(token, out _);
+    internal void RevokeSsrFragmentGrant(string token)
+    {
+        _ssrFragmentGrants.TryRemove(token, out _);
+        foreach (var overlay in SnapshotOverlayHosts())
+            overlay._ssrFragmentGrants.TryRemove(token, out _);
+    }
 
     private bool TryValidateSsrFragmentGrant(
         string token,
@@ -810,8 +861,18 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         string method,
         int argumentCount,
         byte[] argumentsGraph,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
     {
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+        {
+            await target.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await target.InvokeActorAsync(
+                grantToken, routePluginId, specifier, actor, method, argumentCount, argumentsGraph, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out var grant) || grant is null)
             return ActorCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
         if (specifier.Length is 0 or > 512 || actor.Length is 0 or > 128 || method.Length is 0 or > 128 ||
@@ -842,8 +903,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     }
 
     /// <summary>Returns a workspace-scoped view binding all plugin snapshots, hooks, surfaces,
-    /// and dynamic MCP queries to <paramref name="workspaceRoot" />.</summary>
-    internal WorkspaceView ForWorkspace(string? workspaceRoot) => new(this, workspaceRoot);
+    /// and dynamic MCP queries to <paramref name="workspaceRoot" /> (routing to that workspace's
+    /// dedicated overlay host when it declares workspace-local plugins).</summary>
+    internal WorkspaceView ForWorkspace(string? workspaceRoot) =>
+        new(ResolveHostForWorkspace(workspaceRoot), workspaceRoot);
 
     private bool IsPluginEndpointAccessibleCore(string pluginId, string? callerWorkspaceRoot)
     {
@@ -863,7 +926,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                    WorkspacePaths.Equals(ownerRoot, callerWorkspaceRoot);
         }
 
-        return IsContributionsEnabledCore(callerWorkspaceRoot);
+        return IsContributionsEnabledCore(callerWorkspaceRoot ?? _overlayWorkspaceRoot);
     }
 
     private PluginSurfaceInfo? TryGetPluginSurfaceCore(
@@ -887,7 +950,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private IReadOnlyList<PluginApprovalInfo> ListPluginApprovalsCore(string? workspaceRoot)
     {
         return ListPluginApprovals()
-            .Where(plugin => PluginKey.IsScopeVisibleToWorkspace(plugin.Scope, plugin.WorkspaceRoot, workspaceRoot))
+            .Where(plugin => IsScopeVisibleToWorkspace(plugin.Scope, plugin.WorkspaceRoot, workspaceRoot))
             .ToArray();
     }
 
@@ -942,9 +1005,13 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     /// <summary>The live gateway descriptor (address, entrance token, mounts), or null
     /// when the connected host reported none. Token handling is the caller's duty.</summary>
-    internal PluginHttpGatewayPayload? GetHttpGateway()
+    internal PluginHttpGatewayPayload? GetHttpGateway(string? workspaceRoot = null)
     {
-        if (!_contributionsEnabled) return null;
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+            return target.GetHttpGateway();
+
+        if (!IsContributionsEnabledCore(workspaceRoot ?? _overlayWorkspaceRoot)) return null;
         lock (_gate)
         {
             return _httpGateway;
@@ -1046,6 +1113,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                     Start(plan, hostSlot);
                     _readiness.TrySetResult();
                 }
+
+                StartKnownWorkspaceOverlays();
             }
             catch
             {
@@ -1214,8 +1283,14 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return PluginSettingsSchema.ToElement(merged);
     }
 
-    internal (JsonElement? Schema, JsonElement? Settings) DescribePluginSettings(string pluginId)
+    internal (JsonElement? Schema, JsonElement? Settings) DescribePluginSettings(
+        string pluginId,
+        string? workspaceRoot = null)
     {
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+            return target.DescribePluginSettings(pluginId);
+
         var descriptor = FindActiveDescriptor(pluginId);
         var schema = descriptor?.SettingsSchema;
         JsonElement? settings;
@@ -1312,7 +1387,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             // The root deno.json must exist before the host process starts: it carries the
             // process import map (host machinery plus the merged plugin entries) that the
             // host and every plugin worker resolve against.
-            _modules.WriteRootConfig(plan.ImportMerge.Imports, plan.ImportMerge.Scopes);
+            var rootConfigFile = _modules.WriteRootConfig(plan.ImportMerge.Imports, plan.ImportMerge.Scopes);
             _configPath = WriteConfigFile(_descriptors);
             _process = PluginHostProcess.Start(
                 new PluginHostProcessOptions(
@@ -1323,7 +1398,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                     HostId,
                     _modules.SdkUrl,
                     _modules.WorkerEntryUrl,
-                    _modules.ConfigFile,
+                    rootConfigFile,
                     _broker,
                     _windowsPipeName),
                 _logger,
@@ -1377,7 +1452,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             _logger,
             _adjustmentChain,
             getPluginWorkspaceRoot: GetPluginWorkspaceRoot,
-            perWorkspaceRoots: _workspaceRegistry is not null);
+            perWorkspaceRoots: _overlayWorkspaceRoot is null && _workspaceRegistry is not null);
         coordinator.Start();
         lock (_gate) _dynamicMcpCoordinator = coordinator;
     }
@@ -1445,14 +1520,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         PluginDescriptor owner,
         PluginDescriptor reloaded)
     {
-        var key = owner.Key.WithReloadedRawId(reloaded.Id);
-        if (!string.Equals(key.WireId, owner.Id, StringComparison.Ordinal)) return null;
+        if (!string.Equals(reloaded.Id, owner.Id, StringComparison.Ordinal)) return null;
         return reloaded with
         {
-            Id = key.WireId,
-            RawId = key.RawId,
-            Scope = key.Scope,
-            WorkspaceRoot = key.WorkspaceRoot
+            Scope = owner.Scope,
+            WorkspaceRoot = owner.WorkspaceRoot
         };
     }
 
@@ -1753,6 +1825,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     private bool IsContributionsEnabledCore(string? workspaceRoot)
     {
+        if (_parentEnablementCheck is not null)
+            return _parentEnablementCheck(workspaceRoot ?? _overlayWorkspaceRoot);
         if (!_contributionsEnabled) return false;
         if (string.IsNullOrWhiteSpace(workspaceRoot)) return true;
         var normalized = WorkspacePaths.Normalize(workspaceRoot);
@@ -1765,14 +1839,25 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     internal string? GetPluginWorkspaceRootLock(string pluginId) =>
         TryGetDescriptorLock(pluginId)?.WorkspaceRoot;
 
+    private static bool IsScopeVisibleToWorkspace(
+        PluginScope scope,
+        string? ownerWorkspaceRoot,
+        string? workspaceRoot)
+    {
+        if (scope != PluginScope.Workspace) return true;
+        return !string.IsNullOrWhiteSpace(workspaceRoot) &&
+               ownerWorkspaceRoot is { Length: > 0 } &&
+               WorkspacePaths.Equals(ownerWorkspaceRoot, workspaceRoot);
+    }
+
     private static bool IsDescriptorScopedToWorkspace(PluginDescriptor descriptor, string? workspaceRoot) =>
-        descriptor.Key.IsVisibleToWorkspace(workspaceRoot);
+        IsScopeVisibleToWorkspace(descriptor.Scope, descriptor.WorkspaceRoot, workspaceRoot);
 
     private bool IsPluginVisibleToWorkspaceLock(string pluginId, string? workspaceRoot)
     {
         if (!IsContributionsEnabledLock(workspaceRoot) || !IsPluginActiveLock(pluginId)) return false;
         return TryGetDescriptorLock(pluginId) is not { } descriptor ||
-               descriptor.Key.IsVisibleToWorkspace(workspaceRoot);
+               IsDescriptorScopedToWorkspace(descriptor, workspaceRoot);
     }
 
     private bool IsPluginVisibleToWorkspace(string pluginId, string? workspaceRoot)
@@ -1818,6 +1903,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             }
         }
         BumpGenerationEpoch();
+        foreach (var overlay in SnapshotOverlayHosts())
+            overlay.BumpGenerationEpoch();
         _skillCatalog?.RefreshPluginEnablement(workspaceRoot);
         _logger.LogInformation(
             "Plugin contributions{Scope} are {State}.",
@@ -1843,6 +1930,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         if (frame is not null)
             _contributions.OnRegistryFrame(frame);
         BumpGenerationEpoch();
+        foreach (var overlay in SnapshotOverlayHosts())
+            overlay.RefreshPluginEnablement();
     }
 
     internal void NotifyConfigurationChanged() => RefreshPluginEnablement();
@@ -1926,13 +2015,23 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// answers false instead of throwing.</summary>
     internal async Task<bool> RefreshDynamicMcpAsync(CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _dynamicMcpCoordinator) is null) return false;
-        await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
-        if (Volatile.Read(ref _dynamicMcpCoordinator) is not { } coordinator) return false;
-        PluginRegistration[] registrations;
-        lock (_gate) registrations = _contributions.Registrations.ToArray();
-        return await coordinator.RefreshAsync(registrations).WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var refreshed = false;
+        if (Volatile.Read(ref _dynamicMcpCoordinator) is not null)
+        {
+            await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+            if (Volatile.Read(ref _dynamicMcpCoordinator) is { } coordinator)
+            {
+                PluginRegistration[] registrations;
+                lock (_gate) registrations = _contributions.Registrations.ToArray();
+                refreshed |= await coordinator.RefreshAsync(registrations).WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        foreach (var overlay in SnapshotOverlayHosts())
+            refreshed |= await overlay.RefreshDynamicMcpAsync(cancellationToken).ConfigureAwait(false);
+
+        return refreshed;
     }
 
     public IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations() =>
@@ -2000,7 +2099,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         await _lifetime.CancelAsync().ConfigureAwait(false);
         _connection.FailPending("The plugin host is stopping.");
         await _watcher.StopAsync(shutdownBudget.Token).ConfigureAwait(false);
-        if (_externallyStopped)
+        await StopAllOverlayHostsAsync(shutdownBudget.Token).ConfigureAwait(false);
+        if (_externallyStopped && _overlayWorkspaceRoot is null)
             _capabilityQueue.Writer.TryComplete();
 
         PluginMcpCoordinator? coordinator;
@@ -2325,16 +2425,75 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
     }
 
-    public Task<string> ApproveAsync(string pluginId, CancellationToken cancellationToken,
-        string? reviewedFingerprint = null) =>
-        _approvals.ApproveAsync(pluginId, cancellationToken, reviewedFingerprint);
+    public async Task<string> ApproveAsync(
+        string pluginId,
+        CancellationToken cancellationToken,
+        string? reviewedFingerprint = null,
+        string? workspaceRoot = null)
+    {
+        var target = await EnsureWorkspaceHostReadyAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
+        var message = await target._approvals.ApproveAsync(pluginId, cancellationToken, reviewedFingerprint)
+            .ConfigureAwait(false);
+        if (ReferenceEquals(target, this) && _overlayWorkspaceRoot is null)
+        {
+            foreach (var overlay in SnapshotOverlayHosts())
+                await overlay._approvals.ReloadApprovalFileAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (!ReferenceEquals(target, this) &&
+                 target.TryGetDescriptorScope(pluginId) == PluginScope.User)
+        {
+            await _approvals.ReloadApprovalFileAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var overlay in SnapshotOverlayHosts())
+            {
+                if (!ReferenceEquals(overlay, target))
+                    await overlay._approvals.ReloadApprovalFileAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
 
-    public Task<string> RevokeAsync(string pluginId, CancellationToken cancellationToken) =>
-        _approvals.RevokeAsync(pluginId, cancellationToken);
+        return message;
+    }
+
+    public async Task<string> RevokeAsync(
+        string pluginId,
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null)
+    {
+        var target = await EnsureWorkspaceHostReadyAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
+        var message = await target._approvals.RevokeAsync(pluginId, cancellationToken).ConfigureAwait(false);
+        if (ReferenceEquals(target, this) && _overlayWorkspaceRoot is null)
+        {
+            foreach (var overlay in SnapshotOverlayHosts())
+                await overlay._approvals.ReloadApprovalFileAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (!ReferenceEquals(target, this) &&
+                 target.TryGetDescriptorScope(pluginId) == PluginScope.User)
+        {
+            await _approvals.ReloadApprovalFileAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var overlay in SnapshotOverlayHosts())
+            {
+                if (!ReferenceEquals(overlay, target))
+                    await overlay._approvals.ReloadApprovalFileAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return message;
+    }
+
+    private PluginScope? TryGetDescriptorScope(string pluginId)
+    {
+        lock (_gate)
+        {
+            return TryGetDescriptorLock(pluginId)?.Scope;
+        }
+    }
 
     public IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() => _approvals.ListPluginApprovals();
 
-    internal PluginDeclarationReview? ReviewDeclaration(string pluginId) => _approvals.ReviewDeclaration(pluginId);
+    internal PluginDeclarationReview? ReviewDeclaration(string pluginId, string? workspaceRoot = null)
+    {
+        var target = ResolveHostForWorkspace(workspaceRoot);
+        return target._approvals.ReviewDeclaration(pluginId);
+    }
 
     private string WriteConfigFile(IReadOnlyList<PluginDescriptor> plugins)
     {
@@ -2350,23 +2509,28 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// single plugin's new config to the host without rewriting the shared file.</summary>
     private PluginHostConfigFile BuildConfig(IReadOnlyList<PluginDescriptor> plugins)
     {
-        // Storage directories derive from the manifest identity; a name
-        // collision would silently merge two stores, so the whole colliding
-        // group starts WITHOUT storage (typed runtime errors) instead of
-        // failing the resident host over a manifest name.
-        var storage = PluginStoragePaths.Assign(
+        // Storage directories derive from the manifest identity; workspace-origin plugins
+        // isolate their persistent storage under the workspace's own state directory.
+        var globalStorage = PluginStoragePaths.Assign(
             _pluginDataRoot,
-            plugins.Select(descriptor =>
-                string.IsNullOrWhiteSpace(descriptor.Name) ? descriptor.Id : descriptor.Name));
-        // Storage assignment sees the full input set (collision detection), but the
-        // approval gate filters which plugins actually join the host worker set — a
-        // pending plugin ships no workers and no triggers (ADR 0037).
+            plugins.Where(descriptor => descriptor.Scope != PluginScope.Workspace || _workspacePluginDataRoot is null)
+                .Select(static descriptor =>
+                    string.IsNullOrWhiteSpace(descriptor.Name) ? descriptor.Id : descriptor.Name));
+        var workspaceStorage = _workspacePluginDataRoot is not null
+            ? PluginStoragePaths.Assign(
+                _workspacePluginDataRoot,
+                plugins.Where(static descriptor => descriptor.Scope == PluginScope.Workspace)
+                    .Select(static descriptor =>
+                        string.IsNullOrWhiteSpace(descriptor.Name) ? descriptor.Id : descriptor.Name))
+            : null;
         var configured = plugins
             .Where(descriptor => !_approvals.IsApprovalBlocked(descriptor.Id))
             .Select(descriptor =>
             {
                 var identity = string.IsNullOrWhiteSpace(descriptor.Name) ? descriptor.Id : descriptor.Name;
-                var dataDir = storage[identity];
+                var dataDir = descriptor.Scope == PluginScope.Workspace && workspaceStorage is not null
+                    ? workspaceStorage[identity]
+                    : globalStorage[identity];
                 if (dataDir is null)
                 {
                     _logger.LogError(
@@ -2390,7 +2554,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                     TriggerConfigs(descriptor));
             })
             .ToArray();
-        return new PluginHostConfigFile(configured, _pluginDataRoot, ReadIdleGraceMs());
+        return new PluginHostConfigFile(configured, _workspacePluginDataRoot ?? _pluginDataRoot, ReadIdleGraceMs());
     }
 
     /// <summary>Wire form of a plugin's triggers (ADR 0036): watch paths already
@@ -2446,8 +2610,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         {
             case ReplMessageType.CapabilityInvoke:
                 if (_connection.Socket is { } socket)
-                    _capabilityQueue.Writer.TryWrite(
-                        new PluginCapabilityInvocation(socket, envelope, _lifetime.Token));
+                    _capabilityWriter.TryWrite(
+                        new PluginCapabilityInvocation(socket, envelope, _lifetime.Token, this));
                 break;
             case ReplMessageType.ExtensionRegistry:
                 UpdateRegistry(ParsePayload<ExtensionRegistryPayload>(envelope));
@@ -2690,7 +2854,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate)
         {
             foreach (var pluginId in skills.ClearAll())
-                _skillCatalog.RemovePluginSkillContribution(pluginId);
+                _skillCatalog.RemovePluginSkillContribution(pluginId, _overlayWorkspaceRoot);
         }
     }
 

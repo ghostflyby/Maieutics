@@ -43,12 +43,14 @@ public sealed class FrontendRouteAuthenticationTests
         public Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
             string pluginId,
             string fragmentName,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            string? workspaceRoot = null) =>
             Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName ? Fragment : null);
         public Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
             string pluginId,
             string fragmentName,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            string? workspaceRoot = null) =>
             Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName && Fragment is { } fragment
                 ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Source)
                 : null);
@@ -60,11 +62,13 @@ public sealed class FrontendRouteAuthenticationTests
             string method,
             int argumentCount,
             byte[] argumentsGraph,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            string? workspaceRoot = null) =>
             Task.FromResult(grantToken == "test-grant" && routePluginId == "demo"
                 ? ActorResult
                 : new FrontendPluginActorResult("void", null));
-        public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken) =>
+        public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken,
+            string? workspaceRoot = null) =>
             throw new NotSupportedException();
     }
 

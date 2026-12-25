@@ -32,8 +32,9 @@ internal sealed class PluginHostModule(DenoModuleCache cache)
             "@maieutics/plugin-sdk"
         };
 
-    /// <summary>Resolves the immutable host import map for this plugin set and linked SDK.</summary>
-    public void WriteRootConfig(
+    /// <summary>Resolves the immutable host import map for this plugin set and linked SDK,
+    /// returning the content-addressed config file path.</summary>
+    public string WriteRootConfig(
         IReadOnlyList<KeyValuePair<string, string>> mergedImports,
         IReadOnlyList<KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>>? scopedImports = null)
     {
@@ -80,7 +81,9 @@ internal sealed class PluginHostModule(DenoModuleCache cache)
             writer.WriteNumber("minimumDependencyAge", 0);
             writer.WriteEndObject();
         }
-        _configFile = _cache.StoreConfig(stream.ToArray());
+        var configFile = _cache.StoreConfig(stream.ToArray());
+        _configFile = configFile;
+        return configFile;
     }
 
     public string SdkUrl => $"{SdkDirectory}/mod.ts";

@@ -16,6 +16,9 @@ internal sealed partial class PluginHostManager
     {
         internal string? WorkspaceRoot { get; } = workspaceRoot;
 
+        internal Task EnsureReadyAsync(CancellationToken cancellationToken) =>
+            host.EnsureWorkspaceHostReadyAsync(WorkspaceRoot, cancellationToken);
+
         internal bool IsContributionsEnabled => host.IsContributionsEnabledCore(WorkspaceRoot);
 
         internal IReadOnlyList<AIFunction> SnapshotPluginTools() =>

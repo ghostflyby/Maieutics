@@ -316,14 +316,16 @@ internal interface IFrontendPluginSurface
     Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
         string pluginId,
         string fragmentName,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null) =>
         Task.FromResult<FrontendPluginSsrFragment?>(null);
 
     /// <summary>Resolves and permits one fragment render, binding its Actor authority.</summary>
     Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
         string pluginId,
         string fragmentName,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null) =>
         Task.FromResult<FrontendPluginSsrFragmentGrant?>(null);
 
     /// <summary>Revokes the fragment permit when its render ends.</summary>
@@ -338,11 +340,15 @@ internal interface IFrontendPluginSurface
         string method,
         int argumentCount,
         byte[] argumentsGraph,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null) =>
         throw new FrontendFailureException("actor_unavailable", "Plugin actor access is unavailable.");
 
     /// <summary>Publishes the plugin's declarative form into the live session's comm plane.</summary>
-    ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken);
+    ValueTask PublishUiFormAsync(
+        string pluginId,
+        CancellationToken cancellationToken,
+        string? workspaceRoot = null);
 
     Task<FrontendPluginViewResponse> ChangeViewAsync(string pluginId, string sessionId, string? workspace,
         FrontendPluginViewRequest request, CancellationToken cancellationToken) =>
@@ -352,9 +358,9 @@ internal interface IFrontendPluginSurface
 internal interface IFrontendPluginManagement
 {
     FrontendPluginStatus[] GetStatus(string? workspaceRoot = null);
-    FrontendPluginDeclaration? Review(string pluginId);
-    Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken);
-    Task RevokeAsync(string pluginId, CancellationToken cancellationToken);
+    FrontendPluginDeclaration? Review(string pluginId, string? workspaceRoot = null);
+    Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken, string? workspaceRoot = null);
+    Task RevokeAsync(string pluginId, CancellationToken cancellationToken, string? workspaceRoot = null);
 
     /// <summary>Enables or disables plugin contributions host-wide or for one workspace. The
     /// plugin host stays running; all Agent-facing snapshots and hooks are filtered.</summary>

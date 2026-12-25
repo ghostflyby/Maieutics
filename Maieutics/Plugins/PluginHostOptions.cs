@@ -34,7 +34,8 @@ internal sealed class PluginManifestVariables(
 internal readonly record struct PluginCapabilityInvocation(
     WebSocket Socket,
     ReplEnvelope Envelope,
-    CancellationToken Generation);
+    CancellationToken Generation,
+    PluginHostManager Owner);
 
 /// <summary>Executes script and form tools on behalf of plugin capability and view calls.</summary>
 internal interface IPluginToolExecutor

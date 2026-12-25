@@ -58,7 +58,11 @@ Deno.test("management client routes reviewed mutations to the addressed session"
     },
     { path: "/v1/sandbox/status?sessionId=session-1", method: "GET", body: undefined },
     { path: "/v1/plugins?sessionId=session-1", method: "GET", body: undefined },
-    { path: "/v1/plugins/plugin-1/approval", method: "DELETE", body: undefined },
+    {
+      path: "/v1/plugins/plugin-1/approval?sessionId=session-1",
+      method: "DELETE",
+      body: undefined,
+    },
     { path: "/v1/plugins/enabled", method: "PUT", body: { enabled: false } },
     {
       path: "/v1/plugins/enabled",

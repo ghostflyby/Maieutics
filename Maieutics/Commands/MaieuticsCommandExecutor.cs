@@ -173,7 +173,7 @@ internal sealed class MaieuticsCommandExecutor
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Plugin, StringComparison.OrdinalIgnoreCase))
             {
-                var markdown = await ExecutePluginCommandAsync(arguments, cancellationToken).ConfigureAwait(false);
+                var markdown = await ExecutePluginCommandAsync(arguments, session, cancellationToken).ConfigureAwait(false);
                 return new MaieuticsCommandAnswer(markdown, MovedForeground: false);
             }
 
@@ -312,21 +312,25 @@ internal sealed class MaieuticsCommandExecutor
     /// <c>%plugin approve/revoke &lt;id&gt;</c> persist and apply the decision.</summary>
     private async Task<string> ExecutePluginCommandAsync(
         string[] arguments,
+        AgentSessionId? session,
         CancellationToken cancellationToken)
     {
         if (_pluginHosts is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Plugin commands are not available in this host.");
 
+        var workspaceRoot = ResolveWorkspaceRoot(session);
+        await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
+
         if (arguments.Length == 2 ||
             (arguments.Length == 3 &&
              string.Equals(arguments[2], MaieuticsCommandLanguage.List, StringComparison.OrdinalIgnoreCase)))
-            return RenderPluginList(_pluginHosts.ListPluginApprovals(), _pluginHosts);
+            return RenderPluginList(_pluginHosts.ForWorkspace(workspaceRoot).ListPluginApprovals(), _pluginHosts, workspaceRoot);
 
         if (arguments.Length == 4 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Review, StringComparison.OrdinalIgnoreCase))
         {
-            var review = _pluginHosts.ReviewDeclaration(arguments[3]) ??
+            var review = _pluginHosts.ReviewDeclaration(arguments[3], workspaceRoot) ??
                          throw new MaieuticsCommandException(
                              MaieuticsCommandException.CommandError,
                              $"No discovered plugin has id '{arguments[3]}'.");
@@ -344,8 +348,8 @@ internal sealed class MaieuticsCommandExecutor
             try
             {
                 return approving
-                    ? await _pluginHosts.ApproveAsync(arguments[3], cancellationToken).ConfigureAwait(false)
-                    : await _pluginHosts.RevokeAsync(arguments[3], cancellationToken).ConfigureAwait(false);
+                    ? await _pluginHosts.ApproveAsync(arguments[3], cancellationToken, workspaceRoot: workspaceRoot).ConfigureAwait(false)
+                    : await _pluginHosts.RevokeAsync(arguments[3], cancellationToken, workspaceRoot: workspaceRoot).ConfigureAwait(false);
             }
             catch (InvalidOperationException exception)
             {
@@ -360,7 +364,8 @@ internal sealed class MaieuticsCommandExecutor
 
     private static string RenderPluginList(
         IReadOnlyList<PluginApprovalInfo> plugins,
-        PluginHostManager pluginHosts)
+        PluginHostManager pluginHosts,
+        string? workspaceRoot = null)
     {
         if (plugins.Count == 0) return "### Plugins\n\nNo plugins are discovered.";
 
@@ -384,7 +389,7 @@ internal sealed class MaieuticsCommandExecutor
                     .Append(MarkdownText.CodeSpan(plugin.RequestedFingerprint[..8]));
 
             output.AppendLine();
-            if (pluginHosts.ReviewDeclaration(plugin.PluginId) is { } review)
+            if (pluginHosts.ReviewDeclaration(plugin.PluginId, workspaceRoot) is { } review)
             {
                 var observations = review.Proposed
                     .Where(static item => item.Kind is "observation" or "toolResultTransformFailurePolicy")

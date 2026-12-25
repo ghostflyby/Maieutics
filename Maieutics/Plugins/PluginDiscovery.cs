@@ -11,7 +11,8 @@ internal sealed class PluginDiscovery(
     bool includeBuiltInPlugins,
     VariableTable? manifestVariables,
     ILogger logger,
-    Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>>? workspacePluginRootsAccessor = null)
+    string? overlayWorkspaceRoot = null,
+    string? overlayWorkspacePluginsRoot = null)
 {
     /// <summary>The plugin set discovery resolved, ready to publish. Discovery shells out to
     /// the Deno toolchain and the npm/jsr registries, so it is deliberately separate from
@@ -35,10 +36,10 @@ internal sealed class PluginDiscovery(
         EnsurePluginsRoot();
         var localRoots = watcher.ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
         var builtIn = ScanBuiltInPlugins();
-        var scanned = new List<PluginDescriptor>(builtIn);
-        scanned.AddRange(await ScanPluginsAsync(cancellationToken).ConfigureAwait(false));
-        scanned.AddRange(ScanWorkspacePlugins());
-        var graph = PluginDependencyGraph.Validate(scanned);
+        var user = await ScanPluginsAsync(cancellationToken).ConfigureAwait(false);
+        var workspace = await ScanOverlayWorkspacePluginsAsync(cancellationToken).ConfigureAwait(false);
+        var overlaid = OverlayDescriptors(builtIn, user, workspace, logger);
+        var graph = PluginDependencyGraph.Validate(overlaid);
         foreach (var exclusion in graph.Exclusions)
         {
             logger.LogWarning(
@@ -112,16 +113,24 @@ internal sealed class PluginDiscovery(
     }
 
     internal bool RegistryChanged() =>
-        !_registryInputs.SequenceEqual(RegistryImports()) ||
-        (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock")));
+        !_registryInputs.SequenceEqual(RegistryImports(pluginsRoot)) ||
+        (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock"))) ||
+        (!string.IsNullOrWhiteSpace(overlayWorkspacePluginsRoot) &&
+         (!_workspaceRegistryInputs.SequenceEqual(RegistryImports(overlayWorkspacePluginsRoot)) ||
+          (_workspaceRegistryInputs.Length > 0 &&
+           _workspaceRegistryLock != File.GetLastWriteTimeUtc(Path.Combine(overlayWorkspacePluginsRoot, "deno.lock")))));
 
     private readonly PluginRegistryResolver _registryResolver = new();
+    private readonly PluginRegistryResolver _workspaceRegistryResolver = new();
     private PluginImportEntry[] _registryInputs = [];
     private DateTime _registryLock;
+    private PluginImportEntry[] _workspaceRegistryInputs = [];
+    private DateTime _workspaceRegistryLock;
 
-    private PluginImportEntry[] RegistryImports() => PluginManifest.ReadImports(pluginsRoot)
-        .Where(entry => entry.Value.StartsWith("jsr:", StringComparison.Ordinal) ||
-                        entry.Value.StartsWith("npm:", StringComparison.Ordinal))
+    private static PluginImportEntry[] RegistryImports(string root) => PluginManifest.ReadImports(root)
+        .Where(entry => !PluginHostModule.ReservedImportKeys.Contains(entry.Key) &&
+                        (entry.Value.StartsWith("jsr:", StringComparison.Ordinal) ||
+                         entry.Value.StartsWith("npm:", StringComparison.Ordinal)))
         .ToArray();
 
     private async Task<List<PluginDescriptor>> ScanPluginsAsync(CancellationToken cancellationToken)
@@ -153,7 +162,7 @@ internal sealed class PluginDiscovery(
         }
 
         _registryLock = File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock"));
-        var inputs = RegistryImports();
+        var inputs = RegistryImports(pluginsRoot);
         var resolved = await _registryResolver.ResolveAsync(inputs, executable,
             pluginsRoot, cancellationToken).ConfigureAwait(false);
         _registryInputs = inputs;
@@ -234,87 +243,238 @@ internal sealed class PluginDiscovery(
         if (!PluginHostManager.RequiresProcessIsolation(descriptor)) result.Add(descriptor);
     }
 
-    /// <summary>Discovers workspace-layer plugins from each known workspace's authoritative
-    /// plugins root (<c>.maieutics/plugins</c> for managed workspaces, <c>.external-state/&lt;hash&gt;/plugins</c>
-    /// for external manual workspaces). Reparse points and import targets escaping the plugins
-    /// root are rejected; every discovered plugin receives a deterministic workspace-scoped id
-    /// so workspaces cannot collide or shadow built-in/user plugins.</summary>
-    private List<PluginDescriptor> ScanWorkspacePlugins()
+    /// <summary>Combines built-in, user, and optional workspace plugin descriptors into one
+    /// deduplicated set keyed by plugin id and ES module package name. Built-in entries are
+    /// reserved; a workspace plugin matching a user plugin's id or package name replaces it in
+    /// this workspace's dependency graph while retaining workspace provenance for permissions,
+    /// approvals, and auditing.</summary>
+    internal static IReadOnlyList<PluginDescriptor> OverlayDescriptors(
+        IReadOnlyList<PluginDescriptor> builtIn,
+        IReadOnlyList<PluginDescriptor> user,
+        IReadOnlyList<PluginDescriptor> workspace,
+        ILogger? logger = null)
     {
-        var result = new List<PluginDescriptor>();
-        if (workspacePluginRootsAccessor is null) return result;
+        var order = new List<string>(builtIn.Count + user.Count + workspace.Count);
+        var byId = new Dictionary<string, PluginDescriptor>(StringComparer.Ordinal);
+        var idByName = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (workspaceRoot, workspacePluginsRoot) in EnumerateValidWorkspacePluginRoots(workspacePluginRootsAccessor))
+        void Add(PluginDescriptor descriptor)
         {
-            var workspaceVariables = manifestVariables?.WithWorkspace(workspaceRoot);
-            foreach (var candidateDir in EnumeratePluginTreeDirectories(workspacePluginsRoot, rejectReparsePoints: true))
-            {
-                if (!PluginManifest.TryLoad(candidateDir, workspaceVariables, out var descriptor, out var error))
-                {
-                    if (File.Exists(Path.Combine(candidateDir, "maieutics.json")) ||
-                        File.Exists(Path.Combine(candidateDir, "mcp.json")))
-                        logger.LogWarning(
-                            "Workspace plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
-                            candidateDir,
-                            error);
-                    continue;
-                }
-
-                if (PluginHostManager.RequiresProcessIsolation(descriptor)) continue;
-
-                var key = PluginKey.ForWorkspace(workspaceRoot, descriptor.Id);
-                if (!seen.Add(key.WireId)) continue;
-                var scoped = descriptor with
-                {
-                    Id = key.WireId,
-                    RawId = key.RawId,
-                    Scope = key.Scope,
-                    WorkspaceRoot = key.WorkspaceRoot
-                };
-                result.Add(scoped);
-                logger.LogInformation(
-                    "Discovered workspace plugin '{PluginId}' for workspace '{WorkspaceRoot}' with {WorkerCount} worker entrypoint(s).",
-                    scoped.Id,
-                    workspaceRoot,
-                    scoped.Workers.Count);
-            }
+            byId[descriptor.Id] = descriptor;
+            idByName[descriptor.Name] = descriptor.Id;
+            order.Add(descriptor.Id);
         }
 
+        void Remove(string id)
+        {
+            if (!byId.Remove(id, out var removed)) return;
+            if (idByName.TryGetValue(removed.Name, out var mappedId) && mappedId == id)
+                idByName.Remove(removed.Name);
+            order.Remove(id);
+        }
+
+        foreach (var descriptor in builtIn)
+        {
+            if (byId.ContainsKey(descriptor.Id) || idByName.ContainsKey(descriptor.Name))
+                continue;
+            Add(descriptor);
+        }
+
+        foreach (var descriptor in user)
+        {
+            PluginDescriptor? conflict = null;
+            if (byId.TryGetValue(descriptor.Id, out var idConflict))
+                conflict = idConflict;
+            else if (idByName.TryGetValue(descriptor.Name, out var existingId) &&
+                     byId.TryGetValue(existingId, out var nameConflict))
+                conflict = nameConflict;
+
+            if (conflict is not null)
+            {
+                if (conflict.IsBuiltIn)
+                    logger?.LogWarning(
+                        "User plugin '{PluginId}' ({PluginName}) at '{Directory}' cannot override built-in plugin '{BuiltInId}' and is skipped.",
+                        descriptor.Id,
+                        descriptor.Name,
+                        descriptor.RootDirectory,
+                        conflict.Id);
+                continue;
+            }
+
+            Add(descriptor);
+        }
+
+        foreach (var descriptor in workspace)
+        {
+            var collisions = new List<PluginDescriptor>(2);
+            if (byId.TryGetValue(descriptor.Id, out var idConflict))
+                collisions.Add(idConflict);
+            if (idByName.TryGetValue(descriptor.Name, out var existingId) &&
+                byId.TryGetValue(existingId, out var nameConflict) &&
+                !collisions.Any(existing => existing.Id == nameConflict.Id))
+                collisions.Add(nameConflict);
+
+            if (collisions.Any(static existing => existing.IsBuiltIn))
+            {
+                var builtInConflict = collisions.First(static existing => existing.IsBuiltIn);
+                logger?.LogWarning(
+                    "Workspace plugin '{PluginId}' ({PluginName}) for '{WorkspaceRoot}' cannot override built-in plugin '{BuiltInId}' and is skipped.",
+                    descriptor.Id,
+                    descriptor.Name,
+                    descriptor.WorkspaceRoot,
+                    builtInConflict.Id);
+                continue;
+            }
+
+            if (collisions.Any(static existing => existing.Scope == PluginScope.Workspace))
+                continue;
+
+            var insertAt = -1;
+            foreach (var existing in collisions)
+            {
+                var index = order.IndexOf(existing.Id);
+                if (index >= 0 && (insertAt < 0 || index < insertAt))
+                    insertAt = index;
+                Remove(existing.Id);
+                logger?.LogInformation(
+                    "Workspace plugin '{PluginId}' ({PluginName}) from '{WorkspaceDir}' overlays user plugin '{UserId}' from '{UserDir}' for workspace '{WorkspaceRoot}'.",
+                    descriptor.Id,
+                    descriptor.Name,
+                    descriptor.RootDirectory,
+                    existing.Id,
+                    existing.RootDirectory,
+                    descriptor.WorkspaceRoot);
+            }
+
+            byId[descriptor.Id] = descriptor;
+            idByName[descriptor.Name] = descriptor.Id;
+            if (insertAt >= 0 && insertAt <= order.Count)
+                order.Insert(insertAt, descriptor.Id);
+            else
+                order.Add(descriptor.Id);
+        }
+
+        var result = new List<PluginDescriptor>(order.Count);
+        foreach (var id in order)
+            result.Add(byId[id]);
         return result;
     }
 
-    internal static string BuildWorkspacePluginId(string workspaceRoot, string rawPluginId) =>
-        PluginKey.ForWorkspace(workspaceRoot, rawPluginId).WireId;
-
-    /// <summary>Normalizes and filters workspace plugin roots, rejecting missing directories
-    /// and reparse points on either the plugins directory or its immediate parent.</summary>
-    internal static IEnumerable<(string WorkspaceRoot, string PluginsRoot)> EnumerateValidWorkspacePluginRoots(
-        Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>> accessor)
+    /// <summary>Returns whether <paramref name="workspacePluginsRoot" /> exists (not via a
+    /// reparse point) and contains at least one plugin manifest, MCP data file, or non-SDK
+    /// registry plugin import.</summary>
+    internal static bool HasWorkspacePlugins(string? workspacePluginsRoot)
     {
-        foreach (var (rawWorkspaceRoot, rawPluginsRoot) in accessor())
+        if (string.IsNullOrWhiteSpace(workspacePluginsRoot)) return false;
+        string normalized;
+        try
         {
-            if (string.IsNullOrWhiteSpace(rawWorkspaceRoot) || string.IsNullOrWhiteSpace(rawPluginsRoot)) continue;
-            string workspaceRoot;
-            string workspacePluginsRoot;
-            try
-            {
-                workspaceRoot = WorkspacePaths.Normalize(rawWorkspaceRoot);
-                workspacePluginsRoot = WorkspacePaths.Normalize(rawPluginsRoot);
-            }
-            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                continue;
-            }
-
-            var parentDir = Path.GetDirectoryName(workspacePluginsRoot);
-            if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir)) ||
-                !Directory.Exists(workspacePluginsRoot) ||
-                WorkspacePaths.IsReparsePoint(workspacePluginsRoot))
-                continue;
-
-            yield return (workspaceRoot, workspacePluginsRoot);
+            normalized = WorkspacePaths.Normalize(workspacePluginsRoot);
         }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        var parentDir = Path.GetDirectoryName(normalized);
+        if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir)) ||
+            !Directory.Exists(normalized) ||
+            WorkspacePaths.IsReparsePoint(normalized))
+            return false;
+
+        foreach (var candidateDir in EnumeratePluginTreeDirectories(normalized, rejectReparsePoints: true))
+        {
+            if (File.Exists(Path.Combine(candidateDir, "maieutics.json")) ||
+                File.Exists(Path.Combine(candidateDir, "mcp.json")))
+                return true;
+        }
+
+        return RegistryImports(normalized).Length > 0;
+    }
+
+    /// <summary>Discovers workspace-layer plugins for this host's single overlaid workspace
+    /// (<c>.maieutics/plugins</c> for managed workspaces, <c>.external-state/&lt;hash&gt;/plugins</c>
+    /// for external manual workspaces). Reparse points and import targets escaping the plugins
+    /// root are rejected; descriptors keep their natural module id while carrying
+    /// <see cref="PluginScope.Workspace" /> and <see cref="PluginDescriptor.WorkspaceRoot" />
+    /// provenance for permissions, approvals, and auditing.</summary>
+    private async Task<List<PluginDescriptor>> ScanOverlayWorkspacePluginsAsync(CancellationToken cancellationToken)
+    {
+        var result = new List<PluginDescriptor>();
+        if (string.IsNullOrWhiteSpace(overlayWorkspaceRoot) || string.IsNullOrWhiteSpace(overlayWorkspacePluginsRoot))
+            return result;
+
+        string workspaceRoot;
+        string workspacePluginsRoot;
+        try
+        {
+            workspaceRoot = WorkspacePaths.Normalize(overlayWorkspaceRoot);
+            workspacePluginsRoot = WorkspacePaths.Normalize(overlayWorkspacePluginsRoot);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return result;
+        }
+
+        var parentDir = Path.GetDirectoryName(workspacePluginsRoot);
+        if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir)) ||
+            !Directory.Exists(workspacePluginsRoot) ||
+            WorkspacePaths.IsReparsePoint(workspacePluginsRoot))
+            return result;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var workspaceVariables = manifestVariables?.WithWorkspace(workspaceRoot);
+
+        void AddWorkspaceDescriptor(PluginDescriptor descriptor)
+        {
+            if (PluginHostManager.RequiresProcessIsolation(descriptor)) return;
+            if (!seen.Add(descriptor.Id)) return;
+
+            var scoped = descriptor with
+            {
+                Scope = PluginScope.Workspace,
+                WorkspaceRoot = workspaceRoot
+            };
+            result.Add(scoped);
+            logger.LogInformation(
+                "Discovered workspace plugin '{PluginId}' for workspace '{WorkspaceRoot}' with {WorkerCount} worker entrypoint(s).",
+                scoped.Id,
+                workspaceRoot,
+                scoped.Workers.Count);
+        }
+
+        foreach (var candidateDir in EnumeratePluginTreeDirectories(workspacePluginsRoot, rejectReparsePoints: true))
+        {
+            if (!PluginManifest.TryLoad(candidateDir, workspaceVariables, out var descriptor, out var error))
+            {
+                if (File.Exists(Path.Combine(candidateDir, "maieutics.json")) ||
+                    File.Exists(Path.Combine(candidateDir, "mcp.json")))
+                    logger.LogWarning(
+                        "Workspace plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
+                        candidateDir,
+                        error);
+                continue;
+            }
+
+            AddWorkspaceDescriptor(descriptor);
+        }
+
+        _workspaceRegistryLock = File.GetLastWriteTimeUtc(Path.Combine(workspacePluginsRoot, "deno.lock"));
+        var inputs = RegistryImports(workspacePluginsRoot);
+        var resolved = await _workspaceRegistryResolver.ResolveAsync(
+            inputs,
+            executable,
+            workspacePluginsRoot,
+            cancellationToken).ConfigureAwait(false);
+        _workspaceRegistryInputs = inputs;
+        foreach (var entry in resolved)
+        {
+            if (entry.Descriptor is not null) AddWorkspaceDescriptor(entry.Descriptor);
+            foreach (var diagnostic in entry.Diagnostics)
+                logger.LogWarning("{Diagnostic}.", LogText.Escape(diagnostic));
+        }
+
+        return result;
     }
 
     /// <summary>Enumerates a plugin tree root followed by every contained local import target

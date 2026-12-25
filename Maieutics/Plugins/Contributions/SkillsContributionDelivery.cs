@@ -172,7 +172,7 @@ internal sealed class SkillsContributionDelivery(
                 skillCatalog.UpdatePluginSkillContribution(
                     pluginId,
                     Unwrap(_table.Compose(pluginId)),
-                    input.Descriptor.WorkspaceRoot);
+                    _host.OverlayWorkspaceRoot ?? input.Descriptor.WorkspaceRoot);
                 _table.MarkSlotHeld(pluginId);
             }
         }
@@ -202,7 +202,7 @@ internal sealed class SkillsContributionDelivery(
             if (!_table.Remove(pluginId)) return;
             // The slot is gone (blocked or removed): no retry can succeed anymore.
             _engine.SetRetryPending(KindName, pluginId, pending: false);
-            skillCatalog.RemovePluginSkillContribution(pluginId);
+            skillCatalog.RemovePluginSkillContribution(pluginId, _host.OverlayWorkspaceRoot);
         }
     }
 
@@ -221,7 +221,7 @@ internal sealed class SkillsContributionDelivery(
             skillCatalog.UpdatePluginSkillContribution(
                 pluginId,
                 Unwrap(_table.Compose(pluginId)),
-                _host.GetPluginWorkspaceRootLock(pluginId));
+                _host.OverlayWorkspaceRoot ?? _host.GetPluginWorkspaceRootLock(pluginId));
             _table.MarkSlotHeld(pluginId);
         }
 

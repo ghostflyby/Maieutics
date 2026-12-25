@@ -19,8 +19,10 @@ internal sealed class WorkspaceSkillCatalogRegistry(
     private readonly TimeProvider _timeProvider = timeProvider;
     private readonly ILogger<SkillCatalog> _logger = logger;
     private readonly Dictionary<string, SkillCatalog> _catalogs = new(PathComparer);
-    private readonly Dictionary<string, (IReadOnlyList<SkillDescriptor> Descriptors, string? OwnerWorkspaceRoot)> _pluginSkills =
+    private readonly Dictionary<string, IReadOnlyList<SkillDescriptor>> _globalPluginSkills =
         new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, IReadOnlyList<SkillDescriptor>>> _workspacePluginSkills =
+        new(PathComparer);
     private readonly TaskCompletionSource _disposalCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -82,34 +84,67 @@ internal sealed class WorkspaceSkillCatalogRegistry(
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return;
-            _pluginSkills[pluginId] = (descriptors, normalizedOwner);
-            foreach (var (root, catalog) in _catalogs)
+            if (normalizedOwner is null)
             {
-                if (normalizedOwner is null || PathComparer.Equals(root, normalizedOwner))
-                    catalog.UpdatePluginContribution(pluginId, descriptors);
-                else
-                    catalog.RemovePluginContribution(pluginId);
+                _globalPluginSkills[pluginId] = descriptors;
+                foreach (var (root, catalog) in _catalogs)
+                {
+                    if (!_workspacePluginSkills.TryGetValue(root, out var overlay) || !overlay.ContainsKey(pluginId))
+                        catalog.UpdatePluginContribution(pluginId, descriptors);
+                }
+
+                _sharedCatalog?.UpdatePluginContribution(pluginId, descriptors);
+                return;
             }
 
-            if (_sharedCatalog is not null)
+            if (!_workspacePluginSkills.TryGetValue(normalizedOwner, out var workspaceSkills))
             {
-                if (normalizedOwner is null)
-                    _sharedCatalog.UpdatePluginContribution(pluginId, descriptors);
-                else
-                    _sharedCatalog.RemovePluginContribution(pluginId);
+                workspaceSkills = new Dictionary<string, IReadOnlyList<SkillDescriptor>>(StringComparer.Ordinal);
+                _workspacePluginSkills[normalizedOwner] = workspaceSkills;
             }
+
+            workspaceSkills[pluginId] = descriptors;
+            if (_catalogs.TryGetValue(normalizedOwner, out var ownerCatalog))
+                ownerCatalog.UpdatePluginContribution(pluginId, descriptors);
         }
     }
 
-    public void RemovePluginSkillContribution(string pluginId)
+    public void RemovePluginSkillContribution(string pluginId, string? ownerWorkspaceRoot = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(pluginId);
+        var normalizedOwner = string.IsNullOrWhiteSpace(ownerWorkspaceRoot)
+            ? null
+            : WorkspacePaths.Normalize(ownerWorkspaceRoot);
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return;
-            if (!_pluginSkills.Remove(pluginId)) return;
-            foreach (var catalog in SnapshotCatalogsLocked())
-                catalog.RemovePluginContribution(pluginId);
+            if (normalizedOwner is null)
+            {
+                if (!_globalPluginSkills.Remove(pluginId)) return;
+                foreach (var (root, catalog) in _catalogs)
+                {
+                    if (!_workspacePluginSkills.TryGetValue(root, out var overlay) || !overlay.ContainsKey(pluginId))
+                        catalog.RemovePluginContribution(pluginId);
+                }
+
+                _sharedCatalog?.RemovePluginContribution(pluginId);
+                return;
+            }
+
+            if (!_workspacePluginSkills.TryGetValue(normalizedOwner, out var workspaceSkills) ||
+                !workspaceSkills.Remove(pluginId))
+                return;
+
+            if (workspaceSkills.Count == 0)
+                _workspacePluginSkills.Remove(normalizedOwner);
+
+            if (_catalogs.TryGetValue(normalizedOwner, out var ownerCatalog))
+            {
+                if (_globalPluginSkills.TryGetValue(pluginId, out var fallback))
+                    ownerCatalog.UpdatePluginContribution(pluginId, fallback);
+                else
+                    ownerCatalog.RemovePluginContribution(pluginId);
+            }
         }
     }
 
@@ -204,19 +239,14 @@ internal sealed class WorkspaceSkillCatalogRegistry(
     private void ApplyPluginSkillsLocked(SkillCatalog catalog, string? workspaceRoot)
     {
         catalog.SetPluginContributionsEnabled(_enablementSource(workspaceRoot));
-        foreach (var (pluginId, (descriptors, ownerWorkspaceRoot)) in _pluginSkills)
+        foreach (var (pluginId, descriptors) in _globalPluginSkills)
+            catalog.UpdatePluginContribution(pluginId, descriptors);
+
+        if (workspaceRoot is not null &&
+            _workspacePluginSkills.TryGetValue(workspaceRoot, out var overlaySkills))
         {
-            if (ownerWorkspaceRoot is null ||
-                (workspaceRoot is not null && PathComparer.Equals(workspaceRoot, ownerWorkspaceRoot)))
+            foreach (var (pluginId, descriptors) in overlaySkills)
                 catalog.UpdatePluginContribution(pluginId, descriptors);
         }
-    }
-
-    private SkillCatalog[] SnapshotCatalogsLocked()
-    {
-        var list = new List<SkillCatalog>(_catalogs.Count + 1);
-        list.AddRange(_catalogs.Values);
-        if (_sharedCatalog is not null) list.Add(_sharedCatalog);
-        return list.ToArray();
     }
 }

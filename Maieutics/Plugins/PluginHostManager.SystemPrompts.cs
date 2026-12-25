@@ -39,6 +39,14 @@ internal sealed partial class PluginHostManager
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
+        var target = ResolveHostForWorkspace(context?.WorkspaceRoot);
+        if (!ReferenceEquals(target, this))
+        {
+            await target.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await target.CollectWithGuardsAsync(context, optionsAccessor, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (!IsContributionsEnabledCore(context?.WorkspaceRoot)) return [];
         try
         {

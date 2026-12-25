@@ -565,7 +565,11 @@ public sealed class FrontendApiIntegrationTests
         private static readonly string Fingerprint = new('B', 64);
         public bool Approved { get; private set; }
         public bool Enabled { get; private set; } = true;
-        public FrontendPluginStatus[] GetStatus(string? workspaceRoot) => [];
+        public Task<FrontendPluginStatus[]> GetStatusAsync(string? workspaceRoot, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(Array.Empty<FrontendPluginStatus>());
+        }
         public void SetEnabled(bool enabled, string? workspaceRoot) => Enabled = enabled;
         public Task<FrontendPluginDeclaration?> ReviewAsync(string id, string? workspaceRoot, CancellationToken cancellationToken)
         {

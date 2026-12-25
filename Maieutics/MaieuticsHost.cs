@@ -512,10 +512,10 @@ internal sealed class FrontendPluginManagement(
         CancellationToken cancellationToken)
     {
         await manager.ForWorkspace(workspaceRoot).EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
-        return GetStatus(workspaceRoot);
+        return GetStatusCore(workspaceRoot);
     }
 
-    public FrontendPluginStatus[] GetStatus(string? workspaceRoot)
+    private FrontendPluginStatus[] GetStatusCore(string? workspaceRoot)
     {
         var scoped = manager.ForWorkspace(workspaceRoot);
         if (!scoped.IsContributionsEnabled) return [];

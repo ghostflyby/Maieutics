@@ -375,6 +375,10 @@ internal sealed class PluginDiscovery(
         return result;
     }
 
+    /// <summary>Merges base user-root imports with workspace-root imports when both roots
+    /// share the same plugin directory id (for example <c>plugins</c>). Non-conflicting base
+    /// imports are absolutized against <paramref name="baseRootDirectory" /> so sibling user
+    /// sub-plugins remain resolvable; on key collision the workspace entry wins.</summary>
     private static IReadOnlyList<PluginImportEntry> MergeOverlayImports(
         string baseRootDirectory,
         IReadOnlyList<PluginImportEntry> baseImports,
@@ -432,9 +436,15 @@ internal sealed class PluginDiscovery(
     /// <summary>Returns whether <paramref name="workspacePluginsRoot" /> exists (not via a
     /// reparse point) and contains at least one plugin manifest, MCP data file, or non-SDK
     /// registry plugin import.</summary>
-    internal static bool HasWorkspacePlugins(string? workspacePluginsRoot)
+    internal static bool HasWorkspacePlugins(string? workspacePluginsRoot) =>
+        TryComputeWorkspacePluginsStamp(workspacePluginsRoot) is not null;
+
+    /// <summary>Single-pass probe over <paramref name="workspacePluginsRoot" />: returns
+    /// <see langword="null" /> when the workspace declares no local manifests, MCP data files,
+    /// or non-SDK registry imports, or a deterministic file-metadata stamp when it does.</summary>
+    internal static string? TryComputeWorkspacePluginsStamp(string? workspacePluginsRoot)
     {
-        if (string.IsNullOrWhiteSpace(workspacePluginsRoot)) return false;
+        if (string.IsNullOrWhiteSpace(workspacePluginsRoot)) return null;
         string normalized;
         try
         {
@@ -442,23 +452,53 @@ internal sealed class PluginDiscovery(
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            return false;
+            return null;
         }
 
         var parentDir = Path.GetDirectoryName(normalized);
         if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir)) ||
             !Directory.Exists(normalized) ||
             WorkspacePaths.IsReparsePoint(normalized))
-            return false;
+            return null;
 
-        foreach (var candidateDir in EnumeratePluginTreeDirectories(normalized, rejectReparsePoints: true))
+        var hasPlugins = false;
+        var builder = new System.Text.StringBuilder();
+        try
         {
-            if (File.Exists(Path.Combine(candidateDir, "maieutics.json")) ||
-                File.Exists(Path.Combine(candidateDir, "mcp.json")))
-                return true;
+            foreach (var candidateDir in EnumeratePluginTreeDirectories(normalized, rejectReparsePoints: true))
+            {
+                var denoJson = Path.Combine(candidateDir, "deno.json");
+                var maieuticsJson = Path.Combine(candidateDir, "maieutics.json");
+                var mcpJson = Path.Combine(candidateDir, "mcp.json");
+                var denoLock = Path.Combine(candidateDir, "deno.lock");
+                if (AppendFileStamp(builder, maieuticsJson)) hasPlugins = true;
+                if (AppendFileStamp(builder, mcpJson)) hasPlugins = true;
+                AppendFileStamp(builder, denoJson);
+                AppendFileStamp(builder, denoLock);
+            }
+
+            if (!hasPlugins && RegistryImports(normalized).Length > 0)
+                hasPlugins = true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
         }
 
-        return RegistryImports(normalized).Length > 0;
+        return hasPlugins ? builder.ToString() : null;
+    }
+
+    private static bool AppendFileStamp(System.Text.StringBuilder builder, string path)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists) return false;
+        builder.Append(path)
+            .Append('|')
+            .Append(info.Length)
+            .Append('|')
+            .Append(info.LastWriteTimeUtc.Ticks)
+            .Append('\n');
+        return true;
     }
 
     /// <summary>Discovers workspace-layer plugins for this host's single overlaid workspace

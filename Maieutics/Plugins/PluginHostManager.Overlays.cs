@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
-using System.Text;
 using System.Threading.Channels;
 using Maieutics.Control;
 using Maieutics.Execution;
@@ -10,8 +9,10 @@ using Microsoft.Extensions.Logging;
 namespace Maieutics.Plugins;
 
 /// <summary>Configuration binding a child <see cref="PluginHostManager" /> to one workspace's
-/// overlaid plugin graph (<c>Overlay(BuiltIn, User, Workspace)</c>) while sharing the parent
-/// host's capability queue and enablement policy.</summary>
+/// full overlaid plugin graph (<c>Overlay(BuiltIn, User, Workspace)</c>). Each overlay host
+/// runs its own Deno process with workspace-isolated storage for every plugin in the graph
+/// (including inherited BuiltIn/User plugins) and suppresses inherited global triggers so
+/// background triggers fire only once on the global host.</summary>
 internal sealed record PluginHostOverlayConfig(
     string WorkspaceRoot,
     string WorkspacePluginsRoot,
@@ -126,13 +127,13 @@ internal sealed partial class PluginHostManager
         }
 
         var pluginsRoot = _workspaceRegistry.GetPluginsRootPath(canonical);
-        if (!PluginDiscovery.HasWorkspacePlugins(pluginsRoot))
+        var stamp = PluginDiscovery.TryComputeWorkspacePluginsStamp(pluginsRoot);
+        if (stamp is null)
         {
             lock (_overlayGate) _emptyOverlayStamps.Remove(canonical);
             return this;
         }
 
-        var stamp = ComputeWorkspacePluginsStamp(pluginsRoot);
         lock (_overlayGate)
         {
             if (_overlayHosts.TryGetValue(canonical, out var existing))
@@ -240,8 +241,8 @@ internal sealed partial class PluginHostManager
     private void RetireEmptyOverlay(string normalizedWorkspaceRoot, PluginHostManager emptyOverlay)
     {
         var pluginsRoot = _workspaceRegistry?.GetPluginsRootPath(normalizedWorkspaceRoot);
-        var stamp = pluginsRoot is not null && PluginDiscovery.HasWorkspacePlugins(pluginsRoot)
-            ? ComputeWorkspacePluginsStamp(pluginsRoot)
+        var stamp = pluginsRoot is not null
+            ? PluginDiscovery.TryComputeWorkspacePluginsStamp(pluginsRoot)
             : null;
         var retired = false;
         lock (_overlayGate)
@@ -252,16 +253,28 @@ internal sealed partial class PluginHostManager
                 _overlayHosts.Remove(normalizedWorkspaceRoot);
                 _hostsByHostId.TryRemove(emptyOverlay.HostId, out _);
                 retired = true;
-            }
 
-            if (stamp is not null)
-                _emptyOverlayStamps[normalizedWorkspaceRoot] = stamp;
-            else
-                _emptyOverlayStamps.Remove(normalizedWorkspaceRoot);
+                if (stamp is not null)
+                    _emptyOverlayStamps[normalizedWorkspaceRoot] = stamp;
+                else
+                    _emptyOverlayStamps.Remove(normalizedWorkspaceRoot);
+            }
         }
 
         if (retired)
             TrackRetiringOverlay(emptyOverlay);
+    }
+
+    /// <summary>Invalidates all negatively-cached empty overlay stamps so changes in the global
+    /// user plugins root (adding a missing dependency or resolving an import conflict) allow
+    /// previously excluded workspace overlays to materialize on the next request.</summary>
+    internal void ClearEmptyOverlayStamps()
+    {
+        if (_overlayWorkspaceRoot is not null) return;
+        lock (_overlayGate)
+        {
+            _emptyOverlayStamps.Clear();
+        }
     }
 
     private static bool TryNormalizeWorkspaceRoot(string workspaceRoot, out string normalized)
@@ -276,40 +289,6 @@ internal sealed partial class PluginHostManager
             normalized = string.Empty;
             return false;
         }
-    }
-
-    private static string ComputeWorkspacePluginsStamp(string workspacePluginsRoot)
-    {
-        var builder = new StringBuilder();
-        try
-        {
-            var normalizedRoot = WorkspacePaths.Normalize(workspacePluginsRoot);
-            foreach (var directory in PluginDiscovery.EnumeratePluginTreeDirectories(normalizedRoot, rejectReparsePoints: true))
-            {
-                AppendFileStamp(builder, Path.Combine(directory, "deno.json"));
-                AppendFileStamp(builder, Path.Combine(directory, "maieutics.json"));
-                AppendFileStamp(builder, Path.Combine(directory, "mcp.json"));
-                AppendFileStamp(builder, Path.Combine(directory, "deno.lock"));
-            }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return string.Empty;
-        }
-
-        return builder.ToString();
-    }
-
-    private static void AppendFileStamp(StringBuilder builder, string path)
-    {
-        var info = new FileInfo(path);
-        if (!info.Exists) return;
-        builder.Append(path)
-            .Append('|')
-            .Append(info.Length)
-            .Append('|')
-            .Append(info.LastWriteTimeUtc.Ticks)
-            .Append('\n');
     }
 
     private void ForwardOverlayApprovalSnapshot(

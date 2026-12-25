@@ -925,9 +925,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     {
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
         var scopedPlugins = _pluginHosts?.ForWorkspace(workspaceRoot);
-        if (scopedPlugins is { } activePlugins && workspaceRoot is not null)
-            await activePlugins.EnsureDynamicMcpWorkspaceAsync(context.RequestAborted)
-                .ConfigureAwait(false);
+        if (scopedPlugins is { } activePlugins)
+        {
+            await activePlugins.EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
+            if (workspaceRoot is not null)
+                await activePlugins.EnsureDynamicMcpWorkspaceAsync(context.RequestAborted)
+                    .ConfigureAwait(false);
+        }
         var prompts = (_promptServersAccessor?.Invoke(workspaceRoot) ?? [])
             .SelectMany(static server => server.Catalog.Prompts.Select(prompt => (server, prompt)))
             .Select(static entry =>

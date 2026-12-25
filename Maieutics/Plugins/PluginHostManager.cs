@@ -1348,6 +1348,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             ReconcileDescriptorsLock();
         }
 
+        // Global plugin discovery/restarts can satisfy previously missing dependencies or clear
+        // import conflicts for workspace overlays that were negatively cached.
+        ClearEmptyOverlayStamps();
+
         // Outside the gate: Reset cancels any describe pass still awaiting the previous
         // host, and cancellation callbacks must not run while the manager gate is held.
         // Tool descriptors come from the workers this generation spawns, so a previous
@@ -1506,6 +1510,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             "Watched change at '{Path}' reloads plugin '{PluginId}'.",
             changedPath,
             owner.Id);
+        ClearEmptyOverlayStamps();
         _approvals.EnsureApprovalStoreLoaded();
 
         // Re-resolve the descriptor from disk so manifest, permission, and mcp.json

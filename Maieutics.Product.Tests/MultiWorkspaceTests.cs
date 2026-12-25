@@ -1914,6 +1914,37 @@ public sealed class MultiWorkspaceTests
             static p => p.GetProperty("id").GetString() == "plugins");
         Assert.Equal("workspace", recoveredPlugin.GetProperty("scope").GetString());
         Assert.Equal(workspace.RootPath, recoveredPlugin.GetProperty("workspaceRoot").GetString());
+
+        var wsDep = registry.CreateManaged("ws-missing-global-dep");
+        var wsDepPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(wsDep.RootPath)).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsDepPluginsRoot, "deno.json"),
+            """{"name":"@ws/dep-consumer"}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsDepPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","dependencies":["late-global-base"],"entrypoints":{}}""",
+            token);
+
+        // Excluded due to missing global dependency: retired and negatively cached.
+        Assert.Same(pluginHosts, await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token));
+        Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
+
+        // Adding the missing global dependency in the user plugins root + clearing cross-root
+        // empty-overlay stamps lets the workspace materialize without modifying workspace files.
+        var lateGlobalDir = Directory.CreateDirectory(Path.Combine(pluginsRoot, "late-global-base")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "deno.json"),
+            """{"name":"@maieutics/plugins","version":"0.1.0","imports":{"@maieutics/plugin-sdk":"jsr:@maieutics/plugin-sdk@^0.3","@test/late-global-base":"./late-global-base/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "deno.json"), """{"name":"@test/late-global-base"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "mod.ts"), "export {};\n", token);
+
+        pluginHosts.ClearEmptyOverlayStamps();
+        var materialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token);
+        Assert.NotSame(pluginHosts, materialized);
+        Assert.Equal(2, pluginHosts.ActiveOverlayHostCount);
     }
 
     private sealed class ScopedTestPermissionLayers(

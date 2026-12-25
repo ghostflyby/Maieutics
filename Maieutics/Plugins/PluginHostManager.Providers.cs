@@ -31,12 +31,32 @@ internal sealed partial class PluginHostManager
     internal string? ResolveSessionWorkspaceRoot(AgentSessionId? sessionId) =>
         sessionId is { } id ? _sessionWorkspaceRootResolver?.Invoke(id) : null;
 
-    internal IReadOnlyList<Provider> AllActiveProviders(string point)
+    internal IReadOnlyList<string> AllActiveResourceSchemes()
     {
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            return CollectProvidersLock(point, static (_, _) => true);
+            var schemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var provider in CollectProvidersLock(
+                         ReplExtensionPointName.ResourceProvider,
+                         (manager, pluginId) => manager.IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot: null)))
+                schemes.Add(provider.Name);
+
+            var workspaceRoots = _descriptors
+                .Where(static descriptor => descriptor.Scope == PluginScope.Workspace)
+                .Select(static descriptor => descriptor.WorkspaceRoot)
+                .OfType<string>()
+                .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            foreach (var workspaceRoot in workspaceRoots)
+            {
+                if (!IsContributionsEnabledLock(workspaceRoot)) continue;
+                foreach (var provider in CollectProvidersLock(
+                             ReplExtensionPointName.ResourceProvider,
+                             (manager, pluginId) => manager.IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot)))
+                    schemes.Add(provider.Name);
+            }
+
+            return schemes.Order(StringComparer.Ordinal).ToArray();
         }
     }
 

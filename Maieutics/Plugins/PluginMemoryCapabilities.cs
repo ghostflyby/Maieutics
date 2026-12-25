@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Memory;
 
 namespace Maieutics.Plugins;
@@ -16,7 +17,11 @@ internal sealed class PluginMemoryCapabilities
     internal PluginMemoryCapabilities()
     {
     }
-    internal JsonElement Execute(string pluginId, bool write, JsonElement payload)
+    internal JsonElement Execute(
+        string pluginId,
+        bool write,
+        JsonElement payload,
+        string? restrictedWorkspaceRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         PluginMemoryRequest? request;
@@ -39,12 +44,27 @@ internal sealed class PluginMemoryCapabilities
                                     AgentSessionId.TryParse(request.SessionId, out var parsedSession)
             ? parsedSession
             : null;
+        string? targetWorkspaceRoot = null;
+        if (restrictedWorkspaceRoot is not null && scope == MemoryScope.Project)
+        {
+            if (sessionId is { } addressed)
+            {
+                var sessionRoot = RequireStore().ResolveProjectWorkspaceRoot(addressed);
+                if (sessionRoot is null || !WorkspaceRegistry.PathsEqual(sessionRoot, restrictedWorkspaceRoot))
+                    throw new PluginCapabilityException(
+                        "memory_forbidden",
+                        "A workspace-scoped plugin can only access project memory for its own workspace.");
+            }
+
+            targetWorkspaceRoot = restrictedWorkspaceRoot;
+        }
+
         if (write)
         {
             return request.Method switch
             {
-                "write" => Write(scope, sessionId, request),
-                "delete" => Delete(scope, sessionId, request),
+                "write" => Write(scope, sessionId, targetWorkspaceRoot, request),
+                "delete" => Delete(scope, sessionId, targetWorkspaceRoot, request),
                 _ => throw new PluginCapabilityException(
                     "memory_invalid_arguments",
                     "The memory.write method must be write or delete.")
@@ -53,8 +73,8 @@ internal sealed class PluginMemoryCapabilities
 
         return request.Method switch
         {
-            "list" => List(scope, sessionId),
-            "find" => Find(scope, sessionId, request),
+            "list" => List(scope, sessionId, targetWorkspaceRoot),
+            "find" => Find(scope, sessionId, targetWorkspaceRoot, request),
             _ => throw new PluginCapabilityException(
                 "memory_invalid_arguments",
                 "The memory.read method must be list or find.")
@@ -72,11 +92,11 @@ internal sealed class PluginMemoryCapabilities
                    "memory_invalid_arguments", "The memory scope must be user or project.");
     }
 
-    private JsonElement List(MemoryScope scope, AgentSessionId? sessionId)
+    private JsonElement List(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot)
     {
         try
         {
-            var notes = RequireStore().List(scope, sessionId)
+            var notes = RequireStore().List(scope, sessionId, workspaceRoot)
                 .Select(note => MemoryFunctions.ToView(scope, note))
                 .ToArray();
             return Serialize(new PluginMemoryList(notes, false),
@@ -92,12 +112,12 @@ internal sealed class PluginMemoryCapabilities
         }
     }
 
-    private JsonElement Find(MemoryScope scope, AgentSessionId? sessionId, PluginMemoryRequest request)
+    private JsonElement Find(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot, PluginMemoryRequest request)
     {
         var id = RequireId(request);
         try
         {
-            var note = RequireStore().Find(scope, id, sessionId) ??
+            var note = RequireStore().Find(scope, id, sessionId, workspaceRoot) ??
                        throw new PluginCapabilityException(
                            "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
             return Serialize(MemoryFunctions.ToView(scope, note),
@@ -113,7 +133,7 @@ internal sealed class PluginMemoryCapabilities
         }
     }
 
-    private JsonElement Write(MemoryScope scope, AgentSessionId? sessionId, PluginMemoryRequest request)
+    private JsonElement Write(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot, PluginMemoryRequest request)
     {
         var text = request.Input?.Text ?? request.Text;
         if (string.IsNullOrWhiteSpace(text))
@@ -126,7 +146,7 @@ internal sealed class PluginMemoryCapabilities
         var memory = RequireStore();
         try
         {
-            var outcome = memory.TryWrite(scope, id, text, sessionId);
+            var outcome = memory.TryWrite(scope, id, text, sessionId, workspaceRoot);
             if (outcome.Status == MemoryWriteStatus.NotFound)
                 throw new PluginCapabilityException(
                     "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
@@ -158,12 +178,12 @@ internal sealed class PluginMemoryCapabilities
         }
     }
 
-    private JsonElement Delete(MemoryScope scope, AgentSessionId? sessionId, PluginMemoryRequest request)
+    private JsonElement Delete(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot, PluginMemoryRequest request)
     {
         var id = RequireId(request);
         try
         {
-            var deleted = RequireStore().Delete(scope, id, sessionId);
+            var deleted = RequireStore().Delete(scope, id, sessionId, workspaceRoot);
             if (!deleted)
                 throw new PluginCapabilityException(
                     "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");

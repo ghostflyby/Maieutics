@@ -863,22 +863,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         SkillCatalogSnapshot snapshot;
         if (_workspaces is not null)
         {
-            var sessionParam = context.Request.Query["sessionId"].ToString();
-            var workspaceParam = context.Request.Query["workspaceRoot"].ToString();
-            if (!string.IsNullOrWhiteSpace(workspaceParam) &&
-                _workspaces.Registry.TryGetByPath(workspaceParam) is { } explicitWorkspace)
-            {
-                snapshot = _workspaces.Registry.GetSkillCatalog(explicitWorkspace.RootPath).Current;
-            }
-            else if (!string.IsNullOrWhiteSpace(sessionParam) &&
-                     AgentSessionId.TryParse(sessionParam, out var sessionId))
-            {
-                snapshot = _workspaces.ResolveSkillCatalog(sessionId).Current;
-            }
-            else
-            {
-                snapshot = _workspaces.Registry.GetSharedSkillCatalog().Current;
-            }
+            var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+            snapshot = workspaceRoot is not null
+                ? _workspaces.SkillCatalogs.GetCatalog(workspaceRoot).Current
+                : _workspaces.SkillCatalogs.GetSharedCatalog().Current;
         }
         else
         {

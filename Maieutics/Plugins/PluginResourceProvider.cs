@@ -15,8 +15,8 @@ internal sealed class PluginResourceProvider(PluginHostManager manager) : IResou
     public ResourceProviderClass Class => ResourceProviderClass.Custom;
     public bool FilterCatalogByOwnership => true;
     public IReadOnlyList<ResourceClaim> Claims =>
-        manager.AllActiveProviders(ReplExtensionPointName.ResourceProvider)
-            .Select(item => new ResourceClaim(item.Name)).ToArray();
+        manager.AllActiveResourceSchemes()
+            .Select(static scheme => new ResourceClaim(scheme)).ToArray();
 
     public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken) =>
         ListAsync(cancellationToken, sessionId: null);

@@ -4,7 +4,7 @@ namespace Maieutics.Mcp;
 
 internal interface IMaieuticsMcpController
 {
-    IReadOnlyList<MaieuticsMcpServerInfo> GetMcpServers();
+    IReadOnlyList<MaieuticsMcpServerInfo> GetMcpServers(string? workspaceRoot = null);
 
     /// <summary>Re-runs plugin MCP discovery and reconnects every server. Returns whether the
     /// refresh applied; false when no plugin host serves MCP in this process.</summary>

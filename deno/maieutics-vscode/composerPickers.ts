@@ -254,8 +254,9 @@ export async function refreshContextPrompt(
   prompt: PromptChoice,
   signal: AbortSignal,
   localize: PickerLocalizer,
+  promptScope?: { sessionId?: string; workspaceRoot?: string },
 ): Promise<PromptChoice> {
-  const { prompts } = await client.prompts(signal);
+  const { prompts } = await client.prompts(signal, promptScope);
   const current = prompts.find((item) =>
     item.referencable && item.serverId === prompt.serverId && item.name === prompt.name
   );

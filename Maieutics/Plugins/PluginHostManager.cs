@@ -214,7 +214,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             elicitationPresenter,
             broker,
             options.PluginApprovalsPath,
-            workspaces.Registry,
+            workspaces.SkillCatalogs,
             manifestVariables.Table,
             options.IncludeBuiltInPlugins,
             windowsPipeBootstrap,
@@ -882,7 +882,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
     }
 
-    internal PluginHostStatus GetStatus()
+    internal PluginHostStatus GetStatus(string? workspaceRoot = null)
     {
         Task? startup;
         Task? shutdown;
@@ -900,10 +900,31 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         int pendingApprovals;
         lock (_gate)
         {
-            pluginCount = _descriptors.Count;
-            registrationCount = _contributions.Registrations.Count;
+            if (workspaceRoot is null)
+            {
+                pluginCount = _descriptors.Count;
+                registrationCount = _contributions.Registrations.Count;
+                pendingApprovals = _approvals.BlockedCountLock;
+            }
+            else if (!IsContributionsEnabledLock(workspaceRoot))
+            {
+                pluginCount = 0;
+                registrationCount = 0;
+                pendingApprovals = 0;
+            }
+            else
+            {
+                var visibleIds = _descriptors
+                    .Where(descriptor => descriptor.Scope != PluginScope.Workspace ||
+                                         (descriptor.WorkspaceRoot is not null &&
+                                          WorkspaceRegistry.PathsEqual(descriptor.WorkspaceRoot, workspaceRoot)))
+                    .Select(static descriptor => descriptor.Id)
+                    .ToHashSet(StringComparer.Ordinal);
+                pluginCount = visibleIds.Count;
+                registrationCount = _contributions.Registrations.Count(registration => visibleIds.Contains(registration.PluginId));
+                pendingApprovals = visibleIds.Count(IsApprovalBlockedLock);
+            }
             controlConnected = _connection.Socket?.State == WebSocketState.Open;
-            pendingApprovals = _approvals.BlockedCountLock;
         }
 
         var hostProcessRequired = hostProcess is not null;
@@ -1225,7 +1246,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             // The root deno.json must exist before the host process starts: it carries the
             // process import map (host machinery plus the merged plugin entries) that the
             // host and every plugin worker resolve against.
-            _modules.WriteRootConfig(plan.ImportMerge.Imports);
+            _modules.WriteRootConfig(plan.ImportMerge.Imports, plan.ImportMerge.Scopes);
             _configPath = WriteConfigFile(_descriptors);
             _process = PluginHostProcess.Start(
                 new PluginHostProcessOptions(
@@ -1770,10 +1791,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     /// <summary>Acquires leases for plugin-discovered MCP servers that are ready and visible
     /// to <paramref name="workspaceRoot" />.</summary>
-    public Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
-        CancellationToken cancellationToken) =>
-        AcquireDynamicMcpLeasesAsync(workspaceRoot: null, cancellationToken);
-
     public async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
         string? workspaceRoot,
         CancellationToken cancellationToken)
@@ -2458,6 +2475,15 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// approval gate is re-checked here as depth: grants are rebuilt per reconcile, and a
     /// call racing a revoke must not slip through the microsecond between the state flip
     /// and the grant clear.</summary>
+    internal string? GetPluginWorkspaceRoot(string pluginId)
+    {
+        lock (_gate)
+        {
+            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            return descriptor is { Scope: PluginScope.Workspace } ? descriptor.WorkspaceRoot : null;
+        }
+    }
+
     internal bool IsCapabilityGranted(string pluginId, string capability)
     {
         lock (_gate)

@@ -40,10 +40,7 @@ internal sealed class ResourceFunctions(ResourceRegistry registry)
     {
         try
         {
-            var sessionId = WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-                            AgentSessionId.TryParse(text, out var parsed)
-                ? parsed
-                : (AgentSessionId?)null;
+            var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
             var resources = await registry.ListCatalogAsync(cancellationToken, sessionId).ConfigureAwait(false);
             return new ResourceCatalogResult(resources, registry.GetConflicts());
         }

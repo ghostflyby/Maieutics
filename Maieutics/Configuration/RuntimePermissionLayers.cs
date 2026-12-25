@@ -9,7 +9,8 @@ namespace Maieutics.Configuration;
 internal sealed class RuntimePermissionLayers(
     IMaieuticsRuntimeConfiguration configuration,
     PermissionOverrideRegistry overrides,
-    SessionWorkspaceRouter workspaces) : IPermissionLayerSource
+    SessionWorkspaceRouter workspaces,
+    WorkspacePermissionProfileStore workspaceProfiles) : IPermissionLayerSource
 {
     private readonly Lock _gate = new();
     private PermissionPreset? _presetOverride;
@@ -42,7 +43,7 @@ internal sealed class RuntimePermissionLayers(
     PermissionLayer? IPermissionLayerSource.GetWorkspaceProfile(AgentSessionId? sessionId)
     {
         return workspaces.TryResolve(sessionId) is { } workspace
-            ? workspaces.Registry.GetWorkspacePermissionsProfile(workspace.RootPath)
+            ? workspaceProfiles.GetProfile(workspace.RootPath)
             : null;
     }
 

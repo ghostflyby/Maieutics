@@ -341,7 +341,7 @@ internal interface IFrontendPluginSurface
 
 internal interface IFrontendPluginManagement
 {
-    FrontendPluginStatus[] GetStatus();
+    FrontendPluginStatus[] GetStatus(string? workspaceRoot = null);
     FrontendPluginDeclaration? Review(string pluginId);
     Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken);
     Task RevokeAsync(string pluginId, CancellationToken cancellationToken);

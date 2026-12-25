@@ -149,12 +149,6 @@ internal sealed class WorkspaceEditFunctions
             new[] { snapshot.RootPath, physical }, WorkspaceEditJsonSerializerContext.Default.StringArray));
     }
 
-    private static AgentSessionId? ParseSession(AIFunctionArguments arguments) =>
-        WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-        AgentSessionId.TryParse(text, out var parsed)
-            ? parsed
-            : null;
-
     /// <summary>Per-invocation risk for <c>apply_patch</c>: only a parsed document carrying a
     /// file deletion is destructive; an ordinary add/update stays the tool's mutating
     /// classification. An absent, unreadable, or unparsable patch is treated as destructive so
@@ -194,7 +188,7 @@ internal sealed class WorkspaceEditFunctions
         // surface; the URI resolution produces its own typed failure later.
         if (string.IsNullOrWhiteSpace(relativePath)) return;
 
-        var sessionId = ParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
         var workspace = _workspaces.Resolve(sessionId);
         if (!_instructionSurfaces.IsInstructionSurface(relativePath, workspace.RootPath)) return;
 
@@ -211,7 +205,7 @@ internal sealed class WorkspaceEditFunctions
     {
         if (_acquirer is null) return;
 
-        var sessionId = ParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
         var workspace = _workspaces.Resolve(sessionId);
         var snapshot = workspace.Capture();
         var logical = snapshot.ResolveLogical(uri, allowRoot: false);
@@ -246,7 +240,7 @@ internal sealed class WorkspaceEditFunctions
     {
         try
         {
-            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
+            var snapshot = _workspaces.Resolve(WorkspaceToolCalls.TryParseSessionId(arguments)).Capture();
             var logical = snapshot.ResolveLogical(uri, allowRoot: false);
             _ = snapshot.ToPhysicalPath(logical.Segments);
             GateInstructionSurface(WorkspaceRelativePath(uri), arguments);
@@ -300,7 +294,7 @@ internal sealed class WorkspaceEditFunctions
                     "workspace_file_too_large",
                     $"write_text writes at most {_maximumWriteBytes} UTF-8 bytes per file.");
 
-            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
+            var snapshot = _workspaces.Resolve(WorkspaceToolCalls.TryParseSessionId(arguments)).Capture();
             var bridgedChannel = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             if (bridgedChannel is { } channel)
             {
@@ -553,7 +547,7 @@ internal sealed class WorkspaceEditFunctions
                     "workspace_invalid_arguments",
                     "newText must differ from oldText.");
 
-            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
+            var snapshot = _workspaces.Resolve(WorkspaceToolCalls.TryParseSessionId(arguments)).Capture();
             var editBridged = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             if (editBridged is { } channel)
             {
@@ -990,7 +984,7 @@ internal sealed class WorkspaceEditFunctions
                 throw new WorkspaceException("workspace_invalid_arguments", "patch is required.");
 
             var document = ApplyPatchParser.Parse(patch);
-            var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
+            var snapshot = _workspaces.Resolve(WorkspaceToolCalls.TryParseSessionId(arguments)).Capture();
             var channel = WorkspaceToolCalls.AcquireBridge(_bridge, arguments);
             var files = ImmutableArray.CreateBuilder<ApplyPatchFileResult>(document.Files.Length);
             foreach (var change in document.Files)

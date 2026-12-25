@@ -83,7 +83,7 @@ public sealed class MaieuticsStatusTests
         Assert.Contains("last reload `rejected`", markdown);
         Assert.Contains("profile `profile`", markdown);
         Assert.Contains("Capabilities: no model profiles", markdown);
-        Assert.Contains("Workspace: fixed home", markdown);
+        Assert.Contains("Workspace: bound", markdown);
         Assert.Contains("Plugins: `Exited`", markdown);
         Assert.Contains("`server`: `Reconnecting`", markdown);
         Assert.Contains("`default`: generation `4`, state `busy` (default)", markdown);

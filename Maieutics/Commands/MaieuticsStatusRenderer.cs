@@ -88,7 +88,7 @@ internal static class MaieuticsStatusRenderer
         if (snapshot.Workspace is { } workspace)
         {
             output.Append("- Workspace: ")
-                .Append("fixed home")
+                .Append("bound")
                 .Append(" (version ")
                 .Append(MarkdownText.CodeSpan(workspace.Version.ToString()))
                 .AppendLine("; path redacted)");

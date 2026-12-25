@@ -399,7 +399,7 @@ public sealed class PromptOrchestratorTests
             return Task.FromResult(Entries);
         }
 
-        public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() => Providers;
+        public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders(string? workspaceRoot = null) => Providers;
     }
 
     private sealed class McpTool(AIFunction inner) : DelegatingAIFunction(inner), IMcpServerTool

@@ -1025,7 +1025,7 @@ export class ConversationPanel {
       if (!this.structured) return { skills: [], prompts: [] };
       const [skills, prompts] = await Promise.all([
         client.skills(signal, { sessionId: this.sessionId }),
-        client.prompts(signal),
+        client.prompts(signal, { sessionId: this.sessionId }),
       ]);
       return { skills: skills.skills, prompts: prompts.prompts };
     }
@@ -1890,6 +1890,7 @@ export class ConversationPanel {
         record.prompt,
         signal,
         this.localizePicker,
+        { sessionId: this.sessionId },
       );
       if (signal.aborted) return undefined;
       const selected = await this.collectPromptArguments(

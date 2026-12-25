@@ -115,7 +115,8 @@ internal sealed class AgentSessionRegistry : IDisposable
         string newWorkspaceRoot)
     {
         if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family &&
-            RequiredStore(family).CompareAndSetWorkspaceRoot(sessionId, expectedWorkspaceRoot, newWorkspaceRoot))
+            RequiredStore(family).TryUpdateWorkspaceRoot(
+                sessionId, newWorkspaceRoot, expectedWorkspaceRoot: expectedWorkspaceRoot))
         {
             lock (_gate)
             {

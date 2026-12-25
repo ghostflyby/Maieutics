@@ -223,7 +223,7 @@ public sealed class WorkspaceLinksTests
             $"%workspace open {project} as work",
             null,
             TestContext.Current.CancellationToken);
-        Assert.Contains("fixed home", opened.Markdown);
+        Assert.Contains("workspace home", opened.Markdown);
         Assert.Contains("`work`", opened.Markdown);
 
         var current = await executor.ExecuteAsync(

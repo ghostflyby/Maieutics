@@ -6,7 +6,6 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.DenoExecution;
 using Maieutics.Execution;
-using Maieutics.Frontend;
 using Maieutics.Mcp;
 using Maieutics.Memory;
 using Maieutics.Permissions;
@@ -42,8 +41,7 @@ public sealed class MultiWorkspaceTests
         string namedRoot;
         string manualRoot;
 
-        await using (var registry = new WorkspaceRegistry(
-                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        var registry = new WorkspaceRegistry(paths);
         {
             var firstEditor = registry.GetOrCreateForEditor("folder:/repos/alpha", "Alpha");
             var firstEditorAgain = registry.GetOrCreateForEditor("folder:/repos/alpha", "Alpha");
@@ -84,8 +82,7 @@ public sealed class MultiWorkspaceTests
             manualRoot = manual.RootPath;
         }
 
-        await using var reloaded = new WorkspaceRegistry(
-            paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+        var reloaded = new WorkspaceRegistry(paths);
         var listed = reloaded.ListWorkspaces();
         var roots = listed.Select(static item => item.Info.RootPath).ToHashSet(StringComparer.Ordinal);
         Assert.Contains(editorA, roots);
@@ -128,7 +125,8 @@ public sealed class MultiWorkspaceTests
         var discovery = await FrontendDiscoveryFile.ReadAsync(discoveryPath, TimeSpan.FromSeconds(20), token);
         var baseUrl = discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL.");
         var bearer = discovery.GetProperty("token").GetString() ?? throw new InvalidOperationException("Missing token.");
-        using var client = new HttpClient { BaseAddress = new Uri(baseUrl) };
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(baseUrl);
         client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", bearer);
 
@@ -372,8 +370,7 @@ public sealed class MultiWorkspaceTests
             """{"label":"Spoofed","editorWorkspaceId":"folder:/spoofed","createdUtc":"2026-01-01T00:00:00Z"}""",
             token);
 
-        await using var registry = new WorkspaceRegistry(
-            paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+        var registry = new WorkspaceRegistry(paths);
 
         // Untracked external directory must not be auto-loaded by TryGetByPath.
         Assert.Null(registry.TryGetByPath(untrustedDir));
@@ -444,8 +441,9 @@ public sealed class MultiWorkspaceTests
         string allocatedRoot;
         string legacyMigratedRoot;
 
-        await using (var registry = new WorkspaceRegistry(
-                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        var registry = new WorkspaceRegistry(paths);
+        await using (var skillCatalogs = new WorkspaceSkillCatalogRegistry(
+                         skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         using (var sessions = new AgentSessionRegistry(persistence, paths))
         {
             // Legacy <DataRoot>/workspaces migrates into <DataRoot>/workspaces/legacy and remains resolvable.
@@ -456,23 +454,30 @@ public sealed class MultiWorkspaceTests
             Assert.Equal("preserved\n", await File.ReadAllTextAsync(Path.Combine(legacyMigratedRoot, "legacy-note.txt"), token));
 
             // Shared skill catalog honors explicit Maieutics:Skills:WorkspaceRoot.
-            var sharedSkills = registry.GetSharedSkillCatalog().Current.Skills
+            var sharedSkills = skillCatalogs.GetSharedCatalog().Current.Skills
                 .Select(static s => s.Name).ToArray();
             Assert.Contains("shared-override", sharedSkills);
 
-            // Lazily allocated workspace persists when the session commits a turn.
-            var router = new SessionWorkspaceRouter(registry, sessions);
-            allocatedRoot = router.Resolve(sessionId).RootPath;
+            // Lazily allocated workspace persists when the session commits a turn, and concurrent
+            // Resolve() calls for the same unbound session allocate exactly one workspace.
+            var router = new SessionWorkspaceRouter(registry, skillCatalogs, sessions);
+            var workspacesBeforeConcurrent = registry.ListWorkspaces().Count;
+            var concurrentRoots = await Task.WhenAll(Enumerable.Range(0, 8)
+                .Select(_ => Task.Run(() => router.Resolve(sessionId).RootPath, token)));
+            allocatedRoot = concurrentRoots[0];
+            Assert.All(concurrentRoots, root => Assert.Equal(allocatedRoot, root));
+            Assert.Equal(workspacesBeforeConcurrent + 1, registry.ListWorkspaces().Count);
             var store = sessions.RequiredStore(sessionId);
             store.SetTitle(sessionId, "Persisted lazy session");
         }
 
         // After restart, the same session resolves to the persisted workspace rather than creating a new orphan.
-        await using (var registry2 = new WorkspaceRegistry(
-                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        var registry2 = new WorkspaceRegistry(paths);
+        await using (var skillCatalogs2 = new WorkspaceSkillCatalogRegistry(
+                         skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         using (var sessions2 = new AgentSessionRegistry(persistence, paths))
         {
-            var router2 = new SessionWorkspaceRouter(registry2, sessions2);
+            var router2 = new SessionWorkspaceRouter(registry2, skillCatalogs2, sessions2);
             var countBefore = registry2.ListWorkspaces().Count;
             Assert.Equal(allocatedRoot, router2.Resolve(sessionId).RootPath);
             Assert.Equal(countBefore, registry2.ListWorkspaces().Count);
@@ -480,11 +485,12 @@ public sealed class MultiWorkspaceTests
 
         // If the persisted workspace directory is deleted, Resolve fails closed instead of allocating an orphan.
         await TempArea.DeleteAsync(allocatedRoot, token);
-        await using (var registry3 = new WorkspaceRegistry(
-                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+        var registry3 = new WorkspaceRegistry(paths);
+        await using (var skillCatalogs3 = new WorkspaceSkillCatalogRegistry(
+                         skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         using (var sessions3 = new AgentSessionRegistry(persistence, paths))
         {
-            var router3 = new SessionWorkspaceRouter(registry3, sessions3);
+            var router3 = new SessionWorkspaceRouter(registry3, skillCatalogs3, sessions3);
             var countBefore = registry3.ListWorkspaces().Count;
             Assert.Throws<InvalidOperationException>(() => router3.Resolve(sessionId));
             Assert.Equal(countBefore, registry3.ListWorkspaces().Count);
@@ -506,9 +512,8 @@ public sealed class MultiWorkspaceTests
             TempRoot: Path.Combine(area.Path, "temp"));
         var skillsOptions = new SkillsOptions { Enabled = false };
 
-        await using (var registry = new WorkspaceRegistry(
-                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         {
+            var registry = new WorkspaceRegistry(paths);
             _ = registry.OpenOrCreateAtPath(externalDir, label: "Trusted External");
             Assert.False(File.Exists(Path.Combine(externalDir, ".maieutics", WorkspaceRegistry.MetadataFileName)));
 
@@ -539,9 +544,8 @@ public sealed class MultiWorkspaceTests
         }
 
         // Restarting also reads trusted metadata from .external-state and ignores the spoofed file.
-        await using (var restarted = new WorkspaceRegistry(
-                         paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         {
+            var restarted = new WorkspaceRegistry(paths);
             var info = restarted.TryGetInfo(externalDir);
             Assert.NotNull(info);
             Assert.Equal("Trusted External", info.Label);
@@ -608,10 +612,11 @@ public sealed class MultiWorkspaceTests
             unrelated.SetTitle(unrelatedSessionId, "Unrelated");
         }
 
-        await using var registry = new WorkspaceRegistry(
-            paths, skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+        var registry = new WorkspaceRegistry(paths);
+        await using var skillCatalogs = new WorkspaceSkillCatalogRegistry(
+            skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
         using var sessionRegistry = new AgentSessionRegistry(persistence, paths);
-        var router = new SessionWorkspaceRouter(registry, sessionRegistry);
+        var router = new SessionWorkspaceRouter(registry, skillCatalogs, sessionRegistry);
 
         var migrated = registry.TryGetByPath(legacyRoot);
         Assert.NotNull(migrated);
@@ -670,27 +675,28 @@ public sealed class MultiWorkspaceTests
 
         // Binding a brand-new session must not open or scan unrelated family databases.
         using var freshSessionRegistry = new AgentSessionRegistry(persistence, paths);
-        var freshRouter = new SessionWorkspaceRouter(registry, freshSessionRegistry);
+        var freshRouter = new SessionWorkspaceRouter(registry, skillCatalogs, freshSessionRegistry);
         Assert.Equal(0, freshSessionRegistry.OpenFamilyConnections);
         var brandNewSessionId = AgentSessionId.Create();
         _ = freshRouter.CreateAndBindManaged(brandNewSessionId);
         Assert.Equal(0, freshSessionRegistry.OpenFamilyConnections);
 
         // Concurrent plugin skill updates and enablement stay ordered with SkillCatalog snapshots.
-        var catalog = registry.GetSkillCatalog(expectedLegacyRoot);
+        var catalog = skillCatalogs.GetCatalog(expectedLegacyRoot);
         var descriptor = new SkillDescriptor(
             "plugin-skill", "Plugin skill", SkillSource.PluginPublished, expectedLegacyRoot,
             BodyPath: null, Diagnostic: null, BodyText: "body");
+        var skillRegistry = skillCatalogs;
         var workers = Enumerable.Range(0, 16).Select(index => Task.Run(() =>
         {
-            registry.UpdatePluginSkillContribution("p1", [descriptor]);
-            registry.SetPluginContributionsEnabled((index & 1) == 0);
+            skillRegistry.UpdatePluginSkillContribution("p1", [descriptor]);
+            skillRegistry.SetPluginContributionsEnabled((index & 1) == 0);
         }, token)).ToArray();
         await Task.WhenAll(workers);
-        registry.SetPluginContributionsEnabled(true);
-        registry.UpdatePluginSkillContribution("p1", [descriptor]);
+        skillCatalogs.SetPluginContributionsEnabled(true);
+        skillCatalogs.UpdatePluginSkillContribution("p1", [descriptor]);
         Assert.Contains(catalog.Current.Skills, static s => s.Name == "plugin-skill");
-        registry.SetPluginContributionsEnabled(false);
+        skillCatalogs.SetPluginContributionsEnabled(false);
         Assert.DoesNotContain(catalog.Current.Skills, static s => s.Name == "plugin-skill");
     }
 
@@ -703,15 +709,18 @@ public sealed class MultiWorkspaceTests
         var externalRoot = Directory.CreateDirectory(Path.Combine(area.Path, "external-repo")).FullName;
         var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
 
-        await using var registry = new WorkspaceRegistry(
-            paths,
+        var registry = new WorkspaceRegistry(paths);
+        await using var skillCatalogs = new WorkspaceSkillCatalogRegistry(
             new SkillsOptions { Enabled = false },
             TimeProvider.System,
             NullLogger<SkillCatalog>.Instance);
+        var profileStore = new WorkspacePermissionProfileStore(
+            registry,
+            NullLogger<WorkspacePermissionProfileStore>.Instance);
         using var sessionRegistry = new AgentSessionRegistry(familiesRoot: null, storeFactory: null);
-        var router = new SessionWorkspaceRouter(registry, sessionRegistry);
+        var router = new SessionWorkspaceRouter(registry, skillCatalogs, sessionRegistry);
         var overrides = new PermissionOverrideRegistry();
-        var layerSource = new ScopedTestPermissionLayers(router, overrides);
+        var layerSource = new ScopedTestPermissionLayers(router, profileStore, overrides);
         var acquirer = new PermissionPolicyAcquirer(
             () => layerSource,
             new WorkspacePermissionVariableSource(router));
@@ -800,6 +809,33 @@ public sealed class MultiWorkspaceTests
             }),
             token));
         Assert.Equal("workspace_read_forbidden", overrideDenied.Code);
+
+        // A workspace-scoped plugin cannot use workspace.read or memory.read to cross into another workspace.
+        var crossWorkspaceRead = await Assert.ThrowsAsync<PluginCapabilityException>(() => capabilities.ExecuteAsync(
+            "workspace:alpha/p",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "readText",
+                uri = "workspace://local/secret.txt",
+                workspaceRoot = workspaceB.RootPath
+            }),
+            token,
+            restrictedWorkspaceRoot: workspaceA.RootPath));
+        Assert.Equal("workspace_forbidden", crossWorkspaceRead.Code);
+
+        var memoryStore = new MemoryStore(paths, router);
+        var memoryCapabilities = new PluginMemoryCapabilities(memoryStore);
+        var crossWorkspaceMemory = Assert.Throws<PluginCapabilityException>(() => memoryCapabilities.Execute(
+            "workspace:alpha/p",
+            write: false,
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "list",
+                scope = "project",
+                sessionId = sessionB.Value.ToString("N")
+            }),
+            restrictedWorkspaceRoot: workspaceA.RootPath));
+        Assert.Equal("memory_forbidden", crossWorkspaceMemory.Code);
     }
 
     [Fact(Timeout = 60_000)]
@@ -810,13 +846,13 @@ public sealed class MultiWorkspaceTests
         var dataRoot = Path.Combine(area.Path, "data");
         var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
 
-        await using var registry = new WorkspaceRegistry(
-            paths,
+        var registry = new WorkspaceRegistry(paths);
+        await using var skillCatalogs = new WorkspaceSkillCatalogRegistry(
             new SkillsOptions { Enabled = false },
             TimeProvider.System,
             NullLogger<SkillCatalog>.Instance);
         using var sessionRegistry = new AgentSessionRegistry(familiesRoot: null, storeFactory: null);
-        var router = new SessionWorkspaceRouter(registry, sessionRegistry);
+        var router = new SessionWorkspaceRouter(registry, skillCatalogs, sessionRegistry);
 
         var sessionA = AgentSessionId.Create();
         var sessionB = AgentSessionId.Create();
@@ -855,19 +891,19 @@ public sealed class MultiWorkspaceTests
         coordinator.UnregisterCall(callB);
 
         // Workspace-scoped plugin skills and per-workspace enablement stay isolated between workspaces.
-        var catalogA = registry.GetSkillCatalog(workspaceA.RootPath);
-        var catalogB = registry.GetSkillCatalog(workspaceB.RootPath);
+        var catalogA = skillCatalogs.GetCatalog(workspaceA.RootPath);
+        var catalogB = skillCatalogs.GetCatalog(workspaceB.RootPath);
         var globalSkill = new SkillDescriptor("global-skill", "Global", SkillSource.PluginPublished, "/", null, null, "g");
         var alphaSkill = new SkillDescriptor("alpha-skill", "Alpha", SkillSource.PluginPublished, workspaceA.RootPath, null, null, "a");
-        registry.UpdatePluginSkillContribution("user:global", [globalSkill], ownerWorkspaceRoot: null);
-        registry.UpdatePluginSkillContribution("workspace:alpha/local", [alphaSkill], ownerWorkspaceRoot: workspaceA.RootPath);
+        skillCatalogs.UpdatePluginSkillContribution("user:global", [globalSkill], ownerWorkspaceRoot: null);
+        skillCatalogs.UpdatePluginSkillContribution("workspace:alpha/local", [alphaSkill], ownerWorkspaceRoot: workspaceA.RootPath);
 
         Assert.Contains(catalogA.Current.Skills, static s => s.Name == "global-skill");
         Assert.Contains(catalogA.Current.Skills, static s => s.Name == "alpha-skill");
         Assert.Contains(catalogB.Current.Skills, static s => s.Name == "global-skill");
         Assert.DoesNotContain(catalogB.Current.Skills, static s => s.Name == "alpha-skill");
 
-        registry.SetPluginContributionsEnabled(false, workspaceA.RootPath);
+        skillCatalogs.SetPluginContributionsEnabled(false, workspaceA.RootPath);
         Assert.DoesNotContain(catalogA.Current.Skills, static s => s.Name == "global-skill");
         Assert.DoesNotContain(catalogA.Current.Skills, static s => s.Name == "alpha-skill");
         Assert.Contains(catalogB.Current.Skills, static s => s.Name == "global-skill");
@@ -940,8 +976,8 @@ public sealed class MultiWorkspaceTests
         Assert.Equal(workspaceA.RootPath, discoveredWorkspacePlugin.WorkspaceRoot);
         Assert.StartsWith("workspace:", discoveredWorkspacePlugin.Id, StringComparison.Ordinal);
 
-        // User-layer plugins always beat workspace-layer plugins in PluginImportMerger even when
-        // the user plugin's id sorts after "workspace:...".
+        // User-layer plugins keep top-level Imports while independent workspace plugins land in
+        // per-plugin-root import map scopes so workspaces never exclude each other or shadow user imports.
         var zUserPlugin = discoveredWorkspacePlugin with
         {
             Id = "z-user-plugin",
@@ -950,21 +986,39 @@ public sealed class MultiWorkspaceTests
             WorkspaceRoot = null,
             Imports = [new PluginImportEntry("@shared/lib", "jsr:@user/lib@1", ValueWasArray: false)]
         };
-        var mergeResult = PluginImportMerger.Merge([discoveredWorkspacePlugin, zUserPlugin], new HashSet<string>());
-        Assert.DoesNotContain(zUserPlugin.Id, mergeResult.ExcludedPluginIds);
-        Assert.Contains(discoveredWorkspacePlugin.Id, mergeResult.ExcludedPluginIds);
+        var secondWorkspacePluginsDir = Path.Combine(workspaceB.RootPath, WorkspaceHome.StateDirectoryName, "plugins");
+        Directory.CreateDirectory(secondWorkspacePluginsDir);
+        var workspaceBPlugin = discoveredWorkspacePlugin with
+        {
+            Id = "workspace:beta/@test/ws-plugin",
+            RootDirectory = secondWorkspacePluginsDir,
+            Scope = PluginScope.Workspace,
+            WorkspaceRoot = workspaceB.RootPath,
+            Imports = [new PluginImportEntry("@shared/lib", "jsr:@ws/lib@2", ValueWasArray: false)]
+        };
+        var mergeResult = PluginImportMerger.Merge(
+            [discoveredWorkspacePlugin, workspaceBPlugin, zUserPlugin],
+            new HashSet<string>());
+        Assert.Empty(mergeResult.ExcludedPluginIds);
         Assert.Contains(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@user/lib@1");
+        Assert.NotNull(mergeResult.Scopes);
+        Assert.Equal(2, mergeResult.Scopes.Count);
+        Assert.Contains(mergeResult.Scopes, scope =>
+            scope.Value.Any(pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@1"));
+        Assert.Contains(mergeResult.Scopes, scope =>
+            scope.Value.Any(pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@2"));
     }
 
     private sealed class ScopedTestPermissionLayers(
         SessionWorkspaceRouter workspaces,
+        WorkspacePermissionProfileStore profiles,
         PermissionOverrideRegistry overrides) : IPermissionLayerSource
     {
         public PermissionLayer? AppDefaults => null;
         public PermissionLayer? WorkspaceProfile => null;
         public PermissionLayer? GetWorkspaceProfile(AgentSessionId? sessionId) =>
             workspaces.TryResolve(sessionId) is { } workspace
-                ? workspaces.Registry.GetWorkspacePermissionsProfile(workspace.RootPath)
+                ? profiles.GetProfile(workspace.RootPath)
                 : null;
         public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => overrides.TryGet(sessionId);
     }

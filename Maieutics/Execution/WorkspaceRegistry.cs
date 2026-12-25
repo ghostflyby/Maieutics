@@ -2,10 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Maieutics.Permissions;
-using Maieutics.Skills;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Execution;
 
@@ -39,22 +35,17 @@ internal sealed partial class WorkspaceRegistryJsonContext : JsonSerializerConte
 /// <summary>
 ///     Owns all active workspaces keyed purely by canonical <c>workspaceRoot</c> directory path.
 ///     Supports both managed workspaces under <c>&lt;DataRoot&gt;/workspaces/&lt;name&gt;/</c>
-///     and manually chosen workspace locations anywhere on disk. Each workspace holds its own
-///     <see cref="Workspace" /> home (<c>projects/</c>, <c>scratch/</c>, <c>.maieutics/</c>) and
-///     lazily created <see cref="SkillCatalog" /> watcher, disposed deterministically together.
+///     and manually chosen workspace locations anywhere on disk, isolating external workspace
+///     kernel state (metadata, link registries, permissions, and plugins) under
+///     <c>.external-state/&lt;sha256&gt;/</c>.
 /// </summary>
-internal sealed class WorkspaceRegistry(
-    ApplicationPaths paths,
-    SkillsOptions skillsOptions,
-    TimeProvider timeProvider,
-    ILogger<SkillCatalog> skillLogger) : IAsyncDisposable, IPluginSkillSink
+internal sealed class WorkspaceRegistry(ApplicationPaths paths)
 {
     internal const string MetadataFileName = "workspace.json";
     internal const string LocationsFileName = "locations.json";
     internal const string PermissionsFileName = "permissions.json";
     internal const string LegacyWorkspaceDirectoryName = "legacy";
-    private const string LegacyMigrationStagingDirectoryName = ".legacy-migrating";
-    private const string ExternalStateDirectoryName = ".external-state";
+    internal const string ExternalStateDirectoryName = ".external-state";
     private const int CurrentLocationsVersion = 1;
     private const int MaximumSlugLength = 32;
     private const int MaximumLabelLength = 200;
@@ -66,36 +57,17 @@ internal sealed class WorkspaceRegistry(
     private readonly string _managedRoot = NormalizePath(Path.Combine(paths.DataRoot, "workspaces"));
     private readonly string _locationsPath = Path.Combine(NormalizePath(Path.Combine(paths.DataRoot, "workspaces")), LocationsFileName);
     private readonly string _externalStateRoot = Path.Combine(NormalizePath(Path.Combine(paths.DataRoot, "workspaces")), ExternalStateDirectoryName);
-    private readonly SkillsOptions _skillsOptions = skillsOptions;
-    private readonly TimeProvider _timeProvider = timeProvider;
-    private readonly ILogger<SkillCatalog> _skillLogger = skillLogger;
     private readonly Workspace? _fixedWorkspace;
-    private readonly SkillCatalog? _fixedSkillCatalog;
     private readonly Dictionary<string, Workspace> _loadedWorkspaces = new(PathComparer);
     private readonly Dictionary<string, WorkspaceMetadata> _metadataByRoot = new(PathComparer);
-    private readonly Dictionary<string, SkillCatalog> _skillCatalogs = new(PathComparer);
     private readonly HashSet<string> _externalRoots = new(PathComparer);
-    private readonly Dictionary<string, (IReadOnlyList<SkillDescriptor> Descriptors, string? OwnerWorkspaceRoot)> _pluginSkills =
-        new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> _workspacePluginContributionsEnabled = new(PathComparer);
-    private readonly Dictionary<string, CachedPermissionsProfile> _permissionsProfiles = new(PathComparer);
-    private readonly TaskCompletionSource _disposalCompletion =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private SkillCatalog? _sharedSkillCatalog;
-    private bool _pluginContributionsEnabled = true;
     private bool _discovered;
-    private int _disposeState;
 
-    private WorkspaceRegistry(Workspace fixedWorkspace, SkillCatalog? fixedSkillCatalog)
-        : this(
-            new ApplicationPaths(NormalizePath(fixedWorkspace.RootPath), string.Empty, null, string.Empty),
-            new SkillsOptions { Enabled = false },
-            TimeProvider.System,
-            NullLogger<SkillCatalog>.Instance)
+    private WorkspaceRegistry(Workspace fixedWorkspace)
+        : this(new ApplicationPaths(NormalizePath(fixedWorkspace.RootPath), string.Empty, null, string.Empty))
     {
         _fixedWorkspace = fixedWorkspace;
-        _fixedSkillCatalog = fixedSkillCatalog;
         _managedRoot = NormalizePath(fixedWorkspace.RootPath);
         _locationsPath = string.Empty;
         _externalStateRoot = string.Empty;
@@ -107,10 +79,7 @@ internal sealed class WorkspaceRegistry(
         _discovered = true;
     }
 
-    private sealed record CachedPermissionsProfile(DateTime LastWriteUtc, long Length, PermissionLayer? Layer);
-
-    internal static WorkspaceRegistry Fixed(Workspace workspace, SkillCatalog? skillCatalog = null) =>
-        new(workspace, skillCatalog);
+    internal static WorkspaceRegistry Fixed(Workspace workspace) => new(workspace);
 
     internal string ManagedRoot => _managedRoot;
 
@@ -167,7 +136,6 @@ internal sealed class WorkspaceRegistry(
 
         lock (_gate)
         {
-            ThrowIfDisposed();
             if (_fixedWorkspace is not null)
                 return PathComparer.Equals(normalized, _managedRoot) ? _fixedWorkspace : null;
 
@@ -207,7 +175,6 @@ internal sealed class WorkspaceRegistry(
         Workspace created;
         lock (_gate)
         {
-            ThrowIfDisposed();
             if (_fixedWorkspace is not null) return _fixedWorkspace;
 
             EnsureDiscoveredLocked();
@@ -244,7 +211,6 @@ internal sealed class WorkspaceRegistry(
         Workspace created;
         lock (_gate)
         {
-            ThrowIfDisposed();
             if (_fixedWorkspace is not null) return _fixedWorkspace;
 
             EnsureDiscoveredLocked();
@@ -298,7 +264,6 @@ internal sealed class WorkspaceRegistry(
         Workspace opened;
         lock (_gate)
         {
-            ThrowIfDisposed();
             if (_fixedWorkspace is not null) return _fixedWorkspace;
 
             EnsureDiscoveredLocked();
@@ -345,7 +310,6 @@ internal sealed class WorkspaceRegistry(
         var normalized = NormalizePath(rootPath);
         lock (_gate)
         {
-            ThrowIfDisposed();
             if (_fixedWorkspace is not null) return rootPath;
             EnsureDiscoveredLocked();
             if (PathComparer.Equals(normalized, _managedRoot))
@@ -365,7 +329,6 @@ internal sealed class WorkspaceRegistry(
     {
         lock (_gate)
         {
-            ThrowIfDisposed();
             if (_fixedWorkspace is not null)
                 return [(BuildInfoLocked(_managedRoot), _fixedWorkspace)];
 
@@ -394,7 +357,6 @@ internal sealed class WorkspaceRegistry(
     {
         lock (_gate)
         {
-            ThrowIfDisposed();
             if (_fixedWorkspace is not null) return [_fixedWorkspace.RootPath];
 
             EnsureDiscoveredLocked();
@@ -414,53 +376,8 @@ internal sealed class WorkspaceRegistry(
         var normalized = NormalizePath(rootPath);
         lock (_gate)
         {
-            ThrowIfDisposed();
             EnsureDiscoveredLocked();
             return _metadataByRoot.ContainsKey(normalized) ? BuildInfoLocked(normalized) : null;
-        }
-    }
-
-    /// <summary>Gets or lazily creates the <see cref="SkillCatalog" /> watching one workspace's
-    /// <c>.agents/skills</c> plus user and built-in skills.</summary>
-    internal SkillCatalog GetSkillCatalog(string workspaceRoot)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
-        var normalized = NormalizePath(workspaceRoot);
-        lock (_gate)
-        {
-            ThrowIfDisposed();
-            if (_fixedSkillCatalog is not null) return _fixedSkillCatalog;
-            if (_skillCatalogs.TryGetValue(normalized, out var existing)) return existing;
-
-            var catalog = SkillCatalog.Create(
-                ComposeSkillRoots(normalized),
-                _timeProvider,
-                _skillLogger,
-                includeBuiltIns: true);
-            ApplyPluginSkillsLocked(catalog, normalized);
-            _skillCatalogs[normalized] = catalog;
-            return catalog;
-        }
-    }
-
-    /// <summary>Gets a workspace-free skill catalog (user, configured workspace override, plugin,
-    /// and built-in skills) for unaddressed queries that have no workspace context.</summary>
-    internal SkillCatalog GetSharedSkillCatalog()
-    {
-        lock (_gate)
-        {
-            ThrowIfDisposed();
-            if (_fixedSkillCatalog is not null) return _fixedSkillCatalog;
-            if (_sharedSkillCatalog is not null) return _sharedSkillCatalog;
-
-            var catalog = SkillCatalog.Create(
-                ComposeSkillRoots(workspaceRoot: null),
-                _timeProvider,
-                _skillLogger,
-                includeBuiltIns: true);
-            ApplyPluginSkillsLocked(catalog, workspaceRoot: null);
-            _sharedSkillCatalog = catalog;
-            return catalog;
         }
     }
 
@@ -475,218 +392,11 @@ internal sealed class WorkspaceRegistry(
         return Path.Combine(_externalStateRoot, ExternalStateKey(normalized), PermissionsFileName);
     }
 
-    /// <summary>Loads (with mtime/length caching and last-known-good retention on invalid JSON)
-    /// the per-workspace <c>permissions.json</c> layer, or null when none exists.</summary>
-    internal PermissionLayer? GetWorkspacePermissionsProfile(string workspaceRoot)
-    {
-        if (string.IsNullOrWhiteSpace(workspaceRoot)) return null;
-        var normalized = NormalizePath(workspaceRoot);
-        var path = GetPermissionsProfilePath(normalized);
-        var parentDirectory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(parentDirectory) &&
-            Directory.Exists(parentDirectory) &&
-            IsReparsePoint(parentDirectory))
-            return null;
-
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _disposeState) != 0) return null;
-            if (!File.Exists(path) || IsReparsePoint(path))
-            {
-                _permissionsProfiles.Remove(normalized);
-                return null;
-            }
-
-            FileInfo info;
-            try
-            {
-                info = new FileInfo(path);
-            }
-            catch (IOException)
-            {
-                return _permissionsProfiles.TryGetValue(normalized, out var existing) ? existing.Layer : null;
-            }
-
-            if (_permissionsProfiles.TryGetValue(normalized, out var cached) &&
-                cached.LastWriteUtc == info.LastWriteTimeUtc &&
-                cached.Length == info.Length)
-                return cached.Layer;
-
-            try
-            {
-                var loaded = PermissionProfileLoader.Load(path, baseDirectory: normalized);
-                _permissionsProfiles[normalized] = new CachedPermissionsProfile(info.LastWriteTimeUtc, info.Length, loaded);
-                return loaded;
-            }
-            catch (Exception exception) when (exception is PermissionException or IOException or UnauthorizedAccessException)
-            {
-                _skillLogger.LogWarning(
-                    exception,
-                    "The workspace permissions profile '{Path}' failed to load; keeping its last-known-good layer.",
-                    path);
-                return cached?.Layer;
-            }
-        }
-    }
-
-    public void UpdatePluginSkillContribution(
-        string pluginId,
-        IReadOnlyList<SkillDescriptor> descriptors,
-        string? ownerWorkspaceRoot = null)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(pluginId);
-        var normalizedOwner = string.IsNullOrWhiteSpace(ownerWorkspaceRoot)
-            ? null
-            : NormalizePath(ownerWorkspaceRoot);
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _disposeState) != 0) return;
-            _pluginSkills[pluginId] = (descriptors, normalizedOwner);
-            foreach (var (root, catalog) in _skillCatalogs)
-            {
-                if (normalizedOwner is null || PathComparer.Equals(root, normalizedOwner))
-                    catalog.UpdatePluginContribution(pluginId, descriptors);
-                else
-                    catalog.RemovePluginContribution(pluginId);
-            }
-
-            if (_sharedSkillCatalog is not null)
-            {
-                if (normalizedOwner is null)
-                    _sharedSkillCatalog.UpdatePluginContribution(pluginId, descriptors);
-                else
-                    _sharedSkillCatalog.RemovePluginContribution(pluginId);
-            }
-
-            if (_fixedSkillCatalog is not null)
-            {
-                if (normalizedOwner is null || PathComparer.Equals(_managedRoot, normalizedOwner))
-                    _fixedSkillCatalog.UpdatePluginContribution(pluginId, descriptors);
-                else
-                    _fixedSkillCatalog.RemovePluginContribution(pluginId);
-            }
-        }
-    }
-
-    public void RemovePluginSkillContribution(string pluginId)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(pluginId);
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _disposeState) != 0) return;
-            if (!_pluginSkills.Remove(pluginId)) return;
-            foreach (var catalog in SnapshotSkillCatalogsLocked())
-                catalog.RemovePluginContribution(pluginId);
-        }
-    }
-
-    /// <summary>Controls plugin skill contribution visibility host-wide or for one workspace.</summary>
-    public void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null)
-    {
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _disposeState) != 0) return;
-            if (!string.IsNullOrWhiteSpace(workspaceRoot))
-            {
-                var normalized = NormalizePath(workspaceRoot);
-                _workspacePluginContributionsEnabled[normalized] = enabled;
-                if (_skillCatalogs.TryGetValue(normalized, out var scopedCatalog))
-                    scopedCatalog.SetPluginContributionsEnabled(_pluginContributionsEnabled && enabled);
-                if (_fixedSkillCatalog is not null && PathComparer.Equals(_managedRoot, normalized))
-                    _fixedSkillCatalog.SetPluginContributionsEnabled(_pluginContributionsEnabled && enabled);
-                return;
-            }
-
-            _pluginContributionsEnabled = enabled;
-            foreach (var (root, catalog) in _skillCatalogs)
-                catalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(root));
-            _sharedSkillCatalog?.SetPluginContributionsEnabled(enabled);
-            _fixedSkillCatalog?.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(_managedRoot));
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (Interlocked.CompareExchange(ref _disposeState, 1, 0) != 0)
-        {
-            await _disposalCompletion.Task.ConfigureAwait(false);
-            return;
-        }
-
-        SkillCatalog[] catalogs;
-        lock (_gate)
-        {
-            catalogs = _skillCatalogs.Values
-                .Concat(_sharedSkillCatalog is null ? [] : [_sharedSkillCatalog])
-                .ToArray();
-            _skillCatalogs.Clear();
-            _sharedSkillCatalog = null;
-        }
-
-        Exception? failure = null;
-        try
-        {
-            await Task.WhenAll(catalogs.Select(static catalog => catalog.DisposeAsync().AsTask()))
-                .ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            failure = exception;
-        }
-
-        if (failure is null)
-            _disposalCompletion.TrySetResult();
-        else
-            _disposalCompletion.TrySetException(failure);
-
-        await _disposalCompletion.Task.ConfigureAwait(false);
-    }
-
     internal static string NormalizePath(string path) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-    private IEnumerable<(SkillSource Source, string RootDirectory)> ComposeSkillRoots(string? workspaceRoot)
-    {
-        if (!_skillsOptions.Enabled) yield break;
-
-        if (_skillsOptions.WorkspaceRoot is { Length: > 0 } configuredWorkspace)
-            yield return (SkillSource.Workspace, configuredWorkspace);
-        else if (!string.IsNullOrWhiteSpace(workspaceRoot))
-            yield return (SkillSource.Workspace, Path.Combine(workspaceRoot, ".agents", "skills"));
-
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (_skillsOptions.UserRoot is { Length: > 0 } userConfigured)
-            yield return (SkillSource.User, userConfigured);
-        else if (!string.IsNullOrWhiteSpace(userProfile))
-            yield return (SkillSource.User, Path.Combine(userProfile, ".agents", "skills"));
-    }
-
-    private void ApplyPluginSkillsLocked(SkillCatalog catalog, string? workspaceRoot)
-    {
-        catalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(workspaceRoot));
-        foreach (var (pluginId, (descriptors, ownerWorkspaceRoot)) in _pluginSkills)
-        {
-            if (ownerWorkspaceRoot is null ||
-                (workspaceRoot is not null && PathComparer.Equals(workspaceRoot, ownerWorkspaceRoot)))
-                catalog.UpdatePluginContribution(pluginId, descriptors);
-        }
-    }
-
-    private bool IsPluginEnabledForWorkspaceLocked(string? workspaceRoot)
-    {
-        if (!_pluginContributionsEnabled) return false;
-        if (workspaceRoot is null) return true;
-        return !_workspacePluginContributionsEnabled.TryGetValue(workspaceRoot, out var enabled) || enabled;
-    }
-
-    private SkillCatalog[] SnapshotSkillCatalogsLocked()
-    {
-        var list = new List<SkillCatalog>(_skillCatalogs.Count + 2);
-        list.AddRange(_skillCatalogs.Values);
-        if (_sharedSkillCatalog is not null) list.Add(_sharedSkillCatalog);
-        if (_fixedSkillCatalog is not null) list.Add(_fixedSkillCatalog);
-        return list.ToArray();
-    }
+    internal static bool PathsEqual(string left, string right) =>
+        PathComparer.Equals(NormalizePath(left), NormalizePath(right));
 
     private void EnsureDiscoveredLocked()
     {
@@ -698,93 +408,12 @@ internal sealed class WorkspaceRegistry(
             throw new InvalidOperationException(
                 $"The managed workspaces directory '{_managedRoot}' cannot be a symbolic link.");
 
-        MigrateLegacySingleWorkspaceLocked();
+        LegacyWorkspaceMigrator.MigrateIfNeeded(
+            _managedRoot,
+            ReadMetadataFromFileOrDefault,
+            WriteMetadataToFile);
         RefreshManagedDiscoveryLocked();
         LoadExternalLocationsLocked();
-    }
-
-    /// <summary>Migrates a legacy single-workspace <c>&lt;DataRoot&gt;/workspaces</c> layout
-    /// (which placed <c>projects/</c>, <c>scratch/</c>, and <c>.maieutics/</c> directly in the
-    /// container root) into <c>&lt;DataRoot&gt;/workspaces/legacy/</c> via a resumable staging
-    /// directory and atomic rename so interrupted migrations resume cleanly without splitting data.</summary>
-    private void MigrateLegacySingleWorkspaceLocked()
-    {
-        var legacyTarget = Path.Combine(_managedRoot, LegacyWorkspaceDirectoryName);
-        var staging = Path.Combine(_managedRoot, LegacyMigrationStagingDirectoryName);
-        var hasLegacyEntries = LooksLikeWorkspaceHome(_managedRoot);
-        var hasStaging = Directory.Exists(staging);
-        if (!hasLegacyEntries && !hasStaging) return;
-
-        Directory.CreateDirectory(staging);
-        foreach (var entry in Directory.EnumerateFileSystemEntries(_managedRoot))
-        {
-            var name = Path.GetFileName(entry);
-            if (string.Equals(name, LegacyWorkspaceDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, LegacyMigrationStagingDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, LocationsFileName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, ExternalStateDirectoryName, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (Directory.Exists(entry) &&
-                !IsReparsePoint(entry) &&
-                !string.Equals(name, WorkspaceHome.StateDirectoryName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(name, WorkspaceHome.ProjectsDirectoryName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(name, WorkspaceHome.ScratchDirectoryName, StringComparison.OrdinalIgnoreCase) &&
-                LooksLikeWorkspaceHome(entry))
-                continue;
-
-            MoveEntryResumable(entry, Path.Combine(staging, name));
-        }
-
-        var stagingMetadataPath = Path.Combine(staging, WorkspaceHome.StateDirectoryName, MetadataFileName);
-        var metadata = ReadMetadataFromFileOrDefault(stagingMetadataPath, staging) with { Label = "Legacy Workspace" };
-        WriteMetadataToFile(stagingMetadataPath, metadata);
-
-        if (!Directory.Exists(legacyTarget) && !File.Exists(legacyTarget))
-        {
-            Directory.Move(staging, legacyTarget);
-        }
-        else if (Directory.Exists(legacyTarget) && !IsReparsePoint(legacyTarget))
-        {
-            MergeDirectoryResumable(staging, legacyTarget);
-            Directory.Delete(staging, recursive: false);
-        }
-    }
-
-    private static void MoveEntryResumable(string source, string destination)
-    {
-        if (Directory.Exists(source))
-        {
-            if (IsReparsePoint(source))
-            {
-                if (!Directory.Exists(destination) && !File.Exists(destination))
-                    Directory.Move(source, destination);
-                return;
-            }
-
-            if (!Directory.Exists(destination) && !File.Exists(destination))
-            {
-                Directory.Move(source, destination);
-                return;
-            }
-
-            if (Directory.Exists(destination) && !IsReparsePoint(destination))
-            {
-                MergeDirectoryResumable(source, destination);
-                Directory.Delete(source, recursive: false);
-            }
-
-            return;
-        }
-
-        if (!File.Exists(destination) && !Directory.Exists(destination))
-            File.Move(source, destination);
-    }
-
-    private static void MergeDirectoryResumable(string sourceDir, string destinationDir)
-    {
-        foreach (var entry in Directory.EnumerateFileSystemEntries(sourceDir))
-            MoveEntryResumable(entry, Path.Combine(destinationDir, Path.GetFileName(entry)));
     }
 
     private void RefreshManagedDiscoveryLocked()
@@ -899,8 +528,8 @@ internal sealed class WorkspaceRegistry(
         (!string.IsNullOrEmpty(_externalStateRoot) &&
          (PathComparer.Equals(normalizedPath, _externalStateRoot) ||
           IsStrictlyInside(normalizedPath, _externalStateRoot))) ||
-        PathComparer.Equals(normalizedPath, Path.Combine(_managedRoot, LegacyMigrationStagingDirectoryName)) ||
-        IsStrictlyInside(normalizedPath, Path.Combine(_managedRoot, LegacyMigrationStagingDirectoryName));
+        PathComparer.Equals(normalizedPath, Path.Combine(_managedRoot, LegacyWorkspaceMigrator.StagingDirectoryName)) ||
+        IsStrictlyInside(normalizedPath, Path.Combine(_managedRoot, LegacyWorkspaceMigrator.StagingDirectoryName));
 
     private void EnsureNoWorkspaceNestingLocked(string candidate)
     {
@@ -1029,12 +658,12 @@ internal sealed class WorkspaceRegistry(
         }
     }
 
-    private static bool LooksLikeWorkspaceHome(string directory) =>
+    internal static bool LooksLikeWorkspaceHome(string directory) =>
         Directory.Exists(Path.Combine(directory, WorkspaceHome.StateDirectoryName)) ||
         Directory.Exists(Path.Combine(directory, WorkspaceHome.ProjectsDirectoryName)) ||
         Directory.Exists(Path.Combine(directory, WorkspaceHome.ScratchDirectoryName));
 
-    private static bool IsReparsePoint(string path) =>
+    internal static bool IsReparsePoint(string path) =>
         (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
     private string AllocateUniqueManagedName(string baseSlug)
@@ -1110,7 +739,4 @@ internal sealed class WorkspaceRegistry(
         var trimmed = label.Trim();
         return trimmed.Length <= MaximumLabelLength ? trimmed : trimmed[..MaximumLabelLength];
     }
-
-    private void ThrowIfDisposed() =>
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
 }

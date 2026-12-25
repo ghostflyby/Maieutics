@@ -565,7 +565,7 @@ public sealed class FrontendApiIntegrationTests
         private static readonly string Fingerprint = new('B', 64);
         public bool Approved { get; private set; }
         public bool Enabled { get; private set; } = true;
-        public FrontendPluginStatus[] GetStatus() => [];
+        public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null) => [];
         public void SetEnabled(bool enabled, string? workspaceRoot = null) => Enabled = enabled;
         public FrontendPluginDeclaration? Review(string id) => id == "test"
             ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
@@ -3842,6 +3842,7 @@ public sealed class FrontendApiIntegrationTests
         internal WorkspaceEditFunctions WorkspaceEdits => _host.Services.GetRequiredService<WorkspaceEditFunctions>();
         internal SessionWorkspaceRouter Workspaces => _host.Services.GetRequiredService<SessionWorkspaceRouter>();
         internal WorkspaceRegistry WorkspaceRegistry => _host.Services.GetRequiredService<WorkspaceRegistry>();
+        internal WorkspaceSkillCatalogRegistry SkillCatalogs => _host.Services.GetRequiredService<WorkspaceSkillCatalogRegistry>();
         internal PermissionOverrideRegistry PermissionOverrides => _host.Services.GetRequiredService<PermissionOverrideRegistry>();
         internal string FamiliesRoot => _host.Services.GetRequiredService<ApplicationPaths>().AgentFamiliesRoot;
 

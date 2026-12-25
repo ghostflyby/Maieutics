@@ -28,6 +28,8 @@ internal sealed class PluginWatcherReloadCoordinator(
 
     private FileSystemWatcher? _pluginWatcher;
     private FileSystemWatcher? _approvalWatcher;
+    private readonly Dictionary<string, FileSystemWatcher> _workspacePluginWatchers =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private CancellationTokenSource? _approvalWatcherDebounce;
     private CancellationTokenSource? _watcherDebounce;
     private readonly Dictionary<string, string> _pendingPluginChanges = new(StringComparer.Ordinal);
@@ -139,6 +141,7 @@ internal sealed class PluginWatcherReloadCoordinator(
             approvalWatcher?.Dispose();
             throw;
         }
+        SyncWorkspacePluginWatchers();
         logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", pluginsRoot);
         if (approvalWatcher is not null)
             logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", approvals.ApprovalsPath);
@@ -173,7 +176,10 @@ internal sealed class PluginWatcherReloadCoordinator(
     {
         lock (gate)
         {
-            if (sender is FileSystemWatcher && sender != _pluginWatcher) return;
+            if (sender is FileSystemWatcher watcher &&
+                watcher != _pluginWatcher &&
+                !_workspacePluginWatchers.ContainsValue(watcher))
+                return;
             if (args is RenamedEventArgs renamed) RecordPathLock(renamed.OldFullPath);
             RecordPathLock(args.FullPath);
             ScheduleLock(ref _watcherDebounce, ReloadPluginsAsync, args.FullPath);
@@ -283,18 +289,22 @@ internal sealed class PluginWatcherReloadCoordinator(
     {
         FileSystemWatcher? plugins;
         FileSystemWatcher? approvalFile;
+        FileSystemWatcher[] workspaceWatchers;
         lock (gate)
         {
             plugins = _pluginWatcher;
             approvalFile = _approvalWatcher;
             _pluginWatcher = null;
             _approvalWatcher = null;
+            workspaceWatchers = [.. _workspacePluginWatchers.Values];
+            _workspacePluginWatchers.Clear();
             _watcherDebounce?.Cancel();
             _approvalWatcherDebounce?.Cancel();
             _pendingPluginChanges.Clear();
         }
         plugins?.Dispose();
         approvalFile?.Dispose();
+        foreach (var watcher in workspaceWatchers) watcher.Dispose();
     }
 
     internal async Task StopAsync(CancellationToken shutdownBudget)
@@ -363,35 +373,135 @@ internal sealed class PluginWatcherReloadCoordinator(
         var roots = new HashSet<string>(comparer);
         processIsolatedRoots = new HashSet<string>(comparer);
         workers = false;
-        if (PluginManifest.TryLoad(pluginsRoot, manifestVariables, out var project, out _))
+        ScanPluginTree(pluginsRoot, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: false);
+
+        if (workspacePluginRootsAccessor is not null)
         {
-            var normalizedRoot = NormalizeRoot(pluginsRoot);
-            roots.Add(normalizedRoot);
-            workers = project.Workers.Count > 0;
-            if (PluginHostManager.RequiresProcessIsolation(project)) processIsolatedRoots.Add(normalizedRoot);
+            foreach (var (_, rawPluginsDir) in workspacePluginRootsAccessor())
+            {
+                if (string.IsNullOrWhiteSpace(rawPluginsDir) || !Directory.Exists(rawPluginsDir)) continue;
+                var parentDir = Path.GetDirectoryName(rawPluginsDir);
+                if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && IsReparsePoint(parentDir)) ||
+                    IsReparsePoint(rawPluginsDir))
+                    continue;
+                ScanPluginTree(rawPluginsDir, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: true);
+            }
         }
 
-        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(pluginsRoot))
+        return roots;
+    }
+
+    private void ScanPluginTree(
+        string treeRoot,
+        HashSet<string> roots,
+        HashSet<string> processIsolatedRoots,
+        ref bool workers,
+        StringComparison comparison,
+        bool rejectReparsePoints)
+    {
+        var normalizedTreeRoot = NormalizeRoot(treeRoot);
+        if (PluginManifest.TryLoad(normalizedTreeRoot, manifestVariables, out var project, out _))
+        {
+            roots.Add(normalizedTreeRoot);
+            workers |= project.Workers.Count > 0;
+            if (PluginHostManager.RequiresProcessIsolation(project)) processIsolatedRoots.Add(normalizedTreeRoot);
+        }
+
+        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(normalizedTreeRoot))
         {
             var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null ||
-                !Directory.Exists(packageDirectory) ||
-                !PluginManifest.TryLoad(packageDirectory, manifestVariables, out var package, out _))
-                continue;
+            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
+            if (rejectReparsePoints && IsReparsePoint(packageDirectory)) continue;
 
             var normalized = NormalizeRoot(packageDirectory);
-            if (!IsWithin(normalized, pluginsRoot, comparison))
+            if (!IsWithin(normalized, normalizedTreeRoot, comparison))
             {
-                WarnOutOfRootImportTargetOnce(normalized);
+                if (!rejectReparsePoints) WarnOutOfRootImportTargetOnce(normalized);
                 continue;
             }
 
+            if (!PluginManifest.TryLoad(normalized, manifestVariables, out var package, out _)) continue;
             workers |= package.Workers.Count > 0;
             roots.Add(normalized);
             if (PluginHostManager.RequiresProcessIsolation(package)) processIsolatedRoots.Add(normalized);
         }
+    }
 
-        return roots;
+    private static bool IsReparsePoint(string path) =>
+        (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+
+    private void SyncWorkspacePluginWatchers()
+    {
+        if (workspacePluginRootsAccessor is null) return;
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var comparer = StringComparer.FromComparison(comparison);
+        var desired = new HashSet<string>(comparer);
+        foreach (var (_, rawPluginsDir) in workspacePluginRootsAccessor())
+        {
+            if (string.IsNullOrWhiteSpace(rawPluginsDir) || !Directory.Exists(rawPluginsDir)) continue;
+            var parentDir = Path.GetDirectoryName(rawPluginsDir);
+            if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && IsReparsePoint(parentDir)) ||
+                IsReparsePoint(rawPluginsDir))
+                continue;
+            desired.Add(NormalizeRoot(rawPluginsDir));
+        }
+
+        var toDispose = new List<FileSystemWatcher>();
+        var toCreate = new List<string>();
+        lock (gate)
+        {
+            if (_pluginWatcher is null || _generation.IsCancellationRequested) return;
+            foreach (var (root, existing) in _workspacePluginWatchers.ToArray())
+            {
+                if (!desired.Contains(root))
+                {
+                    _workspacePluginWatchers.Remove(root);
+                    toDispose.Add(existing);
+                }
+            }
+
+            foreach (var root in desired)
+            {
+                if (!_workspacePluginWatchers.ContainsKey(root))
+                    toCreate.Add(root);
+            }
+        }
+
+        foreach (var stale in toDispose) stale.Dispose();
+
+        foreach (var root in toCreate)
+        {
+            FileSystemWatcher? created = null;
+            try
+            {
+                created = new FileSystemWatcher(root)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName |
+                                   NotifyFilters.DirectoryName | NotifyFilters.Size
+                };
+                created.Changed += OnPluginFileChanged;
+                created.Created += OnPluginFileChanged;
+                created.Deleted += OnPluginFileChanged;
+                created.Renamed += OnPluginFileChanged;
+                bool installed;
+                lock (gate)
+                {
+                    installed = _pluginWatcher is not null &&
+                                !_generation.IsCancellationRequested &&
+                                _workspacePluginWatchers.TryAdd(root, created);
+                    if (installed) created.EnableRaisingEvents = true;
+                }
+                if (!installed) created.Dispose();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                created?.Dispose();
+                logger.LogWarning(exception, "Could not watch workspace plugins directory '{PluginsRoot}'.", root);
+            }
+        }
     }
 
     private void WarnOutOfRootImportTargetOnce(string normalizedDirectory)
@@ -426,32 +536,8 @@ internal sealed class PluginWatcherReloadCoordinator(
     internal void RequestWorkspacePluginRefresh()
     {
         if (workspacePluginRootsAccessor is null) return;
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        var comparer = StringComparer.FromComparison(comparison);
-        var current = new HashSet<string>(comparer);
-        foreach (var (_, pluginsDir) in workspacePluginRootsAccessor())
-        {
-            if (string.IsNullOrWhiteSpace(pluginsDir) || !Directory.Exists(pluginsDir)) continue;
-            if ((File.GetAttributes(pluginsDir) & FileAttributes.ReparsePoint) != 0) continue;
-            var normalized = NormalizeRoot(pluginsDir);
-            if (File.Exists(Path.Combine(normalized, "maieutics.json")) ||
-                File.Exists(Path.Combine(normalized, "mcp.json")))
-                current.Add(normalized);
-        }
-
-        bool differs;
-        lock (gate)
-        {
-            var loaded = descriptors
-                .Where(static descriptor => descriptor.Scope == PluginScope.Workspace)
-                .Select(static descriptor => NormalizeRoot(descriptor.RootDirectory))
-                .ToHashSet(comparer);
-            differs = !loaded.SetEquals(current);
-        }
-
-        if (differs) RequestRestart();
+        SyncWorkspacePluginWatchers();
+        if (LocalPluginSetDiffers()) RequestRestart();
     }
 
     internal void RequestRestart(CancellationToken? generation = null)

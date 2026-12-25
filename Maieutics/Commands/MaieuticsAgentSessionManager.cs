@@ -486,7 +486,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         }
         else if (boundWorkspace is not null && store is not null)
         {
-            store.BindWorkspaceRoot(sessionId, boundWorkspace.RootPath);
+            store.EnsureWorkspaceRoot(sessionId, boundWorkspace.RootPath);
         }
 
         lock (_gate)
@@ -534,7 +534,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 return false;
 
             if (_workspaces?.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label) is { } bound)
-                store.SetWorkspaceRoot(sessionId, bound.RootPath);
+                store.TryUpdateWorkspaceRoot(sessionId, bound.RootPath, overwrite: true);
             return true;
         }
 

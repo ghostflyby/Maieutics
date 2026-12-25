@@ -11,15 +11,22 @@ namespace Maieutics.Execution;
 /// </summary>
 internal sealed class SessionWorkspaceRouter(
     WorkspaceRegistry registry,
+    WorkspaceSkillCatalogRegistry skillCatalogs,
     AgentSessionRegistry sessionRegistry)
 {
     private readonly Lock _gate = new();
+    private readonly Lock _allocationGate = new();
     private readonly Dictionary<AgentSessionId, string> _bindings = [];
 
     internal static SessionWorkspaceRouter Fixed(Workspace workspace, SkillCatalog? skillCatalog = null) =>
-        new(WorkspaceRegistry.Fixed(workspace, skillCatalog), new AgentSessionRegistry(familiesRoot: null, storeFactory: null));
+        new(
+            WorkspaceRegistry.Fixed(workspace),
+            WorkspaceSkillCatalogRegistry.Fixed(workspace.RootPath, skillCatalog),
+            new AgentSessionRegistry(familiesRoot: null, storeFactory: null));
 
     internal WorkspaceRegistry Registry => registry;
+
+    internal WorkspaceSkillCatalogRegistry SkillCatalogs => skillCatalogs;
 
     /// <summary>Resolves the workspace currently bound to <paramref name="sessionId" />, or null
     /// when no workspace is bound yet.</summary>
@@ -98,23 +105,22 @@ internal sealed class SessionWorkspaceRouter(
             throw new InvalidOperationException(
                 "No workspace is bound to this call; a session or explicit workspace root is required.");
 
-        if (sessionRegistry.FindSessionDescriptor(addressed) is { WorkspaceRoot: { Length: > 0 } missingRoot })
-            throw new InvalidOperationException(
-                $"The workspace '{missingRoot}' bound to session '{addressed}' is unavailable.");
-
-        var created = registry.CreateManaged();
-        Workspace resolved;
-        lock (_gate)
+        lock (_allocationGate)
         {
-            if (_bindings.TryGetValue(addressed, out var racedRoot) &&
-                registry.TryGetByPath(racedRoot) is { } raced)
-                return raced;
-            _bindings[addressed] = created.RootPath;
-            resolved = created;
-        }
+            if (TryResolve(addressed) is { } raced) return raced;
+            if (sessionRegistry.FindSessionDescriptor(addressed) is { WorkspaceRoot: { Length: > 0 } missingRoot })
+                throw new InvalidOperationException(
+                    $"The workspace '{missingRoot}' bound to session '{addressed}' is unavailable.");
 
-        sessionRegistry.RecordWorkspaceRoot(addressed, resolved.RootPath);
-        return resolved;
+            var created = registry.CreateManaged();
+            lock (_gate)
+            {
+                _bindings[addressed] = created.RootPath;
+            }
+
+            sessionRegistry.RecordWorkspaceRoot(addressed, created.RootPath);
+            return created;
+        }
     }
 
     /// <summary>Resolves the skill catalog for <paramref name="sessionId" />, falling back to the
@@ -122,8 +128,8 @@ internal sealed class SessionWorkspaceRouter(
     internal SkillCatalog ResolveSkillCatalog(AgentSessionId? sessionId)
     {
         return TryResolve(sessionId) is { } workspace
-            ? registry.GetSkillCatalog(workspace.RootPath)
-            : registry.GetSharedSkillCatalog();
+            ? skillCatalogs.GetCatalog(workspace.RootPath)
+            : skillCatalogs.GetSharedCatalog();
     }
 
     internal Workspace BindEditorWorkspace(

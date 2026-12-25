@@ -25,17 +25,11 @@ internal interface ISystemPromptSource
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken) => GetSystemPromptsAsync(cancellationToken);
 
-    IReadOnlyCollection<string> ActiveExtensionPoints() => [];
+    IReadOnlyCollection<string> ActiveExtensionPoints(string? workspaceRoot = null) => [];
 
-    IReadOnlyCollection<string> ActiveExtensionPoints(string? workspaceRoot) => ActiveExtensionPoints();
+    IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders(string? workspaceRoot = null) => [];
 
-    IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() => [];
-
-    IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders(string? workspaceRoot) => DescribeProviders();
-
-    bool IsBuiltInPluginAvailable(string pluginId) => false;
-
-    bool IsBuiltInPluginAvailable(string pluginId, string? workspaceRoot) => IsBuiltInPluginAvailable(pluginId);
+    bool IsBuiltInPluginAvailable(string pluginId, string? workspaceRoot = null) => false;
 }
 
 /// <summary>One plugin that can contribute system instructions, for the contributor catalog.</summary>

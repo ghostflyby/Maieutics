@@ -169,7 +169,7 @@ internal sealed class MaieuticsCommandExecutor
             }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Mcp, StringComparison.OrdinalIgnoreCase))
-                return new MaieuticsCommandAnswer(ExecuteMcpCommand(arguments), MovedForeground: false);
+                return new MaieuticsCommandAnswer(ExecuteMcpCommand(arguments, session), MovedForeground: false);
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Plugin, StringComparison.OrdinalIgnoreCase))
             {
@@ -293,7 +293,7 @@ internal sealed class MaieuticsCommandExecutor
             MaieuticsCommandException.CommandError, "Unknown model command or invalid arguments.");
     }
 
-    private string ExecuteMcpCommand(string[] arguments)
+    private string ExecuteMcpCommand(string[] arguments, AgentSessionId? session)
     {
         if (_mcpController is null)
             throw new MaieuticsCommandException(
@@ -301,7 +301,7 @@ internal sealed class MaieuticsCommandExecutor
 
         if (arguments.Length == 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.List, StringComparison.OrdinalIgnoreCase))
-            return RenderMcpList(_mcpController.GetMcpServers());
+            return RenderMcpList(_mcpController.GetMcpServers(ResolveWorkspaceRoot(session)));
 
         throw new MaieuticsCommandException(
             MaieuticsCommandException.CommandError, "Unknown MCP command or invalid arguments.");
@@ -1053,7 +1053,7 @@ internal sealed class MaieuticsCommandExecutor
         var output = new StringBuilder("### Current workspace\n\n");
         output.Append("- Root: ")
             .Append(MarkdownText.CodeSpan(selection.RootPath))
-            .Append(" (fixed home)")
+            .Append(" (workspace home)")
             .AppendLine();
 
         var links = selection.Links;

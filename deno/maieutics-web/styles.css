@@ -309,6 +309,32 @@
     font-size: 11.5px;
     justify-content: center;
   }
+  .mweb-workspace-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mui-space-2);
+    padding: var(--mui-space-2);
+    border: 1px solid var(--mui-border-subtle);
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-surface-subtle);
+  }
+  .mweb-workspace-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mui-space-1);
+    font-size: 11.5px;
+    color: var(--mui-muted);
+  }
+  .mweb-workspace-field input {
+    inline-size: 100%;
+    min-block-size: 28px;
+    font-size: 12px;
+    background: var(--mui-input-surface);
+    color: var(--mui-text);
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-control-radius);
+    padding-inline: var(--mui-space-2);
+  }
   .mweb-sidebar-search {
     display: block;
   }

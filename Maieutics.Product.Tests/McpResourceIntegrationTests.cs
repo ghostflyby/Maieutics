@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Mcp;
 using Microsoft.Extensions.AI;
@@ -276,7 +277,7 @@ public sealed class McpResourceIntegrationTests
                 _currentGeneration = generation;
             }
 
-            public IReadOnlyList<McpResourceServerAccess> GetResourceServers()
+            public IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId = null)
             {
                 return _currentGeneration is { } value
                     ? [new McpResourceServerAccess("test-server", value.GetResourceCatalog(), value)]

@@ -168,8 +168,8 @@ export interface BrowserConnectedShellModel {
       readonly workspaces: readonly WorkspaceInfo[];
       readonly selectedRoot?: string;
       readonly onSelect: (rootPath: string | undefined) => void;
-      readonly onCreateManaged: () => void;
-      readonly onOpenPath: () => void;
+      readonly onCreateManaged: (name?: string) => void;
+      readonly onOpenPath: (rootPath: string) => void;
     };
     readonly filter: string;
     readonly modal: boolean;

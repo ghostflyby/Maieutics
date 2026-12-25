@@ -155,6 +155,18 @@ internal static class WorkspaceToolCalls
         return ScriptInvocationContext.TryGet(arguments)?.SessionId;
     }
 
+    internal static AgentSessionId? TryParseSessionId(AIFunctionArguments arguments)
+    {
+        if (arguments.Context?.TryGetValue(typeof(AgentToolContext), out var value) == true &&
+            value is AgentToolContext context)
+            return context.SessionId;
+
+        return ScriptInvocationContext.TryGet(arguments)?.SessionId is { } text &&
+               AgentSessionId.TryParse(text, out var parsed)
+            ? parsed
+            : null;
+    }
+
     internal static WorkspaceBridgeChannel? AcquireBridge(
         IWorkspaceIoBridge? bridge,
         AIFunctionArguments arguments)

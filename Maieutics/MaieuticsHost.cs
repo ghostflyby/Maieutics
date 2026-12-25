@@ -220,6 +220,8 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(applicationPaths);
         builder.Services.AddSingleton<WorkspaceRegistry>();
+        builder.Services.AddSingleton<WorkspaceSkillCatalogRegistry>();
+        builder.Services.AddSingleton<WorkspacePermissionProfileStore>();
         builder.Services.AddSingleton<AgentSessionRegistry>();
         builder.Services.AddSingleton<SessionWorkspaceRouter>();
         builder.Services.AddSingleton<IPermissionVariableSource, WorkspacePermissionVariableSource>();
@@ -497,8 +499,13 @@ public static partial class MaieuticsHost
 internal sealed class FrontendPluginManagement(
     PluginHostManager manager) : IFrontendPluginManagement
 {
-    public FrontendPluginStatus[] GetStatus() => manager.ContributionsEnabled
-        ? manager.ListPluginApprovals().Take(256)
+    public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null) => manager.IsContributionsEnabled(workspaceRoot)
+        ? manager.ListPluginApprovals()
+            .Where(plugin => workspaceRoot is null ||
+                             plugin.Scope != PluginScope.Workspace ||
+                             (plugin.WorkspaceRoot is not null &&
+                              WorkspaceRegistry.PathsEqual(plugin.WorkspaceRoot, workspaceRoot)))
+            .Take(256)
             .Select(plugin =>
             {
                 var (schema, settings) = manager.DescribePluginSettings(plugin.PluginId);

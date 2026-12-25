@@ -24,13 +24,15 @@ internal sealed class MaieuticsStatusProvider(
     internal MaieuticsStatusSnapshot Capture(AgentSessionId? sessionId = null)
     {
         var addressed = sessionId ?? session.Id;
+        var workspace = workspaces.TryResolve(addressed);
+        var workspaceRoot = workspace?.RootPath;
         var skills = workspaces.ResolveSkillCatalog(addressed).Current;
         var contributors = session.PromptOrchestrator.DescribeContributors();
         var prompts = new PromptStatus(
             contributors.Count,
             contributors.Count(static contributor => contributor.Enabled),
             session.PromptReports.Get(addressed));
-        var profiles = subagentProfiles.Snapshot()
+        var profiles = subagentProfiles.Snapshot(workspaceRoot)
             .Select(static profile => new SubagentProfileStatus(
                 profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
             .ToArray();
@@ -46,9 +48,9 @@ internal sealed class MaieuticsStatusProvider(
 
         return new MaieuticsStatusSnapshot(
             runtimeStatus,
-            workspaces.TryResolve(addressed)?.Capture(),
-            pluginHosts.GetStatus(),
-            mcpController.GetMcpServers(),
+            workspace?.Capture(),
+            pluginHosts.GetStatus(workspaceRoot),
+            mcpController.GetMcpServers(workspaceRoot),
             replRegistry.List(addressed),
             new SkillCatalogStatus(
                 skills.Skills.Length,

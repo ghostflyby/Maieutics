@@ -71,13 +71,19 @@ internal sealed class MemoryStore
         _projectAccessor = projectAccessor;
     }
 
+    internal string? ResolveProjectWorkspaceRoot(AgentSessionId? sessionId) =>
+        _projectAccessor(sessionId);
+
     /// <summary>Lists one scope's notes, oldest first.</summary>
-    internal IReadOnlyList<MemoryNote> List(MemoryScope scope, AgentSessionId? sessionId = null)
+    internal IReadOnlyList<MemoryNote> List(
+        MemoryScope scope,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         lock (_gate)
         {
             EnsureLoaded();
-            var key = Key(scope, sessionId);
+            var key = Key(scope, sessionId, workspaceRoot);
             return _scopes.TryGetValue(key, out var notes) ? [.. notes] : [];
         }
     }
@@ -100,13 +106,18 @@ internal sealed class MemoryStore
     }
 
     /// <summary>Atomically creates or replaces one note without losing limit and missing-id outcomes.</summary>
-    internal MemoryWriteOutcome TryWrite(MemoryScope scope, string? id, string text, AgentSessionId? sessionId = null)
+    internal MemoryWriteOutcome TryWrite(
+        MemoryScope scope,
+        string? id,
+        string text,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         var trimmed = Normalize(text);
         lock (_gate)
         {
             EnsureLoaded();
-            var key = Key(scope, sessionId);
+            var key = Key(scope, sessionId, workspaceRoot);
             if (!_scopes.TryGetValue(key, out var notes))
                 _scopes[key] = notes = [];
 
@@ -134,12 +145,16 @@ internal sealed class MemoryStore
     }
 
     /// <summary>Deletes one note; returns false when the scope holds no such note.</summary>
-    internal bool Delete(MemoryScope scope, string id, AgentSessionId? sessionId = null)
+    internal bool Delete(
+        MemoryScope scope,
+        string id,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         lock (_gate)
         {
             EnsureLoaded();
-            if (!_scopes.TryGetValue(Key(scope, sessionId), out var notes)) return false;
+            if (!_scopes.TryGetValue(Key(scope, sessionId, workspaceRoot), out var notes)) return false;
             var removed = notes.RemoveAll(note => string.Equals(note.Id, id, StringComparison.Ordinal)) > 0;
             if (removed) Persist();
             return removed;
@@ -147,12 +162,16 @@ internal sealed class MemoryStore
     }
 
     /// <summary>Reads one note, or null when it does not exist.</summary>
-    internal MemoryNote? Find(MemoryScope scope, string id, AgentSessionId? sessionId = null)
+    internal MemoryNote? Find(
+        MemoryScope scope,
+        string id,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         lock (_gate)
         {
             EnsureLoaded();
-            return _scopes.TryGetValue(Key(scope, sessionId), out var notes)
+            return _scopes.TryGetValue(Key(scope, sessionId, workspaceRoot), out var notes)
                 ? notes.FirstOrDefault(note => string.Equals(note.Id, id, StringComparison.Ordinal))
                 : null;
         }
@@ -194,10 +213,10 @@ internal sealed class MemoryStore
         return true;
     }
 
-    private string Key(MemoryScope scope, AgentSessionId? sessionId)
+    private string Key(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot = null)
     {
         if (scope == MemoryScope.User) return "user";
-        var project = _projectAccessor(sessionId);
+        var project = workspaceRoot ?? _projectAccessor(sessionId);
         return project is null ? "project:" : "project:" + project;
     }
 

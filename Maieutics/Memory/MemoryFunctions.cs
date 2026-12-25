@@ -52,12 +52,6 @@ internal sealed class MemoryFunctions
             BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
-    private static AgentSessionId? ParseSession(AIFunctionArguments arguments) =>
-        WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-        AgentSessionId.TryParse(text, out var parsed)
-            ? parsed
-            : null;
-
     [Description("Lists durable memory notes.")]
     private ValueTask<MemoryListView> ListAsync(
         AIFunctionArguments arguments,
@@ -66,7 +60,7 @@ internal sealed class MemoryFunctions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var sessionId = ParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
         if (scope is null)
         {
             var all = _store.List(MemoryScope.User, sessionId)
@@ -95,7 +89,7 @@ internal sealed class MemoryFunctions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var sessionId = ParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
         var parsed = MemoryStore.ParseScope(scope) ??
                      throw new AgentToolException("memory_scope_invalid", "scope must be 'user' or 'project'.");
         try
@@ -122,7 +116,7 @@ internal sealed class MemoryFunctions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var sessionId = ParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
         var parsed = MemoryStore.ParseScope(scope) ??
                      throw new AgentToolException("memory_scope_invalid", "scope must be 'user' or 'project'.");
         var deleted = _store.Delete(parsed, id, sessionId);

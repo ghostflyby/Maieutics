@@ -178,7 +178,7 @@ internal sealed class FrontendManagement(
                 PermissionKinds.GetName(pair.Key), pair.Value.AllowAll, pair.Value.DenyAll,
                 pair.Value.Allow.Count, pair.Value.Deny.Count)).ToArray(),
             snapshot.Plugins.State.ToString(),
-            plugins.GetStatus(),
+            plugins.GetStatus(workspaceSnapshot.RootPath),
             ToSandbox(sandboxPolicy.GetStatus(id)),
             ToPromptOrchestration(sessionManager, id),
             snapshot.SubagentProfiles?
@@ -501,7 +501,7 @@ internal sealed class FrontendManagement(
     internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled, string? workspaceRoot = null)
     {
         plugins.SetEnabled(enabled, workspaceRoot);
-        return plugins.GetStatus();
+        return plugins.GetStatus(workspaceRoot);
     }
 
     internal async Task<FrontendPluginDeclaration> RevokePluginAsync(

@@ -205,7 +205,7 @@ internal sealed class WorkspaceBridgeFunctions
                 "workspace_bridge_inactive",
                 "No IDE frontend is serving the workspace file system; the caller falls back to direct file I/O.");
 
-        return (channel, _workspaces.Resolve(TryParseSession(arguments)).Capture().ResolveLogical(uri, allowRoot));
+        return (channel, _workspaces.Resolve(WorkspaceToolCalls.TryParseSessionId(arguments)).Capture().ResolveLogical(uri, allowRoot));
     }
 
     private void EnforcePolicy(
@@ -215,7 +215,7 @@ internal sealed class WorkspaceBridgeFunctions
     {
         if (_acquirer is not { } acquirer) return;
 
-        var sessionId = TryParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
         var workspace = _workspaces.Resolve(sessionId);
         if (sessionId is null)
         {
@@ -246,20 +246,12 @@ internal sealed class WorkspaceBridgeFunctions
     /// like every other gate; the write baseline never loosens it.</summary>
     private void GateInstructionSurface(string relativePath, AIFunctionArguments arguments)
     {
-        var sessionId = TryParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
         var workspace = _workspaces.Resolve(sessionId);
         if (!_instructionSurfaces.IsInstructionSurface(relativePath, workspace.RootPath)) return;
 
         WorkspacePermissionSurface.EnforceInstructions(_acquirer, workspace, relativePath, sessionId,
             _instructionSurfaces);
-    }
-
-    private static AgentSessionId? TryParseSession(AIFunctionArguments arguments)
-    {
-        return WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-               AgentSessionId.TryParse(text, out var sessionId)
-            ? sessionId
-            : null;
     }
 
     /// <summary>The coverage ruling for the shim's endpoints: a path outside the

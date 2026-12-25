@@ -174,7 +174,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             statusProvider,
             subagentEvents,
             skillCatalog: null,
-            promptServers is null ? null : promptServers.GetPromptServers,
+            promptServers.GetPromptServers,
             memory,
             plans,
             runStreams,

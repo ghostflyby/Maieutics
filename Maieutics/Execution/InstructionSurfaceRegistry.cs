@@ -25,8 +25,8 @@ internal sealed class InstructionSurfaceRegistry
     }
 
     internal InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? declaredPatterns = null)
-        : this(declaredPatterns is null ? (Func<string?, IReadOnlyList<string>>?)null : _ => declaredPatterns())
     {
+        _declaredPatterns = declaredPatterns is null ? null : _ => declaredPatterns();
     }
 
     internal static InstructionSurfaceRegistry Core { get; } = new((Func<string?, IReadOnlyList<string>>?)null);

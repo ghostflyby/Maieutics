@@ -1349,15 +1349,14 @@ export class BrowserApplication {
               this.selectedWorkspaceRoot = rootPath;
               this.changed();
             },
-            onCreateManaged: () => {
-              const name = prompt(this.localize("createWorkspacePrompt"), "");
-              if (name === null) return;
-              this.act(() => this.createOrOpenWorkspace({ name: name.trim() || undefined }));
+            onCreateManaged: (name?: string) => {
+              const trimmed = name?.trim();
+              this.act(() => this.createOrOpenWorkspace({ name: trimmed || undefined }));
             },
-            onOpenPath: () => {
-              const path = prompt(this.localize("openWorkspacePathPrompt"), "");
-              if (path === null || path.trim().length === 0) return;
-              this.act(() => this.createOrOpenWorkspace({ rootPath: path.trim() }));
+            onOpenPath: (path: string) => {
+              const trimmed = path.trim();
+              if (trimmed.length === 0) return;
+              this.act(() => this.createOrOpenWorkspace({ rootPath: trimmed }));
             },
           }
           : undefined,

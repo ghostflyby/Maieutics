@@ -27,7 +27,7 @@ export interface Capabilities {
   protocolVersion: number;
   serverVersion: string;
   session: SessionInfo;
-  /** Legacy single-workspace root; absent on multi-workspace servers. */
+  /** Bound workspace root of the foreground session when already resolved; absent when unbound. */
   workspaceRoot?: string;
   /** Default managed workspaces prefix (`<DataRoot>/workspaces`). */
   workspacesRoot?: string;

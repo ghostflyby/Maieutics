@@ -31,14 +31,15 @@ internal sealed class PluginWorkspaceCapabilities(
     internal async Task<JsonElement> ExecuteAsync(
         string pluginId,
         JsonElement payload,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? restrictedWorkspaceRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         var request = payload.Deserialize(PluginWorkspaceJsonContext.Default.PluginWorkspaceRequest)
                       ?? throw new PluginCapabilityException(
                           "invalid_capability_invoke",
                           "The workspace.read payload must be an object.");
-        var (workspace, sessionId) = ResolveTarget(request);
+        var (workspace, sessionId) = ResolveTarget(request, restrictedWorkspaceRoot);
         return request.Method switch
         {
             "getRoots" => GetRoots(workspace),
@@ -52,12 +53,41 @@ internal sealed class PluginWorkspaceCapabilities(
         };
     }
 
-    private (Workspace Workspace, AgentSessionId? SessionId) ResolveTarget(PluginWorkspaceRequest request)
+    private (Workspace Workspace, AgentSessionId? SessionId) ResolveTarget(
+        PluginWorkspaceRequest request,
+        string? restrictedWorkspaceRoot)
     {
         AgentSessionId? sessionId = !string.IsNullOrWhiteSpace(request.SessionId) &&
                                     AgentSessionId.TryParse(request.SessionId, out var parsed)
             ? parsed
             : null;
+        if (restrictedWorkspaceRoot is not null)
+        {
+            var owning = _workspaces.Registry.TryGetByPath(restrictedWorkspaceRoot)
+                         ?? throw new PluginCapabilityException(
+                             "workspace_not_found",
+                             $"The workspace '{restrictedWorkspaceRoot}' is not registered.");
+            if (!string.IsNullOrWhiteSpace(request.WorkspaceRoot))
+            {
+                var requested = _workspaces.Registry.TryGetByPath(request.WorkspaceRoot);
+                if (requested is null || !WorkspaceRegistry.PathsEqual(requested.RootPath, owning.RootPath))
+                    throw new PluginCapabilityException(
+                        "workspace_forbidden",
+                        "A workspace-scoped plugin can only access its own workspace.");
+            }
+
+            if (sessionId is { } addressed)
+            {
+                var sessionWorkspace = _workspaces.TryResolve(addressed);
+                if (sessionWorkspace is null || !WorkspaceRegistry.PathsEqual(sessionWorkspace.RootPath, owning.RootPath))
+                    throw new PluginCapabilityException(
+                        "workspace_forbidden",
+                        "A workspace-scoped plugin can only access sessions bound to its own workspace.");
+            }
+
+            return (owning, sessionId);
+        }
+
         if (!string.IsNullOrWhiteSpace(request.WorkspaceRoot))
         {
             var resolved = _workspaces.Registry.TryGetByPath(request.WorkspaceRoot)

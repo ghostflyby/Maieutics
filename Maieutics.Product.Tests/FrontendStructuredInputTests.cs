@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Skills;
 
@@ -212,7 +211,7 @@ public sealed class FrontendStructuredInputTests
         Assert.False(pending.TryGetProperty("text", out _));
         Assert.Equal("alpha", pending.GetProperty("input").GetProperty("context")[0].GetProperty("name").GetString());
 
-        harness.WorkspaceRegistry.UpdatePluginSkillContribution("test", [new SkillDescriptor("alpha", "Updated skill",
+        harness.SkillCatalogs.UpdatePluginSkillContribution("test", [new SkillDescriptor("alpha", "Updated skill",
             SkillSource.PluginGenerated, "generated", BodyText: "Fresh body at queue admission")]);
         provider.ReleaseNext();
         await provider.WaitForParkedAsync(budget.Token);
@@ -273,7 +272,7 @@ public sealed class FrontendStructuredInputTests
             hanging: false,
             transformConfiguration: body => body.Replace("\"Maieutics\": {",
                 "\"Maieutics\": { \"Agent\": { \"Persistence\": { \"Enabled\": true } },", StringComparison.Ordinal));
-        harness.WorkspaceRegistry.UpdatePluginSkillContribution("test", [
+        harness.SkillCatalogs.UpdatePluginSkillContribution("test", [
             new SkillDescriptor("alpha", "Test skill", SkillSource.PluginGenerated, "generated", BodyText: "Alpha selected body"),
             new SkillDescriptor("gone", "Removed skill", SkillSource.PluginGenerated, "generated", BodyText: "Gone body")
         ]);

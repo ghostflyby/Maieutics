@@ -54,7 +54,7 @@ public sealed class PluginHostStartupAvailabilityTests
             // test writes the release file below.
             Assert.False(File.Exists(release), "the scan is still parked in its child process");
 
-            var status = Task.Run(manager.GetStatus, deadline.Token);
+            var status = Task.Run(() => manager.GetStatus(), deadline.Token);
             var observed = await status.WaitAsync(TimeSpan.FromSeconds(15), deadline.Token);
 
             Assert.False(File.Exists(release), "the scan had not been released, so status was answered without waiting for it");

@@ -10,8 +10,8 @@ internal sealed class McpController(PluginHostManager pluginHosts) : IMaieuticsM
     public Task<bool> ReloadMcpServersAsync(CancellationToken cancellationToken) =>
         pluginHosts.RefreshDynamicMcpAsync(cancellationToken);
 
-    public IReadOnlyList<MaieuticsMcpServerInfo> GetMcpServers() =>
-        pluginHosts.GetDynamicMcpServerInfos();
+    public IReadOnlyList<MaieuticsMcpServerInfo> GetMcpServers(string? workspaceRoot = null) =>
+        pluginHosts.GetDynamicMcpServerInfos(workspaceRoot);
 }
 
 /// <summary>Projects live MCP resource catalogs from the active plugin host.</summary>
@@ -19,10 +19,7 @@ internal sealed class McpResourceCatalogSource(
     PluginHostManager pluginHosts,
     SessionWorkspaceRouter workspaces) : IMcpResourceCatalogSource
 {
-    public IReadOnlyList<McpResourceServerAccess> GetResourceServers() =>
-        GetResourceServers(sessionId: null);
-
-    public IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId)
+    public IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId = null)
     {
         var workspaceRoot = sessionId is { } addressed
             ? workspaces.TryGetWorkspaceRoot(addressed)
@@ -39,10 +36,7 @@ internal sealed class McpResourceCatalogSource(
 /// <summary>Projects live MCP prompt catalogs from the active plugin host.</summary>
 internal sealed class McpPromptServerSource(PluginHostManager pluginHosts) : IMcpPromptServerSource
 {
-    public IReadOnlyList<McpPromptServerAccess> GetPromptServers() =>
-        GetPromptServers(workspaceRoot: null);
-
-    public IReadOnlyList<McpPromptServerAccess> GetPromptServers(string? workspaceRoot)
+    public IReadOnlyList<McpPromptServerAccess> GetPromptServers(string? workspaceRoot = null)
     {
         return pluginHosts.SnapshotDynamicMcpGenerations(workspaceRoot)
             .Select(static generation => new McpPromptServerAccess(

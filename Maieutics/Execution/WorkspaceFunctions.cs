@@ -147,7 +147,7 @@ internal sealed class WorkspaceFunctions
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var sessionId = ParseSession(arguments);
+            var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
             var workspace = _workspaces.Resolve(sessionId);
             var snapshot = workspace.Capture();
             var requestedPageSize = pageSize ?? DefaultPageSize;
@@ -243,14 +243,6 @@ internal sealed class WorkspaceFunctions
             sessionId);
     }
 
-    private static AgentSessionId? ParseSession(AIFunctionArguments arguments)
-    {
-        return WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-               AgentSessionId.TryParse(text, out var sessionId)
-            ? sessionId
-            : null;
-    }
-
     /// <summary>The physical path a bridged match refers to.
     /// <see cref="M:System.IO.Path.GetFullPath(System.String)" />
     /// collapses any traversal the frontend sent, and the judge then denies a path outside
@@ -328,7 +320,7 @@ internal sealed class WorkspaceFunctions
                     "workspace_invalid_arguments",
                     $"startLine must be positive and maxLines must be between 1 and {MaximumLines}.");
 
-            var sessionId = ParseSession(arguments);
+            var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
             if (_resources is not null)
             {
                 var resource = await ResolveResourceAsync(
@@ -413,7 +405,7 @@ internal sealed class WorkspaceFunctions
 
         try
         {
-            var sessionId = ParseSession(arguments);
+            var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
             var workspace = _workspaces.Resolve(sessionId);
             var snapshot = workspace.Capture();
             var logical = snapshot.ResolveLogical(uri, allowRoot: false);
@@ -542,7 +534,7 @@ internal sealed class WorkspaceFunctions
                 }
             }
 
-            var sessionId = ParseSession(arguments);
+            var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
             var workspace = _workspaces.Resolve(sessionId);
             var snapshot = workspace.Capture();
             var searchRoot = snapshot.Resolve(uri);

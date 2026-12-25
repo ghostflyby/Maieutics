@@ -15,6 +15,7 @@ internal static class FrontendPermissionReportBuilder
     internal const string PresetSource = "preset";
     internal const string AppDefaultsSource = "maieutics.json";
     internal const string WorkspaceProfileSource = "permissions.json";
+    internal const string WorkspaceHomeProfileSource = "workspace/permissions.json";
     internal const string SessionSource = "session";
 
     internal static FrontendPermissionReport Build(
@@ -38,7 +39,7 @@ internal static class FrontendPermissionReportBuilder
         if (layers.WorkspaceProfile is { } profile) contributions.Add((profile, WorkspaceProfileSource));
         if (layers.GetWorkspaceProfile(sessionId) is { } scopedProfile &&
             !ReferenceEquals(scopedProfile, layers.WorkspaceProfile))
-            contributions.Add((scopedProfile, WorkspaceProfileSource));
+            contributions.Add((scopedProfile, WorkspaceHomeProfileSource));
         if (layers.GetSessionOverride(sessionId) is { } sessionOverride)
             contributions.Add((sessionOverride, SessionSource));
 

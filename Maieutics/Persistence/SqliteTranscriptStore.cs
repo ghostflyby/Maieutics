@@ -478,8 +478,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     }
 
     /// <summary>Persists the workspace root path for a session row, creating a zero-turn row when
-    /// the session has not committed turns yet.</summary>
-    internal void BindWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    /// the session has not committed turns yet, without overwriting an existing binding.</summary>
+    internal void EnsureWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         var id = sessionId.Value.ToString("N");
@@ -504,67 +504,17 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         }
     }
 
-    /// <summary>Updates <c>workspace_root</c> on an existing session row when it is currently
-    /// unset, without creating a zero-turn row for sessions that have never persisted.</summary>
-    internal void TryUpdateWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
-        var id = sessionId.Value.ToString("N");
-        using var reservation = Reserve();
-        lock (_gate)
-        {
-            using var lease = Enter();
-            using var transaction = _connection.BeginTransaction();
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE sessions
-                SET workspace_root = $workspaceRoot
-                WHERE id = $id AND deleted_at IS NULL
-                    AND (workspace_root IS NULL OR workspace_root = '');
-                """;
-            command.Parameters.AddWithValue("$id", id);
-            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
-            command.ExecuteNonQuery();
-            transaction.Commit();
-        }
-    }
-
-    /// <summary>Replaces <c>workspace_root</c> on an existing session row (used right after an
-    /// unassociated session successfully claims editor workspace ownership).</summary>
-    internal void SetWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
-        var id = sessionId.Value.ToString("N");
-        using var reservation = Reserve();
-        lock (_gate)
-        {
-            using var lease = Enter();
-            using var transaction = _connection.BeginTransaction();
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE sessions
-                SET workspace_root = $workspaceRoot
-                WHERE id = $id AND deleted_at IS NULL;
-                """;
-            command.Parameters.AddWithValue("$id", id);
-            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
-            command.ExecuteNonQuery();
-            transaction.Commit();
-        }
-    }
-
-    /// <summary>Conditionally updates <c>workspace_root</c> only when the stored row still carries
-    /// <paramref name="expectedWorkspaceRoot" /> (used for legacy-path migration without clobbering
-    /// concurrent workspace assignments).</summary>
-    internal bool CompareAndSetWorkspaceRoot(
+    /// <summary>Updates <c>workspace_root</c> on an existing session row. When
+    /// <paramref name="expectedWorkspaceRoot" /> is supplied, performs a conditional compare-and-set;
+    /// when <paramref name="overwrite" /> is true, replaces any existing root; otherwise only fills
+    /// rows whose <c>workspace_root</c> is currently unset.</summary>
+    internal bool TryUpdateWorkspaceRoot(
         AgentSessionId sessionId,
-        string expectedWorkspaceRoot,
-        string newWorkspaceRoot)
+        string workspaceRoot,
+        string? expectedWorkspaceRoot = null,
+        bool overwrite = false)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(expectedWorkspaceRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(newWorkspaceRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         var id = sessionId.Value.ToString("N");
         using var reservation = Reserve();
         lock (_gate)
@@ -573,14 +523,35 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             using var transaction = _connection.BeginTransaction();
             using var command = _connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE sessions
-                SET workspace_root = $newRoot
-                WHERE id = $id AND deleted_at IS NULL AND workspace_root = $expectedRoot;
-                """;
+            if (!string.IsNullOrWhiteSpace(expectedWorkspaceRoot))
+            {
+                command.CommandText = """
+                    UPDATE sessions
+                    SET workspace_root = $workspaceRoot
+                    WHERE id = $id AND deleted_at IS NULL AND workspace_root = $expectedRoot;
+                    """;
+                command.Parameters.AddWithValue("$expectedRoot", expectedWorkspaceRoot);
+            }
+            else if (overwrite)
+            {
+                command.CommandText = """
+                    UPDATE sessions
+                    SET workspace_root = $workspaceRoot
+                    WHERE id = $id AND deleted_at IS NULL;
+                    """;
+            }
+            else
+            {
+                command.CommandText = """
+                    UPDATE sessions
+                    SET workspace_root = $workspaceRoot
+                    WHERE id = $id AND deleted_at IS NULL
+                        AND (workspace_root IS NULL OR workspace_root = '');
+                    """;
+            }
+
             command.Parameters.AddWithValue("$id", id);
-            command.Parameters.AddWithValue("$expectedRoot", expectedWorkspaceRoot);
-            command.Parameters.AddWithValue("$newRoot", newWorkspaceRoot);
+            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
             var changed = command.ExecuteNonQuery() == 1;
             transaction.Commit();
             return changed;

@@ -372,7 +372,7 @@ internal sealed class IdeDebugTools
 
         // Decision 4's translation authority: the kernel maps the workspace URI to
         // the physical address before the request crosses.
-        var snapshot = _workspaces.Resolve(ParseSession(arguments)).Capture();
+        var snapshot = _workspaces.Resolve(WorkspaceToolCalls.TryParseSessionId(arguments)).Capture();
         string fullPath;
         var logicalRoot = snapshot.ResolveLogical(uri, allowRoot: false);
         var displayPath = logicalRoot.DisplayPath;
@@ -499,12 +499,6 @@ internal sealed class IdeDebugTools
             parameters,
             cancellationToken).ConfigureAwait(false);
     }
-
-    private static AgentSessionId? ParseSession(AIFunctionArguments arguments) =>
-        WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-        AgentSessionId.TryParse(text, out var parsed)
-            ? parsed
-            : null;
 
     private Func<AIContent, CancellationToken, ValueTask>? ResolveAnnouncer(AIFunctionArguments arguments)
     {

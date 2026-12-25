@@ -403,6 +403,10 @@
   "workspaceManualBadge": "{0} (custom)",
   "createWorkspace": "New workspace",
   "createWorkspacePrompt": "Optional name for the new managed workspace (leave blank for an automatic name):",
+  "createWorkspacePlaceholder": "e.g. research",
   "openWorkspaceFolder": "Open folder",
-  "openWorkspacePathPrompt": "Enter an existing absolute directory path for this workspace:"
+  "openWorkspacePathPrompt": "Enter an existing absolute directory path for this workspace:",
+  "openWorkspacePathPlaceholder": "/path/to/workspace",
+  "confirmWorkspaceAction": "Confirm",
+  "cancelWorkspaceAction": "Cancel"
 }

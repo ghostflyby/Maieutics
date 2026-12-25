@@ -92,7 +92,7 @@ public sealed class WorkspaceLinkIdentityTests
         var resolved = context.Capture().Resolve("workspace://local/projects/project/marker.txt", false);
         Assert.Equal(Path.Combine(movedPath, "marker.txt"), resolved.FullPath);
 
-        var executor = MaieuticsCommandExecutor.CreateForTesting(workspace: context);
+        var executor = MaieuticsCommandExecutor.CreateForTesting(workspaces: SessionWorkspaceRouter.Fixed(context));
         var rendered = await executor.ExecuteAsync(
             "%workspace current",
             null,
@@ -328,7 +328,8 @@ public sealed class WorkspaceLinkIdentityTests
         Directory.Move(replacementSource, project);
 
         var remounted = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
-        var executor = MaieuticsCommandExecutor.CreateForTesting(workspace: Workspace.Create(remounted));
+        var executor = MaieuticsCommandExecutor.CreateForTesting(
+            workspaces: SessionWorkspaceRouter.Fixed(Workspace.Create(remounted)));
         var rendered = await executor.ExecuteAsync(
             "%workspace current",
             null,

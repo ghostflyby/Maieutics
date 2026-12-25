@@ -64,7 +64,7 @@ internal sealed class WorkspaceEditFunctions
     }
 
     internal WorkspaceEditFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         PermissionPolicyAcquirer? acquirer = null,
         int maximumWriteBytes = DefaultMaximumWriteBytes,
         int maximumEditedFileBytes = DefaultMaximumEditedFileBytes,
@@ -73,29 +73,6 @@ internal sealed class WorkspaceEditFunctions
         IWorkspaceIoBridge? bridge = null,
         WorkspaceCheckpointStore? checkpoints = null,
         InstructionSurfaceRegistry? instructionSurfaces = null)
-        : this(
-            SessionWorkspaceRouter.Fixed(workspace),
-            acquirer,
-            maximumWriteBytes,
-            maximumEditedFileBytes,
-            maximumDiffBytes,
-            maximumDiffLines,
-            bridge,
-            checkpoints,
-            instructionSurfaces ?? InstructionSurfaceRegistry.Core)
-    {
-    }
-
-    private WorkspaceEditFunctions(
-        SessionWorkspaceRouter workspaces,
-        PermissionPolicyAcquirer? acquirer,
-        int maximumWriteBytes,
-        int maximumEditedFileBytes,
-        int maximumDiffBytes,
-        int maximumDiffLines,
-        IWorkspaceIoBridge? bridge,
-        WorkspaceCheckpointStore? checkpoints,
-        InstructionSurfaceRegistry instructionSurfaces)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumWriteBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumEditedFileBytes);
@@ -105,7 +82,7 @@ internal sealed class WorkspaceEditFunctions
         _workspaces = workspaces;
         _acquirer = acquirer;
         _bridge = bridge;
-        _instructionSurfaces = instructionSurfaces;
+        _instructionSurfaces = instructionSurfaces ?? InstructionSurfaceRegistry.Core;
         _maximumWriteBytes = maximumWriteBytes;
         _maximumEditedFileBytes = maximumEditedFileBytes;
         _maximumDiffBytes = maximumDiffBytes;

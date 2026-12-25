@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Execution;
 using static Maieutics.Plugins.PluginHostManager;
@@ -13,23 +14,31 @@ internal sealed class PluginResourceProvider(PluginHostManager manager) : IResou
     public string Id => "plugins";
     public ResourceProviderClass Class => ResourceProviderClass.Custom;
     public bool FilterCatalogByOwnership => true;
-    private IReadOnlyList<Provider> Active => manager.Providers(ReplExtensionPointName.ResourceProvider);
-    public IReadOnlyList<ResourceClaim> Claims => Active.Select(item => new ResourceClaim(item.Name)).ToArray();
+    public IReadOnlyList<ResourceClaim> Claims =>
+        manager.AllActiveProviders(ReplExtensionPointName.ResourceProvider)
+            .Select(item => new ResourceClaim(item.Name)).ToArray();
 
-    public async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken)
+    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken) =>
+        ListAsync(cancellationToken, sessionId: null);
+
+    public async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
+        CancellationToken cancellationToken,
+        AgentSessionId? sessionId)
     {
+        var workspaceRoot = manager.ResolveSessionWorkspaceRoot(sessionId);
         var entries = ImmutableArray.CreateBuilder<ResourceCatalogEntry>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(5));
-        foreach (var provider in Active)
+        foreach (var provider in manager.Providers(ReplExtensionPointName.ResourceProvider, workspaceRoot))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (budget.IsCancellationRequested || entries.Count >= 256) break;
             try
             {
                 var reply = await manager.InvokeProviderAsync(provider,
-                    new("list", provider.Name), budget.Token).ConfigureAwait(false);
+                    new("list", provider.Name, SessionId: sessionId?.Value.ToString("N")),
+                    budget.Token, workspaceRoot).ConfigureAwait(false);
                 if (reply is not { } result || !result.TryGetProperty("resources", out var items) ||
                     items.ValueKind != System.Text.Json.JsonValueKind.Array || items.GetArrayLength() > 64) continue;
                 foreach (var item in items.EnumerateArray())
@@ -55,12 +64,15 @@ internal sealed class PluginResourceProvider(PluginHostManager manager) : IResou
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var workspaceRoot = manager.ResolveSessionWorkspaceRoot(request.SessionId);
         if (uri.Length > 4096 || !ResourceRegistry.TryParseUri(uri, out var parsed) ||
-            Active.FirstOrDefault(item => item.Name == parsed.Scheme) is not { } provider)
+            manager.Providers(ReplExtensionPointName.ResourceProvider, workspaceRoot)
+                .FirstOrDefault(item => item.Name == parsed.Scheme) is not { } provider)
             throw new ResourceException("resource_not_found", "The plugin resource is unavailable.");
         var limit = Math.Min(request.MaxBytes, MaximumBytes);
-        var reply = await manager.InvokeProviderAsync(provider, new("read", provider.Name, uri, MaxBytes: limit),
-            cancellationToken).ConfigureAwait(false);
+        var reply = await manager.InvokeProviderAsync(provider,
+            new("read", provider.Name, uri, request.SessionId?.Value.ToString("N"), MaxBytes: limit),
+            cancellationToken, workspaceRoot).ConfigureAwait(false);
         if (reply is not { } result)
             throw new ResourceException("resource_provider_failed", "The plugin could not read this resource.");
         void CheckLimit(int length)

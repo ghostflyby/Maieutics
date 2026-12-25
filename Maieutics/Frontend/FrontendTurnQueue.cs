@@ -77,11 +77,10 @@ internal sealed class FrontendTurnQueue(
                 FrontendErrors.InvalidRequest,
                 $"The queue accepts between 1 and {MaxBatchItems} items per request.");
 
-        foreach (var submission in submissions) ValidateItemText(submission.Text);
-
         // State is keyed by the parsed identity, not by the route spelling: the id parser
         // accepts uppercase hex, and both spellings must address one queue.
         var id = ParseSessionId(sessionId);
+        foreach (var submission in submissions) ValidateItemText(submission.Text, id);
         var enqueuedAt = DateTimeOffset.UtcNow;
         var items = submissions
             .Select(submission => new QueuedItem(Guid.NewGuid().ToString("N"), submission, enqueuedAt))
@@ -316,10 +315,10 @@ internal sealed class FrontendTurnQueue(
         _disposal.TrySetResult();
     }
 
-    private void ValidateItemText(string text)
+    private void ValidateItemText(string text, AgentSessionId sessionId)
     {
         // Command cells stay client-orchestrated on the turn endpoint; they never queue.
-        if (service.IsCommand(text))
+        if (service.IsCommand(text, sessionId))
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest,
                 "Commands are submitted on the turn endpoint, not the queue.");

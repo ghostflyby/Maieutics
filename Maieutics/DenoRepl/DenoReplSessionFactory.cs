@@ -105,7 +105,7 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
         ILogger<DenoReplProcess> logger,
         DenoPermissionBroker broker,
         PermissionPolicyAcquirer acquirer,
-        Workspace? workspace = null,
+        SessionWorkspaceRouter? workspaces = null,
         PluginHostManager? pluginHosts = null,
         IReplPolicyRegistrar? replPolicyRegistrar = null,
         ReplOwnerPolicyCache? ownerPolicyCache = null,
@@ -122,7 +122,7 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
             logger,
             broker,
             acquirer,
-            workspace,
+            workspaces,
             pluginHosts,
             replPolicyRegistrar,
             ownerPolicyCache,
@@ -142,7 +142,7 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
         ILogger<DenoReplProcess> logger,
         DenoPermissionBroker broker,
         PermissionPolicyAcquirer acquirer,
-        Workspace? workspace = null,
+        SessionWorkspaceRouter? workspaces = null,
         PluginHostManager? pluginHosts = null,
         IReplPolicyRegistrar? replPolicyRegistrar = null,
         ReplOwnerPolicyCache? ownerPolicyCache = null,
@@ -159,7 +159,7 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
         _logger = logger;
         _broker = broker;
         _acquirer = acquirer;
-        _workspaces = workspace is null ? null : SessionWorkspaceRouter.Fixed(workspace);
+        _workspaces = workspaces;
         _pluginHosts = pluginHosts;
         _replPolicyRegistrar = replPolicyRegistrar;
         _ownerPolicyCache = ownerPolicyCache;

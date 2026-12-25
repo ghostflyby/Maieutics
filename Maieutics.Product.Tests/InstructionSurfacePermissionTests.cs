@@ -47,7 +47,7 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         var acquirer = new PermissionPolicyAcquirer(
             () => new ProfileLayerSource(PermissionProfileLoader.Load(profilePath)),
             new NullVariableSource());
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: acquirer);
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: acquirer);
 
         // The profile layer resolves the relative pattern against its own directory, and the
         // gate judges the same physical address: the migration path is finally expressible.
@@ -118,7 +118,7 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
         var executor = MaieuticsCommandExecutor.CreateForTesting(
-            workspace: CreateWorkspace(),
+            workspaces: SessionWorkspaceRouter.Fixed(CreateWorkspace()),
             permissionOverrides: registry,
             permissionAcquirer: acquirer);
         var session = AgentSessionId.Create();
@@ -149,7 +149,7 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
         var executor = MaieuticsCommandExecutor.CreateForTesting(
-            workspace: CreateWorkspace(),
+            workspaces: SessionWorkspaceRouter.Fixed(CreateWorkspace()),
             permissionOverrides: registry,
             permissionAcquirer: acquirer);
         var session = AgentSessionId.Create();
@@ -170,10 +170,10 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
         var executor = MaieuticsCommandExecutor.CreateForTesting(
-            workspace: CreateWorkspace(),
+            workspaces: SessionWorkspaceRouter.Fixed(CreateWorkspace()),
             permissionOverrides: registry,
             permissionAcquirer: acquirer);
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: acquirer);
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: acquirer);
         var session = AgentSessionId.Create();
         var agentsPath = Path.Combine(_workspace.Path, "AGENTS.md");
 
@@ -295,7 +295,7 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
                 }
             }),
             new NullVariableSource());
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: acquirer);
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: acquirer);
 
         var failure = await Record.ExceptionAsync(() =>
             InvokeWrite(edit, "workspace://local/.agents/my%20skills/SKILL.md", TestContext.Current.CancellationToken));
@@ -309,7 +309,7 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(() => new RegistryLayerSource(registry), new NullVariableSource());
         var executor = MaieuticsCommandExecutor.CreateForTesting(
-            workspace: CreateWorkspace(),
+            workspaces: SessionWorkspaceRouter.Fixed(CreateWorkspace()),
             permissionOverrides: registry,
             permissionAcquirer: acquirer);
         var session = AgentSessionId.Create();

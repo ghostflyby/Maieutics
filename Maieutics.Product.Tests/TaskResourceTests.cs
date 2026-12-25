@@ -441,7 +441,7 @@ public sealed class TaskResourceTests
                 new WorkspaceResourceProvider(router),
                 Provider
             ]);
-            WorkspaceFunctions = new WorkspaceFunctions(workspace, resources: Resources);
+            WorkspaceFunctions = new WorkspaceFunctions(router, resources: Resources);
             ResourceFunctions = new ResourceFunctions(Resources);
         }
 

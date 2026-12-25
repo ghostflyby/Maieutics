@@ -204,7 +204,7 @@ public sealed class ResourceReadToolTests
 
     private static WorkspaceFunctions CreateFunctions(string root, ResourceRegistry? registry = null)
     {
-        return new WorkspaceFunctions(Workspace.Create(root, root), resources: registry);
+        return new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)), resources: registry);
     }
 
     private static AIFunction Function(WorkspaceFunctions functions, string name)

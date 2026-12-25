@@ -472,7 +472,7 @@ public sealed class WorkspaceToolsTests
         await File.WriteAllTextAsync(Path.Combine(other, "other.txt"), "other", TestContext.Current.CancellationToken);
         var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
         var context = Workspace.Create(home);
-        var tool = Function(new WorkspaceFunctions(context), "list_directory");
+        var tool = Function(new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context)), "list_directory");
 
         var startup = Result<ListDirectoryResult>(await InvokeAsync(
                 tool,
@@ -573,7 +573,7 @@ public sealed class WorkspaceToolsTests
         ResourceRegistry? resources = null)
     {
         return new WorkspaceFunctions(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             maximumFiles,
             maximumDirectoryEntries,
             maximumFileBytes,

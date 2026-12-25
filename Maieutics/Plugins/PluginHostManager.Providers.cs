@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Execution;
 using Maieutics.Plugins.Contributions;
@@ -26,48 +28,68 @@ internal sealed partial class PluginHostManager
         field.ValueKind == JsonValueKind.String && field.GetString() is { } value && value.Length <= limit
             ? value : null;
 
-    internal IReadOnlyList<Provider> Providers(string point)
+    internal string? ResolveSessionWorkspaceRoot(AgentSessionId? sessionId) =>
+        sessionId is { } id ? _sessionWorkspaceRootResolver?.Invoke(id) : null;
+
+    internal IReadOnlyList<Provider> AllActiveProviders(string point)
     {
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            var resources = point == ReplExtensionPointName.ResourceProvider;
-            var candidates = new Dictionary<string, Provider?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var owner in _contributions.ExportsFor(point))
-            {
-                var registration = owner.Registration;
-                if (!IsPluginActiveLock(registration.PluginId)) continue;
-                foreach (var entry in owner.Descriptor.Extensions.Where(item => item.Kind == point).Take(32))
-                {
-                    if (ProviderField(entry.Data, "provider", 256) != registration.ExportName ||
-                        ProviderField(entry.Data, resources ? "scheme" : "name", 64) is not { Length: > 0 } raw)
-                        continue;
-                    var name = raw.ToLowerInvariant();
-                    if (resources)
-                    {
-                        if (!ResourceRegistry.IsPluginScheme(name)) continue;
-                    }
-                    else if (!char.IsAsciiLetter(name[0]) ||
-                             name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')) ||
-                             name is "compact" or "model" or "mcp" or "plugin" or "session" or "permissions"
-                                 or "status" or "workspace" or "skill" or "prompt" or "maieutics") continue;
-                    if (!candidates.TryAdd(name, new Provider(name, owner))) candidates[name] = null;
-                }
-            }
-            return candidates.Values.OfType<Provider>().OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
+            return CollectProvidersLock(point, static (_, _) => true);
         }
     }
 
-    internal Provider? FindCommand(string text)
+    internal IReadOnlyList<Provider> Providers(string point, string? workspaceRoot = null)
+    {
+        lock (_gate)
+        {
+            if (!IsContributionsEnabledLock(workspaceRoot) || _lifetime.IsCancellationRequested) return [];
+            return CollectProvidersLock(point, (manager, pluginId) =>
+                manager.IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot));
+        }
+    }
+
+    private IReadOnlyList<Provider> CollectProvidersLock(
+        string point,
+        Func<PluginHostManager, string, bool> predicate)
+    {
+        var resources = point == ReplExtensionPointName.ResourceProvider;
+        var candidates = new Dictionary<string, Provider?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var owner in _contributions.ExportsFor(point))
+        {
+            var registration = owner.Registration;
+            if (!IsPluginActiveLock(registration.PluginId) || !predicate(this, registration.PluginId)) continue;
+            foreach (var entry in owner.Descriptor.Extensions.Where(item => item.Kind == point).Take(32))
+            {
+                if (ProviderField(entry.Data, "provider", 256) != registration.ExportName ||
+                    ProviderField(entry.Data, resources ? "scheme" : "name", 64) is not { Length: > 0 } raw)
+                    continue;
+                var name = raw.ToLowerInvariant();
+                if (resources)
+                {
+                    if (!ResourceRegistry.IsPluginScheme(name)) continue;
+                }
+                else if (!char.IsAsciiLetter(name[0]) ||
+                         name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')) ||
+                         name is "compact" or "model" or "mcp" or "plugin" or "session" or "permissions"
+                             or "status" or "workspace" or "skill" or "prompt" or "maieutics") continue;
+                if (!candidates.TryAdd(name, new Provider(name, owner))) candidates[name] = null;
+            }
+        }
+        return candidates.Values.OfType<Provider>().OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
+    }
+
+    internal Provider? FindCommand(string text, string? workspaceRoot = null)
     {
         var code = text.TrimStart();
         if (!code.StartsWith('/')) return null;
         var name = code[1..].Split(null, 2)[0];
-        return Providers(ReplExtensionPointName.Command).FirstOrDefault(item =>
+        return Providers(ReplExtensionPointName.Command, workspaceRoot).FirstOrDefault(item =>
             item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
-    private readonly Lazy<byte[]> _referenceKey = new(() => System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+    private readonly Lazy<byte[]> _referenceKey = new(() => RandomNumberGenerator.GetBytes(32));
 
     internal string ContextReference(Provider provider, string sessionId, string item)
     {
@@ -75,15 +97,19 @@ internal sealed partial class PluginHostManager
         var identity = JsonSerializer.SerializeToUtf8Bytes(new PluginContextIdentity(
             owner.Registration.PluginId, provider.Name, item, sessionId, owner.Epoch),
             PluginContributionRequestJsonContext.Default.PluginContextIdentity);
-        return Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(_referenceKey.Value, identity));
+        return Convert.ToHexStringLower(HMACSHA256.HashData(_referenceKey.Value, identity));
     }
 
     internal async Task<JsonElement?> InvokeProviderAsync(Provider provider, PluginProviderRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? workspaceRoot = null)
     {
+        var effectiveWorkspaceRoot = workspaceRoot
+            ?? (AgentSessionId.TryParse(request.SessionId, out var parsedSession)
+                ? _sessionWorkspaceRootResolver?.Invoke(parsedSession)
+                : null);
         var registration = provider.Owner.Registration;
         bool Current() => provider.Name == request.Name &&
-            Providers(registration.ExtensionPoint).Any(item => item.Name == request.Name &&
+            Providers(registration.ExtensionPoint, effectiveWorkspaceRoot).Any(item => item.Name == request.Name &&
                 ReferenceEquals(item.Owner, provider.Owner));
         cancellationToken.ThrowIfCancellationRequested();
         if (!Current()) return null;

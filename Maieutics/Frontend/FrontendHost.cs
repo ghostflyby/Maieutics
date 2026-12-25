@@ -1727,20 +1727,21 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             // A command cell executes inline and answers with markdown, so the same cell text keeps its historical
             // semantics. The addressing session scopes session-aware commands; the answer's
             // sessionId lets the frontend re-pin when a command switched the foreground.
-            if (_service.IsCommand(submission.Text))
+            var addressed = ParseOptionalSessionId(sessionId);
+            if (_service.IsCommand(submission.Text, addressed))
             {
                 if (submission.Input?.Context is { Count: > 0 })
                     throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Commands cannot carry attachments.");
-                var addressed = ParseOptionalSessionId(sessionId)
-                                ?? throw new FrontendFailureException(
-                                    FrontendErrors.InvalidRequest, "The session id is not valid.");
+                var resolvedSession = addressed
+                                      ?? throw new FrontendFailureException(
+                                          FrontendErrors.InvalidRequest, "The session id is not valid.");
                 var (markdown, movedForeground) = await _service
-                    .ExecuteCommandAsync(submission.Text, addressed, context.RequestAborted)
+                    .ExecuteCommandAsync(submission.Text, resolvedSession, context.RequestAborted)
                     .ConfigureAwait(false);
                 // The addressed session unless THIS command moved the foreground.
                 var answerSession = movedForeground
                     ? _service.DescribeSession().Id
-                    : addressed.Value.ToString("N");
+                    : resolvedSession.Value.ToString("N");
                 context.Response.StatusCode = StatusCodes.Status200OK;
                 await context.Response.WriteAsJsonAsync(
                     new FrontendCommandResponse(markdown, answerSession),

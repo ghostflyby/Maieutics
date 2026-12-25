@@ -263,17 +263,20 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return MaieuticsStatusRenderer.Render(_statusProvider.Capture());
     }
 
-    internal bool IsCommand(string text) => _commandExecutor.IsCommand(text);
+    internal bool IsCommand(string text, AgentSessionId? sessionId = null) => _commandExecutor.IsCommand(text, sessionId);
 
     internal async Task<FrontendCompleteResponse> CompleteAsync(FrontendCompleteRequest request, CancellationToken token)
     {
         if (_commandExecutor.Plugins is not { } plugins) return Complete(request);
         var baseline = Complete(request);
+        var workspaceRoot = AgentSessionId.TryParse(request.SessionId, out var completeSessionId)
+            ? _workspaces?.TryResolve(completeSessionId)?.RootPath
+            : null;
         var before = request.Text[..request.Cursor].TrimStart();
         if (before.StartsWith('@') && !before.Any(char.IsWhiteSpace))
         {
             var parts = before[1..].Split('/', 2);
-            var providers = plugins.Providers(ReplExtensionPointName.ContextProvider);
+            var providers = plugins.Providers(ReplExtensionPointName.ContextProvider, workspaceRoot);
             if (parts.Length == 1)
                 return new(providers.Where(item => item.Name.StartsWith(parts[0], StringComparison.OrdinalIgnoreCase))
                     .Take(32).Select(item => $"@{item.Name}/").ToArray(), baseline.TokenStart, baseline.TokenEnd);
@@ -281,14 +284,14 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 providers.FirstOrDefault(item => item.Name == parts[0]) is not { } provider) return baseline;
             var sessionId = ResolveSession(request.SessionId).Id.Value.ToString("N");
             var choices = await ProviderMatchesAsync(plugins, provider,
-                new("suggest", provider.Name, parts[1], sessionId), token).ConfigureAwait(false);
+                new("suggest", provider.Name, parts[1], sessionId), token, workspaceRoot).ConfigureAwait(false);
             return new([], baseline.TokenStart, baseline.TokenEnd, choices.Select(name =>
                 new FrontendPluginContext(provider.Name, name, plugins.ContextReference(provider, sessionId, name))).ToArray());
         }
         if (!before.StartsWith('/')) return baseline;
         if (!before.Any(char.IsWhiteSpace))
         {
-            var commands = plugins.Providers(ReplExtensionPointName.Command).Select(item => "/" + item.Name)
+            var commands = plugins.Providers(ReplExtensionPointName.Command, workspaceRoot).Select(item => "/" + item.Name)
                 .Where(name => name.StartsWith(before, StringComparison.OrdinalIgnoreCase));
             return baseline with
             {
@@ -296,17 +299,18 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                     .Distinct(StringComparer.Ordinal).Take(128).ToArray()
             };
         }
-        if (plugins.FindCommand(before) is not { } command || before.Length > 4096) return baseline;
+        if (plugins.FindCommand(before, workspaceRoot) is not { } command || before.Length > 4096) return baseline;
         var id = request.SessionId is null ? null : ResolveSession(request.SessionId).Id.Value.ToString("N");
         var matches = await ProviderMatchesAsync(plugins, command,
-            new("complete", command.Name, before[(command.Name.Length + 1)..].TrimStart(), id), token).ConfigureAwait(false);
+            new("complete", command.Name, before[(command.Name.Length + 1)..].TrimStart(), id), token, workspaceRoot).ConfigureAwait(false);
         return baseline with { Matches = matches };
     }
 
     private static async Task<string[]> ProviderMatchesAsync(PluginHostManager plugins,
-        PluginHostManager.Provider provider, PluginProviderRequest request, CancellationToken token)
+        PluginHostManager.Provider provider, PluginProviderRequest request, CancellationToken token,
+        string? workspaceRoot = null)
     {
-        var reply = await plugins.InvokeProviderAsync(provider, request, token).ConfigureAwait(false);
+        var reply = await plugins.InvokeProviderAsync(provider, request, token, workspaceRoot).ConfigureAwait(false);
         if (reply is not { } value || !value.TryGetProperty("matches", out var matches) ||
             matches.ValueKind != JsonValueKind.Array || matches.GetArrayLength() > 64) return [];
         return matches.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
@@ -1637,6 +1641,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 marker.Name)));
         }
 
+        var parsedSessionId = AgentSessionId.TryParse(sessionId, out var addressedSession)
+            ? addressedSession
+            : (AgentSessionId?)null;
+        var sessionWorkspaceRoot = parsedSessionId is { } parsedId
+            ? _workspaces?.TryResolve(parsedId)?.RootPath
+            : null;
         var budgetRemaining = FrontendSkillExpansion.MaximumTurnSkillBytes;
         if (references.Length > 0)
         {
@@ -1645,7 +1655,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             foreach (var reference in references)
             {
                 if (_commandExecutor.Plugins is not { } plugins ||
-                    plugins.Providers(ReplExtensionPointName.ContextProvider).FirstOrDefault(item =>
+                    plugins.Providers(ReplExtensionPointName.ContextProvider, sessionWorkspaceRoot).FirstOrDefault(item =>
                         item.Name == reference.Provider) is not { } provider ||
                     plugins.ContextReference(provider, sessionId, reference.Name) != reference.Reference)
                     throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Select the plugin attachment again.");
@@ -1653,7 +1663,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 try
                 {
                     reply = await plugins.InvokeProviderAsync(provider,
-                        new("resolve", provider.Name, reference.Name, sessionId), deadline.Token).ConfigureAwait(false);
+                        new("resolve", provider.Name, reference.Name, sessionId), deadline.Token, sessionWorkspaceRoot).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -1665,9 +1675,6 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 contents.Add(new TextContent(expanded));
             }
         }
-        var parsedSessionId = AgentSessionId.TryParse(sessionId, out var addressedSession)
-            ? addressedSession
-            : (AgentSessionId?)null;
         var resolvedCatalog = _workspaces is not null
             ? _workspaces.ResolveSkillCatalog(parsedSessionId)
             : _skillCatalog;

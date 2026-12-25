@@ -57,19 +57,19 @@ internal sealed class WorkspaceFunctions
         AgentObjectStoreSlot objectStore)
         : this(
             workspaces,
-            resources,
-            bridge,
-            acquirer,
-            objectStore.Store,
             DefaultMaximumFiles,
             DefaultMaximumDirectoryEntries,
             DefaultMaximumFileBytes,
-            DefaultMaximumSearchBytes)
+            DefaultMaximumSearchBytes,
+            resources,
+            bridge,
+            acquirer,
+            objectStore.Store)
     {
     }
 
     internal WorkspaceFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         int maximumFiles = DefaultMaximumFiles,
         int maximumDirectoryEntries = DefaultMaximumDirectoryEntries,
         int maximumFileBytes = DefaultMaximumFileBytes,
@@ -78,29 +78,6 @@ internal sealed class WorkspaceFunctions
         IWorkspaceIoBridge? bridge = null,
         PermissionPolicyAcquirer? acquirer = null,
         IAgentObjectStore? imageStore = null)
-        : this(
-            SessionWorkspaceRouter.Fixed(workspace),
-            resources,
-            bridge,
-            acquirer,
-            imageStore,
-            maximumFiles,
-            maximumDirectoryEntries,
-            maximumFileBytes,
-            maximumSearchBytes)
-    {
-    }
-
-    private WorkspaceFunctions(
-        SessionWorkspaceRouter workspaces,
-        ResourceRegistry? resources,
-        IWorkspaceIoBridge? bridge,
-        PermissionPolicyAcquirer? acquirer,
-        IAgentObjectStore? imageStore,
-        int maximumFiles,
-        int maximumDirectoryEntries,
-        int maximumFileBytes,
-        long maximumSearchBytes)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumFiles);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumDirectoryEntries);

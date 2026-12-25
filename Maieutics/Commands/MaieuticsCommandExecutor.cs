@@ -57,7 +57,7 @@ internal sealed class MaieuticsCommandExecutor
     internal static MaieuticsCommandExecutor CreateForTesting(
         MaieuticsAgentSessionManager? sessionManager = null,
         IMaieuticsModelProfileController? runtimeConfiguration = null,
-        Workspace? workspace = null,
+        SessionWorkspaceRouter? workspaces = null,
         MaieuticsStatusProvider? statusProvider = null,
         IMaieuticsMcpController? mcpController = null,
         PluginHostManager? pluginHosts = null,
@@ -67,7 +67,7 @@ internal sealed class MaieuticsCommandExecutor
         new(
             sessionManager,
             runtimeConfiguration,
-            workspace is null ? null : SessionWorkspaceRouter.Fixed(workspace),
+            workspaces,
             statusProvider,
             mcpController,
             pluginHosts,
@@ -101,8 +101,11 @@ internal sealed class MaieuticsCommandExecutor
     }
     internal PluginHostManager? Plugins => _pluginHosts;
 
-    internal bool IsCommand(string text) => MaieuticsCommandLanguage.IsCommandCell(text) ||
-        _pluginHosts?.FindCommand(text) is not null;
+    private string? ResolveWorkspaceRoot(AgentSessionId? session) =>
+        _workspaces?.TryResolve(session)?.RootPath;
+
+    internal bool IsCommand(string text, AgentSessionId? session = null) => MaieuticsCommandLanguage.IsCommandCell(text) ||
+        _pluginHosts?.FindCommand(text, ResolveWorkspaceRoot(session)) is not null;
 
     /// <summary>The command cell's markdown rendering plus whether this execution moved
     /// the foreground session (a switch the calling notebook should follow).</summary>
@@ -123,13 +126,14 @@ internal sealed class MaieuticsCommandExecutor
         cancellationToken.ThrowIfCancellationRequested();
         var originalArguments = code.Split((char[]?)null,
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (_pluginHosts?.FindCommand(code) is { } command)
+        var workspaceRoot = ResolveWorkspaceRoot(session);
+        if (_pluginHosts?.FindCommand(code, workspaceRoot) is { } command)
         {
             var input = code.TrimStart()[originalArguments[0].Length..].TrimStart();
             if (input.Length <= 32_000 &&
                 await _pluginHosts.InvokeProviderAsync(command,
                     new("execute", command.Name, input, session?.Value.ToString("N")),
-                    cancellationToken).ConfigureAwait(false) is { } reply &&
+                    cancellationToken, workspaceRoot).ConfigureAwait(false) is { } reply &&
                 PluginHostManager.ProviderField(reply, "markdown", 64_000) is { } markdown)
                 return new MaieuticsCommandAnswer(markdown, false);
             throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, "Plugin command unavailable.");

@@ -1620,7 +1620,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             registry,
             gate,
-            new WorkspaceEditFunctions(Workspace.Create(root, root)),
+            new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(root, root))),
             sockets)
         {
             RequestTimeout = timeout ?? TimeSpan.FromSeconds(10)

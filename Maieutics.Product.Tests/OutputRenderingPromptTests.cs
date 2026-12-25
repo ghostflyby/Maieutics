@@ -27,7 +27,7 @@ public sealed class OutputRenderingPromptTests
         }
         await using var catalog = SkillCatalog.Create(
             [(SkillSource.Workspace, area.Path)], TimeProvider.System, NullLogger<SkillCatalog>.Instance, includeBuiltIns: true);
-        var readText = new WorkspaceFunctions(Workspace.Create(area.Path, area.Path)).Functions
+        var readText = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(area.Path, area.Path))).Functions
             .Single(tool => tool.Name == "read_text");
         using var client = new ScriptedChatClient((_, _) => Answer(), (_, _) => Answer());
         var profile = new AgentRunProfile(client, new AgentSessionOptions { SystemPrompt = basePrompt },

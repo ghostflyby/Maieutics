@@ -17,7 +17,7 @@ public sealed class WorkspaceCheckpointTests
     {
         using var workspace = TemporaryWorkspace.Create();
         var token = TestContext.Current.CancellationToken;
-        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var session = AgentSessionId.Create();
         var arguments = ContextArguments(session);
 
@@ -39,7 +39,7 @@ public sealed class WorkspaceCheckpointTests
     {
         using var workspace = TemporaryWorkspace.Create();
         var token = TestContext.Current.CancellationToken;
-        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var session = AgentSessionId.Create();
         var arguments = ContextArguments(session);
         await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "one\n", token);
@@ -76,7 +76,7 @@ public sealed class WorkspaceCheckpointTests
     {
         using var workspace = TemporaryWorkspace.Create();
         var token = TestContext.Current.CancellationToken;
-        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var session = AgentSessionId.Create();
         var arguments = ContextArguments(session);
         await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "one\n", token);
@@ -103,7 +103,7 @@ public sealed class WorkspaceCheckpointTests
     {
         using var workspace = TemporaryWorkspace.Create();
         var token = TestContext.Current.CancellationToken;
-        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var session = AgentSessionId.Create();
         var arguments = ContextArguments(session);
         await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "one\n", token);
@@ -141,7 +141,7 @@ public sealed class WorkspaceCheckpointTests
         {
             var store = new ObjectStore(objects);
             using var checkpointStore = new WorkspaceCheckpointStore(database, store);
-            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+            var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
                 checkpoints: checkpointStore);
             await InvokeAsync(edits, "write_text",
                 """{"uri":"workspace://local/a.txt","content":"changed\n"}""", arguments, token);
@@ -158,7 +158,7 @@ public sealed class WorkspaceCheckpointTests
             Assert.True(review.Summary.Complete);
             Assert.Contains(reopened.GetReferencedObjectIds(),
                 id => review.Files.Any(file => file.BeforeSha256 == id));
-            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+            var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
                 checkpoints: reopened);
             _ = await edits.RestoreCheckpointAsync(session, checkpointId, revision, token);
         }
@@ -182,7 +182,7 @@ public sealed class WorkspaceCheckpointTests
 
         using (var checkpoints = new WorkspaceCheckpointStore(database, store))
         {
-            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+            var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
                 checkpoints: checkpoints);
             for (var index = 0; index <= WorkspaceCheckpointStore.MaximumCheckpoints + 2; index++)
             {
@@ -260,7 +260,7 @@ public sealed class WorkspaceCheckpointTests
 
         using (var reopened = new WorkspaceCheckpointStore(database, store))
         {
-            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+            var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
                 checkpoints: reopened);
             var nextRun = AgentRunId.Create();
             edits.Changes.Record(ArgumentContext(session, nextRun), snapshot,
@@ -287,7 +287,7 @@ public sealed class WorkspaceCheckpointTests
         await File.WriteAllTextAsync(deletedPath, "restored\n", token);
         var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
         var edits = new WorkspaceEditFunctions(
-            Workspace.Create(workspace.Path, workspace.Path),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
             bridge: new FailingRestoreBridge("after bridge\n"));
         var session = AgentSessionId.Create();
         var run = AgentRunId.Create();
@@ -315,7 +315,7 @@ public sealed class WorkspaceCheckpointTests
         var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
         var session = AgentSessionId.Create();
         var run = AgentRunId.Create();
-        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         edits.Changes.Record(ArgumentContext(session, run), snapshot, "workspace://local/a.txt", "a.txt",
             ["a.txt"], before: null, after: [1, 2, 3], diff: null, reversible: false);
 

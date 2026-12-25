@@ -36,5 +36,5 @@ internal readonly record struct PluginKey(
     internal PluginKey WithReloadedRawId(string rawId) =>
         Scope == PluginScope.Workspace && WorkspaceRoot is { Length: > 0 }
             ? new(PluginScope.Workspace, rawId, WorkspaceRoot)
-            : new(Scope, rawId, null);
+            : new(Scope, rawId);
 }

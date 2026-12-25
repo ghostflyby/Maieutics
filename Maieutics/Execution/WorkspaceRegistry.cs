@@ -312,7 +312,6 @@ internal sealed class WorkspaceRegistry
         var normalized = WorkspacePaths.Normalize(rootPath);
         if (!IsManagedPath(normalized)) return false;
 
-        bool removed = false;
         lock (_gate)
         {
             if (canDelete is not null && !canDelete()) return false;
@@ -323,7 +322,6 @@ internal sealed class WorkspaceRegistry
                 Directory.Delete(normalized, recursive: true);
                 _loadedWorkspaces.Remove(normalized);
                 _metadataByRoot.Remove(normalized);
-                removed = true;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -331,8 +329,8 @@ internal sealed class WorkspaceRegistry
             }
         }
 
-        if (removed && notify) RaiseWorkspacesChanged();
-        return removed;
+        if (notify) RaiseWorkspacesChanged();
+        return true;
     }
 
     internal void RaiseWorkspacesChanged() => WorkspacesChanged?.Invoke();

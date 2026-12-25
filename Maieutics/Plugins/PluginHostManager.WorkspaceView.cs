@@ -2,8 +2,6 @@ using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Mcp;
 using Maieutics.Plugins.Contributions;
-using Maieutics.Processes;
-using Maieutics.Prompts;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Plugins;

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
@@ -731,20 +732,20 @@ public sealed class MultiWorkspaceTests
             "plugin-skill", "Plugin skill", SkillSource.PluginPublished, expectedLegacyRoot,
             BodyPath: null, Diagnostic: null, BodyText: "body");
         var skillRegistry = skillCatalogs;
-        var enabledFlag = 1;
-        skillRegistry.AttachEnablementSource(_ => Volatile.Read(ref enabledFlag) != 0);
+        var enabledFlag = new StrongBox<int>(1);
+        skillRegistry.AttachEnablementSource(_ => Volatile.Read(ref enabledFlag.Value) != 0);
         var workers = Enumerable.Range(0, 16).Select(index => Task.Run(() =>
         {
             skillRegistry.UpdatePluginSkillContribution("p1", [descriptor]);
-            Volatile.Write(ref enabledFlag, (index & 1) == 0 ? 1 : 0);
+            Volatile.Write(ref enabledFlag.Value, (index & 1) == 0 ? 1 : 0);
             skillRegistry.RefreshPluginEnablement();
         }, token)).ToArray();
         await Task.WhenAll(workers);
-        Volatile.Write(ref enabledFlag, 1);
+        Volatile.Write(ref enabledFlag.Value, 1);
         skillCatalogs.RefreshPluginEnablement();
         skillCatalogs.UpdatePluginSkillContribution("p1", [descriptor]);
         Assert.Contains(catalog.Current.Skills, static s => s.Name == "plugin-skill");
-        Volatile.Write(ref enabledFlag, 0);
+        Volatile.Write(ref enabledFlag.Value, 0);
         skillCatalogs.RefreshPluginEnablement();
         Assert.DoesNotContain(catalog.Current.Skills, static s => s.Name == "plugin-skill");
     }

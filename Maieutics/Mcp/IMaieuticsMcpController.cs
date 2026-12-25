@@ -21,7 +21,7 @@ internal interface IMcpWorkspaceRootsSource
 /// <summary>Constant single-root source bound to one per-workspace MCP connection.</summary>
 internal sealed class FixedMcpWorkspaceRootsSource(string rootPath) : IMcpWorkspaceRootsSource
 {
-    public string? GetRootPath() => rootPath;
+    public string GetRootPath() => rootPath;
 }
 
 internal sealed record MaieuticsMcpServerInfo(

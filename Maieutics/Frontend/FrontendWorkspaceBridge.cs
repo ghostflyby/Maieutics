@@ -5,7 +5,6 @@ using System.Text.Json.Serialization;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Frontend;
 

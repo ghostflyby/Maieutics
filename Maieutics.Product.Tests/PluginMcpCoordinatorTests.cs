@@ -596,6 +596,8 @@ public sealed class PluginMcpCoordinatorTests
                     _ => PluginMcpDiscoveryResult.Success([])
                 });
             },
+            // The factory outlives the coordinator's callbacks; disposal runs after coordinator scope.
+            // ReSharper disable once AccessToDisposedClosure
             async (definition, workspaceRoot, cancellationToken) =>
             {
                 lock (createdGate) createdScopes.Add((definition.Id, workspaceRoot));
@@ -664,8 +666,10 @@ public sealed class PluginMcpCoordinatorTests
         }
 
         // Concurrent EnsureWorkspaceGenerationsAsync calls for wsA reuse the existing connection without duplicating.
-        await Task.WhenAll(Enumerable.Range(0, 6)
-            .Select(_ => coordinator.EnsureWorkspaceGenerationsAsync(wsA, cancellationToken: deadline.Token)));
+        var ensureTasks = new Task[6];
+        for (var index = 0; index < ensureTasks.Length; index++)
+            ensureTasks[index] = coordinator.EnsureWorkspaceGenerationsAsync(wsA, cancellationToken: deadline.Token);
+        await Task.WhenAll(ensureTasks);
         lock (createdGate)
         {
             Assert.Equal(1, createdScopes.Count(entry => entry.ServerId == "global-roots" && entry.WorkspaceRoot == wsA));
@@ -713,7 +717,7 @@ public sealed class PluginMcpCoordinatorTests
         internal async Task<McpServerGeneration> CreateAsync(
             McpServerDefinition definition,
             CancellationToken cancellationToken,
-            IMcpWorkspaceRootsSource? rootsSource = null)
+            IMcpWorkspaceRootsSource? rootsSource)
         {
             if (string.Equals(FailGenerationKey, definition.GenerationKey, StringComparison.Ordinal))
                 throw new InvalidOperationException("simulated generation construction failure");

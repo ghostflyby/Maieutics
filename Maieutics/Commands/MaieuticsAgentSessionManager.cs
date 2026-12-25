@@ -532,51 +532,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         lock (stripe)
         {
             previousRoot = _workspaces?.TryGetWorkspaceRoot(sessionId);
-            if (PersistenceEnabled)
-            {
-                var family = ResolveFamily(sessionId) ?? sessionId;
-                var store = RequiredStore(family);
-                if (store.FindSession(sessionId) is { WorkspaceId: { Length: > 0 } })
-                    return false;
-
-                Workspace? targetWorkspace = null;
-                if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
-                {
-                    targetWorkspace = _workspaces.Registry.TryGetByPath(workspaceRoot)
-                                      ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
-                }
-
-                if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, targetWorkspace?.RootPath))
-                    return false;
-
-                boundRoot = targetWorkspace?.RootPath;
-                if (boundRoot is not null && _workspaces is not null)
-                    _workspaces.RecordWorkspaceRootInMemory(sessionId, boundRoot);
-            }
-            else
-            {
-                lock (_gate)
-                {
-                    if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
-                }
-
-                Workspace? volatileTarget = null;
-                if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
-                {
-                    volatileTarget = _workspaces.Registry.TryGetByPath(workspaceRoot)
-                                     ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
-                }
-
-                lock (_gate)
-                {
-                    if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
-                    _volatileWorkspaces[sessionId] = workspace;
-                }
-
-                boundRoot = volatileTarget?.RootPath;
-                if (boundRoot is not null && _workspaces is not null)
-                    _workspaces.RecordWorkspaceRootInMemory(sessionId, boundRoot);
-            }
+            var assignment = _workspaces is not null
+                ? _workspaces.RunUnderAllocationLock(() => AssignWorkspaceCore(sessionId, workspace, workspaceRoot))
+                : AssignWorkspaceCore(sessionId, workspace, workspaceRoot);
+            if (!assignment.Assigned) return false;
+            boundRoot = assignment.RootPath;
         }
 
         if (boundRoot is not null)
@@ -584,6 +544,52 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         return true;
     }
+
+    private (bool Assigned, string? RootPath) AssignWorkspaceCore(
+        AgentSessionId sessionId,
+        SessionWorkspaceAssociation workspace,
+        string? workspaceRoot)
+    {
+        if (PersistenceEnabled)
+        {
+            var family = ResolveFamily(sessionId) ?? sessionId;
+            var store = RequiredStore(family);
+            if (store.FindSession(sessionId) is { WorkspaceId: { Length: > 0 } })
+                return (false, null);
+
+            var targetWorkspace = OpenAssignmentWorkspace(workspaceRoot, workspace.Label);
+            if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, targetWorkspace?.RootPath))
+                return (false, null);
+
+            var root = targetWorkspace?.RootPath;
+            if (root is not null && _workspaces is not null)
+                _workspaces.RecordWorkspaceRootInMemory(sessionId, root);
+            return (true, root);
+        }
+
+        lock (_gate)
+        {
+            if (_volatileWorkspaces.ContainsKey(sessionId)) return (false, null);
+        }
+
+        var volatileTarget = OpenAssignmentWorkspace(workspaceRoot, workspace.Label);
+        lock (_gate)
+        {
+            if (_volatileWorkspaces.ContainsKey(sessionId)) return (false, null);
+            _volatileWorkspaces[sessionId] = workspace;
+        }
+
+        var volatileRoot = volatileTarget?.RootPath;
+        if (volatileRoot is not null && _workspaces is not null)
+            _workspaces.RecordWorkspaceRootInMemory(sessionId, volatileRoot);
+        return (true, volatileRoot);
+    }
+
+    private Workspace? OpenAssignmentWorkspace(string? workspaceRoot, string label) =>
+        string.IsNullOrWhiteSpace(workspaceRoot) || _workspaces is null
+            ? null
+            : _workspaces.Registry.TryGetByPath(workspaceRoot)
+              ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, label);
 
     private void CleanupReplacedAutoWorkspace(
         AgentSessionId sessionId,

@@ -1296,7 +1296,10 @@ public sealed class MultiWorkspaceTests
             var openedAlias = registry.OpenOrCreateAtPath(viaAlias);
             Assert.Same(openedReal, openedAlias);
             Assert.Equal(openedReal.RootPath, openedAlias.RootPath);
+            Assert.Equal(openedReal.RootPath, WorkspacePaths.Normalize(viaAlias));
+            Assert.Equal(openedReal.RootPath, registry.CanonicalizeWorkspaceRoot(viaAlias));
             Assert.Equal(WorkspacePaths.HashKey(repoDir), WorkspacePaths.HashKey(viaAlias));
+            Assert.True(WorkspacePaths.IsStrictlyInside(Path.Combine(viaAlias, "sub"), viaAlias));
             Assert.Single(registry.ListWorkspaces());
 
             // A symbolic link at the leaf workspace root itself is still rejected.
@@ -1307,12 +1310,14 @@ public sealed class MultiWorkspaceTests
 
         if (WorkspacePaths.IsCaseInsensitive)
         {
+            Assert.True(WorkspacePaths.IsStrictlyInside(Path.Combine(realParent, "caserepo", "sub"), repoDir));
             var lowerSpelling = Path.Combine(realParent, "caserepo");
             if (Directory.Exists(lowerSpelling))
             {
                 var openedFirst = registry.OpenOrCreateAtPath(repoDir, label: "Case Repo");
                 var openedLower = registry.OpenOrCreateAtPath(lowerSpelling);
                 Assert.Same(openedFirst, openedLower);
+                Assert.True(WorkspacePaths.Equals(openedFirst.RootPath, registry.CanonicalizeWorkspaceRoot(lowerSpelling)));
                 Assert.Equal(WorkspacePaths.HashKey(repoDir), WorkspacePaths.HashKey(lowerSpelling));
                 Assert.Single(registry.ListWorkspaces());
             }
@@ -1357,6 +1362,33 @@ public sealed class MultiWorkspaceTests
         var expectedLegacyRoot = WorkspacePaths.Normalize(
             Path.Combine(legacyRoot, WorkspaceLayout.LegacyWorkspaceDirectoryName));
         Assert.Contains(registry.ListWorkspaces(), item => WorkspacePaths.Equals(item.Info.RootPath, expectedLegacyRoot));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceRegistryInitializeRetriesAfterSymlinkFailure()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-init-retry");
+        if (OperatingSystem.IsWindows()) return;
+
+        var dataRoot = Directory.CreateDirectory(Path.Combine(area.Path, "data")).FullName;
+        var symlinkTarget = Directory.CreateDirectory(Path.Combine(area.Path, "symlink-target")).FullName;
+        var managedRoot = Path.Combine(dataRoot, "workspaces");
+        Directory.CreateSymbolicLink(managedRoot, symlinkTarget);
+        var paths = new ApplicationPaths(
+            dataRoot,
+            Path.Combine(area.Path, "cache"),
+            null,
+            Path.Combine(area.Path, "tmp"));
+        var registry = new WorkspaceRegistry(paths);
+
+        Assert.Throws<InvalidOperationException>(() => registry.Initialize());
+        Directory.Delete(managedRoot);
+        registry.Initialize();
+
+        Assert.True(Directory.Exists(registry.ManagedRoot));
+        Assert.False(WorkspacePaths.IsReparsePoint(registry.ManagedRoot));
+        Assert.False(token.IsCancellationRequested);
     }
 
     private sealed class ScopedTestPermissionLayers(

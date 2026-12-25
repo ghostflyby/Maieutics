@@ -203,21 +203,32 @@ internal sealed class WorkspaceRegistry
         return opened;
     }
 
-    /// <summary>Canonicalizes a persisted workspace root path, mapping a legacy
-    /// <c>&lt;DataRoot&gt;/workspaces</c> path to the migrated <c>legacy</c> home when present.</summary>
+    /// <summary>Canonicalizes a persisted workspace root path, resolving symlinked ancestors and
+    /// case aliases, and mapping a legacy <c>&lt;DataRoot&gt;/workspaces</c> path to the migrated
+    /// <c>legacy</c> home when present.</summary>
     internal string? CanonicalizeWorkspaceRoot(string? rootPath)
     {
         if (string.IsNullOrWhiteSpace(rootPath)) return rootPath;
         if (!Path.IsPathFullyQualified(rootPath)) return rootPath;
-        var normalized = WorkspacePaths.Normalize(rootPath);
+        string normalized;
+        try
+        {
+            normalized = WorkspacePaths.Normalize(rootPath);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return rootPath;
+        }
 
         if (PathComparer.Equals(normalized, _layout.ManagedRoot))
         {
             var legacy = _layout.LegacyWorkspaceRoot;
-            if (Directory.Exists(legacy) && !WorkspacePaths.IsReparsePoint(legacy)) return legacy;
+            if (Directory.Exists(legacy) && !WorkspacePaths.IsReparsePoint(legacy))
+                return WorkspacePaths.Normalize(legacy);
         }
 
-        return rootPath;
+        return normalized;
     }
 
     /// <summary>Lists every currently available workspace without mutating directories,
@@ -292,7 +303,10 @@ internal sealed class WorkspaceRegistry
     /// <summary>Removes an auto-allocated managed workspace directory only when it holds no
     /// user files, scratch files, or mounted projects and <paramref name="canDelete" /> (when
     /// supplied) still approves under the registry lock.</summary>
-    internal bool TryDeleteEmptyManaged(string rootPath, Func<bool>? canDelete = null)
+    internal bool TryDeleteEmptyManaged(
+        string rootPath,
+        Func<bool>? canDelete = null,
+        bool notify = true)
     {
         if (string.IsNullOrWhiteSpace(rootPath)) return false;
         var normalized = WorkspacePaths.Normalize(rootPath);
@@ -317,14 +331,15 @@ internal sealed class WorkspaceRegistry
             }
         }
 
-        if (removed) WorkspacesChanged?.Invoke();
+        if (removed && notify) RaiseWorkspacesChanged();
         return removed;
     }
+
+    internal void RaiseWorkspacesChanged() => WorkspacesChanged?.Invoke();
 
     private void EnsureInitializedLocked()
     {
         if (_initialized) return;
-        _initialized = true;
 
         Directory.CreateDirectory(_layout.ManagedRoot);
         if (WorkspacePaths.IsReparsePoint(_layout.ManagedRoot))
@@ -336,6 +351,7 @@ internal sealed class WorkspaceRegistry
             WorkspaceStore.ReadMetadataFromFileOrDefault,
             WorkspaceStore.WriteMetadataToFile);
         RefreshReadOnlyDiscoveryLocked();
+        _initialized = true;
     }
 
     private void RefreshReadOnlyDiscoveryLocked()

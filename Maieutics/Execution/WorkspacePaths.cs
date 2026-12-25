@@ -59,11 +59,13 @@ internal static class WorkspacePaths
 
     internal static bool IsStrictlyInside(string candidate, string ancestor)
     {
-        var relative = Path.GetRelativePath(ancestor, candidate);
-        if (relative.Length == 0 || relative == "." || Path.IsPathRooted(relative)) return false;
-        return relative != ".." &&
-               !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
-               !relative.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal);
+        var candidateFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+        var ancestorFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ancestor));
+        if (PathComparer.Equals(candidateFull, ancestorFull)) return false;
+        var prefix = ancestorFull.EndsWith(Path.DirectorySeparatorChar)
+            ? ancestorFull
+            : ancestorFull + Path.DirectorySeparatorChar;
+        return candidateFull.StartsWith(prefix, PathComparison);
     }
 
     internal static bool IsSameOrInside(string candidate, string root) =>

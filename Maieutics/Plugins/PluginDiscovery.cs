@@ -330,34 +330,114 @@ internal sealed class PluginDiscovery(
                 continue;
 
             var insertAt = -1;
+            PluginDescriptor effective = descriptor;
             foreach (var existing in collisions)
             {
                 var index = order.IndexOf(existing.Id);
                 if (index >= 0 && (insertAt < 0 || index < insertAt))
                     insertAt = index;
                 Remove(existing.Id);
+
+                // When both the user plugins root and workspace plugins root share the same
+                // directory id (for example "plugins"), carry over non-conflicting user imports
+                // and preserve user root entrypoints if the workspace root is a pure container.
+                if (existing.Scope == PluginScope.User &&
+                    string.Equals(existing.Id, descriptor.Id, StringComparison.Ordinal))
+                {
+                    var mergedImports = MergeOverlayImports(
+                        existing.RootDirectory, existing.Imports,
+                        effective.RootDirectory, effective.Imports);
+                    effective = IsEmptyContainer(effective) && !IsEmptyContainer(existing)
+                        ? existing with { Imports = mergedImports }
+                        : effective with { Imports = mergedImports };
+                }
+
                 logger?.LogInformation(
                     "Workspace plugin '{PluginId}' ({PluginName}) from '{WorkspaceDir}' overlays user plugin '{UserId}' from '{UserDir}' for workspace '{WorkspaceRoot}'.",
-                    descriptor.Id,
-                    descriptor.Name,
-                    descriptor.RootDirectory,
+                    effective.Id,
+                    effective.Name,
+                    effective.RootDirectory,
                     existing.Id,
                     existing.RootDirectory,
                     descriptor.WorkspaceRoot);
             }
 
-            byId[descriptor.Id] = descriptor;
-            idByName[descriptor.Name] = descriptor.Id;
+            byId[effective.Id] = effective;
+            idByName[effective.Name] = effective.Id;
             if (insertAt >= 0 && insertAt <= order.Count)
-                order.Insert(insertAt, descriptor.Id);
+                order.Insert(insertAt, effective.Id);
             else
-                order.Add(descriptor.Id);
+                order.Add(effective.Id);
         }
 
         var result = new List<PluginDescriptor>(order.Count);
         foreach (var id in order)
             result.Add(byId[id]);
         return result;
+    }
+
+    private static bool IsEmptyContainer(PluginDescriptor descriptor) =>
+        descriptor.Workers.Count == 0 &&
+        descriptor.DataEntries.Count == 0 &&
+        descriptor.Extensions.Count == 0 &&
+        descriptor.Triggers.Count == 0 &&
+        descriptor.SsrFragments.Count == 0 &&
+        descriptor.Dependencies.Count == 0 &&
+        descriptor.McpServers.Count == 0 &&
+        descriptor.UiForm is null;
+
+    private static IReadOnlyList<PluginImportEntry> MergeOverlayImports(
+        string baseRootDirectory,
+        IReadOnlyList<PluginImportEntry> baseImports,
+        string overlayRootDirectory,
+        IReadOnlyList<PluginImportEntry> overlayImports)
+    {
+        if (baseImports.Count == 0) return overlayImports;
+        if (overlayImports.Count == 0)
+            return baseImports.Select(entry => AbsolutizeImportEntry(baseRootDirectory, entry)).ToArray();
+
+        var merged = new Dictionary<string, PluginImportEntry>(StringComparer.Ordinal);
+        var keys = new List<string>(baseImports.Count + overlayImports.Count);
+        foreach (var entry in baseImports)
+        {
+            var resolved = AbsolutizeImportEntry(baseRootDirectory, entry);
+            if (merged.TryAdd(resolved.Key, resolved))
+                keys.Add(resolved.Key);
+            else
+                merged[resolved.Key] = resolved;
+        }
+
+        foreach (var entry in overlayImports)
+        {
+            var resolved = AbsolutizeImportEntry(overlayRootDirectory, entry);
+            if (merged.TryAdd(resolved.Key, resolved))
+                keys.Add(resolved.Key);
+            else
+                merged[resolved.Key] = resolved;
+        }
+
+        var result = new List<PluginImportEntry>(keys.Count);
+        foreach (var key in keys)
+            result.Add(merged[key]);
+        return result;
+    }
+
+    private static PluginImportEntry AbsolutizeImportEntry(string rootDirectory, PluginImportEntry entry)
+    {
+        if (!entry.Value.StartsWith("./", StringComparison.Ordinal) &&
+            !entry.Value.StartsWith("../", StringComparison.Ordinal) &&
+            !Path.IsPathRooted(entry.Value))
+            return entry;
+
+        try
+        {
+            var absolute = new Uri(Path.GetFullPath(Path.Combine(rootDirectory, entry.Value))).AbsoluteUri;
+            return entry with { Value = absolute };
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or UriFormatException)
+        {
+            return entry;
+        }
     }
 
     /// <summary>Returns whether <paramref name="workspacePluginsRoot" /> exists (not via a

@@ -8,6 +8,19 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Plugins;
 
+/// <summary>Configuration binding a child <see cref="PluginHostManager" /> to one workspace's
+/// overlaid plugin graph (<c>Overlay(BuiltIn, User, Workspace)</c>) while sharing the parent
+/// host's capability queue and enablement policy.</summary>
+internal sealed record PluginHostOverlayConfig(
+    string WorkspaceRoot,
+    string WorkspacePluginsRoot,
+    string? WorkspaceApprovalsPath,
+    string? WorkspacePluginDataRoot,
+    ChannelWriter<PluginCapabilityInvocation> CapabilityWriter,
+    Func<string?, bool> ParentEnablementCheck,
+    Action<string?, IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>> ParentApprovalChanged,
+    Action<string> OnWorkspacePluginsEmptied);
+
 internal sealed partial class PluginHostManager
 {
     private readonly Lock _overlayGate = new();
@@ -25,7 +38,8 @@ internal sealed partial class PluginHostManager
     private readonly IWindowsPipeBootstrap? _windowsPipeBootstrap;
     private readonly ChannelWriter<PluginCapabilityInvocation> _capabilityWriter;
     private readonly Func<string?, bool>? _parentEnablementCheck;
-    private readonly Action<IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>>? _parentApprovalChanged;
+    private readonly Action<string?, IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>>? _parentApprovalChanged;
+    private readonly Action<string>? _onWorkspacePluginsEmptied;
 
     /// <summary>Canonical workspace root when this manager instance owns a dedicated
     /// per-workspace overlaid plugin host, or null for the shared global host.</summary>
@@ -43,12 +57,54 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    /// <summary>Resolves the <see cref="PluginHostManager" /> serving <paramref name="workspaceRoot" />:
-    /// returns the shared global host when <paramref name="workspaceRoot" /> is null or has no
-    /// workspace-local plugins, or lazily materializes and returns that workspace's dedicated
-    /// overlay host (running <c>Overlay(BuiltIn, User, Workspace)</c> as one unified dependency
-    /// graph).</summary>
-    internal PluginHostManager ResolveHostForWorkspace(string? workspaceRoot)
+    /// <summary>Pure O(1) lookup returning the already-active overlay host for
+    /// <paramref name="workspaceRoot" />, or <c>this</c> when none is active. Performs no
+    /// filesystem I/O and triggers no lifecycle mutations.</summary>
+    internal PluginHostManager TryGetActiveOverlay(string? workspaceRoot)
+    {
+        if (_overlayWorkspaceRoot is not null || string.IsNullOrWhiteSpace(workspaceRoot))
+            return this;
+
+        string normalized;
+        try
+        {
+            normalized = WorkspacePaths.Normalize(workspaceRoot);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return this;
+        }
+
+        lock (_overlayGate)
+        {
+            return _overlayHosts.TryGetValue(normalized, out var existing) ? existing : this;
+        }
+    }
+
+    /// <summary>Lazily materializes or retires the overlay host for <paramref name="workspaceRoot" />
+    /// based on whether the workspace currently declares local plugins, and awaits startup
+    /// readiness on whichever host serves that workspace.</summary>
+    internal async Task<PluginHostManager> EnsureWorkspaceHostReadyAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken)
+    {
+        var target = ResolveOrMaterializeHost(workspaceRoot);
+        if (!ReferenceEquals(target, this))
+        {
+            await target.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            bool started;
+            lock (_lifecycleGate) started = _starting is not null;
+            if (started)
+                await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return target;
+    }
+
+    private PluginHostManager ResolveOrMaterializeHost(string? workspaceRoot)
     {
         if (_overlayWorkspaceRoot is not null ||
             _workspaceRegistry is null ||
@@ -75,69 +131,25 @@ internal sealed partial class PluginHostManager
         return GetOrCreateOverlayHost(normalized, pluginsRoot);
     }
 
-    /// <summary>Ensures the plugin host serving <paramref name="workspaceRoot" /> (global host or
-    /// dedicated workspace overlay host) has completed startup discovery.</summary>
-    internal async Task<PluginHostManager> EnsureWorkspaceHostReadyAsync(
-        string? workspaceRoot,
-        CancellationToken cancellationToken)
-    {
-        var target = ResolveHostForWorkspace(workspaceRoot);
-        if (!ReferenceEquals(target, this))
-        {
-            await target.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            bool started;
-            lock (_lifecycleGate) started = _starting is not null;
-            if (started)
-                await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        return target;
-    }
-
     private PluginHostManager GetOrCreateOverlayHost(string normalizedWorkspaceRoot, string workspacePluginsRoot)
     {
-        PluginHostManager? created;
+        PluginHostManager created;
         lock (_overlayGate)
         {
             if (_overlaysStopped || _externallyStopped) return this;
             if (_overlayHosts.TryGetValue(normalizedWorkspaceRoot, out var existing))
                 return existing;
 
-            created = new PluginHostManager(
-                _pluginsRoot,
-                _pluginDataRoot,
-                _socketPath,
-                _denoOptions,
-                _modules,
-                _sessionRegistry,
-                _logger,
-                _loggerFactory,
-                _timeProvider,
-                new FixedMcpWorkspaceRootsSource(normalizedWorkspaceRoot),
-                _elicitationPresenter,
-                _broker,
-                _pluginApprovalsPath,
-                _skillCatalog,
-                _manifestVariables,
-                _includeBuiltInPlugins,
-                _windowsPipeBootstrap,
-                _runtimeConfiguration,
-                _reservedToolNames,
-                _settingsResolver,
-                _pluginEnabledResolver,
-                _sessionWorkspaceRootResolver,
-                workspaceRegistry: null,
-                overlayWorkspaceRoot: normalizedWorkspaceRoot,
-                overlayWorkspacePluginsRoot: workspacePluginsRoot,
-                workspaceApprovalsPath: _workspaceRegistry?.GetPluginApprovalsPath(normalizedWorkspaceRoot),
-                workspacePluginDataRoot: _workspaceRegistry?.GetPluginDataRoot(normalizedWorkspaceRoot),
-                capabilityWriter: _capabilityQueue.Writer,
-                parentEnablementCheck: IsContributionsEnabledCore,
-                parentApprovalChanged: ForwardOverlayApprovalSnapshot);
-
+            var overlayConfig = new PluginHostOverlayConfig(
+                normalizedWorkspaceRoot,
+                workspacePluginsRoot,
+                _workspaceRegistry?.GetPluginApprovalsPath(normalizedWorkspaceRoot),
+                _workspaceRegistry?.GetPluginDataRoot(normalizedWorkspaceRoot),
+                _capabilityQueue.Writer,
+                IsContributionsEnabledCore,
+                ForwardOverlayApprovalSnapshot,
+                RetireOverlayIfPresent);
+            created = CreateOverlayHost(overlayConfig);
             _overlayHosts[normalizedWorkspaceRoot] = created;
             _hostsByHostId[created.HostId] = created;
         }
@@ -145,6 +157,33 @@ internal sealed partial class PluginHostManager
         _ = StartOverlayHostAsync(created, normalizedWorkspaceRoot);
         return created;
     }
+
+    private PluginHostManager CreateOverlayHost(PluginHostOverlayConfig overlay) =>
+        new(
+            _pluginsRoot,
+            _pluginDataRoot,
+            _socketPath,
+            _denoOptions,
+            _modules,
+            _sessionRegistry,
+            _logger,
+            _loggerFactory,
+            _timeProvider,
+            new FixedMcpWorkspaceRootsSource(overlay.WorkspaceRoot),
+            _elicitationPresenter,
+            _broker,
+            _pluginApprovalsPath,
+            _skillCatalog,
+            _manifestVariables,
+            _includeBuiltInPlugins,
+            _windowsPipeBootstrap,
+            _runtimeConfiguration,
+            _reservedToolNames,
+            _settingsResolver,
+            _pluginEnabledResolver,
+            _sessionWorkspaceRootResolver,
+            workspaceRegistry: null,
+            overlay: overlay);
 
     private async Task StartOverlayHostAsync(PluginHostManager child, string workspaceRoot)
     {
@@ -154,6 +193,7 @@ internal sealed partial class PluginHostManager
         }
         catch (OperationCanceledException)
         {
+            EvictFailedOverlay(workspaceRoot, child);
         }
         catch (Exception exception)
         {
@@ -161,32 +201,42 @@ internal sealed partial class PluginHostManager
                 exception,
                 "Workspace plugin overlay host for '{WorkspaceRoot}' failed to start.",
                 workspaceRoot);
+            EvictFailedOverlay(workspaceRoot, child);
         }
+    }
+
+    private void EvictFailedOverlay(string normalizedWorkspaceRoot, PluginHostManager failed)
+    {
+        var evicted = false;
+        lock (_overlayGate)
+        {
+            if (_overlayHosts.TryGetValue(normalizedWorkspaceRoot, out var current) &&
+                ReferenceEquals(current, failed))
+            {
+                _overlayHosts.Remove(normalizedWorkspaceRoot);
+                _hostsByHostId.TryRemove(failed.HostId, out _);
+                evicted = true;
+            }
+        }
+
+        if (evicted)
+            TrackRetiringOverlay(failed);
     }
 
     private void ForwardOverlayApprovalSnapshot(
+        string? workspaceRoot,
         IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)> snapshot)
     {
-        ApprovalSnapshotChanged?.Invoke(snapshot);
+        ApprovalSnapshotChanged?.Invoke(workspaceRoot, snapshot);
     }
 
-    private void StartKnownWorkspaceOverlays()
-    {
-        if (_overlayWorkspaceRoot is not null || _workspaceRegistry is null) return;
-        foreach (var root in _workspaceRegistry.ListKnownRoots())
-        {
-            var pluginsRoot = _workspaceRegistry.GetPluginsRootPath(root);
-            if (PluginDiscovery.HasWorkspacePlugins(pluginsRoot))
-                _ = GetOrCreateOverlayHost(root, pluginsRoot);
-        }
-    }
-
-    private void ReconcileWorkspaceOverlays()
+    /// <summary>Retires overlay hosts whose workspaces have been removed from the registry
+    /// without eagerly spawning overlays for remaining workspaces.</summary>
+    private void PruneRemovedWorkspaceOverlays()
     {
         if (_overlayWorkspaceRoot is not null || _workspaceRegistry is null) return;
 
-        var knownRoots = _workspaceRegistry.ListKnownRoots();
-        var activeRoots = new HashSet<string>(knownRoots, WorkspacePaths.PathComparer);
+        var activeRoots = new HashSet<string>(_workspaceRegistry.ListKnownRoots(), WorkspacePaths.PathComparer);
         List<PluginHostManager>? stale = null;
         lock (_overlayGate)
         {
@@ -207,13 +257,12 @@ internal sealed partial class PluginHostManager
             foreach (var overlay in stale)
                 TrackRetiringOverlay(overlay);
         }
+    }
 
-        foreach (var root in knownRoots)
-        {
-            var pluginsRoot = _workspaceRegistry.GetPluginsRootPath(root);
-            if (PluginDiscovery.HasWorkspacePlugins(pluginsRoot))
-                _ = GetOrCreateOverlayHost(root, pluginsRoot);
-        }
+    private async Task ReloadAllOverlayApprovalsAsync(CancellationToken cancellationToken)
+    {
+        foreach (var overlay in SnapshotOverlayHosts())
+            await overlay.ReloadApprovalsAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private void RetireOverlayIfPresent(string normalizedWorkspaceRoot)

@@ -58,5 +58,6 @@ internal interface IPluginUiFramePublisher
     ValueTask PublishAsync(
         string pluginId,
         PluginUiFramePayload frame,
+        string? workspaceRoot,
         CancellationToken cancellationToken);
 }

@@ -38,19 +38,19 @@ public sealed class FrontendRouteAuthenticationTests
         public FrontendPluginSsrFragment? Fragment { get; set; }
         public FrontendPluginActorResult ActorResult { get; set; } = new("void", null);
         public FrontendPluginGateway? GetHttpGateway() => null;
-        public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null) =>
+        public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot) =>
             [new("demo", "Demo", Approved ? "Approved" : "PendingApproval", null, null, url)];
         public Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
             string pluginId,
             string fragmentName,
-            CancellationToken cancellationToken,
-            string? workspaceRoot = null) =>
+            string? workspaceRoot,
+            CancellationToken cancellationToken) =>
             Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName ? Fragment : null);
         public Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
             string pluginId,
             string fragmentName,
-            CancellationToken cancellationToken,
-            string? workspaceRoot = null) =>
+            string? workspaceRoot,
+            CancellationToken cancellationToken) =>
             Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName && Fragment is { } fragment
                 ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Source)
                 : null);
@@ -62,13 +62,12 @@ public sealed class FrontendRouteAuthenticationTests
             string method,
             int argumentCount,
             byte[] argumentsGraph,
-            CancellationToken cancellationToken,
-            string? workspaceRoot = null) =>
+            string? workspaceRoot,
+            CancellationToken cancellationToken) =>
             Task.FromResult(grantToken == "test-grant" && routePluginId == "demo"
                 ? ActorResult
                 : new FrontendPluginActorResult("void", null));
-        public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken,
-            string? workspaceRoot = null) =>
+        public ValueTask PublishUiFormAsync(string pluginId, string? workspaceRoot, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
 

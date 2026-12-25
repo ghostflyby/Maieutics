@@ -19,7 +19,8 @@ internal sealed class PluginWatcherReloadCoordinator(
     Func<Task> stopGeneration,
     Func<Task?> startGeneration,
     string? overlayWorkspaceRoot = null,
-    string? overlayWorkspacePluginsRoot = null)
+    string? overlayWorkspacePluginsRoot = null,
+    Func<CancellationToken, Task>? onGlobalApprovalsReloaded = null)
 {
     private CancellationToken _generation;
     internal Task? Restart { get; private set; }
@@ -124,7 +125,11 @@ internal sealed class PluginWatcherReloadCoordinator(
         try
         {
             overlayWatcher = CreateOverlayPluginWatcher();
-            approvalWatcher = CreateApprovalWatcher(approvals.ApprovalsPath);
+            // Only the root host watches the global approvals file and fans out reloads to child
+            // overlays; each overlay host watches only its own workspace-scoped approvals file.
+            approvalWatcher = overlayWorkspaceRoot is null
+                ? CreateApprovalWatcher(approvals.ApprovalsPath)
+                : null;
             workspaceApprovalWatcher = CreateApprovalWatcher(approvals.WorkspaceApprovalsPath);
             lock (gate)
             {
@@ -210,8 +215,15 @@ internal sealed class PluginWatcherReloadCoordinator(
                 watcher != _approvalWatcher &&
                 watcher != _workspaceApprovalWatcher)
                 return;
+            var isGlobalApprovalWatcher = sender is FileSystemWatcher source && source == _approvalWatcher;
             ScheduleLock(ref _approvalWatcherDebounce,
-                (generation, _) => approvals.ReloadApprovalFileAsync(generation), args.FullPath);
+                async (generation, _) =>
+                {
+                    var changed = await approvals.ReloadApprovalFileAsync(generation).ConfigureAwait(false);
+                    if (isGlobalApprovalWatcher && onGlobalApprovalsReloaded is not null)
+                        await onGlobalApprovalsReloaded(generation).ConfigureAwait(false);
+                    return changed;
+                }, args.FullPath);
         }
     }
 

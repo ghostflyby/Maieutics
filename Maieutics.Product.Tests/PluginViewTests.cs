@@ -52,7 +52,7 @@ public sealed class PluginViewTests
                     return JsonSerializer.SerializeToElement(new { ok = true });
                 });
             var adapter = new FrontendPluginSurface(manager, views);
-            var plugin = Assert.Single(adapter.GetPluginSurfaces());
+            var plugin = Assert.Single(adapter.GetPluginSurfaces(workspaceRoot: null));
             Assert.Equal(0, Assert.Single(manager.ListPluginApprovals()).WorkerCount);
             Assert.Equal(scope, plugin.Scope);
             Assert.Equal(4, plugin.Slots?.Count);
@@ -89,14 +89,14 @@ public sealed class PluginViewTests
             await Change("unmount", third);
             await Assert.ThrowsAsync<FrontendFailureException>(() => pending);
             var fourth = (await Change("mount")).ViewId;
-            Assert.NotNull(manager.GetUiFormTemplate(plugin.Id));
+            Assert.NotNull(manager.ForWorkspace(null).GetUiFormTemplate(plugin.Id));
             await manager.RevokeAsync(plugin.Id, token);
-            Assert.Null(manager.GetUiFormTemplate(plugin.Id));
+            Assert.Null(manager.ForWorkspace(null).GetUiFormTemplate(plugin.Id));
             await Assert.ThrowsAnyAsync<FrontendFailureException>(() => Change("mount"));
             await Assert.ThrowsAsync<FrontendFailureException>(() => Change("submit", fourth, values));
             Assert.Equal(2, calls);
             await manager.ApproveAsync(plugin.Id, token);
-            Assert.NotNull(manager.GetUiFormTemplate(plugin.Id));
+            Assert.NotNull(manager.ForWorkspace(null).GetUiFormTemplate(plugin.Id));
             await Change("mount");
         }
         finally

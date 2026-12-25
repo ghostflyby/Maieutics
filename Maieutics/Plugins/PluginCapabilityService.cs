@@ -31,14 +31,13 @@ internal sealed class PluginCapabilityService : IHostedService, IAsyncDisposable
         : this(
             pluginHosts,
             new PluginCapabilityDispatcher(
-                pluginHosts,
                 logger,
                 workspace,
                 modelCapabilities,
                 sessionCapabilities,
                 memoryCapabilities,
                 toolExecutor.InvokeCapabilityToolAsync,
-                uiPublisher.PublishAsync),
+                scopedUiFrameSink: uiPublisher.PublishAsync),
             timeProvider)
     {
     }

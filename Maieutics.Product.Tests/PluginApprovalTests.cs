@@ -398,7 +398,7 @@ public sealed class PluginApprovalTests
             try
             {
                 using var cancellation = new CancellationTokenSource();
-                var pending = adapter.ApproveAsync(pluginId, review.Fingerprint, cancellation.Token);
+                var pending = adapter.ApproveAsync(pluginId, review.Fingerprint, workspaceRoot: null, cancellation.Token);
                 Assert.False(pending.IsCompleted, "The real adapter must wait on plugin reconciliation.");
                 await cancellation.CancelAsync();
                 var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
@@ -406,10 +406,10 @@ public sealed class PluginApprovalTests
             }
             finally { gate.Release(); }
             var stale = await Assert.ThrowsAsync<FrontendFailureException>(() =>
-                adapter.ApproveAsync(pluginId, new string('0', 64), TestContext.Current.CancellationToken));
+                adapter.ApproveAsync(pluginId, new string('0', 64), workspaceRoot: null, TestContext.Current.CancellationToken));
             Assert.Equal("plugin_declaration_changed", stale.Code);
             Assert.False(File.Exists(approvalsPath));
-            await adapter.ApproveAsync(pluginId, review.Fingerprint, TestContext.Current.CancellationToken);
+            await adapter.ApproveAsync(pluginId, review.Fingerprint, workspaceRoot: null, TestContext.Current.CancellationToken);
             var saved = PluginApprovalStore.Load(approvalsPath, out var loadError);
             Assert.Null(loadError);
             Assert.True(saved.TryGet(pluginId, out var record));

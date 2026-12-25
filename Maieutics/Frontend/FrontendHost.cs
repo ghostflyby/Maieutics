@@ -511,11 +511,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 await GuardAsync(context, async () =>
                 {
                     var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-                    if (_pluginHosts is not null)
-                        await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, context.RequestAborted)
-                            .ConfigureAwait(false);
                     return Results.Json(
-                        await management.RevokePluginAsync(pluginId, context.RequestAborted, workspaceRoot)
+                        await management.RevokePluginAsync(pluginId, workspaceRoot, context.RequestAborted)
                             .ConfigureAwait(false),
                         FrontendPluginJsonContext.Default.FrontendPluginDeclaration);
                 });
@@ -524,11 +521,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 (HttpContext context, string pluginId) => GuardAsync(context, async () =>
                 {
                     var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-                    if (_pluginHosts is not null)
-                        await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, context.RequestAborted)
-                            .ConfigureAwait(false);
                     return Results.Json(
-                        management.Review(pluginId, workspaceRoot),
+                        await management.ReviewAsync(pluginId, workspaceRoot, context.RequestAborted)
+                            .ConfigureAwait(false),
                         FrontendPluginJsonContext.Default.FrontendPluginDeclaration);
                 }));
             frontend.MapPost("/v1/plugins/{pluginId}/approval",
@@ -539,11 +534,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     await GuardAsync(context, async () =>
                     {
                         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-                        if (_pluginHosts is not null)
-                            await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, context.RequestAborted)
-                                .ConfigureAwait(false);
                         return Results.Json(
-                            await management.ApproveAsync(pluginId, request.Fingerprint, context.RequestAborted, workspaceRoot)
+                            await management.ApproveAsync(pluginId, request.Fingerprint, workspaceRoot, context.RequestAborted)
                                 .ConfigureAwait(false),
                             FrontendPluginJsonContext.Default.FrontendPluginDeclaration);
                     });
@@ -699,7 +691,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             if (_pluginSurface is null) throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var session = _service.ResolveSessionId(sessionId).Value.ToString("N");
             var workspaceRoot = _service.GetSessionWorkspaceRoot(sessionId);
-            if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+            if (!await _pluginSurface.IsPluginEndpointAccessibleAsync(pluginId, workspaceRoot, context.RequestAborted)
+                    .ConfigureAwait(false))
                 throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var result = await _pluginSurface.ChangeViewAsync(pluginId, session, workspaceRoot,
                 request, context.RequestAborted).ConfigureAwait(false);
@@ -718,10 +711,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         }
 
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-        if (_pluginHosts is not null)
-            await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, context.RequestAborted)
-                .ConfigureAwait(false);
-        var surfaces = _pluginSurface.GetPluginSurfaces(workspaceRoot);
+        var surfaces = await _pluginSurface.GetPluginSurfacesAsync(workspaceRoot, context.RequestAborted)
+            .ConfigureAwait(false);
         var plugins = surfaces.Select(surface => new FrontendPluginInfo(
             surface.Id,
             surface.Name,
@@ -734,7 +725,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     surface.Form.SubmitLabel,
                     surface.Form.CancelLabel),
             surface.FormError,
-            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), workspaceRoot),
             surface.Scope, surface.Slots, surface.HasSubmitTool)).ToArray();
         return Results.Json(
             new FrontendPluginsResponse(plugins),
@@ -753,12 +744,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
             return Results.NotFound();
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-        if (_pluginHosts is not null)
-            await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, cancellationToken)
-                .ConfigureAwait(false);
-        if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+        if (!await _pluginSurface.IsPluginEndpointAccessibleAsync(pluginId, workspaceRoot, cancellationToken)
+                .ConfigureAwait(false))
             return Results.NotFound();
-        var fragment = await _pluginSurface.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken, workspaceRoot)
+        var fragment = await _pluginSurface.GetSsrFragmentAsync(pluginId, fragmentName, workspaceRoot, cancellationToken)
             .ConfigureAwait(false);
         if (fragment is null) return Results.NotFound();
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -788,10 +777,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             if (_pluginSurface is null)
                 throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-            if (_pluginHosts is not null)
-                await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, context.RequestAborted)
-                    .ConfigureAwait(false);
-            if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+            if (!await _pluginSurface.IsPluginEndpointAccessibleAsync(pluginId, workspaceRoot, context.RequestAborted)
+                    .ConfigureAwait(false))
                 throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var grant = context.Request.Headers[PluginFragmentRenderer.ActorGrantHeader].ToString();
             if (grant.Length is 0 or > 256)
@@ -806,8 +793,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 method,
                 argumentCount,
                 argumentsGraph,
-                context.RequestAborted,
-                workspaceRoot).ConfigureAwait(false);
+                workspaceRoot,
+                context.RequestAborted).ConfigureAwait(false);
             if (value.Kind is not ("void" or "value") ||
                 (value.Kind == "void" && value.ValueGraph is not null) ||
                 (value.Kind == "value" && value.ValueGraph is not { Length: > 0 }) ||
@@ -849,10 +836,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
                 throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
             var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-            if (_pluginHosts is not null)
-                await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, context.RequestAborted)
-                    .ConfigureAwait(false);
-            if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+            if (!await _pluginSurface.IsPluginEndpointAccessibleAsync(pluginId, workspaceRoot, context.RequestAborted)
+                    .ConfigureAwait(false))
                 throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
             var renderer = _outputRenderer ?? throw new FrontendFailureException(
                 "render_unavailable", "This server does not expose component rendering.");
@@ -883,10 +868,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         }
 
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-        if (_pluginHosts is not null)
-            await _pluginHosts.EnsureWorkspaceHostReadyAsync(workspaceRoot, cancellationToken)
-                .ConfigureAwait(false);
-        if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+        if (!await _pluginSurface.IsPluginEndpointAccessibleAsync(pluginId, workspaceRoot, cancellationToken)
+                .ConfigureAwait(false))
         {
             return Results.Json(
                 new FrontendError("plugin_form_unavailable", "The plugin is not enabled for this workspace."),
@@ -896,7 +879,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         try
         {
-            await _pluginSurface.PublishUiFormAsync(pluginId, cancellationToken, workspaceRoot).ConfigureAwait(false);
+            await _pluginSurface.PublishUiFormAsync(pluginId, workspaceRoot, cancellationToken).ConfigureAwait(false);
             return Results.Json(
                 new FrontendPluginFormPublished(pluginId, "*"),
                 FrontendPluginJsonContext.Default.FrontendPluginFormPublished);

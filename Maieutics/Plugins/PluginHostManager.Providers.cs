@@ -123,10 +123,10 @@ internal sealed partial class PluginHostManager
             ?? (AgentSessionId.TryParse(request.SessionId, out var parsedSession)
                 ? _sessionWorkspaceRootResolver?.Invoke(parsedSession)
                 : null);
-        var target = ResolveHostForWorkspace(effectiveWorkspaceRoot);
+        var target = await EnsureWorkspaceHostReadyAsync(effectiveWorkspaceRoot, cancellationToken)
+            .ConfigureAwait(false);
         if (!ReferenceEquals(target, this))
         {
-            await target.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
             return await target.InvokeProviderAsync(provider, request, cancellationToken, effectiveWorkspaceRoot)
                 .ConfigureAwait(false);
         }

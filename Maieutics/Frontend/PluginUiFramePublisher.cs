@@ -19,15 +19,19 @@ internal sealed class PluginUiFramePublisher(
     public ValueTask PublishAsync(
         string pluginId,
         PluginUiFramePayload frame,
+        string? workspaceRoot,
         CancellationToken cancellationToken)
     {
+        var sessionId = sessions.DescribeSession().Id;
+        var effectiveWorkspace = workspaceRoot ?? sessions.GetSessionWorkspaceRoot(sessionId);
         return PublishAsync(
             pluginHosts,
             commRouter,
-            sessions.DescribeSession().Id,
+            sessionId,
             framePublisher,
             pluginId,
             frame,
+            effectiveWorkspace,
             cancellationToken);
     }
 
@@ -38,6 +42,7 @@ internal sealed class PluginUiFramePublisher(
         IFrontendSessionFramePublisher framePublisher,
         string pluginId,
         PluginUiFramePayload frame,
+        string? workspaceRoot,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(manager);
@@ -54,7 +59,7 @@ internal sealed class PluginUiFramePublisher(
             _ => ReplCommKind.Message
         };
         var owner = kind == ReplCommKind.Open
-            ? new PluginUiOwner(manager, pluginId)
+            ? new PluginUiOwner(manager, pluginId, workspaceRoot)
             : null;
         return kind == ReplCommKind.Open
             ? PublishPluginOpenAsync(commRouter, framePublisher, sessionId, frame, owner, cancellationToken)
@@ -111,12 +116,11 @@ internal sealed class PluginUiFramePublisher(
         }
     }
 
-    private sealed class PluginUiOwner(PluginHostManager manager, string pluginId) : IFrontendKernelCommOwner
+    private sealed class PluginUiOwner(PluginHostManager manager, string pluginId, string? workspaceRoot)
+        : IFrontendKernelCommOwner
     {
         public async ValueTask OnUplinkAsync(ReplCommMessage message, CancellationToken cancellationToken)
         {
-            var exportName = manager.FindUiEventExport(pluginId);
-            if (exportName is null) return;
             var request = new Dictionary<string, JsonElement>
             {
                 ["commId"] = JsonDocument.Parse($"\"{message.CommId}\"").RootElement.Clone()
@@ -128,10 +132,8 @@ internal sealed class PluginUiFramePublisher(
 
             try
             {
-                await manager.InvokeExtensionPointAsync(
+                await manager.ForWorkspace(workspaceRoot).InvokeUiEventAsync(
                     pluginId,
-                    exportName,
-                    ReplExtensionPointName.UiEvent,
                     JsonSerializer.SerializeToElement(
                         request,
                         ReplControlJsonContext.Default.DictionaryStringJsonElement),

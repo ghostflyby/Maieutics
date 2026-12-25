@@ -14,6 +14,24 @@ internal enum PluginScope
     Workspace
 }
 
+internal static class PluginScopeExtensions
+{
+    /// <summary>Returns whether a plugin from <paramref name="scope" /> and
+    /// <paramref name="pluginWorkspaceRoot" /> is visible in <paramref name="targetWorkspaceRoot" />.
+    /// A null target restricts visibility to host-wide (<see cref="PluginScope.BuiltIn" /> and
+    /// <see cref="PluginScope.User" />) plugins.</summary>
+    internal static bool IsVisibleToWorkspace(
+        this PluginScope scope,
+        string? pluginWorkspaceRoot,
+        string? targetWorkspaceRoot)
+    {
+        if (scope != PluginScope.Workspace) return true;
+        if (string.IsNullOrWhiteSpace(targetWorkspaceRoot) || string.IsNullOrWhiteSpace(pluginWorkspaceRoot))
+            return false;
+        return Execution.WorkspacePaths.Equals(pluginWorkspaceRoot, targetWorkspaceRoot);
+    }
+}
+
 internal sealed record PluginDescriptor(
     string Id,
     string Name,

@@ -20,15 +20,32 @@ internal sealed partial class FrontendHost
         ActivityHeadersPropagator = null
     });
 
-    internal static string? PluginPagePath(FrontendPluginSurfaceEntry surface, byte[] key, long issued)
+    internal static string? PluginPagePath(
+        FrontendPluginSurfaceEntry surface,
+        byte[] key,
+        long issued,
+        string? workspaceRoot = null)
     {
         if (PluginMount(surface) is not { } mount) return null;
-        var signature = SignMount(key, mount, issued);
-        return $"/plugin-ui/{Uri.EscapeDataString(surface.Id)}/{issued}-{Convert.ToHexStringLower(signature)}/";
+        var workspaceTag = WorkspaceGrantTag(workspaceRoot);
+        var signature = SignMount(key, mount, issued, workspaceTag);
+        var grant = workspaceTag is null
+            ? $"{issued}-{Convert.ToHexStringLower(signature)}"
+            : $"{issued}-{workspaceTag}-{Convert.ToHexStringLower(signature)}";
+        return $"/plugin-ui/{Uri.EscapeDataString(surface.Id)}/{grant}/";
     }
 
-    private static byte[] SignMount(byte[] key, Uri mount, long issued) =>
-        HMACSHA256.HashData(key, Encoding.UTF8.GetBytes($"plugin-ui:GET,HEAD\n{issued}\n{mount.AbsoluteUri}"));
+    private static string? WorkspaceGrantTag(string? workspaceRoot) =>
+        string.IsNullOrWhiteSpace(workspaceRoot)
+            ? null
+            : Execution.WorkspacePaths.HashKey(workspaceRoot)[..16];
+
+    private static byte[] SignMount(byte[] key, Uri mount, long issued, string? workspaceTag) =>
+        HMACSHA256.HashData(
+            key,
+            Encoding.UTF8.GetBytes(workspaceTag is null
+                ? $"plugin-ui:GET,HEAD\n{issued}\n{mount.AbsoluteUri}"
+                : $"plugin-ui:GET,HEAD\n{issued}\n{workspaceTag}\n{mount.AbsoluteUri}"));
 
     private static Uri? PluginMount(FrontendPluginSurfaceEntry surface)
     {
@@ -42,7 +59,12 @@ internal sealed partial class FrontendHost
         return mount;
     }
 
-    internal static Uri? ResolvePluginRequest(FrontendPluginSurfaceEntry surface, byte[] key, long now, string target)
+    internal static Uri? ResolvePluginRequest(
+        FrontendPluginSurfaceEntry surface,
+        byte[] key,
+        long now,
+        string target,
+        string? workspaceRoot = null)
     {
         if (target.Length > 8192 || PluginMount(surface) is not { } mount) return null;
         var prefix = $"/plugin-ui/{Uri.EscapeDataString(surface.Id)}/";
@@ -50,13 +72,64 @@ internal sealed partial class FrontendHost
         var end = target.IndexOf('/', prefix.Length);
         if (end < prefix.Length + 66) return null;
         var grant = target.AsSpan(prefix.Length, end - prefix.Length);
-        if (grant[^65] != '-' || !long.TryParse(grant[..^65], out var issued) ||
-            issued > now || issued < now - 90) return null;
-        var expected = Convert.ToHexStringLower(SignMount(key, mount, issued));
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected),
-                Encoding.UTF8.GetBytes(grant[^64..].ToString()))) return null;
+        if (!TryParsePluginGrant(grant, out var issued, out var workspaceTag, out var signatureHex))
+            return null;
+        if (issued > now || issued < now - 90) return null;
+        if (!string.Equals(workspaceTag, WorkspaceGrantTag(workspaceRoot), StringComparison.Ordinal))
+            return null;
+        var expected = Convert.ToHexStringLower(SignMount(key, mount, issued, workspaceTag));
+        if (!CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(expected),
+                Encoding.UTF8.GetBytes(signatureHex)))
+            return null;
 
         return ResolvePluginPath(mount, target[(end + 1)..]);
+    }
+
+    private static bool TryParsePluginGrant(
+        ReadOnlySpan<char> grant,
+        out long issued,
+        out string? workspaceTag,
+        out string signatureHex)
+    {
+        issued = 0;
+        workspaceTag = null;
+        signatureHex = string.Empty;
+        if (grant.Length < 66 || grant[^65] != '-') return false;
+        signatureHex = grant[^64..].ToString();
+        var head = grant[..^65];
+        var separator = head.IndexOf('-');
+        if (separator < 0)
+            return long.TryParse(head, out issued);
+
+        var tag = head[(separator + 1)..];
+        if (tag.Length != 16) return false;
+        foreach (var ch in tag)
+        {
+            if (!char.IsAsciiHexDigitLower(ch)) return false;
+        }
+        workspaceTag = tag.ToString();
+        return long.TryParse(head[..separator], out issued);
+    }
+
+    private string? TryResolveWorkspaceRootFromPluginGrant(string pluginId, string? target)
+    {
+        if (string.IsNullOrEmpty(target) || _workspaces is null) return null;
+        var prefix = $"/plugin-ui/{Uri.EscapeDataString(pluginId)}/";
+        if (!target.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var end = target.IndexOf('/', prefix.Length);
+        if (end < prefix.Length + 66) return null;
+        if (!TryParsePluginGrant(target.AsSpan(prefix.Length, end - prefix.Length), out _, out var workspaceTag, out _) ||
+            workspaceTag is null)
+            return null;
+
+        foreach (var root in _workspaces.Registry.ListKnownRoots())
+        {
+            if (string.Equals(WorkspaceGrantTag(root), workspaceTag, StringComparison.Ordinal))
+                return root;
+        }
+
+        return null;
     }
 
     private static Uri? ResolvePluginPath(Uri mount, string suffix)
@@ -85,24 +158,34 @@ internal sealed partial class FrontendHost
             "frame-ancestors 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
             "img-src 'self' data:; connect-src 'self'; form-action 'none'; worker-src 'none'";
         var target = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
-        string? workspaceRoot = null;
+        var resource = context.GetEndpoint()?.Metadata.GetMetadata<PluginUiRoute>() is not null;
+        string? workspaceRoot;
         try
         {
-            workspaceRoot = ResolveQueryWorkspaceRoot(context);
+            workspaceRoot = resource
+                ? TryResolveWorkspaceRootFromPluginGrant(pluginId, target) ?? ResolveQueryWorkspaceRoot(context)
+                : ResolveQueryWorkspaceRoot(context);
         }
         catch (FrontendFailureException)
         {
             response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
-        var surface = _pluginSurface?.TryGetPluginSurface(pluginId, workspaceRoot);
-        var resource = context.GetEndpoint()?.Metadata.GetMetadata<PluginUiRoute>() is not null;
+        var surface = _pluginSurface is null
+            ? null
+            : await _pluginSurface.TryGetPluginSurfaceAsync(pluginId, workspaceRoot, context.RequestAborted)
+                .ConfigureAwait(false);
         Uri? destination = null;
         if (surface is not null && target is { Length: <= 8192 } && !request.Headers.ContainsKey("Service-Worker"))
         {
             if (resource && (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) &&
                 context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody != true)
-                destination = ResolvePluginRequest(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), target);
+                destination = ResolvePluginRequest(
+                    surface,
+                    _pluginReadKey,
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    target,
+                    workspaceRoot);
             else if (!resource && context.GetEndpoint()?.Metadata.GetMetadata<FrontendRouteMetadata>() is not null &&
                      PluginMount(surface) is { } mount)
             {

@@ -694,7 +694,6 @@ public sealed class PluginHostInvokeTests
         var capabilities = new PluginCapabilityService(
             manager,
             new PluginCapabilityDispatcher(
-                manager,
                 NullLogger<PluginCapabilityService>.Instance,
                 workspace: workspaceCapabilities,
                 capabilityExecutor: capabilityExecutor,

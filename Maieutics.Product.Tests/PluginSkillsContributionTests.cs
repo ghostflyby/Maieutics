@@ -154,7 +154,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
     {
         var capabilities = new PluginCapabilityService(
             manager,
-            new PluginCapabilityDispatcher(manager, NullLogger<PluginCapabilityService>.Instance),
+            new PluginCapabilityDispatcher(NullLogger<PluginCapabilityService>.Instance),
             clock);
         await capabilities.StartAsync(cancellationToken);
         return capabilities;

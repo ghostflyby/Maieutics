@@ -91,9 +91,22 @@ internal sealed class SkillsContributionDelivery(
             return;
         }
 
-        // No face and no held slot: nothing to contribute and nothing to clear (an
-        // event that did not change this plugin's skill surface must stay a no-op).
-        if (input.DeclaredEntries.Count == 0 && input.GeneratorExports.Count == 0 && !input.HoldsContribution) return;
+        // In a workspace overlay host, inherited BuiltIn/User plugins already publish their
+        // skills once from the global host; only workspace-origin plugins publish into this
+        // workspace's overlay skill slot (and mask same-id global skills when shadowed).
+        if (_host.OverlayWorkspaceRoot is not null && input.Descriptor.Scope != PluginScope.Workspace)
+        {
+            RemoveContribution(pluginId);
+            return;
+        }
+
+        var isWorkspaceOverlayPlugin = _host.OverlayWorkspaceRoot is not null &&
+                                       input.Descriptor.Scope == PluginScope.Workspace;
+        if (!isWorkspaceOverlayPlugin &&
+            input.DeclaredEntries.Count == 0 &&
+            input.GeneratorExports.Count == 0 &&
+            !input.HoldsContribution)
+            return;
 
         try
         {
@@ -172,7 +185,7 @@ internal sealed class SkillsContributionDelivery(
                 skillCatalog.UpdatePluginSkillContribution(
                     pluginId,
                     Unwrap(_table.Compose(pluginId)),
-                    _host.OverlayWorkspaceRoot ?? input.Descriptor.WorkspaceRoot);
+                    input.Descriptor.Scope == PluginScope.Workspace ? input.Descriptor.WorkspaceRoot : null);
                 _table.MarkSlotHeld(pluginId);
             }
         }
@@ -221,7 +234,7 @@ internal sealed class SkillsContributionDelivery(
             skillCatalog.UpdatePluginSkillContribution(
                 pluginId,
                 Unwrap(_table.Compose(pluginId)),
-                _host.OverlayWorkspaceRoot ?? _host.GetPluginWorkspaceRootLock(pluginId));
+                _host.OverlayWorkspaceRoot);
             _table.MarkSlotHeld(pluginId);
         }
 

@@ -7,6 +7,7 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.DenoExecution;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Mcp;
 using Maieutics.Memory;
 using Maieutics.Permissions;
@@ -1080,8 +1081,8 @@ public sealed class MultiWorkspaceTests
             discoveredWorkspacePlugin,
             rawReloaded with { Id = "@test/renamed-plugin" }));
 
-        // User-layer plugins keep top-level Imports while workspace plugins land in
-        // per-plugin-root import map scopes so a workspace plugin never evicts a user plugin's imports.
+        // Within one workspace overlay graph, workspace imports override same-key user imports
+        // into one unified top-level import map so every module resolves the single overlaid ES module.
         var zUserPlugin = discoveredWorkspacePlugin with
         {
             Id = "z-user-plugin",
@@ -1094,11 +1095,8 @@ public sealed class MultiWorkspaceTests
             [discoveredWorkspacePlugin, zUserPlugin],
             new HashSet<string>());
         Assert.Empty(mergeResult.ExcludedPluginIds);
-        Assert.Contains(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@user/lib@1");
-        Assert.NotNull(mergeResult.Scopes);
-        Assert.Single(mergeResult.Scopes);
-        Assert.Contains(mergeResult.Scopes, scope =>
-            scope.Value.Any(pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@1"));
+        Assert.Contains(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@1");
+        Assert.DoesNotContain(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@user/lib@1");
     }
 
     [Fact(Timeout = 60_000)]
@@ -1480,6 +1478,13 @@ public sealed class MultiWorkspaceTests
         var plan = await discovery.DiscoverPluginsAsync(watcher, token);
         Assert.Empty(plan.ImportMerge.ExcludedPluginIds);
 
+        // User root imports ("@test/base") survive root-container overlay while workspace root
+        // overrides "@test/shared" and adds "@test/consumer" in the single top-level import map.
+        var mergedImportMap = plan.ImportMerge.Imports.ToDictionary(static p => p.Key, static p => p.Value, StringComparer.Ordinal);
+        Assert.Equal(new Uri(Path.Combine(userBaseDir, "mod.ts")).AbsoluteUri, mergedImportMap["@test/base"]);
+        Assert.Equal(new Uri(Path.Combine(wsSharedDir, "mod.ts")).AbsoluteUri, mergedImportMap["@test/shared"]);
+        Assert.Equal(new Uri(Path.Combine(wsConsumerDir, "mod.ts")).AbsoluteUri, mergedImportMap["@test/consumer"]);
+
         var byId = plan.Enabled.ToDictionary(static d => d.Id, StringComparer.Ordinal);
         Assert.Equal(PluginScope.User, byId["base"].Scope);
         Assert.Null(byId["base"].WorkspaceRoot);
@@ -1589,6 +1594,10 @@ public sealed class MultiWorkspaceTests
         client.BaseAddress = new Uri(baseUrl);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
 
+        // Overlay host materialization is strictly lazy: Workspace A has local plugins on disk,
+        // yet zero overlay hosts start before Workspace A is actually addressed.
+        Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+
         // Approve global "shared-form" via Workspace B (which has no local plugins and uses the global host).
         var wsBQuery = Uri.EscapeDataString(workspaceB.RootPath);
         var wsAQuery = Uri.EscapeDataString(workspaceA.RootPath);
@@ -1600,6 +1609,24 @@ public sealed class MultiWorkspaceTests
         Assert.Equal("Global Form", wsBPlugin.GetProperty("form").GetProperty("title").GetString());
         Assert.Equal("PendingApproval", wsBPlugin.GetProperty("approvalState").GetString());
         Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+
+        // Signed /plugin-ui grants bind to workspace scope so relative sub-resources route back
+        // to the workspace overlay gateway and reject cross-workspace or unscoped replay.
+        var wsPageEntry = new FrontendPluginSurfaceEntry(
+            "shared-form",
+            "@test/shared-form",
+            "Approved",
+            null,
+            null,
+            "http://127.0.0.1:43210/ws-token/plugins/shared-form/");
+        var pageKey = new byte[32];
+        var signedWsLink = FrontendHost.PluginPagePath(wsPageEntry, pageKey, 100, workspaceA.RootPath);
+        Assert.NotNull(signedWsLink);
+        Assert.Equal(
+            "http://127.0.0.1:43210/ws-token/plugins/shared-form/app.js",
+            FrontendHost.ResolvePluginRequest(wsPageEntry, pageKey, 110, signedWsLink + "app.js", workspaceA.RootPath)?.AbsoluteUri);
+        Assert.Null(FrontendHost.ResolvePluginRequest(wsPageEntry, pageKey, 110, signedWsLink + "app.js", workspaceB.RootPath));
+        Assert.Null(FrontendHost.ResolvePluginRequest(wsPageEntry, pageKey, 110, signedWsLink + "app.js", workspaceRoot: null));
 
         var wsBDeclaration = await client.GetFromJsonAsync<JsonElement>(
             $"/v1/plugins/shared-form/declaration?workspaceRoot={wsBQuery}", token);

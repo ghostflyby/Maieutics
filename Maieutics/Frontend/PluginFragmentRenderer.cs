@@ -17,8 +17,8 @@ internal sealed class PluginFragmentRenderer(
         var grant = await surface.AcquireSsrFragmentGrantAsync(
             pluginId,
             fragmentName,
-            cancellationToken,
-            workspaceRoot).ConfigureAwait(false);
+            workspaceRoot,
+            cancellationToken).ConfigureAwait(false);
         if (grant is null)
             throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
         try

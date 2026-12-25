@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Mcp;
@@ -8,89 +9,244 @@ namespace Maieutics.Plugins;
 
 internal sealed partial class PluginHostManager
 {
-    /// <summary>Workspace-scoped projection over <see cref="PluginHostManager" />: binds one
+    /// <summary>Single workspace-scoped facade over <see cref="PluginHostManager" />: binds one
     /// canonical <c>workspaceRoot</c> (or <see langword="null" /> for host-only BuiltIn/User scope)
-    /// so every plugin snapshot, hook capture, MCP query, and surface read enforces the same
-    /// enablement and workspace isolation boundary.</summary>
-    internal readonly struct WorkspaceView(PluginHostManager host, string? workspaceRoot)
+    /// and routes both synchronous snapshots (pure O(1) lookup against the active host) and
+    /// asynchronous lifecycle/invocation operations (lazily materializing and awaiting workspace
+    /// overlay host readiness internally).</summary>
+    internal readonly struct WorkspaceView(PluginHostManager root, string? workspaceRoot)
     {
+        private PluginHostManager ActiveHost => root.TryGetActiveOverlay(WorkspaceRoot);
+
         internal string? WorkspaceRoot { get; } = workspaceRoot;
 
-        internal Task EnsureReadyAsync(CancellationToken cancellationToken) =>
-            host.EnsureWorkspaceHostReadyAsync(WorkspaceRoot, cancellationToken);
+        internal Task<PluginHostManager> EnsureReadyAsync(CancellationToken cancellationToken) =>
+            root.EnsureWorkspaceHostReadyAsync(WorkspaceRoot, cancellationToken);
 
-        internal bool IsContributionsEnabled => host.IsContributionsEnabledCore(WorkspaceRoot);
+        internal bool IsContributionsEnabled => ActiveHost.IsContributionsEnabledCore(WorkspaceRoot);
+
+        internal void SetContributionsEnabled(bool enabled) =>
+            root.SetContributionsEnabled(enabled, WorkspaceRoot);
 
         internal IReadOnlyList<AIFunction> SnapshotPluginTools() =>
-            host.SnapshotPluginToolsCore(WorkspaceRoot);
+            ActiveHost.SnapshotPluginToolsCore(WorkspaceRoot);
 
         internal AgentLifecycleHook? CaptureAgentHooks() =>
-            host.CaptureAgentHooksCore(WorkspaceRoot);
+            ActiveHost.CaptureAgentHooksCore(WorkspaceRoot);
 
         internal AgentToolPreInvokeHook? CaptureToolPreInvokeHook() =>
-            host.CaptureToolPreInvokeHookCore(WorkspaceRoot);
+            ActiveHost.CaptureToolPreInvokeHookCore(WorkspaceRoot);
 
         internal AgentTurnStopHook? CaptureTurnStopHook() =>
-            host.CaptureTurnStopHookCore(WorkspaceRoot);
+            ActiveHost.CaptureTurnStopHookCore(WorkspaceRoot);
 
         internal AgentToolPostInvokeTransformHook? CaptureToolPostInvokeTransformHook() =>
-            host.CaptureToolPostInvokeTransformHookCore(WorkspaceRoot);
+            ActiveHost.CaptureToolPostInvokeTransformHookCore(WorkspaceRoot);
 
         internal IReadOnlyList<Provider> Providers(string point) =>
-            host.ProvidersCore(point, WorkspaceRoot);
+            ActiveHost.ProvidersCore(point, WorkspaceRoot);
+
+        internal async Task<IReadOnlyList<Provider>> ProvidersAsync(string point, CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.ProvidersCore(point, WorkspaceRoot);
+        }
 
         internal Provider? FindCommand(string text) =>
-            host.FindCommandCore(text, WorkspaceRoot);
+            ActiveHost.FindCommandCore(text, WorkspaceRoot);
+
+        internal async Task<Provider?> FindCommandAsync(string text, CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.FindCommandCore(text, WorkspaceRoot);
+        }
 
         internal IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplates() =>
-            host.SnapshotPromptTemplatesCore(WorkspaceRoot);
+            ActiveHost.SnapshotPromptTemplatesCore(WorkspaceRoot);
 
         internal IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfiles() =>
-            host.SnapshotSubagentProfilesCore(WorkspaceRoot);
+            ActiveHost.SnapshotSubagentProfilesCore(WorkspaceRoot);
 
         internal SandboxRoots[] SnapshotSandboxProfiles() =>
-            host.SnapshotSandboxProfilesCore(WorkspaceRoot);
+            ActiveHost.SnapshotSandboxProfilesCore(WorkspaceRoot);
 
         internal IReadOnlyList<string> GetInstructionSurfacePatterns() =>
-            host.GetInstructionSurfacePatternsCore(WorkspaceRoot);
+            ActiveHost.GetInstructionSurfacePatternsCore(WorkspaceRoot);
 
         internal bool IsBuiltInPluginAvailable(string pluginId) =>
-            host.IsBuiltInPluginAvailableCore(pluginId, WorkspaceRoot);
+            ActiveHost.IsBuiltInPluginAvailableCore(pluginId, WorkspaceRoot);
 
         internal IReadOnlyCollection<string> ActiveExtensionPoints() =>
-            host.ActiveExtensionPointsCore(WorkspaceRoot);
+            ActiveHost.ActiveExtensionPointsCore(WorkspaceRoot);
 
         internal IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() =>
-            host.DescribeProvidersCore(WorkspaceRoot);
+            ActiveHost.DescribeProvidersCore(WorkspaceRoot);
+
+        internal PluginHttpGatewayPayload? GetHttpGateway() =>
+            ActiveHost.GetOwnHttpGateway(WorkspaceRoot);
 
         internal IReadOnlyList<PluginSurfaceInfo> GetPluginSurfaces(PluginHttpGatewayPayload? gateway) =>
-            host.GetPluginSurfacesCore(gateway, WorkspaceRoot);
+            ActiveHost.GetPluginSurfacesCore(gateway, WorkspaceRoot);
+
+        internal async Task<IReadOnlyList<PluginSurfaceInfo>> GetPluginSurfacesAsync(CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.GetPluginSurfacesCore(host.GetOwnHttpGateway(WorkspaceRoot), WorkspaceRoot);
+        }
 
         internal PluginSurfaceInfo? TryGetPluginSurface(
             PluginHttpGatewayPayload? gateway,
             string pluginId) =>
-            host.TryGetPluginSurfaceCore(gateway, pluginId, WorkspaceRoot);
+            ActiveHost.TryGetPluginSurfaceCore(gateway, pluginId, WorkspaceRoot);
+
+        internal async Task<PluginSurfaceInfo?> TryGetPluginSurfaceAsync(
+            string pluginId,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.TryGetPluginSurfaceCore(host.GetOwnHttpGateway(WorkspaceRoot), pluginId, WorkspaceRoot);
+        }
 
         internal bool IsPluginEndpointAccessible(string pluginId) =>
-            host.IsPluginEndpointAccessibleCore(pluginId, WorkspaceRoot);
+            ActiveHost.IsPluginEndpointAccessibleCore(pluginId, WorkspaceRoot);
+
+        internal async Task<bool> IsPluginEndpointAccessibleAsync(string pluginId, CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.IsPluginEndpointAccessibleCore(pluginId, WorkspaceRoot);
+        }
+
+        internal PluginViewContext? GetViewContext(string pluginId) =>
+            ActiveHost.GetOwnViewContext(pluginId, WorkspaceRoot);
+
+        internal async Task<PluginViewContext?> GetViewContextAsync(string pluginId, CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.GetOwnViewContext(pluginId, WorkspaceRoot);
+        }
+
+        internal PluginUiFormDefinition? GetUiFormTemplate(string pluginId) =>
+            ActiveHost.GetOwnUiFormTemplate(pluginId, WorkspaceRoot);
+
+        internal async Task<PluginUiFormDefinition?> GetUiFormTemplateAsync(
+            string pluginId,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.GetOwnUiFormTemplate(pluginId, WorkspaceRoot);
+        }
+
+        internal async Task<PluginSsrFragmentSource?> GetSsrFragmentAsync(
+            string pluginId,
+            string fragmentName,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await host.GetOwnSsrFragmentAsync(pluginId, fragmentName, cancellationToken).ConfigureAwait(false);
+        }
+
+        internal async Task<PluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+            string pluginId,
+            string fragmentName,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await host.AcquireOwnSsrFragmentGrantAsync(pluginId, fragmentName, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        internal async Task<ActorCallOutcome> InvokeActorAsync(
+            string grantToken,
+            string routePluginId,
+            string specifier,
+            string actor,
+            string method,
+            int argumentCount,
+            byte[] argumentsGraph,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await host.InvokeOwnActorAsync(
+                grantToken, routePluginId, specifier, actor, method, argumentCount, argumentsGraph, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        internal Task<JsonElement?> InvokeProviderAsync(
+            Provider provider,
+            PluginProviderRequest request,
+            CancellationToken cancellationToken) =>
+            root.InvokeProviderAsync(provider, request, cancellationToken, WorkspaceRoot);
+
+        internal async Task InvokeUiEventAsync(
+            string pluginId,
+            JsonElement request,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            var exportName = host.FindUiEventExport(pluginId);
+            if (exportName is null) return;
+            await host.InvokeExtensionPointAsync(
+                pluginId,
+                exportName,
+                ReplExtensionPointName.UiEvent,
+                request,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        internal (JsonElement? Schema, JsonElement? Settings) DescribePluginSettings(string pluginId) =>
+            ActiveHost.DescribeOwnPluginSettings(pluginId);
 
         internal IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() =>
-            host.ListPluginApprovalsCore(WorkspaceRoot);
+            ActiveHost.ListPluginApprovalsCore(WorkspaceRoot);
+
+        internal async Task<IReadOnlyList<PluginApprovalInfo>> ListPluginApprovalsAsync(CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.ListPluginApprovalsCore(WorkspaceRoot);
+        }
+
+        internal PluginDeclarationReview? ReviewDeclaration(string pluginId) =>
+            ActiveHost.ReviewOwnDeclaration(pluginId);
+
+        internal async Task<PluginDeclarationReview?> ReviewDeclarationAsync(
+            string pluginId,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.ReviewOwnDeclaration(pluginId);
+        }
+
+        internal Task<string> ApproveAsync(
+            string pluginId,
+            CancellationToken cancellationToken,
+            string? reviewedFingerprint = null) =>
+            root.ApproveForWorkspaceAsync(pluginId, WorkspaceRoot, cancellationToken, reviewedFingerprint);
+
+        internal Task<string> RevokeAsync(
+            string pluginId,
+            CancellationToken cancellationToken) =>
+            root.RevokeForWorkspaceAsync(pluginId, WorkspaceRoot, cancellationToken);
 
         internal PluginHostStatus GetStatus() =>
-            host.GetStatusCore(WorkspaceRoot);
+            ActiveHost.GetStatusCore(WorkspaceRoot);
 
-        internal Task EnsureDynamicMcpWorkspaceAsync(CancellationToken cancellationToken) =>
-            host.EnsureDynamicMcpWorkspaceCoreAsync(WorkspaceRoot, cancellationToken);
+        internal async Task EnsureDynamicMcpWorkspaceAsync(CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            await host.EnsureDynamicMcpWorkspaceCoreAsync(WorkspaceRoot, cancellationToken).ConfigureAwait(false);
+        }
 
-        internal Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
-            CancellationToken cancellationToken) =>
-            host.AcquireDynamicMcpLeasesCoreAsync(WorkspaceRoot, cancellationToken);
+        internal async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await host.AcquireDynamicMcpLeasesCoreAsync(WorkspaceRoot, cancellationToken).ConfigureAwait(false);
+        }
 
         internal IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfos() =>
-            host.GetDynamicMcpServerInfosCore(WorkspaceRoot);
+            ActiveHost.GetDynamicMcpServerInfosCore(WorkspaceRoot);
 
         internal IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations() =>
-            host.SnapshotDynamicMcpGenerationsCore(WorkspaceRoot);
+            ActiveHost.SnapshotDynamicMcpGenerationsCore(WorkspaceRoot);
     }
 }

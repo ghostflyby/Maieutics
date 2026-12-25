@@ -9,14 +9,14 @@ using static Maieutics.Plugins.PluginHostConnection;
 namespace Maieutics.Plugins;
 
 internal sealed class PluginCapabilityDispatcher(
-    PluginHostManager pluginHosts,
     ILogger logger,
     PluginWorkspaceCapabilities? workspace = null,
     PluginModelCapabilities? modelCapabilities = null,
     PluginSessionCapabilities? sessionCapabilities = null,
     PluginMemoryCapabilities? memoryCapabilities = null,
     PluginCapabilityExecutor? capabilityExecutor = null,
-    PluginUiFrameSink? uiFrameSink = null)
+    PluginUiFrameSink? uiFrameSink = null,
+    Func<string, PluginUiFramePayload, string?, CancellationToken, ValueTask>? scopedUiFrameSink = null)
 {
     private readonly Lock _gate = new();
 
@@ -38,16 +38,16 @@ internal sealed class PluginCapabilityDispatcher(
 
     private readonly List<Task> _capabilityCalls = [];
 
-    internal void Dispatch(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager? owner = null)
+    internal void Dispatch(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager owner)
     {
+        ArgumentNullException.ThrowIfNull(owner);
         if (envelope.CorrelationId is null) return;
 
-        var targetHost = owner ?? pluginHosts;
         lock (_gate)
         {
             if (generation.IsCancellationRequested) return;
             _capabilityCalls.RemoveAll(static call => call.IsCompleted);
-            _capabilityCalls.Add(RunAsync(socket, envelope, generation, targetHost));
+            _capabilityCalls.Add(RunAsync(socket, envelope, generation, owner));
         }
     }
 
@@ -278,8 +278,7 @@ internal sealed class PluginCapabilityDispatcher(
                     return;
                 }
 
-                var uiSink = uiFrameSink;
-                if (uiSink is null)
+                if (scopedUiFrameSink is null && uiFrameSink is null)
                 {
                     await PushCapabilityErrorAsync(
                         socket,
@@ -292,7 +291,11 @@ internal sealed class PluginCapabilityDispatcher(
 
                 try
                 {
-                    await uiSink(request.PluginId, frame, budget.Token).ConfigureAwait(false);
+                    if (scopedUiFrameSink is not null)
+                        await scopedUiFrameSink(request.PluginId, frame, owner.OverlayWorkspaceRoot, budget.Token)
+                            .ConfigureAwait(false);
+                    else if (uiFrameSink is not null)
+                        await uiFrameSink(request.PluginId, frame, budget.Token).ConfigureAwait(false);
                 }
                 catch (InvalidOperationException exception)
                 {

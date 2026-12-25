@@ -300,7 +300,7 @@ internal interface IFrontendPluginSurface
     FrontendPluginGateway? GetHttpGateway();
 
     /// <summary>Every discovered plugin's surface entry, approval state included.</summary>
-    IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces();
+    IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null);
 
     /// <summary>Reads one declared SSR module for an approved, enabled plugin.</summary>
     Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(

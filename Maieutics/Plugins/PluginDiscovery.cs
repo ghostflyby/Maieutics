@@ -268,10 +268,6 @@ internal sealed class PluginDiscovery(
                 IsReparsePoint(workspacePluginsRoot))
                 continue;
 
-            var rootKey = Convert.ToHexStringLower(
-                SHA256.HashData(Encoding.UTF8.GetBytes(
-                    OperatingSystem.IsWindows() ? workspaceRoot.ToUpperInvariant() : workspaceRoot)))[..8];
-
             foreach (var candidateDir in EnumerateWorkspacePluginDirectories(workspacePluginsRoot))
             {
                 if (!PluginManifest.TryLoad(candidateDir, manifestVariables, out var descriptor, out var error))
@@ -287,7 +283,7 @@ internal sealed class PluginDiscovery(
 
                 if (PluginHostManager.RequiresProcessIsolation(descriptor)) continue;
 
-                var scopedId = $"workspace:{rootKey}/{descriptor.Id}";
+                var scopedId = BuildWorkspacePluginId(workspaceRoot, descriptor.Id);
                 if (!seen.Add(scopedId)) continue;
                 var scoped = descriptor with
                 {
@@ -305,6 +301,15 @@ internal sealed class PluginDiscovery(
         }
 
         return result;
+    }
+
+    internal static string BuildWorkspacePluginId(string workspaceRoot, string rawPluginId)
+    {
+        var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+        var rootKey = Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes(
+                OperatingSystem.IsWindows() ? normalized.ToUpperInvariant() : normalized)))[..8];
+        return $"workspace:{rootKey}/{rawPluginId}";
     }
 
     private static IEnumerable<string> EnumerateWorkspacePluginDirectories(string workspacePluginsRoot)

@@ -833,6 +833,43 @@ public sealed class MultiWorkspaceTests
             }),
             restrictedWorkspaceRoot: workspaceA.RootPath));
         Assert.Equal("memory_forbidden", crossWorkspaceMemory.Code);
+
+        // Malformed sessionId fails with invalid_arguments rather than silently falling back to null.
+        var badWorkspaceSession = await Assert.ThrowsAsync<PluginCapabilityException>(() => capabilities.ExecuteAsync(
+            "workspace:alpha/p",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "getRoots",
+                sessionId = "not-a-valid-session-id"
+            }),
+            token,
+            restrictedWorkspaceRoot: workspaceA.RootPath));
+        Assert.Equal("workspace_invalid_arguments", badWorkspaceSession.Code);
+
+        var badMemorySession = Assert.Throws<PluginCapabilityException>(() => memoryCapabilities.Execute(
+            "workspace:alpha/p",
+            write: false,
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "list",
+                scope = "project",
+                sessionId = "not-a-valid-session-id"
+            }),
+            restrictedWorkspaceRoot: workspaceA.RootPath));
+        Assert.Equal("memory_invalid_arguments", badMemorySession.Code);
+
+        // Even a non-workspace plugin cannot combine Workspace A's workspaceRoot with Session B's sessionId.
+        var mismatchedContext = await Assert.ThrowsAsync<PluginCapabilityException>(() => capabilities.ExecuteAsync(
+            "user-plugin",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "readText",
+                uri = "workspace://local/secret.txt",
+                workspaceRoot = workspaceA.RootPath,
+                sessionId = sessionB.Value.ToString("N")
+            }),
+            token));
+        Assert.Equal("workspace_forbidden", mismatchedContext.Code);
     }
 
     [Fact(Timeout = 60_000)]
@@ -972,6 +1009,20 @@ public sealed class MultiWorkspaceTests
             descriptor => descriptor.Scope == PluginScope.Workspace);
         Assert.Equal(workspaceA.RootPath, discoveredWorkspacePlugin.WorkspaceRoot);
         Assert.StartsWith("workspace:", discoveredWorkspacePlugin.Id, StringComparison.Ordinal);
+
+        // Hot-reloading a workspace plugin preserves its workspace id, scope, and workspaceRoot
+        // instead of downgrading to User scope; changing its raw manifest id requires a full restart.
+        Assert.True(PluginManifest.TryLoad(discoveredWorkspacePlugin.RootDirectory, null, out var rawReloaded, out _));
+        Assert.Equal(PluginScope.User, rawReloaded.Scope);
+        Assert.Null(rawReloaded.WorkspaceRoot);
+        var normalizedReloaded = PluginHostManager.NormalizeReloadedDescriptor(discoveredWorkspacePlugin, rawReloaded);
+        Assert.NotNull(normalizedReloaded);
+        Assert.Equal(discoveredWorkspacePlugin.Id, normalizedReloaded.Id);
+        Assert.Equal(PluginScope.Workspace, normalizedReloaded.Scope);
+        Assert.Equal(workspaceA.RootPath, normalizedReloaded.WorkspaceRoot);
+        Assert.Null(PluginHostManager.NormalizeReloadedDescriptor(
+            discoveredWorkspacePlugin,
+            rawReloaded with { Id = "@test/renamed-plugin" }));
 
         // User-layer plugins keep top-level Imports while independent workspace plugins land in
         // per-plugin-root import map scopes so workspaces never exclude each other or shadow user imports.

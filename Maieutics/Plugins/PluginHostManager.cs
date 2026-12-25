@@ -834,14 +834,22 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <summary>Snapshots every discovered plugin's surface entry. Gateway page URLs
     /// are composed only for approved plugins with a live mount; blocked plugins
     /// appear (with their state) but carry no usable links.</summary>
-    internal IReadOnlyList<PluginSurfaceInfo> GetPluginSurfaces(PluginHttpGatewayPayload? gateway)
+    internal IReadOnlyList<PluginSurfaceInfo> GetPluginSurfaces(
+        PluginHttpGatewayPayload? gateway,
+        string? workspaceRoot = null)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabled(workspaceRoot)) return [];
         PluginDescriptor[] snapshot;
         PluginApprovalState[] surfaceStates;
         lock (_gate)
         {
-            snapshot = [.. _descriptors];
+            snapshot = workspaceRoot is null
+                ? [.. _descriptors]
+                : _descriptors
+                    .Where(descriptor => descriptor.Scope != PluginScope.Workspace ||
+                                         (descriptor.WorkspaceRoot is not null &&
+                                          WorkspaceRegistry.PathsEqual(descriptor.WorkspaceRoot, workspaceRoot)))
+                    .ToArray();
             surfaceStates = snapshot.Select(descriptor =>
                 _approvals.StateLock(descriptor.Id)).ToArray();
         }
@@ -1373,6 +1381,24 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// reload with the same config so new module text is picked up. A re-read whose declaration
     /// fingerprint no longer matches the persisted approval instead stops the plugin's workers
     /// and clears its declarations — the change-revokes rule of ADR 0037.</summary>
+    internal static PluginDescriptor? NormalizeReloadedDescriptor(
+        PluginDescriptor owner,
+        PluginDescriptor reloaded)
+    {
+        if (owner.Scope == PluginScope.Workspace)
+        {
+            if (owner.WorkspaceRoot is not { Length: > 0 } ownerWorkspaceRoot) return null;
+            reloaded = reloaded with
+            {
+                Id = PluginDiscovery.BuildWorkspacePluginId(ownerWorkspaceRoot, reloaded.Id),
+                Scope = PluginScope.Workspace,
+                WorkspaceRoot = ownerWorkspaceRoot
+            };
+        }
+
+        return string.Equals(reloaded.Id, owner.Id, StringComparison.Ordinal) ? reloaded : null;
+    }
+
     private async Task ReloadChangedPluginAsync(string changedPath, PluginDescriptor owner, CancellationToken generation)
     {
         _logger.LogDebug(
@@ -1387,8 +1413,14 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         // and must degrade visibly, not silently.
         PluginHostConfigPlugin? replacement = null;
         var shipOwnerReload = true;
-        if (PluginManifest.TryLoad(owner.RootDirectory, _manifestVariables, out var reloaded, out var loadFailure))
+        if (PluginManifest.TryLoad(owner.RootDirectory, _manifestVariables, out var rawReloaded, out var loadFailure))
         {
+            if (NormalizeReloadedDescriptor(owner, rawReloaded) is not { } reloaded)
+            {
+                _watcher.RequestRestart(generation);
+                return;
+            }
+
             if (!PluginImportMerger.SameMapping(owner.Imports, reloaded.Imports))
             {
                 // The process import map is baked into the root deno.json at host

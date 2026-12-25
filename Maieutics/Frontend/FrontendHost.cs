@@ -691,7 +691,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     }
 
     /// <summary>Approved page links carry only a short-lived grant for their own mount.</summary>
-    private IResult HandlePlugins()
+    private IResult HandlePlugins(HttpContext context)
     {
         if (_pluginSurface is null)
         {
@@ -700,7 +700,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 FrontendPluginJsonContext.Default.FrontendPluginsResponse);
         }
 
-        var surfaces = _pluginSurface.GetPluginSurfaces();
+        var surfaces = _pluginSurface.GetPluginSurfaces(ResolveQueryWorkspaceRoot(context));
         var plugins = surfaces.Select(surface => new FrontendPluginInfo(
             surface.Id,
             surface.Name,

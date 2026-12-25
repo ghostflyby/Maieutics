@@ -40,10 +40,15 @@ internal sealed class PluginMemoryCapabilities
             throw new PluginCapabilityException(
                 "memory_invalid_arguments", "The memory capability payload must be an object.");
         var scope = ParseScope(request.Scope);
-        AgentSessionId? sessionId = !string.IsNullOrWhiteSpace(request.SessionId) &&
-                                    AgentSessionId.TryParse(request.SessionId, out var parsedSession)
-            ? parsedSession
-            : null;
+        AgentSessionId? sessionId = null;
+        if (!string.IsNullOrWhiteSpace(request.SessionId))
+        {
+            if (!AgentSessionId.TryParse(request.SessionId, out var parsedSession))
+                throw new PluginCapabilityException(
+                    "memory_invalid_arguments",
+                    "sessionId must be a canonical 32-character session identifier.");
+            sessionId = parsedSession;
+        }
         string? targetWorkspaceRoot = null;
         if (restrictedWorkspaceRoot is not null && scope == MemoryScope.Project)
         {

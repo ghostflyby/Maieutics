@@ -593,10 +593,10 @@ internal sealed class FrontendPluginSurface(
             : new FrontendPluginGateway(gateway.Hostname, gateway.Port, gateway.Token);
     }
 
-    public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces()
+    public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null)
     {
         var gateway = manager.GetHttpGateway();
-        var surfaces = manager.GetPluginSurfaces(gateway);
+        var surfaces = manager.GetPluginSurfaces(gateway, workspaceRoot);
         return
         [
             .. surfaces.Select(surface => new FrontendPluginSurfaceEntry(

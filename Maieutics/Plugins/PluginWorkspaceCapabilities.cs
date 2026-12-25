@@ -57,10 +57,16 @@ internal sealed class PluginWorkspaceCapabilities(
         PluginWorkspaceRequest request,
         string? restrictedWorkspaceRoot)
     {
-        AgentSessionId? sessionId = !string.IsNullOrWhiteSpace(request.SessionId) &&
-                                    AgentSessionId.TryParse(request.SessionId, out var parsed)
-            ? parsed
-            : null;
+        AgentSessionId? sessionId = null;
+        if (!string.IsNullOrWhiteSpace(request.SessionId))
+        {
+            if (!AgentSessionId.TryParse(request.SessionId, out var parsed))
+                throw new PluginCapabilityException(
+                    "workspace_invalid_arguments",
+                    "sessionId must be a canonical 32-character session identifier.");
+            sessionId = parsed;
+        }
+
         if (restrictedWorkspaceRoot is not null)
         {
             var owning = _workspaces.Registry.TryGetByPath(restrictedWorkspaceRoot)
@@ -94,6 +100,12 @@ internal sealed class PluginWorkspaceCapabilities(
                            ?? throw new PluginCapabilityException(
                                "workspace_not_found",
                                $"The workspace '{request.WorkspaceRoot}' is not registered.");
+            if (sessionId is { } addressed &&
+                _workspaces.TryResolve(addressed) is { } boundSessionWorkspace &&
+                !WorkspaceRegistry.PathsEqual(boundSessionWorkspace.RootPath, resolved.RootPath))
+                throw new PluginCapabilityException(
+                    "workspace_forbidden",
+                    "sessionId does not belong to the requested workspaceRoot.");
             return (resolved, sessionId);
         }
 

@@ -105,6 +105,7 @@ internal sealed class SessionWorkspaceRouter(
             throw new InvalidOperationException(
                 "No workspace is bound to this call; a session or explicit workspace root is required.");
 
+        Workspace created;
         lock (_allocationGate)
         {
             if (TryResolve(addressed) is { } raced) return raced;
@@ -112,15 +113,15 @@ internal sealed class SessionWorkspaceRouter(
                 throw new InvalidOperationException(
                     $"The workspace '{missingRoot}' bound to session '{addressed}' is unavailable.");
 
-            var created = registry.CreateManaged();
+            created = registry.CreateManaged();
             lock (_gate)
             {
                 _bindings[addressed] = created.RootPath;
             }
-
-            sessionRegistry.RecordWorkspaceRoot(addressed, created.RootPath);
-            return created;
         }
+
+        sessionRegistry.RecordWorkspaceRoot(addressed, created.RootPath);
+        return created;
     }
 
     /// <summary>Resolves the skill catalog for <paramref name="sessionId" />, falling back to the
@@ -137,10 +138,14 @@ internal sealed class SessionWorkspaceRouter(
         string editorWorkspaceId,
         string? label)
     {
-        var workspace = registry.GetOrCreateForEditor(editorWorkspaceId, label);
-        lock (_gate)
+        Workspace workspace;
+        lock (_allocationGate)
         {
-            _bindings[sessionId] = workspace.RootPath;
+            workspace = registry.GetOrCreateForEditor(editorWorkspaceId, label);
+            lock (_gate)
+            {
+                _bindings[sessionId] = workspace.RootPath;
+            }
         }
 
         sessionRegistry.RecordWorkspaceRoot(sessionId, workspace.RootPath);
@@ -153,11 +158,15 @@ internal sealed class SessionWorkspaceRouter(
         string? label = null,
         string? editorWorkspaceId = null)
     {
-        var workspace = registry.TryGetByPath(rootPath)
-                        ?? registry.OpenOrCreateAtPath(rootPath, label, editorWorkspaceId);
-        lock (_gate)
+        Workspace workspace;
+        lock (_allocationGate)
         {
-            _bindings[sessionId] = workspace.RootPath;
+            workspace = registry.TryGetByPath(rootPath)
+                        ?? registry.OpenOrCreateAtPath(rootPath, label, editorWorkspaceId);
+            lock (_gate)
+            {
+                _bindings[sessionId] = workspace.RootPath;
+            }
         }
 
         sessionRegistry.RecordWorkspaceRoot(sessionId, workspace.RootPath);
@@ -169,10 +178,14 @@ internal sealed class SessionWorkspaceRouter(
         string? name = null,
         string? label = null)
     {
-        var workspace = registry.CreateManaged(name, label);
-        lock (_gate)
+        Workspace workspace;
+        lock (_allocationGate)
         {
-            _bindings[sessionId] = workspace.RootPath;
+            workspace = registry.CreateManaged(name, label);
+            lock (_gate)
+            {
+                _bindings[sessionId] = workspace.RootPath;
+            }
         }
 
         sessionRegistry.RecordWorkspaceRoot(sessionId, workspace.RootPath);

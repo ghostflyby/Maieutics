@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Execution;
 using ModelContextProtocol.Protocol;
 
@@ -57,8 +58,8 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
         cancellationToken.ThrowIfCancellationRequested();
 
         var (server, resourceUri) = uri.StartsWith(EscapeHatchPrefix, StringComparison.OrdinalIgnoreCase)
-            ? ResolveEscapeHatch(uri)
-            : (ResolveByCatalog(uri) ?? throw new ResourceException(
+            ? ResolveEscapeHatch(uri, request.SessionId)
+            : (ResolveByCatalog(uri, request.SessionId) ?? throw new ResourceException(
                     "resource_not_found",
                     $"No registered MCP server serves the resource '{uri}'."),
                 uri);
@@ -66,11 +67,17 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
             .ConfigureAwait(false);
     }
 
-    public async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
-        CancellationToken cancellationToken)
+    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
+        CancellationToken cancellationToken) =>
+        ListAsync(cancellationToken, sessionId: null);
+
+    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
+        CancellationToken cancellationToken,
+        AgentSessionId? sessionId)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var entries = ImmutableArray.CreateBuilder<ResourceCatalogEntry>();
-        foreach (var server in Source.GetResourceServers())
+        foreach (var server in Source.GetResourceServers(sessionId))
         {
             foreach (var resource in server.Catalog.Resources)
                 entries.Add(new ResourceCatalogEntry(
@@ -93,12 +100,12 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
                     template.UriTemplate));
         }
 
-        return entries.ToImmutable();
+        return ValueTask.FromResult(entries.ToImmutable());
     }
 
     /// <summary>Reads <c>mcp://&lt;serverId&gt;/&lt;encoded resource uri&gt;</c> from one
     /// named server, bypassing cross-server resolution entirely.</summary>
-    private (McpResourceServerAccess Server, string ResourceUri) ResolveEscapeHatch(string uri)
+    private (McpResourceServerAccess Server, string ResourceUri) ResolveEscapeHatch(string uri, AgentSessionId? sessionId)
     {
         var rest = uri[EscapeHatchPrefix.Length..];
         var slash = rest.IndexOf('/');
@@ -121,7 +128,7 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
                 exception);
         }
 
-        var server = Source.GetResourceServers().FirstOrDefault(candidate =>
+        var server = Source.GetResourceServers(sessionId).FirstOrDefault(candidate =>
             string.Equals(candidate.Id, serverId, StringComparison.OrdinalIgnoreCase));
         return server is null
             ? throw new ResourceException(
@@ -132,9 +139,9 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
 
     /// <summary>Picks the owning server for a plain resource URI: exact resource URIs
     /// beat template matches, and earlier servers (configuration order) win ties.</summary>
-    private McpResourceServerAccess? ResolveByCatalog(string uri)
+    private McpResourceServerAccess? ResolveByCatalog(string uri, AgentSessionId? sessionId)
     {
-        var servers = Source.GetResourceServers();
+        var servers = Source.GetResourceServers(sessionId);
         return servers.FirstOrDefault(server =>
                    server.Catalog.Resources.Any(resource =>
                        string.Equals(resource.Uri, uri, StringComparison.Ordinal))) ??

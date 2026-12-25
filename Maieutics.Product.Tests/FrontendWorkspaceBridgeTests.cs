@@ -335,7 +335,7 @@ public sealed class FrontendWorkspaceBridgeTests
         Directory.CreateDirectory(Path.Combine(harness.Root, "docs"));
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "docs", "cell.ts"), "native\n", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(Path.Combine(appFolder, "cell.ts"), "served\n", TestContext.Current.CancellationToken);
-        var functions = new WorkspaceBridgeFunctions(harness.Workspace, harness.Bridge);
+        var functions = new WorkspaceBridgeFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), harness.Bridge);
         var read = functions.Functions.Single(static function => function.Name == "workspace_fs_read");
 
         var uncovered = await Record.ExceptionAsync(async () => await read.InvokeAsync(
@@ -590,7 +590,7 @@ public sealed class FrontendWorkspaceBridgeTests
     {
         await using var harness = BridgeHarness.Create();
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "cell.ts"), "const x = 1;\n", TestContext.Current.CancellationToken);
-        var functions = new WorkspaceBridgeFunctions(harness.Workspace, harness.Bridge);
+        var functions = new WorkspaceBridgeFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), harness.Bridge);
         var read = functions.Functions.Single(static function => function.Name == "workspace_fs_read");
         var list = functions.Functions.Single(static function => function.Name == "workspace_fs_list");
 
@@ -604,7 +604,7 @@ public sealed class FrontendWorkspaceBridgeTests
             TestContext.Current.CancellationToken))!;
         Assert.Equal("workspace://local/", listing.GetProperty("uri").GetString());
 
-        var inactive = new WorkspaceBridgeFunctions(harness.Workspace, bridge: null);
+        var inactive = new WorkspaceBridgeFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: null);
         var fallback = await Record.ExceptionAsync(async () => await inactive.Functions
             .Single(static function => function.Name == "workspace_fs_read")
             .InvokeAsync(
@@ -624,7 +624,7 @@ public sealed class FrontendWorkspaceBridgeTests
         // script surface must keep the workspace-root baseline, not deny by default — the
         // shim's fallback signal is bridge inactivity, never a permission failure.
         var functions = new WorkspaceBridgeFunctions(
-            harness.Workspace,
+            SessionWorkspaceRouter.Fixed(harness.Workspace),
             harness.Bridge,
             acquirer: TestPermissionPolicies.Unconfigured());
 
@@ -656,7 +656,7 @@ public sealed class FrontendWorkspaceBridgeTests
             ],
             new VariableTable(new NullVariableSource()));
         var functions = new WorkspaceBridgeFunctions(
-            harness.Workspace,
+            SessionWorkspaceRouter.Fixed(harness.Workspace),
             harness.Bridge,
             acquirer: TestPermissionPolicies.Unconfigured(),
             replPolicyLookup: id => id == BridgeHarness.SessionId ? replPolicy : null);
@@ -716,7 +716,7 @@ public sealed class FrontendWorkspaceBridgeTests
         Directory.CreateDirectory(Path.Combine(project, ".agents", "skills"));
         workspace.OpenLink(project, "linked");
         var functions = new WorkspaceBridgeFunctions(
-            workspace,
+            SessionWorkspaceRouter.Fixed(workspace),
             harness.Bridge,
             acquirer: TestPermissionPolicies.Unconfigured());
         var write = functions.Functions.Single(static function => function.Name == "workspace_fs_write");

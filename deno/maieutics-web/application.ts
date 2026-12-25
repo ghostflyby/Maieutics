@@ -1134,13 +1134,14 @@ export class BrowserApplication {
     if (!session.structured || !this.connection) {
       return { skills: [], prompts: [] };
     }
+    const query = `?sessionId=${encodeURIComponent(session.state.info.id)}`;
     const [skills, prompts] = await Promise.all([
       this.connection.request<{ skills: SkillChoice[] }>(
-        `/v1/skills?sessionId=${encodeURIComponent(session.state.info.id)}`,
+        `/v1/skills${query}`,
         signal,
       ),
       this.connection.request<{ prompts: PromptChoice[]; templates?: PromptTemplateInfo[] }>(
-        "/v1/prompts",
+        `/v1/prompts${query}`,
         signal,
       ),
     ]);

@@ -45,11 +45,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
     private readonly IMaieuticsModelProfileController? _modelProfiles;
     private readonly MaieuticsConfigurationReloader? _reloader;
-    private readonly Func<string?>? _workspaceRootAccessor;
     private readonly SessionWorkspaceRouter? _workspaces;
     private readonly SubagentEventBuffer? _subagentEvents;
     private readonly SkillCatalog? _skillCatalog;
-    private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
+    private readonly Func<string?, IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly MemoryStore? _memory;
     private readonly AgentPlanStore? _plans;
     private readonly ILogger _logger;
@@ -173,10 +172,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             searchTextProjector,
             runtimeConfiguration,
             statusProvider,
-            workspaceRootAccessor: null,
             subagentEvents,
             skillCatalog: null,
-            promptServers.GetPromptServers,
+            promptServers is null ? null : promptServers.GetPromptServers,
             memory,
             plans,
             runStreams,
@@ -194,15 +192,15 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         ISearchTextProjector searchTextProjector,
         IMaieuticsRuntimeConfiguration? runtimeConfiguration = null,
         MaieuticsStatusProvider? statusProvider = null,
-        Func<string?>? workspaceRootAccessor = null,
         SubagentEventBuffer? subagentEvents = null,
         SkillCatalog? skillCatalog = null,
-        Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
+        Func<string?, IReadOnlyList<McpPromptServerAccess>>? promptServersByWorkspace = null,
         MemoryStore? memory = null,
         AgentPlanStore? plans = null,
         FrontendRunStreams? runStreams = null,
         IMaieuticsModelProfileController? modelProfiles = null,
-        MaieuticsConfigurationReloader? reloader = null)
+        MaieuticsConfigurationReloader? reloader = null,
+        Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null)
     {
         History = new FrontendCommittedHistory(sessionManager, searchTextProjector);
         _sessionManager = sessionManager;
@@ -213,10 +211,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         _modelProfiles = modelProfiles;
         _reloader = reloader;
         _statusProvider = statusProvider;
-        _workspaceRootAccessor = workspaceRootAccessor;
         _subagentEvents = subagentEvents;
         _skillCatalog = skillCatalog;
-        _promptServersAccessor = promptServersAccessor;
+        _promptServersAccessor = promptServersByWorkspace ?? (promptServersAccessor is null ? null : _ => promptServersAccessor());
         _memory = memory;
         _plans = plans;
         _runStreams = runStreams ?? new FrontendRunStreams();
@@ -346,15 +343,15 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     public string? WorkspaceRoot =>
         _workspaces is not null
             ? _sessionManager.GetSessionWorkspaceRoot(_sessionManager.Id)
-            : _workspaceRootAccessor?.Invoke();
+            : null;
 
     internal string? GetSessionWorkspaceRoot(string sessionId) =>
         _sessionManager.GetSessionWorkspaceRoot(ResolveSession(sessionId).Id);
 
     private string? TryResolveSessionWorkspaceRoot(string sessionId) =>
         Guid.TryParseExact(sessionId, "N", out var parsed) && parsed != Guid.Empty
-            ? _workspaces?.TryGetWorkspaceRoot(new AgentSessionId(parsed)) ?? _workspaceRootAccessor?.Invoke()
-            : _workspaceRootAccessor?.Invoke();
+            ? _workspaces?.TryGetWorkspaceRoot(new AgentSessionId(parsed))
+            : null;
 
     /// <summary>Gets the foreground session's wire description — the compatibility alias
     /// behind <c>GET /v1/agent/session</c> and the capabilities payload. Identity and turn
@@ -1700,7 +1697,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 FrontendErrors.SubmissionTooLarge, "Selected context exceeds the expansion limit.");
         if (promptSplit.Markers.Count > 0)
         {
-            var promptServers = _promptServersAccessor?.Invoke() ?? [];
+            var promptServers = _promptServersAccessor?.Invoke(TryResolveSessionWorkspaceRoot(sessionId)) ?? [];
             if (promptServers.Count == 0)
             {
                 throw new FrontendFailureException(

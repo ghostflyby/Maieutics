@@ -56,7 +56,11 @@ internal static class PluginImportMerger
         var merged = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var ownerByKey = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        foreach (var plugin in plugins.OrderBy(plugin => plugin.Id, StringComparer.Ordinal))
+        // Process higher-trust layers first (BuiltIn -> User -> Workspace) so a workspace-scoped
+        // plugin can never shadow or exclude a built-in or user-layer plugin's import mapping.
+        foreach (var plugin in plugins
+                     .OrderBy(static plugin => plugin.Scope)
+                     .ThenBy(static plugin => plugin.Id, StringComparer.Ordinal))
         {
             if (excluded.Contains(plugin.Id)) continue;
 

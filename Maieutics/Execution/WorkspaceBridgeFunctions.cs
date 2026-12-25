@@ -55,13 +55,13 @@ internal sealed class WorkspaceBridgeFunctions
     }
 
     internal WorkspaceBridgeFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         IWorkspaceIoBridge? bridge,
         PermissionPolicyAcquirer? acquirer = null,
         Func<string, EffectivePolicy?>? replPolicyLookup = null,
         InstructionSurfaceRegistry? instructionSurfaces = null)
     {
-        _workspaces = SessionWorkspaceRouter.Fixed(workspace);
+        _workspaces = workspaces;
         _bridge = bridge;
         _acquirer = acquirer;
         _replPolicyLookup = replPolicyLookup;
@@ -216,9 +216,11 @@ internal sealed class WorkspaceBridgeFunctions
         if (_acquirer is not { } acquirer) return;
 
         var sessionId = TryParseSession(arguments);
+        var workspace = _workspaces.Resolve(sessionId);
         if (sessionId is null)
         {
-            if (kind == PermissionKind.Write && _instructionSurfaces.IsInstructionSurface(logical.DisplayPath))
+            if (kind == PermissionKind.Write &&
+                _instructionSurfaces.IsInstructionSurface(logical.DisplayPath, workspace.RootPath))
                 throw new AgentToolException(
                     "instructions_write_forbidden",
                     $"'{logical.DisplayPath}' is an instruction surface: writes require a session-bound " +
@@ -231,7 +233,6 @@ internal sealed class WorkspaceBridgeFunctions
         // Broker parity: the shim stands in for the Deno fs API, so the bridged call is judged
         // against exactly the snapshot the broker holds for that session's REPL child; the same
         // access over the real Deno API resolves through the same policy.
-        var workspace = _workspaces.Resolve(sessionId);
         var physical = workspace.Capture().ToPhysicalPath(logical.Segments);
         var policy = sessionId is { } session && _replPolicyLookup?.Invoke(session.Value.ToString("N")) is { } repl
             ? repl
@@ -245,10 +246,11 @@ internal sealed class WorkspaceBridgeFunctions
     /// like every other gate; the write baseline never loosens it.</summary>
     private void GateInstructionSurface(string relativePath, AIFunctionArguments arguments)
     {
-        if (!_instructionSurfaces.IsInstructionSurface(relativePath)) return;
-
         var sessionId = TryParseSession(arguments);
-        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspaces.Resolve(sessionId), relativePath, sessionId,
+        var workspace = _workspaces.Resolve(sessionId);
+        if (!_instructionSurfaces.IsInstructionSurface(relativePath, workspace.RootPath)) return;
+
+        WorkspacePermissionSurface.EnforceInstructions(_acquirer, workspace, relativePath, sessionId,
             _instructionSurfaces);
     }
 

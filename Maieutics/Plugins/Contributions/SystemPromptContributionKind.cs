@@ -27,9 +27,15 @@ internal interface ISystemPromptSource
 
     IReadOnlyCollection<string> ActiveExtensionPoints() => [];
 
+    IReadOnlyCollection<string> ActiveExtensionPoints(string? workspaceRoot) => ActiveExtensionPoints();
+
     IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() => [];
 
+    IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders(string? workspaceRoot) => DescribeProviders();
+
     bool IsBuiltInPluginAvailable(string pluginId) => false;
+
+    bool IsBuiltInPluginAvailable(string pluginId, string? workspaceRoot) => IsBuiltInPluginAvailable(pluginId);
 }
 
 /// <summary>One plugin that can contribute system instructions, for the contributor catalog.</summary>

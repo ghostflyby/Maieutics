@@ -10,25 +10,15 @@ using Maieutics.Permissions;
 namespace Maieutics.Plugins;
 
 /// <summary>Kernel-side implementation of the read-only <c>workspace.read</c> capability.
-/// Every call resolves through a live workspace snapshot, so containment, mounted-link
-/// health, and the global workspace read policy apply without any Deno filesystem grant.
-/// Capability calls carry no authoritative invocation identity, so session-scoped
-/// permission overrides are not consulted here; plugins cannot supply their own session.</summary>
-internal sealed class PluginWorkspaceCapabilities
+/// Every call resolves through a live workspace snapshot and enforces the calling session's
+/// effective read policy (including per-workspace <c>permissions.json</c> and session overrides)
+/// without granting any Deno filesystem permission.</summary>
+internal sealed class PluginWorkspaceCapabilities(
+    SessionWorkspaceRouter workspaces,
+    PermissionPolicyAcquirer? acquirer)
 {
-    private readonly SessionWorkspaceRouter _workspaces;
-    private readonly PermissionPolicyAcquirer? _acquirer;
-
-    public PluginWorkspaceCapabilities(SessionWorkspaceRouter workspaces, PermissionPolicyAcquirer acquirer)
-    {
-        _workspaces = workspaces;
-        _acquirer = acquirer;
-    }
-
-    internal PluginWorkspaceCapabilities(Workspace workspace)
-    {
-        _workspaces = SessionWorkspaceRouter.Fixed(workspace);
-    }
+    private readonly SessionWorkspaceRouter _workspaces = workspaces;
+    private readonly PermissionPolicyAcquirer? _acquirer = acquirer;
     internal const int DefaultListDepth = 1;
     internal const int MaximumListDepth = 4;
     internal const int DefaultListEntries = 128;

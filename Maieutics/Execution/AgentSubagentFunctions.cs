@@ -24,18 +24,21 @@ internal sealed class AgentSubagentFunctions
     private readonly AgentTaskWaitCoordinator _waitCoordinator;
     private readonly SubagentProfileRegistry _profiles;
     private readonly IAgentChildScopeRegistry _childScopes;
+    private readonly SessionWorkspaceRouter _workspaces;
 
     public AgentSubagentFunctions(
         TaskResourceProvider taskResources,
         PermissionOverrideRegistry permissionOverrides,
         IAgentChildScopeRegistry childScopes,
         AgentRequestRegistry requests,
-        SubagentProfileRegistry profiles)
+        SubagentProfileRegistry profiles,
+        SessionWorkspaceRouter workspaces)
     {
         _taskResources = taskResources;
         _permissionOverrides = permissionOverrides;
         _childScopes = childScopes;
         _profiles = profiles;
+        _workspaces = workspaces;
         _waitCoordinator = new AgentTaskWaitCoordinator(requests);
         Functions =
         [
@@ -82,7 +85,7 @@ internal sealed class AgentSubagentFunctions
     {
         var context = AgentToolContext.GetRequired(arguments);
         var spawner = AgentSubagentContext.GetRequired(arguments);
-        var resolvedProfile = ResolveProfile(profile);
+        var resolvedProfile = ResolveProfile(profile, context.SessionId);
         var deadline = _waitCoordinator.Deadline(context, "", timeoutMs, null);
         IAgentSubagentHandle handle;
         try
@@ -135,14 +138,14 @@ internal sealed class AgentSubagentFunctions
         return Serialize(waited);
     }
 
-    private SubagentProfileDefinition? ResolveProfile(string? profile)
+    private SubagentProfileDefinition? ResolveProfile(string? profile, AgentSessionId sessionId)
     {
         if (profile is null) return null;
         var name = profile.Trim();
         if (name.Length == 0)
             throw new AgentToolException(
                 "agent_spawn_invalid_arguments", "A subagent profile name must not be blank.");
-        return _profiles.Resolve(name) ??
+        return _profiles.Resolve(name, _workspaces.TryGetWorkspaceRoot(sessionId)) ??
                throw new AgentToolException(
                    "agent_spawn_invalid_arguments",
                    $"No enabled subagent profile named '{name}' is available.");

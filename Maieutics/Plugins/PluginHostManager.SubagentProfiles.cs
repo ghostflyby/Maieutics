@@ -12,15 +12,15 @@ internal sealed partial class PluginHostManager
 {
     /// <summary>The currently active approved declarative subagent profiles, ordered by
     /// plugin id and manifest order.</summary>
-    internal IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfiles()
+    internal IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfiles(string? workspaceRoot = null)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabled(workspaceRoot)) return [];
         lock (_lifecycleGate)
             if (_externallyStopped || _stopping is not null) return [];
         lock (_gate)
         {
             return _contributions.ActiveDescriptors
-                .Where(descriptor => IsPluginActiveLock(descriptor.Id))
+                .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot))
                 .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
                 .SelectMany(descriptor => descriptor.Extensions
                     .Where(static entry => entry.Kind == SubagentProfileContributionKind.ExtensionKind)

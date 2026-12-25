@@ -271,12 +271,12 @@ export function managementClient(
         `/v1/sandbox/status?sessionId=${encodeURIComponent(sessionId)}`,
         signal,
       ),
-    setPluginsEnabled: (enabled: boolean) =>
+    setPluginsEnabled: (enabled: boolean, workspaceRoot?: string) =>
       request<PluginStatus[]>(
         "/v1/plugins/enabled",
         signal,
         "PUT",
-        { enabled },
+        workspaceRoot === undefined ? { enabled } : { enabled, workspaceRoot },
       ),
     workspaces: () => request<WorkspaceList>("/v1/workspaces", signal),
     createOrOpenWorkspace: (body: WorkspaceCreateRequest) =>

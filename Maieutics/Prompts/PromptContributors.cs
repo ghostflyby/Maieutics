@@ -147,7 +147,7 @@ internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry 
     public bool IsActive(PromptComposeContext context, PromptContributorConfig? config)
     {
         return context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal) &&
-               profiles.Snapshot().Any(static profile => profile.Enabled);
+               profiles.Snapshot(context.WorkspaceRoot).Any(static profile => profile.Enabled);
     }
 
     public Task<IReadOnlyList<PromptSegmentCandidate>> CollectAsync(
@@ -156,7 +156,7 @@ internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry 
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var active = profiles.Snapshot().Where(static profile => profile.Enabled).ToArray();
+        var active = profiles.Snapshot(context.WorkspaceRoot).Where(static profile => profile.Enabled).ToArray();
         if (active.Length == 0 || !context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal))
             return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
         var content = "Available subagent profiles for agent_spawn:\n" +
@@ -169,9 +169,14 @@ internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry 
 /// <summary>Fallback for the output-target capabilities when the built-in Deno plugin is
 /// unavailable, such as in a minimal host without a plugin host or with plugin
 /// contributions disabled.</summary>
-internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmit)
+internal sealed class OutputTargetFallbackPromptContributor(Func<string?, bool> shouldEmit)
     : IPromptContributor, IPromptContributorGate, IPromptContributorCatalog
 {
+    internal OutputTargetFallbackPromptContributor(Func<bool> shouldEmit)
+        : this(_ => shouldEmit())
+    {
+    }
+
     public string Id => "builtin:output-target";
     public string Source => "builtin:output-target";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
@@ -179,10 +184,10 @@ internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmi
     public int Priority => 0;
 
     public bool IsActive(PromptComposeContext context, PromptContributorConfig? config) =>
-        context.OutputTarget is not null && shouldEmit();
+        context.OutputTarget is not null && shouldEmit(context.WorkspaceRoot);
 
     public IReadOnlyList<PromptContributorDescriptor> DescribeContributors() =>
-        shouldEmit()
+        shouldEmit(null)
             ? [new PromptContributorDescriptor(Id, Source, SourceKind, Phase, Priority, true, null)]
             : [];
 
@@ -192,7 +197,7 @@ internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmi
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!shouldEmit()) return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
+        if (!shouldEmit(context.WorkspaceRoot)) return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
         return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
             context.OutputTarget is { } target
                 ? [new PromptSegmentCandidate("output-target", target.Instructions)]

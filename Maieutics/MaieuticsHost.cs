@@ -503,7 +503,19 @@ internal sealed class FrontendPluginManagement(
             {
                 var (schema, settings) = manager.DescribePluginSettings(plugin.PluginId);
                 return new FrontendPluginStatus(
-                    plugin.PluginId, plugin.Name, plugin.State.ToString(), plugin.WorkerCount, schema, settings);
+                    plugin.PluginId,
+                    plugin.Name,
+                    plugin.State.ToString(),
+                    plugin.WorkerCount,
+                    schema,
+                    settings,
+                    plugin.Scope switch
+                    {
+                        PluginScope.BuiltIn => "builtin",
+                        PluginScope.Workspace => "workspace",
+                        _ => "user"
+                    },
+                    plugin.WorkspaceRoot);
             })
             .ToArray()
         : [];
@@ -689,5 +701,6 @@ internal sealed class WorkspaceRootsSource(SessionWorkspaceRouter workspaces) : 
 
     public string? GetRootPath(AgentSessionId sessionId) => workspaces.TryGetWorkspaceRoot(sessionId);
 
-    public string? ResolveRequiredRootPath(AgentSessionId sessionId) => workspaces.Resolve(sessionId).RootPath;
+    public string? ResolveRequiredRootPath(AgentSessionId sessionId) =>
+        workspaces.TryResolveValidatedWorkspaceRoot(sessionId);
 }

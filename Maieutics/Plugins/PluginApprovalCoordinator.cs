@@ -361,7 +361,9 @@ internal sealed class PluginApprovalCoordinator(
                     PluginDeclarationFingerprint.RedactAddressGrants(descriptor.Permissions),
                     record?.Grants,
                     descriptor.Workers.Count,
-                    descriptor.IsBuiltIn));
+                    descriptor.IsBuiltIn,
+                    descriptor.Scope,
+                    descriptor.WorkspaceRoot));
             }
 
             return result;

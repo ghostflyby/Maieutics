@@ -242,22 +242,35 @@ internal sealed class PluginMcpCoordinator(
     /// <summary>Status snapshot of the published MCP servers, ordered by id: reconnecting
     /// generations report the reconnecting state with an empty tool list. Disposed
     /// coordinators report nothing.</summary>
-    internal IReadOnlyList<MaieuticsMcpServerInfo> GetServerInfos()
+    internal IReadOnlyList<MaieuticsMcpServerInfo> GetServerInfos(Func<string, bool>? isPluginVisible = null)
     {
-        var snapshot = SnapshotGenerations();
+        var snapshot = SnapshotGenerations(isPluginVisible);
         return snapshot.Select(static generation => generation.GetInfo()).ToArray();
     }
 
     /// <summary>The published generations for resource access (ADR 0026 decision 3),
     /// ordered by id. A retired generation keeps answering reads with the typed
     /// unavailable error until the caller releases it, so a racy snapshot is safe.</summary>
-    internal IReadOnlyList<McpServerGeneration> SnapshotGenerations()
+    internal IReadOnlyList<McpServerGeneration> SnapshotGenerations(Func<string, bool>? isPluginVisible = null)
     {
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return [];
 
+            HashSet<string>? visibleServers = null;
+            if (isPluginVisible is not null)
+            {
+                visibleServers = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (registration, definitions) in _contributions)
+                {
+                    if (!isPluginVisible(registration.PluginId)) continue;
+                    foreach (var definition in definitions)
+                        visibleServers.Add(definition.Id);
+                }
+            }
+
             return _generations.Values
+                .Where(generation => visibleServers is null || visibleServers.Contains(generation.Id))
                 .OrderBy(static generation => generation.Id, StringComparer.Ordinal)
                 .ToArray();
         }

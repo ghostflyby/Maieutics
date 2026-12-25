@@ -13,7 +13,7 @@ internal sealed class PluginDiscovery(
     bool includeBuiltInPlugins,
     VariableTable? manifestVariables,
     ILogger logger,
-    Func<IReadOnlyList<string>>? workspaceRootsAccessor = null)
+    Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>>? workspacePluginRootsAccessor = null)
 {
     /// <summary>The plugin set discovery resolved, ready to publish. Discovery shells out to
     /// the Deno toolchain and the npm/jsr registries, so it is deliberately separate from
@@ -236,42 +236,43 @@ internal sealed class PluginDiscovery(
         if (!PluginHostManager.RequiresProcessIsolation(descriptor)) result.Add(descriptor);
     }
 
-    /// <summary>Discovers workspace-layer plugins from each known workspace's
-    /// <c>.maieutics/plugins</c> directory. Reparse points on <c>.maieutics</c> or
-    /// <c>plugins</c> and import targets escaping the workspace plugins directory are
-    /// rejected; every discovered plugin receives a deterministic workspace-scoped id
+    /// <summary>Discovers workspace-layer plugins from each known workspace's authoritative
+    /// plugins root (<c>.maieutics/plugins</c> for managed workspaces, <c>.external-state/&lt;hash&gt;/plugins</c>
+    /// for external manual workspaces). Reparse points and import targets escaping the plugins
+    /// root are rejected; every discovered plugin receives a deterministic workspace-scoped id
     /// so workspaces cannot collide or shadow built-in/user plugins.</summary>
     private List<PluginDescriptor> ScanWorkspacePlugins()
     {
         var result = new List<PluginDescriptor>();
-        if (workspaceRootsAccessor is null) return result;
+        if (workspacePluginRootsAccessor is null) return result;
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var rawRoot in workspaceRootsAccessor())
+        foreach (var (rawWorkspaceRoot, rawPluginsRoot) in workspacePluginRootsAccessor())
         {
-            if (string.IsNullOrWhiteSpace(rawRoot)) continue;
+            if (string.IsNullOrWhiteSpace(rawWorkspaceRoot) || string.IsNullOrWhiteSpace(rawPluginsRoot)) continue;
             string workspaceRoot;
+            string workspacePluginsRoot;
             try
             {
-                workspaceRoot = WorkspaceRegistry.NormalizePath(rawRoot);
+                workspaceRoot = WorkspaceRegistry.NormalizePath(rawWorkspaceRoot);
+                workspacePluginsRoot = WorkspaceRegistry.NormalizePath(rawPluginsRoot);
             }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 continue;
             }
 
-            var stateDir = Path.Combine(workspaceRoot, WorkspaceHome.StateDirectoryName);
-            var workspacePluginsRoot = Path.Combine(stateDir, "plugins");
-            if (!Directory.Exists(stateDir) || IsReparsePoint(stateDir) ||
-                !Directory.Exists(workspacePluginsRoot) || IsReparsePoint(workspacePluginsRoot))
+            var parentDir = Path.GetDirectoryName(workspacePluginsRoot);
+            if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && IsReparsePoint(parentDir)) ||
+                !Directory.Exists(workspacePluginsRoot) ||
+                IsReparsePoint(workspacePluginsRoot))
                 continue;
 
             var rootKey = Convert.ToHexStringLower(
                 SHA256.HashData(Encoding.UTF8.GetBytes(
                     OperatingSystem.IsWindows() ? workspaceRoot.ToUpperInvariant() : workspaceRoot)))[..8];
-            var normalizedPluginsRoot = WorkspaceRegistry.NormalizePath(workspacePluginsRoot);
 
-            foreach (var candidateDir in EnumerateWorkspacePluginDirectories(normalizedPluginsRoot))
+            foreach (var candidateDir in EnumerateWorkspacePluginDirectories(workspacePluginsRoot))
             {
                 if (!PluginManifest.TryLoad(candidateDir, manifestVariables, out var descriptor, out var error))
                 {

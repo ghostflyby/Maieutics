@@ -118,8 +118,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
             clock,
             pluginApprovalsPath: approvalsPath,
             skillCatalog: catalog,
-            manifestVariables: variables,
-            workspaceRootAccessor: () => null);
+            manifestVariables: variables);
     }
 
     private static async Task<PluginCapabilityService> StartCapabilitiesAsync(

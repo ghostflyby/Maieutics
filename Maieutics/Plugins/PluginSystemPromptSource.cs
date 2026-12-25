@@ -19,9 +19,18 @@ internal sealed class PluginSystemPromptSource(PluginHostManager pluginHosts) : 
     public IReadOnlyCollection<string> ActiveExtensionPoints() =>
         pluginHosts.ActiveExtensionPoints();
 
+    public IReadOnlyCollection<string> ActiveExtensionPoints(string? workspaceRoot) =>
+        pluginHosts.ActiveExtensionPoints(workspaceRoot);
+
     public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() =>
         pluginHosts.DescribeProviders();
 
+    public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders(string? workspaceRoot) =>
+        pluginHosts.DescribeProviders(workspaceRoot);
+
     public bool IsBuiltInPluginAvailable(string pluginId) =>
         pluginHosts.IsBuiltInPluginAvailable(pluginId);
+
+    public bool IsBuiltInPluginAvailable(string pluginId, string? workspaceRoot) =>
+        pluginHosts.IsBuiltInPluginAvailable(pluginId, workspaceRoot);
 }

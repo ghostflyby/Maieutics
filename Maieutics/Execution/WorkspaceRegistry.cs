@@ -118,6 +118,29 @@ internal sealed class WorkspaceRegistry(
 
     internal Workspace? FixedWorkspace => _fixedWorkspace;
 
+    /// <summary>Raised outside the registry lock when a workspace is created, opened, or removed.</summary>
+    internal event Action? WorkspacesChanged;
+
+    /// <summary>Gets the authoritative plugins root for <paramref name="workspaceRoot" />:
+    /// <c>&lt;workspaceRoot&gt;/.maieutics/plugins</c> for managed workspaces, and isolated under
+    /// <c>.external-state/&lt;hash&gt;/plugins</c> for external manual workspaces so untrusted
+    /// external directories cannot inject manifests or Deno imports.</summary>
+    internal string GetPluginsRootPath(string workspaceRoot)
+    {
+        var normalized = NormalizePath(workspaceRoot);
+        if (IsManagedPath(normalized) || string.IsNullOrEmpty(_externalStateRoot))
+            return Path.Combine(normalized, WorkspaceHome.StateDirectoryName, "plugins");
+        return Path.Combine(_externalStateRoot, ExternalStateKey(normalized), "plugins");
+    }
+
+    /// <summary>Lists every known workspace root paired with its authoritative plugins directory.</summary>
+    internal IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)> ListWorkspacePluginRoots()
+    {
+        return ListKnownRoots()
+            .Select(root => (root, GetPluginsRootPath(root)))
+            .ToArray();
+    }
+
     internal bool IsManagedPath(string rootPath)
     {
         if (string.IsNullOrWhiteSpace(rootPath)) return false;
@@ -181,6 +204,7 @@ internal sealed class WorkspaceRegistry(
         var trimmedEditorId = editorWorkspaceId.Trim();
         var effectiveLabel = NormalizeLabel(label, DeriveFallbackLabel(trimmedEditorId));
 
+        Workspace created;
         lock (_gate)
         {
             ThrowIfDisposed();
@@ -206,14 +230,18 @@ internal sealed class WorkspaceRegistry(
 
             var directoryName = BuildDeterministicDirectoryName(trimmedEditorId, effectiveLabel);
             var targetPath = Path.Combine(_managedRoot, directoryName);
-            return LoadWorkspaceLocked(targetPath, effectiveLabel, trimmedEditorId, recordExternal: false);
+            created = LoadWorkspaceLocked(targetPath, effectiveLabel, trimmedEditorId, recordExternal: false);
         }
+
+        WorkspacesChanged?.Invoke();
+        return created;
     }
 
     /// <summary>Creates a new workspace under <see cref="ManagedRoot" /> using the managed naming
     /// strategy.</summary>
     internal Workspace CreateManaged(string? name = null, string? label = null, bool failIfExists = false)
     {
+        Workspace created;
         lock (_gate)
         {
             ThrowIfDisposed();
@@ -244,8 +272,11 @@ internal sealed class WorkspaceRegistry(
             }
 
             var targetPath = Path.Combine(_managedRoot, directoryName);
-            return LoadWorkspaceLocked(targetPath, effectiveLabel, editorWorkspaceId: null, recordExternal: false);
+            created = LoadWorkspaceLocked(targetPath, effectiveLabel, editorWorkspaceId: null, recordExternal: false);
         }
+
+        WorkspacesChanged?.Invoke();
+        return created;
     }
 
     /// <summary>Opens an existing workspace or initializes a new one at a manually chosen local
@@ -264,6 +295,7 @@ internal sealed class WorkspaceRegistry(
         if (pathRoot is not null && PathComparer.Equals(NormalizePath(pathRoot), normalized))
             throw new ArgumentException("A filesystem root cannot be used as a workspace home.", nameof(rootPath));
 
+        Workspace opened;
         lock (_gate)
         {
             ThrowIfDisposed();
@@ -293,12 +325,15 @@ internal sealed class WorkspaceRegistry(
             var trimmedEditorId = string.IsNullOrWhiteSpace(editorWorkspaceId) ? null : editorWorkspaceId.Trim();
             var fallbackLabel = Path.GetFileName(normalized) is { Length: > 0 } leaf ? leaf : "Workspace";
             var effectiveLabel = string.IsNullOrWhiteSpace(label) ? null : NormalizeLabel(label, fallbackLabel);
-            return LoadWorkspaceLocked(
+            opened = LoadWorkspaceLocked(
                 normalized,
                 effectiveLabel,
                 trimmedEditorId,
                 recordExternal: !IsManagedPath(normalized));
         }
+
+        WorkspacesChanged?.Invoke();
+        return opened;
     }
 
     /// <summary>Canonicalizes a persisted workspace root path, mapping a legacy

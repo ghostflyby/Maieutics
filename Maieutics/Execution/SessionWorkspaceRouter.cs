@@ -73,6 +73,19 @@ internal sealed class SessionWorkspaceRouter(
         return null;
     }
 
+    /// <summary>Validates and resolves the workspace root bound to <paramref name="sessionId" />
+    /// without creating a new managed workspace for an unbound session. Throws
+    /// <see cref="InvalidOperationException" /> when a persisted session's recorded workspace root
+    /// is missing or unavailable.</summary>
+    internal string? TryResolveValidatedWorkspaceRoot(AgentSessionId sessionId)
+    {
+        if (TryResolve(sessionId) is { } existing) return existing.RootPath;
+        if (sessionRegistry.FindSessionDescriptor(sessionId) is { WorkspaceRoot: { Length: > 0 } missingRoot })
+            throw new InvalidOperationException(
+                $"The workspace '{missingRoot}' bound to session '{sessionId}' is unavailable.");
+        return null;
+    }
+
     /// <summary>Resolves the workspace owning <paramref name="sessionId" />. An unbound session
     /// lazily allocates a new managed workspace under <see cref="WorkspaceRegistry.ManagedRoot" />
     /// and records it for persistence. A persisted session whose recorded workspace root is missing

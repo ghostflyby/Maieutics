@@ -35,7 +35,6 @@ internal sealed class SkillsContributionDelivery(
     ContributionCoordinator engine,
     IPluginSkillSink? skillCatalog,
     VariableTable? manifestVariables,
-    Func<string?>? workspaceRootAccessor,
     ILogger logger) : IContributionDelivery
 {
     /// <summary>The kind's bounds come from the contract's metadata table (framework
@@ -465,11 +464,10 @@ internal sealed class SkillsContributionDelivery(
 
     /// <summary>The generator invoke request: the live workspace root (or null) — never
     /// arbitrary environment, per ADR 0039 stage 2b.</summary>
-    private JsonElement? SkillsInvokeRequest(string? descriptorWorkspaceRoot = null)
+    private static JsonElement? SkillsInvokeRequest(string? descriptorWorkspaceRoot = null)
     {
-        var workspaceRoot = descriptorWorkspaceRoot ?? workspaceRootAccessor?.Invoke();
         return JsonSerializer.SerializeToElement(
-            new SkillsInvokePayload(workspaceRoot),
+            new SkillsInvokePayload(descriptorWorkspaceRoot),
             ReplControlJsonContext.Default.SkillsInvokePayload);
     }
 

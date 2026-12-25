@@ -383,15 +383,15 @@ internal sealed class McpServerGeneration
         AgentSessionId? sessionId,
         CancellationToken cancellationToken)
     {
-        McpClient client;
+        McpConnectionGeneration connection;
         lock (_gate)
         {
-            if (_current is not { Client.Completion.IsCompleted: false } connection)
+            if (_current is not { Client.Completion.IsCompleted: false } live)
                 throw new ResourceException(
                     "resource_provider_unavailable",
                     $"MCP server '{_definition.Id}' is reconnecting; its resources are temporarily unavailable.");
 
-            client = connection.Client;
+            connection = live;
         }
 
         string? workspaceRoot = null;
@@ -416,9 +416,10 @@ internal sealed class McpServerGeneration
 
         try
         {
+            await connection.NotifyRootsChangedIfNeededAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(_definition.RequestTimeout);
-            var result = await client.ReadResourceAsync(
+            var result = await connection.Client.ReadResourceAsync(
                 new ReadResourceRequestParams { Uri = uri },
                 timeout.Token).ConfigureAwait(false);
             return [.. result.Contents];
@@ -947,8 +948,48 @@ internal sealed class McpServerGeneration
         private ImmutableArray<AIFunction> _tools = [];
         private McpResourceCatalog _resourceCatalog = McpResourceCatalog.Empty;
         private McpPromptCatalog _promptCatalog = McpPromptCatalog.Empty;
+        private string? _lastAnnouncedWorkspaceRoot;
 
         internal McpClient Client { get; } = client;
+
+        /// <summary>Notifies a roots-enabled MCP server when an attributed call targets a
+        /// different workspace root than the last announced root, so servers that cache
+        /// <c>roots/list</c> on handshake refresh before handling the call.</summary>
+        internal async ValueTask NotifyRootsChangedIfNeededAsync(
+            string? workspaceRoot,
+            CancellationToken cancellationToken)
+        {
+            if (!definition.RootsEnabled || string.IsNullOrWhiteSpace(workspaceRoot)) return;
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            lock (_gate)
+            {
+                if (_retired || string.Equals(_lastAnnouncedWorkspaceRoot, workspaceRoot, comparison)) return;
+                _lastAnnouncedWorkspaceRoot = workspaceRoot;
+            }
+
+            try
+            {
+#pragma warning disable MCP9005
+                await Client.SendNotificationAsync(
+                    NotificationMethods.RootsListChangedNotification,
+                    cancellationToken).ConfigureAwait(false);
+#pragma warning restore MCP9005
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogDebug(
+                    exception,
+                    "MCP server {ServerId} did not accept roots/list_changed notification ({FailureType}).",
+                    definition.Id,
+                    exception.GetType().Name);
+            }
+        }
 
         /// <summary>Opens the SEP-2575 subscriptions/listen stream for this connection: a
         /// server may deliver list-changed notifications only for types opted in here (the
@@ -1092,7 +1133,13 @@ internal sealed class McpServerGeneration
 
                     exposed.Add(new TimeoutAIFunction(
                         new ClassifiedAIFunction(
-                            new ProgressReportingAIFunction(tool, definition.Id, _logger, elicitationCoordinator, rootsSource),
+                            new ProgressReportingAIFunction(
+                                tool,
+                                definition.Id,
+                                _logger,
+                                elicitationCoordinator,
+                                rootsSource,
+                                NotifyRootsChangedIfNeededAsync),
                             Classify(tool), definition.Id),
                         definition.RequestTimeout, definition.Id));
                     info.Add(new MaieuticsMcpToolInfo(name, name, true));
@@ -1279,7 +1326,13 @@ internal sealed class McpServerGeneration
 
                 AIFunction surface = new TimeoutAIFunction(
                     new ClassifiedAIFunction(
-                        new ProgressReportingAIFunction(source, definition.Id, _logger, elicitationCoordinator, rootsSource),
+                        new ProgressReportingAIFunction(
+                            source,
+                            definition.Id,
+                            _logger,
+                            elicitationCoordinator,
+                            rootsSource,
+                            NotifyRootsChangedIfNeededAsync),
                         Classify(source), definition.Id),
                     definition.RequestTimeout, definition.Id);
                 if (exposedName != remoteName || description is not null || schema is not null)

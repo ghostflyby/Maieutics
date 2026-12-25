@@ -175,7 +175,7 @@ export async function loadContextChoices(
   try {
     const [skills, prompts] = await Promise.all([
       client.skills(signal, skillScope),
-      client.prompts(signal),
+      client.prompts(signal, skillScope),
     ]);
     signal.throwIfAborted();
     const pending: PendingChoice[] = [

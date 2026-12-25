@@ -53,6 +53,8 @@ internal sealed class McpPromptServerAccess(
 internal interface IMcpPromptServerSource
 {
     IReadOnlyList<McpPromptServerAccess> GetPromptServers();
+
+    IReadOnlyList<McpPromptServerAccess> GetPromptServers(string? workspaceRoot) => GetPromptServers();
 }
 
 /// <summary>The prompt reference grammar's charset decisions (ADR 0041 decision 2),

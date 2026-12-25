@@ -86,7 +86,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly CompactionPromptOrchestrator _compactionPromptOrchestrator;
     private readonly ISystemPromptSource? _systemPrompts;
     private readonly SessionWorkspaceRouter? _workspaces;
-    private readonly Func<string?>? _workspaceRootAccessor;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
     internal const int FamilyConnectionCapacity = AgentSessionRegistry.FamilyConnectionCapacity;
@@ -147,7 +146,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             checkpoints,
             plans,
             workspaces,
-            workspaceRootAccessor: null,
             promptReports,
             subagentProfiles)
     {
@@ -172,7 +170,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         MemoryStore? memory = null,
         WorkspaceCheckpointStore? checkpoints = null,
         AgentPlanStore? plans = null,
-        Func<string?>? workspaceRootAccessor = null,
         PromptCompositionReportStore? promptReports = null,
         SubagentProfileRegistry? subagentProfiles = null,
         IMaieuticsModelProfileController? modelProfiles = null,
@@ -203,7 +200,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             checkpoints,
             plans,
             workspaces: null,
-            workspaceRootAccessor,
             promptReports,
             subagentProfiles)
     {
@@ -233,7 +229,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         WorkspaceCheckpointStore? checkpoints,
         AgentPlanStore? plans,
         SessionWorkspaceRouter? workspaces,
-        Func<string?>? workspaceRootAccessor,
         PromptCompositionReportStore? promptReports,
         SubagentProfileRegistry? subagentProfiles)
     {
@@ -255,7 +250,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         Titles = new SessionTitleService(
             this, titleMode, logger, sessionTitles, runtimeConfiguration);
         _workspaces = workspaces;
-        _workspaceRootAccessor = workspaceRootAccessor;
         _compactionPromptOrchestrator = new CompactionPromptOrchestrator(
             compactionPrompts, runtimeConfiguration, _logger);
         PromptReports = promptReports ?? new PromptCompositionReportStore();
@@ -282,9 +276,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     internal PromptOrchestrator PromptOrchestrator => _promptOrchestrator;
 
-    private bool OutputTargetFallbackNeeded()
+    private bool OutputTargetFallbackNeeded(string? workspaceRoot)
     {
-        return _systemPrompts?.IsBuiltInPluginAvailable("builtin:output-target") != true;
+        return _systemPrompts?.IsBuiltInPluginAvailable("builtin:output-target", workspaceRoot) != true;
     }
 
     private string? FamiliesRoot => _sessionRegistry.FamiliesRoot;
@@ -526,9 +520,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <summary>Returns the resolved workspace root directory path bound to one session, or null
     /// when no workspace is bound yet.</summary>
     internal string? GetSessionWorkspaceRoot(AgentSessionId sessionId) =>
-        _workspaces is not null
-            ? _workspaces.TryGetWorkspaceRoot(sessionId)
-            : _workspaceRootAccessor?.Invoke();
+        _workspaces?.TryGetWorkspaceRoot(sessionId);
 
     /// <summary>Associates an unassociated session with an editor workspace without claiming
     /// sessions that already carry an association.</summary>
@@ -1198,9 +1190,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private IAgentRunProfileProvider ProviderFor(MaieuticsSessionProfileProvider? wrapper, AgentSessionId sessionId)
     {
         var inner = wrapper ?? _profileProvider;
-        Func<string?> workspaceRoot = () => _workspaces is not null
-            ? _workspaces.Resolve(sessionId).RootPath
-            : _workspaceRootAccessor?.Invoke();
+        Func<string?> workspaceRoot = () => _workspaces?.Resolve(sessionId).RootPath;
         var composed = new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptOrchestrator,
             _compactionPromptOrchestrator, _systemPrompts, workspaceRoot, () => InteractionFor(sessionId),
             _objectStore is not null, BuildPromptHostState);
@@ -1269,10 +1259,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                         }),
                     ComposeInstructions = innerOptions.ComposeInstructions ?? (async (request, ct) =>
                     {
+                        var currentWorkspaceRoot = workspaceRootAccessor?.Invoke();
                         var context = PromptComposeContext.Create(
                             request,
-                            workspaceRootAccessor?.Invoke(),
-                            systemPrompts?.ActiveExtensionPoints().ToHashSet(StringComparer.Ordinal),
+                            currentWorkspaceRoot,
+                            systemPrompts?.ActiveExtensionPoints(currentWorkspaceRoot).ToHashSet(StringComparer.Ordinal),
                             hostStateAccessor(request.SessionId));
                         var result = await promptOrchestrator.ComposeAsync(
                             context,

@@ -224,7 +224,8 @@ internal sealed record FrontendProject(string Name, string Path, string State);
 internal sealed record FrontendMcpStatus(string Id, string Transport, string State, int AvailableTools, int TotalTools);
 internal sealed record FrontendPermissionStatus(string Kind, bool AllowAll, bool DenyAll, int Allows, int Denies);
 internal sealed record FrontendPluginStatus(string Id, string Name, string State, int Workers,
-    JsonElement? SettingsSchema = null, JsonElement? Settings = null);
+    JsonElement? SettingsSchema = null, JsonElement? Settings = null,
+    string? Scope = null, string? WorkspaceRoot = null);
 internal sealed record FrontendDeclarationItem(string Kind, string Name, string? Value);
 internal sealed record FrontendPluginDeclaration(string Id, string Name, string State, string Fingerprint,
     string? ApprovedFingerprint, FrontendDeclarationItem[] Proposed, FrontendDeclarationItem[]? Approved);

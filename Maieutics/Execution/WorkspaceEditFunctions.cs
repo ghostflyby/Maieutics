@@ -215,14 +215,13 @@ internal sealed class WorkspaceEditFunctions
     {
         // An empty relative path (the bare workspace://local/ prefix) is no instruction
         // surface; the URI resolution produces its own typed failure later.
-        if (string.IsNullOrWhiteSpace(relativePath) ||
-            !_instructionSurfaces.IsInstructionSurface(relativePath))
-        {
-            return;
-        }
+        if (string.IsNullOrWhiteSpace(relativePath)) return;
 
         var sessionId = ParseSession(arguments);
-        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspaces.Resolve(sessionId), relativePath, sessionId,
+        var workspace = _workspaces.Resolve(sessionId);
+        if (!_instructionSurfaces.IsInstructionSurface(relativePath, workspace.RootPath)) return;
+
+        WorkspacePermissionSurface.EnforceInstructions(_acquirer, workspace, relativePath, sessionId,
             _instructionSurfaces);
     }
 

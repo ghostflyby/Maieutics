@@ -52,7 +52,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private readonly IFrontendPluginSurface? _pluginSurface;
     private readonly SessionWorkspaceRouter? _workspaces;
     private readonly SkillCatalog? _skillCatalog;
-    private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
+    private readonly Func<string?, IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly PluginHostManager? _pluginHosts;
     private readonly IdeRequestRegistry? _ideRequests;
     private readonly FrontendIdeSockets? _ideSockets;
@@ -903,7 +903,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private IResult HandlePrompts(HttpContext context)
     {
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-        var prompts = (_promptServersAccessor?.Invoke() ?? [])
+        var prompts = (_promptServersAccessor?.Invoke(workspaceRoot) ?? [])
             .SelectMany(static server => server.Catalog.Prompts.Select(prompt => (server, prompt)))
             .Select(static entry =>
             {

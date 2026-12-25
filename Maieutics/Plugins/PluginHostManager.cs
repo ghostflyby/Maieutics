@@ -51,15 +51,17 @@ internal enum PluginApprovalState
 /// carried for that renderer even though the current list view renders only the state.</summary>
 // ReSharper disable NotAccessedPositionalProperty.Global
 internal sealed record PluginApprovalInfo(
-string PluginId,
-string Name,
-PluginApprovalState State,
-string RequestedFingerprint,
-string? ApprovedFingerprint,
+    string PluginId,
+    string Name,
+    PluginApprovalState State,
+    string RequestedFingerprint,
+    string? ApprovedFingerprint,
     PluginPermissionGrants RequestedGrants,
     PluginPermissionGrants? ApprovedGrants,
     int WorkerCount,
-    bool IsBuiltIn = false);
+    bool IsBuiltIn = false,
+    PluginScope Scope = PluginScope.User,
+    string? WorkspaceRoot = null);
 internal sealed record PluginDeclarationReview(
     string Id, string Name, PluginApprovalState State, string Fingerprint, string? ApprovedFingerprint,
     PluginDeclarationReviewItem[] Proposed, PluginDeclarationReviewItem[]? Approved);
@@ -165,8 +167,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly IMcpWorkspaceRootsSource? _workspaceRootsSource;
     private readonly IMcpElicitationPresenter? _elicitationPresenter;
     private readonly IPluginSkillSink? _skillCatalog;
+    private readonly WorkspaceRegistry? _workspaceRegistry;
     private readonly VariableTable? _manifestVariables;
-    private readonly Func<string?>? _workspaceRootAccessor;
     private readonly Func<AgentSessionId, string?>? _sessionWorkspaceRootResolver;
     private readonly Dictionary<string, bool> _workspaceContributionsEnabled =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -214,12 +216,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             options.PluginApprovalsPath,
             workspaces.Registry,
             manifestVariables.Table,
-            () => workspaces.Registry.FixedWorkspace?.RootPath,
             options.IncludeBuiltInPlugins,
             windowsPipeBootstrap,
             runtimeConfiguration,
-            workspaceRootsAccessor: workspaces.Registry.ListKnownRoots,
-            sessionWorkspaceRootResolver: workspaces.TryGetWorkspaceRoot)
+            workspacePluginRootsAccessor: workspaces.Registry.ListWorkspacePluginRoots,
+            sessionWorkspaceRootResolver: workspaces.TryGetWorkspaceRoot,
+            workspaceRegistry: workspaces.Registry)
     {
     }
 
@@ -239,22 +241,22 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         string? pluginApprovalsPath = null,
         IPluginSkillSink? skillCatalog = null,
         VariableTable? manifestVariables = null,
-        Func<string?>? workspaceRootAccessor = null,
         bool includeBuiltInPlugins = false,
         IWindowsPipeBootstrap? windowsPipeBootstrap = null,
         IMaieuticsRuntimeConfiguration? runtimeConfiguration = null,
         IReadOnlySet<string>? reservedToolNames = null,
         Func<string, JsonElement?>? settingsResolver = null,
         Func<string, bool>? pluginEnabledResolver = null,
-        Func<IReadOnlyList<string>>? workspaceRootsAccessor = null,
-        Func<AgentSessionId, string?>? sessionWorkspaceRootResolver = null)
+        Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>>? workspacePluginRootsAccessor = null,
+        Func<AgentSessionId, string?>? sessionWorkspaceRootResolver = null,
+        WorkspaceRegistry? workspaceRegistry = null)
     {
         _logger = logger;
         _loggerFactory = loggerFactory;
         _modules = modules;
         _denoOptions = denoOptions;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
-            manifestVariables, logger, workspaceRootsAccessor);
+            manifestVariables, logger, workspacePluginRootsAccessor);
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
         _sessionRegistry = sessionRegistry;
         _broker = broker;
@@ -263,6 +265,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _settingsResolver = settingsResolver;
         _pluginEnabledResolver = pluginEnabledResolver;
         _sessionWorkspaceRootResolver = sessionWorkspaceRootResolver;
+        _workspaceRegistry = workspaceRegistry;
         _reservedToolNames = reservedToolNames is not null
             ? reservedToolNames.ToHashSet(StringComparer.Ordinal)
             : BuiltInToolClassifications.ReservedToolNames;
@@ -280,11 +283,15 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _elicitationPresenter = elicitationPresenter;
         _skillCatalog = skillCatalog;
         _manifestVariables = manifestVariables;
-        _workspaceRootAccessor = workspaceRootAccessor;
         _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, pluginsRoot, _manifestVariables,
             _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
-            () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock);
+            () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock,
+            workspacePluginRootsAccessor);
+        if (_workspaceRegistry is not null)
+            _workspaceRegistry.WorkspacesChanged += OnWorkspacesChanged;
     }
+
+    private void OnWorkspacesChanged() => _watcher.RequestWorkspacePluginRefresh();
 
     internal ChannelReader<PluginCapabilityInvocation> CapabilityInvocations => _capabilityQueue.Reader;
 
@@ -515,6 +522,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (_workspaceRegistry is not null)
+            _workspaceRegistry.WorkspacesChanged -= OnWorkspacesChanged;
         Task stop;
         Task? inFlightRestart;
         Task? inFlightStartup;
@@ -1779,9 +1788,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// source behind <c>/mcp list</c> and the status snapshot now that the plugin
     /// data files are the only MCP configuration form. Servers awaiting reconnection
     /// still appear (reconnecting state, empty tool list).</summary>
-    public IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfos()
+    public IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfos(string? workspaceRoot = null)
     {
-        return _contributionsEnabled ? Volatile.Read(ref _dynamicMcpCoordinator)?.GetServerInfos() ?? [] : [];
+        return IsContributionsEnabled(workspaceRoot)
+            ? Volatile.Read(ref _dynamicMcpCoordinator)?
+                .GetServerInfos(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) ?? []
+            : [];
     }
 
     /// <summary>Re-runs MCP discovery for every plugin and reconnects every published MCP
@@ -1801,9 +1813,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <summary>The plugin-discovered MCP server generations for resource access
     /// (ADR 0026 decision 3). A racy snapshot is safe: a retired generation answers
     /// reads with the typed unavailable error until the caller releases it.</summary>
-    public IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations()
+    public IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations(string? workspaceRoot = null)
     {
-        return _contributionsEnabled ? Volatile.Read(ref _dynamicMcpCoordinator)?.SnapshotGenerations() ?? [] : [];
+        return IsContributionsEnabled(workspaceRoot)
+            ? Volatile.Read(ref _dynamicMcpCoordinator)?
+                .SnapshotGenerations(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) ?? []
+            : [];
     }
 
     /// <summary>
@@ -2037,7 +2052,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             _contributions,
             _skillCatalog,
             _manifestVariables,
-            _workspaceRootAccessor,
             _logger);
         _contributions.Attach([_mcpDelivery, _skillsDelivery, new ToolContributionDelivery(() => _toolCoordinator)]);
     }

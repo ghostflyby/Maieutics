@@ -894,4 +894,6 @@ export interface PluginStatus {
   workers: number;
   settingsSchema?: Record<string, unknown>;
   settings?: Record<string, unknown>;
+  scope?: "builtin" | "user" | "workspace";
+  workspaceRoot?: string;
 }

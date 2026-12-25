@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Maieutics.Agent;
 using Maieutics.Execution;
 
 namespace Maieutics.Mcp;
@@ -58,6 +59,8 @@ internal sealed class McpResourceServerAccess(
 internal interface IMcpResourceCatalogSource
 {
     IReadOnlyList<McpResourceServerAccess> GetResourceServers();
+
+    IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId) => GetResourceServers();
 }
 
 /// <summary>Minimal RFC 6570 level 1–2 matcher for MCP resource templates:

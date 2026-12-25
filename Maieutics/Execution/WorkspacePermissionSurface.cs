@@ -168,7 +168,8 @@ internal static class WorkspacePermissionSurface
         // decoded physical address, so the instruction gate decodes before classifying and
         // physicalizing — an allow written with the real path must match a URI that encoded it.
         var decoded = Uri.UnescapeDataString(relativePath);
-        if ((surfaces ?? InstructionSurfaceRegistry.Core).IsInstructionSurface(decoded) is false) return;
+        if ((surfaces ?? InstructionSurfaceRegistry.Core).IsInstructionSurface(decoded, workspace.RootPath) is false)
+            return;
         if (sessionId is null)
             throw InstructionForbidden(decoded);
 

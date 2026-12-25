@@ -983,11 +983,16 @@ export class FrontendClient {
   }
   async prompts(
     signal?: AbortSignal,
+    scope?: { sessionId?: string; workspaceRoot?: string },
   ): Promise<{
     prompts: PromptChoice[];
     templates?: readonly import("../maieutics-frontend/frontendProtocol.ts").PromptTemplateInfo[];
   }> {
-    return await this.get("/v1/prompts", signal);
+    const params = new URLSearchParams();
+    if (scope?.sessionId) params.set("sessionId", scope.sessionId);
+    if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
+    const query = params.toString();
+    return await this.get(query ? `/v1/prompts?${query}` : "/v1/prompts", signal);
   }
   async complete(
     text: string,

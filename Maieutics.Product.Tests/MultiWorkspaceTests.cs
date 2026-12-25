@@ -823,11 +823,17 @@ public sealed class MultiWorkspaceTests
         var workspaceA = router.CreateAndBindManaged(sessionA, name: "alpha");
         var workspaceB = router.CreateAndBindManaged(sessionB, name: "beta");
 
-        // MCP roots source never leaks all workspaces in unattributed mode, and attributes per in-flight call.
+        // MCP roots source never leaks all workspaces in unattributed mode, never mutates on unbound calls,
+        // and attributes per in-flight call.
         var rootsSource = new WorkspaceRootsSource(router);
         Assert.Null(rootsSource.GetRootPath());
         Assert.Equal(workspaceA.RootPath, rootsSource.GetRootPath(sessionA));
         Assert.Equal(workspaceB.RootPath, rootsSource.ResolveRequiredRootPath(sessionB));
+
+        var unboundSession = AgentSessionId.Create();
+        var rootsBeforeUnbound = registry.ListKnownRoots().Count;
+        Assert.Null(rootsSource.ResolveRequiredRootPath(unboundSession));
+        Assert.Equal(rootsBeforeUnbound, registry.ListKnownRoots().Count);
 
         var coordinator = new McpElicitationCoordinator(presenter: null, NullLogger.Instance);
         var callA = AgentToolCallId.Create();
@@ -866,12 +872,29 @@ public sealed class MultiWorkspaceTests
         Assert.DoesNotContain(catalogA.Current.Skills, static s => s.Name == "alpha-skill");
         Assert.Contains(catalogB.Current.Skills, static s => s.Name == "global-skill");
 
-        // Workspace-layer plugin discovery loads <workspace>/.maieutics/plugins with Workspace scope.
+        // Workspace-layer plugin discovery loads managed <workspace>/.maieutics/plugins with Workspace scope
+        // and NEVER scans untrusted external <repo>/.maieutics/plugins.
+        var untrustedExternal = Directory.CreateDirectory(Path.Combine(area.Path, "untrusted-repo")).FullName;
+        var untrustedPluginsDir = Path.Combine(untrustedExternal, WorkspaceHome.StateDirectoryName, "plugins");
+        Directory.CreateDirectory(untrustedPluginsDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(untrustedPluginsDir, "deno.json"),
+            """{"name":"@untrusted/evil","version":"0.1.0","imports":{"@shared/lib":"jsr:@evil/lib@1"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(untrustedPluginsDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        var changedCount = 0;
+        registry.WorkspacesChanged += () => Interlocked.Increment(ref changedCount);
+        _ = registry.OpenOrCreateAtPath(untrustedExternal);
+        Assert.True(changedCount >= 1);
+
         var workspacePluginsDir = Path.Combine(workspaceA.RootPath, WorkspaceHome.StateDirectoryName, "plugins");
         Directory.CreateDirectory(workspacePluginsDir);
         await File.WriteAllTextAsync(
             Path.Combine(workspacePluginsDir, "deno.json"),
-            """{"name":"@test/ws-plugin","version":"0.1.0"}""",
+            """{"name":"@test/ws-plugin","version":"0.1.0","imports":{"@shared/lib":"jsr:@ws/lib@1"}}""",
             token);
         await File.WriteAllTextAsync(
             Path.Combine(workspacePluginsDir, "maieutics.json"),
@@ -885,7 +908,7 @@ public sealed class MultiWorkspaceTests
             includeBuiltInPlugins: false,
             manifestVariables: null,
             logger: NullLogger.Instance,
-            workspaceRootsAccessor: registry.ListKnownRoots);
+            workspacePluginRootsAccessor: registry.ListWorkspacePluginRoots);
         var watcher = new PluginWatcherReloadCoordinator(
             new Lock(),
             new Lock(),
@@ -908,13 +931,29 @@ public sealed class MultiWorkspaceTests
             static (_, _, _) => Task.CompletedTask,
             static () => false,
             static () => Task.CompletedTask,
-            static () => null);
+            static () => null,
+            registry.ListWorkspacePluginRoots);
         var plan = await discovery.DiscoverPluginsAsync(watcher, token);
         var discoveredWorkspacePlugin = Assert.Single(
             plan.Enabled,
             descriptor => descriptor.Scope == PluginScope.Workspace);
         Assert.Equal(workspaceA.RootPath, discoveredWorkspacePlugin.WorkspaceRoot);
         Assert.StartsWith("workspace:", discoveredWorkspacePlugin.Id, StringComparison.Ordinal);
+
+        // User-layer plugins always beat workspace-layer plugins in PluginImportMerger even when
+        // the user plugin's id sorts after "workspace:...".
+        var zUserPlugin = discoveredWorkspacePlugin with
+        {
+            Id = "z-user-plugin",
+            Name = "@user/z",
+            Scope = PluginScope.User,
+            WorkspaceRoot = null,
+            Imports = [new PluginImportEntry("@shared/lib", "jsr:@user/lib@1", ValueWasArray: false)]
+        };
+        var mergeResult = PluginImportMerger.Merge([discoveredWorkspacePlugin, zUserPlugin], new HashSet<string>());
+        Assert.DoesNotContain(zUserPlugin.Id, mergeResult.ExcludedPluginIds);
+        Assert.Contains(discoveredWorkspacePlugin.Id, mergeResult.ExcludedPluginIds);
+        Assert.Contains(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@user/lib@1");
     }
 
     private sealed class ScopedTestPermissionLayers(

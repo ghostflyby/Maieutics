@@ -1,3 +1,5 @@
+using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Plugins;
 
 namespace Maieutics.Mcp;
@@ -13,11 +15,19 @@ internal sealed class McpController(PluginHostManager pluginHosts) : IMaieuticsM
 }
 
 /// <summary>Projects live MCP resource catalogs from the active plugin host.</summary>
-internal sealed class McpResourceCatalogSource(PluginHostManager pluginHosts) : IMcpResourceCatalogSource
+internal sealed class McpResourceCatalogSource(
+    PluginHostManager pluginHosts,
+    SessionWorkspaceRouter workspaces) : IMcpResourceCatalogSource
 {
-    public IReadOnlyList<McpResourceServerAccess> GetResourceServers()
+    public IReadOnlyList<McpResourceServerAccess> GetResourceServers() =>
+        GetResourceServers(sessionId: null);
+
+    public IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId)
     {
-        return pluginHosts.SnapshotDynamicMcpGenerations()
+        var workspaceRoot = sessionId is { } addressed
+            ? workspaces.TryGetWorkspaceRoot(addressed)
+            : workspaces.Registry.FixedWorkspace?.RootPath;
+        return pluginHosts.SnapshotDynamicMcpGenerations(workspaceRoot)
             .Select(static generation => new McpResourceServerAccess(
                 generation.Id,
                 generation.GetResourceCatalog(),
@@ -29,9 +39,12 @@ internal sealed class McpResourceCatalogSource(PluginHostManager pluginHosts) : 
 /// <summary>Projects live MCP prompt catalogs from the active plugin host.</summary>
 internal sealed class McpPromptServerSource(PluginHostManager pluginHosts) : IMcpPromptServerSource
 {
-    public IReadOnlyList<McpPromptServerAccess> GetPromptServers()
+    public IReadOnlyList<McpPromptServerAccess> GetPromptServers() =>
+        GetPromptServers(workspaceRoot: null);
+
+    public IReadOnlyList<McpPromptServerAccess> GetPromptServers(string? workspaceRoot)
     {
-        return pluginHosts.SnapshotDynamicMcpGenerations()
+        return pluginHosts.SnapshotDynamicMcpGenerations(workspaceRoot)
             .Select(static generation => new McpPromptServerAccess(
                 generation.Id,
                 generation.GetPromptCatalog(),

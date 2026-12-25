@@ -16,7 +16,8 @@ internal sealed class PluginWatcherReloadCoordinator(
     Func<string, PluginDescriptor, CancellationToken, Task> reloadPlugin,
     Func<bool> stopping,
     Func<Task> stopGeneration,
-    Func<Task?> startGeneration)
+    Func<Task?> startGeneration,
+    Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>>? workspacePluginRootsAccessor = null)
 {
     private CancellationToken _generation;
     internal Task? Restart { get; private set; }
@@ -421,6 +422,37 @@ internal sealed class PluginWatcherReloadCoordinator(
 
     private bool _restartRequested;
     private TaskCompletionSource? _restartApplied;
+
+    internal void RequestWorkspacePluginRefresh()
+    {
+        if (workspacePluginRootsAccessor is null) return;
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var comparer = StringComparer.FromComparison(comparison);
+        var current = new HashSet<string>(comparer);
+        foreach (var (_, pluginsDir) in workspacePluginRootsAccessor())
+        {
+            if (string.IsNullOrWhiteSpace(pluginsDir) || !Directory.Exists(pluginsDir)) continue;
+            if ((File.GetAttributes(pluginsDir) & FileAttributes.ReparsePoint) != 0) continue;
+            var normalized = NormalizeRoot(pluginsDir);
+            if (File.Exists(Path.Combine(normalized, "maieutics.json")) ||
+                File.Exists(Path.Combine(normalized, "mcp.json")))
+                current.Add(normalized);
+        }
+
+        bool differs;
+        lock (gate)
+        {
+            var loaded = descriptors
+                .Where(static descriptor => descriptor.Scope == PluginScope.Workspace)
+                .Select(static descriptor => NormalizeRoot(descriptor.RootDirectory))
+                .ToHashSet(comparer);
+            differs = !loaded.SetEquals(current);
+        }
+
+        if (differs) RequestRestart();
+    }
 
     internal void RequestRestart(CancellationToken? generation = null)
     {

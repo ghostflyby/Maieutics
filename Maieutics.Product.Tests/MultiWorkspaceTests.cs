@@ -1731,9 +1731,10 @@ public sealed class MultiWorkspaceTests
         Assert.DoesNotContain(restoredA, static s => s.Name == "beta");
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task WorkspaceOverlayBuildConfigIsolatesStorageAndSuppressesGlobalTriggers()
     {
+        var token = TestContext.Current.CancellationToken;
         await using var area = TempArea.Create("workspace-overlay-build-config");
         var globalDataRoot = Path.Combine(area.Path, "global-plugin-data");
         var wsDataRoot = Path.Combine(area.Path, "ws-plugin-data");
@@ -1826,6 +1827,7 @@ public sealed class MultiWorkspaceTests
         Assert.NotNull(wsEntry.Storage);
         Assert.StartsWith(WorkspacePaths.Normalize(wsDataRoot), WorkspacePaths.Normalize(wsEntry.Storage.DataDir), WorkspacePaths.PathComparison);
         Assert.Single(wsEntry.Triggers ?? []);
+        Assert.False(token.IsCancellationRequested);
     }
 
     [Fact(Timeout = 90_000)]

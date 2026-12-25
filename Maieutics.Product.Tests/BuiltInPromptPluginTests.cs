@@ -188,7 +188,9 @@ public sealed class BuiltInPromptPluginTests
         await WaitForRegistrationsAsync(host.Manager, "builtin:agents-md", ReplExtensionPointName.Tool,
             deadline.Token);
 
-        var session = AgentSessionId.Create().ToString();
+        var sessionId = AgentSessionId.Create();
+        host.Workspaces.BindWorkspaceRoot(sessionId, workspace.RootPath);
+        var session = sessionId.ToString();
         var result = await InvokeToolAsync(host.Manager,
             new { uri = "workspace://local/src" }, session, "call-1", deadline.Token);
         Assert.Equal("ok", result.GetProperty("outcome").GetString());
@@ -221,13 +223,13 @@ public sealed class BuiltInPromptPluginTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
+        var dataRoot = Path.Combine(temp.ParentPath, "shared-data");
         var project = Directory.CreateDirectory(Path.Combine(temp.ParentPath, "project")).FullName;
         await File.WriteAllTextAsync(Path.Combine(project, "AGENTS.md"), "linked rules\n", deadline.Token);
-        var home = WorkspaceHome.Ensure(temp.Path, temp.Path);
-        _ = Workspace.Create(home).OpenLink(project, "linked");
         await using (var healthy = await BuiltInHost.StartAsync(
-                         Workspace.Create(WorkspaceHome.Ensure(temp.Path, temp.Path)), deadline.Token))
+                         Workspace.Create(temp.Path, temp.Path), deadline.Token, dataRoot))
         {
+            _ = healthy.Workspace.OpenLink(project, "linked");
             var entries = await PromptEntriesAsync(healthy.Manager, temp.Path, deadline.Token);
             Assert.Contains(entries, static entry =>
                 entry.Content.Contains("linked rules", StringComparison.Ordinal) &&
@@ -238,16 +240,15 @@ public sealed class BuiltInPromptPluginTests
         await File.WriteAllTextAsync(Path.Combine(replacement, "AGENTS.md"), "foreign rules\n", deadline.Token);
         await TempArea.DeleteAsync(project, deadline.Token);
         Directory.Move(replacement, project);
-        var remounted = WorkspaceHome.Ensure(temp.Path, temp.Path);
-        var withheldWorkspace = Workspace.Create(remounted);
-        var withheldLinks = withheldWorkspace.Capture().Links ??
-                            throw new InvalidOperationException("missing links");
-        Assert.Equal(WorkspaceLinkState.IdentityChanged, withheldLinks.HealthByName["linked"].State);
-        var linkPath = Path.Combine(remounted.ProjectsRoot, "linked");
-        ManagedWorkspaceLink.Delete(linkPath);
-        ManagedWorkspaceLink.Create(linkPath, project);
-        await using (var withheld = await BuiltInHost.StartAsync(withheldWorkspace, deadline.Token))
+        await using (var withheld = await BuiltInHost.StartAsync(
+                         Workspace.Create(temp.Path, temp.Path), deadline.Token, dataRoot))
         {
+            var withheldLinks = withheld.Workspace.Capture().Links ??
+                                throw new InvalidOperationException("missing links");
+            Assert.Equal(WorkspaceLinkState.IdentityChanged, withheldLinks.HealthByName["linked"].State);
+            var linkPath = Path.Combine(temp.Path, WorkspaceHome.ProjectsDirectoryName, "linked");
+            ManagedWorkspaceLink.Delete(linkPath);
+            ManagedWorkspaceLink.Create(linkPath, project);
             var withheldEntries = await PromptEntriesAsync(withheld.Manager, temp.Path, deadline.Token);
             Assert.DoesNotContain(withheldEntries, static entry =>
                 entry.Content.Contains("foreign rules", StringComparison.Ordinal) ||
@@ -255,11 +256,11 @@ public sealed class BuiltInPromptPluginTests
         }
 
         await TempArea.DeleteAsync(project, deadline.Token);
-        var missingWorkspace = Workspace.Create(WorkspaceHome.Ensure(temp.Path, temp.Path));
-        var missingLinks = missingWorkspace.Capture().Links ??
+        await using var missing = await BuiltInHost.StartAsync(
+            Workspace.Create(temp.Path, temp.Path), deadline.Token, dataRoot);
+        var missingLinks = missing.Workspace.Capture().Links ??
                            throw new InvalidOperationException("missing links");
         Assert.Equal(WorkspaceLinkState.TargetMissing, missingLinks.HealthByName["linked"].State);
-        await using var missing = await BuiltInHost.StartAsync(missingWorkspace, deadline.Token);
         Assert.Empty(await PromptEntriesAsync(missing.Manager, temp.Path, deadline.Token));
     }
 
@@ -271,15 +272,14 @@ public sealed class BuiltInPromptPluginTests
         using var temp = TemporaryWorkspace.Create();
         var project = Directory.CreateDirectory(Path.Combine(temp.ParentPath, "project")).FullName;
         await File.WriteAllTextAsync(Path.Combine(project, "AGENTS.md"), "linked rules\n", deadline.Token);
-        var workspace = Workspace.Create(WorkspaceHome.Ensure(temp.Path, temp.Path));
-        _ = workspace.OpenLink(project, "linked");
+        await using var host = await BuiltInHost.StartAsync(Workspace.Create(temp.Path, temp.Path), deadline.Token);
+        _ = host.Workspace.OpenLink(project, "linked");
 
         var replacement = Directory.CreateDirectory(Path.Combine(temp.ParentPath, "replacement")).FullName;
         await File.WriteAllTextAsync(Path.Combine(replacement, "AGENTS.md"), "foreign rules\n", deadline.Token);
         await TempArea.DeleteAsync(project, deadline.Token);
         Directory.Move(replacement, project);
 
-        await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
         var entries = await PromptEntriesAsync(host.Manager, temp.Path, deadline.Token);
         Assert.DoesNotContain(entries, static entry =>
             entry.Content.Contains("foreign rules", StringComparison.Ordinal) ||
@@ -301,8 +301,10 @@ public sealed class BuiltInPromptPluginTests
         await WaitForRegistrationsAsync(host.Manager, "builtin:agents-md", ReplExtensionPointName.Tool,
             deadline.Token);
 
+        var sessionId = AgentSessionId.Create();
+        host.Workspaces.BindWorkspaceRoot(sessionId, workspace.RootPath);
         var result = await InvokeToolAsync(host.Manager,
-            new { uri = "workspace://local/src" }, AgentSessionId.Create().ToString(), "call-bounded",
+            new { uri = "workspace://local/src" }, sessionId.ToString(), "call-bounded",
             deadline.Token);
         Assert.Equal("ok", result.GetProperty("outcome").GetString());
         var value = result.GetProperty("value");
@@ -372,13 +374,17 @@ public sealed class BuiltInPromptPluginTests
             TempArea area,
             PluginHostManager manager,
             string configurationFile,
-            MaieuticsConfigurationReloader reloader)
+            MaieuticsConfigurationReloader reloader,
+            SessionWorkspaceRouter workspaces,
+            Workspace workspace)
         {
             _application = application;
             _area = area;
             Manager = manager;
             ConfigurationFile = configurationFile;
             Reloader = reloader;
+            Workspaces = workspaces;
+            Workspace = workspace;
         }
 
         internal PluginHostManager Manager { get; }
@@ -387,7 +393,14 @@ public sealed class BuiltInPromptPluginTests
 
         internal MaieuticsConfigurationReloader Reloader { get; }
 
-        internal static async Task<BuiltInHost> StartAsync(Workspace workspace, CancellationToken cancellationToken)
+        internal SessionWorkspaceRouter Workspaces { get; }
+
+        internal Workspace Workspace { get; }
+
+        internal static async Task<BuiltInHost> StartAsync(
+            Workspace workspace,
+            CancellationToken cancellationToken,
+            string? dataRoot = null)
         {
             var area = TempArea.Create("builtin-prompt-host");
             IAsyncDisposable? application = null;
@@ -399,15 +412,16 @@ public sealed class BuiltInPromptPluginTests
                 var host = MaieuticsHost.CreateApplication(
                     [
                         "--config", configurationFile,
-                        "--Maieutics:DataRoot", Path.Combine(area.Path, "data"),
-                        "--workspace", workspace.RootPath
+                        "--Maieutics:DataRoot", dataRoot ?? Path.Combine(area.Path, "data")
                     ]);
                 application = host;
                 await host.StartAsync(cancellationToken);
+                var workspaces = host.Services.GetRequiredService<SessionWorkspaceRouter>();
+                var registered = workspaces.Registry.OpenOrCreateAtPath(workspace.RootPath);
                 var manager = host.Services.GetRequiredService<PluginHostManager>();
                 var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
                 await manager.WaitUntilReadyAsync(cancellationToken);
-                return new BuiltInHost(host, area, manager, configurationFile, reloader);
+                return new BuiltInHost(host, area, manager, configurationFile, reloader, workspaces, registered);
             }
             catch
             {

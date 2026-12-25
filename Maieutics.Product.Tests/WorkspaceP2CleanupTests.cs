@@ -31,12 +31,12 @@ public sealed class WorkspaceP2CleanupTests
 
         var uri = "workspace://local/projects/project/marker.txt";
         var readFailure = ShouldFailure(await InvokeAsync(
-            Function(new WorkspaceFunctions(context), "read_text"),
+            Function(new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context)), "read_text"),
             $$"""{"uri":"{{uri}}"}"""));
         Assert.Equal("workspace_path_not_found", readFailure.Code);
 
         var listFailure = ShouldFailure(await InvokeAsync(
-            Function(new WorkspaceFunctions(context), "list_directory"),
+            Function(new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context)), "list_directory"),
             """{"uri":"workspace://local/projects/project"}"""));
         Assert.Equal("workspace_path_not_found", listFailure.Code);
     }
@@ -55,7 +55,7 @@ public sealed class WorkspaceP2CleanupTests
         var context = Workspace.Create(home);
         context.OpenLink(project, null);
 
-        var functions = new WorkspaceFunctions(context);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context));
         var invocation = await InvokeAsync(
             Function(functions, "read_text"),
             """{"uri":"workspace://local/Projects/project/marker.txt"}""");

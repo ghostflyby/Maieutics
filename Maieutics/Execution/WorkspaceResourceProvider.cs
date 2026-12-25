@@ -5,7 +5,7 @@ namespace Maieutics.Execution;
 /// openat traversal), so workspace reads keep their exact error codes and
 /// zero-copy file access (ADR 0026 decision 1). The workspace directory listing is
 /// served by <c>list_directory</c>, so this provider has no catalog.</summary>
-internal sealed class WorkspaceResourceProvider(Workspace workspace) : IResourceProvider
+internal sealed class WorkspaceResourceProvider(SessionWorkspaceRouter workspaces) : IResourceProvider
 {
     public string Id => "workspace.local";
 
@@ -20,7 +20,7 @@ internal sealed class WorkspaceResourceProvider(Workspace workspace) : IResource
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(uri);
         cancellationToken.ThrowIfCancellationRequested();
-        var snapshot = workspace.Capture();
+        var snapshot = workspaces.Resolve(request.SessionId).Capture();
         var path = snapshot.Resolve(uri, allowRoot: false);
         if (path.IsDirectory)
             throw new WorkspaceException(

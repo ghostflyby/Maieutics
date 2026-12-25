@@ -540,7 +540,7 @@ public sealed class ReplControlHostTests
         Directory.CreateDirectory(root);
         try
         {
-            var functions = new WorkspaceFunctions(Workspace.Create(root, root)).Functions;
+            var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(root, root))).Functions;
             var registry = new ReplControlSessionRegistry();
             registry.Register(Environment.ProcessId, "test-session");
             var (application, host) = await ReplControlTestHost.StartAsync(

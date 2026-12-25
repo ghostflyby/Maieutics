@@ -10,8 +10,23 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Prompts;
 
 /// <summary>The skill catalog, paired with the <c>read_text</c> tool it points into.</summary>
-internal sealed class SkillsPromptContributor(SkillCatalog skills, AIFunction? readText) : IPromptContributor
+internal sealed class SkillsPromptContributor : IPromptContributor
 {
+    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs;
+    private readonly AIFunction? _readText;
+
+    internal SkillsPromptContributor(SessionWorkspaceRouter workspaces, AIFunction? readText)
+    {
+        _catalogs = workspaces.ResolveSkillCatalog;
+        _readText = readText;
+    }
+
+    internal SkillsPromptContributor(SkillCatalog skills, AIFunction? readText)
+    {
+        _catalogs = _ => skills;
+        _readText = readText;
+    }
+
     public string Id => "builtin:skills";
     public string Source => "builtin:skills";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
@@ -24,10 +39,10 @@ internal sealed class SkillsPromptContributor(SkillCatalog skills, AIFunction? r
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (readText is null ||
-            !context.Tools.Any(tool => ReferenceEquals(tool, readText)) ||
-            SkillPromptComposer.Compose(null, skills.Current, context.ToolNames, context.Capabilities,
-                context.OutputTarget?.Kind) is not { } section)
+        if (_readText is null ||
+            !context.Tools.Any(tool => ReferenceEquals(tool, _readText)) ||
+            SkillPromptComposer.Compose(null, _catalogs(context.SessionId).Current, context.ToolNames,
+                context.Capabilities, context.OutputTarget?.Kind) is not { } section)
             return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
 
         return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
@@ -50,7 +65,7 @@ internal sealed class MemoryPromptContributor(MemoryStore memory) : IPromptContr
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var section = memory.ComposePromptSection();
+        var section = memory.ComposePromptSection(context.SessionId);
         return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
             section.Length == 0 ? [] : [new PromptSegmentCandidate("memory", section)]);
     }
@@ -132,7 +147,7 @@ internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry 
     public bool IsActive(PromptComposeContext context, PromptContributorConfig? config)
     {
         return context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal) &&
-               profiles.Snapshot().Any(static profile => profile.Enabled);
+               profiles.Snapshot(context.WorkspaceRoot).Any(static profile => profile.Enabled);
     }
 
     public Task<IReadOnlyList<PromptSegmentCandidate>> CollectAsync(
@@ -141,7 +156,7 @@ internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry 
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var active = profiles.Snapshot().Where(static profile => profile.Enabled).ToArray();
+        var active = profiles.Snapshot(context.WorkspaceRoot).Where(static profile => profile.Enabled).ToArray();
         if (active.Length == 0 || !context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal))
             return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
         var content = "Available subagent profiles for agent_spawn:\n" +
@@ -154,9 +169,14 @@ internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry 
 /// <summary>Fallback for the output-target capabilities when the built-in Deno plugin is
 /// unavailable, such as in a minimal host without a plugin host or with plugin
 /// contributions disabled.</summary>
-internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmit)
+internal sealed class OutputTargetFallbackPromptContributor(Func<string?, bool> shouldEmit)
     : IPromptContributor, IPromptContributorGate, IPromptContributorCatalog
 {
+    internal OutputTargetFallbackPromptContributor(Func<bool> shouldEmit)
+        : this(_ => shouldEmit())
+    {
+    }
+
     public string Id => "builtin:output-target";
     public string Source => "builtin:output-target";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
@@ -164,10 +184,10 @@ internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmi
     public int Priority => 0;
 
     public bool IsActive(PromptComposeContext context, PromptContributorConfig? config) =>
-        context.OutputTarget is not null && shouldEmit();
+        context.OutputTarget is not null && shouldEmit(context.WorkspaceRoot);
 
     public IReadOnlyList<PromptContributorDescriptor> DescribeContributors() =>
-        shouldEmit()
+        shouldEmit(null)
             ? [new PromptContributorDescriptor(Id, Source, SourceKind, Phase, Priority, true, null)]
             : [];
 
@@ -177,7 +197,7 @@ internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmi
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!shouldEmit()) return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
+        if (!shouldEmit(context.WorkspaceRoot)) return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
         return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
             context.OutputTarget is { } target
                 ? [new PromptSegmentCandidate("output-target", target.Instructions)]

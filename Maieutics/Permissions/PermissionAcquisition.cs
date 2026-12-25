@@ -27,6 +27,10 @@ internal interface IPermissionLayerSource
 
     PermissionLayer? WorkspaceProfile { get; }
 
+    /// <summary>Gets the per-workspace <c>permissions.json</c> profile for the workspace bound
+    /// to <paramref name="sessionId" />, or null when none applies.</summary>
+    PermissionLayer? GetWorkspaceProfile(AgentSessionId? sessionId) => null;
+
     /// <summary>The workspace access tier accepted for the current configuration generation.
     /// Sources without a preset notion keep <see cref="PermissionPreset.WorkspaceWrite"/>, so the
     /// tier stays opt-in for consumers that build a workspace baseline.</summary>
@@ -80,13 +84,16 @@ internal sealed class PermissionPolicyAcquirer
         ArgumentNullException.ThrowIfNull(_variables);
 
         var source = _layers();
-        var composed = new List<PermissionLayer>(4) { baseline };
+        var composed = new List<PermissionLayer>(5) { baseline };
         if (source.AppDefaults is { } appDefaults) composed.Add(appDefaults);
         if (source.WorkspaceProfile is { } workspaceProfile) composed.Add(workspaceProfile);
+        if (source.GetWorkspaceProfile(sessionId) is { } scopedProfile &&
+            !ReferenceEquals(scopedProfile, source.WorkspaceProfile))
+            composed.Add(scopedProfile);
         if (sessionId is { } id && source.GetSessionOverride(id) is { } sessionOverride)
             composed.Add(sessionOverride);
 
-        return PermissionLayerStore.Build(composed, new VariableTable(_variables));
+        return PermissionLayerStore.Build(composed, new VariableTable(_variables, sessionId: sessionId));
     }
 }
 

@@ -33,36 +33,43 @@ internal sealed class WorkspaceBridgeFunctions
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         };
 
-    private readonly Workspace _workspace;
+    private readonly SessionWorkspaceRouter _workspaces;
     private readonly IWorkspaceIoBridge? _bridge;
     private readonly PermissionPolicyAcquirer? _acquirer;
     private readonly Func<string, EffectivePolicy?>? _replPolicyLookup;
     private readonly InstructionSurfaceRegistry _instructionSurfaces;
 
     public WorkspaceBridgeFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         IWorkspaceIoBridge bridge,
         PermissionPolicyAcquirer acquirer,
         ReplOwnerPolicyCache ownerPolicies,
         InstructionSurfaceRegistry instructionSurfaces)
-        : this(workspace, bridge, acquirer, ownerPolicies.TryGet, instructionSurfaces)
     {
+        _workspaces = workspaces;
+        _bridge = bridge;
+        _acquirer = acquirer;
+        _replPolicyLookup = ownerPolicies.TryGet;
+        _instructionSurfaces = instructionSurfaces;
+        Functions = BuildFunctions();
     }
 
     internal WorkspaceBridgeFunctions(
-        Workspace workspace,
+        SessionWorkspaceRouter workspaces,
         IWorkspaceIoBridge? bridge,
         PermissionPolicyAcquirer? acquirer = null,
         Func<string, EffectivePolicy?>? replPolicyLookup = null,
         InstructionSurfaceRegistry? instructionSurfaces = null)
     {
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _workspaces = workspaces;
         _bridge = bridge;
         _acquirer = acquirer;
         _replPolicyLookup = replPolicyLookup;
         _instructionSurfaces = instructionSurfaces ?? InstructionSurfaceRegistry.Core;
+        Functions = BuildFunctions();
+    }
 
-        Functions =
+    private IReadOnlyList<AIFunction> BuildFunctions() =>
         [
             CreateFunction(
                 (Func<string, AIFunctionArguments, CancellationToken, ValueTask<JsonElement>>)ReadFileAsync,
@@ -80,7 +87,6 @@ internal sealed class WorkspaceBridgeFunctions
                 "Lists one workspace directory through the IDE bridge (script plumbing for the REPL file " +
                 "plane, not a model tool).")
         ];
-    }
 
     internal IReadOnlyList<AIFunction> Functions { get; }
 
@@ -199,7 +205,7 @@ internal sealed class WorkspaceBridgeFunctions
                 "workspace_bridge_inactive",
                 "No IDE frontend is serving the workspace file system; the caller falls back to direct file I/O.");
 
-        return (channel, _workspace.Capture().ResolveLogical(uri, allowRoot));
+        return (channel, _workspaces.Resolve(WorkspaceToolCalls.TryParseSessionId(arguments)).Capture().ResolveLogical(uri, allowRoot));
     }
 
     private void EnforcePolicy(
@@ -209,10 +215,12 @@ internal sealed class WorkspaceBridgeFunctions
     {
         if (_acquirer is not { } acquirer) return;
 
-        var sessionId = TryParseSession(arguments);
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
+        var workspace = _workspaces.Resolve(sessionId);
         if (sessionId is null)
         {
-            if (kind == PermissionKind.Write && _instructionSurfaces.IsInstructionSurface(logical.DisplayPath))
+            if (kind == PermissionKind.Write &&
+                _instructionSurfaces.IsInstructionSurface(logical.DisplayPath, workspace.RootPath))
                 throw new AgentToolException(
                     "instructions_write_forbidden",
                     $"'{logical.DisplayPath}' is an instruction surface: writes require a session-bound " +
@@ -225,10 +233,10 @@ internal sealed class WorkspaceBridgeFunctions
         // Broker parity: the shim stands in for the Deno fs API, so the bridged call is judged
         // against exactly the snapshot the broker holds for that session's REPL child; the same
         // access over the real Deno API resolves through the same policy.
-        var physical = _workspace.Capture().ToPhysicalPath(logical.Segments);
+        var physical = workspace.Capture().ToPhysicalPath(logical.Segments);
         var policy = sessionId is { } session && _replPolicyLookup?.Invoke(session.Value.ToString("N")) is { } repl
             ? repl
-            : WorkspacePermissionSurface.Acquire(acquirer, _workspace, sessionId);
+            : WorkspacePermissionSurface.Acquire(acquirer, workspace, sessionId);
         if (!WorkspacePermissionSurface.IsAllowed(policy, kind, physical))
             throw WorkspacePermissionSurface.Forbidden(kind, logical.DisplayPath);
     }
@@ -238,19 +246,12 @@ internal sealed class WorkspaceBridgeFunctions
     /// like every other gate; the write baseline never loosens it.</summary>
     private void GateInstructionSurface(string relativePath, AIFunctionArguments arguments)
     {
-        if (!_instructionSurfaces.IsInstructionSurface(relativePath)) return;
+        var sessionId = WorkspaceToolCalls.TryParseSessionId(arguments);
+        var workspace = _workspaces.Resolve(sessionId);
+        if (!_instructionSurfaces.IsInstructionSurface(relativePath, workspace.RootPath)) return;
 
-        var sessionId = TryParseSession(arguments);
-        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relativePath, sessionId,
+        WorkspacePermissionSurface.EnforceInstructions(_acquirer, workspace, relativePath, sessionId,
             _instructionSurfaces);
-    }
-
-    private static AgentSessionId? TryParseSession(AIFunctionArguments arguments)
-    {
-        return WorkspaceToolCalls.TryGetSessionId(arguments) is { } text &&
-               AgentSessionId.TryParse(text, out var sessionId)
-            ? sessionId
-            : null;
     }
 
     /// <summary>The coverage ruling for the shim's endpoints: a path outside the

@@ -56,7 +56,7 @@ const loadPages = async () => {
   const result = await props.request<
     { plugins: { id: string; pageUrl?: string; approvalState: string }[] }
   >(
-    "/v1/plugins",
+    `/v1/plugins?sessionId=${encodeURIComponent(props.sessionId)}`,
     owner.signal,
   );
   const links = new Map<string, string>();
@@ -164,18 +164,26 @@ const discoverModels = () => {
 
 const mountProject = () => {
   const path = projectPath.value.trim();
-  if (path.length === 0) return;
+  const workspaceRoot = snapshot.value?.workspaceRoot;
+  if (path.length === 0 || !workspaceRoot) return;
   void run(async (activeClient) => {
-    snapshot.value = await activeClient.mountProject(path, projectAlias.value.trim() || undefined);
+    await activeClient.mountWorkspaceProject(
+      workspaceRoot,
+      path,
+      projectAlias.value.trim() || undefined,
+    );
+    snapshot.value = await activeClient.status();
     projectPath.value = "";
     projectAlias.value = "";
   });
 };
 
 const unmountProject = (name: string) => {
-  if (!confirm(t("confirmUnmountProject", name))) return;
+  const workspaceRoot = snapshot.value?.workspaceRoot;
+  if (!workspaceRoot || !confirm(t("confirmUnmountProject", name))) return;
   void run(async (activeClient) => {
-    snapshot.value = await activeClient.unmountProject(name);
+    await activeClient.unmountWorkspaceProject(workspaceRoot, name);
+    snapshot.value = await activeClient.status();
   });
 };
 

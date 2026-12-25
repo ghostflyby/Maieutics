@@ -59,7 +59,7 @@ public sealed class WorkspaceLinksTests
         await File.WriteAllTextAsync(source, "needle in project", TestContext.Current.CancellationToken);
         var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
         var context = Workspace.Create(home);
-        var functions = new WorkspaceFunctions(context);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context));
 
         var versionBefore = context.Capture().Version;
         context.OpenLink(project, null);
@@ -216,13 +216,14 @@ public sealed class WorkspaceLinksTests
         using var workspace = TemporaryWorkspace.Create();
         var project = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "cli project")).FullName;
         var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
-        var executor = MaieuticsCommandExecutor.CreateForTesting(workspace: Workspace.Create(home));
+        var executor = MaieuticsCommandExecutor.CreateForTesting(
+            workspaces: SessionWorkspaceRouter.Fixed(Workspace.Create(home)));
 
         var opened = await executor.ExecuteAsync(
             $"%workspace open {project} as work",
             null,
             TestContext.Current.CancellationToken);
-        Assert.Contains("fixed home", opened.Markdown);
+        Assert.Contains("workspace home", opened.Markdown);
         Assert.Contains("`work`", opened.Markdown);
 
         var current = await executor.ExecuteAsync(

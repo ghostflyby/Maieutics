@@ -51,6 +51,9 @@ import type {
   TerminalFrame,
   TerminalInfo,
   Transcript,
+  WorkspaceCreateRequest,
+  WorkspaceInfo,
+  WorkspaceList,
 } from "./protocol.ts";
 import { FrontendError, ProtocolVersion } from "./protocol.ts";
 import { IdeCapabilityVersion, IdeRequestOwner } from "./ide.ts";
@@ -308,11 +311,55 @@ export class FrontendClient {
   async newSession(
     signal?: AbortSignal,
     workspace?: WorkspaceAssociation,
+    workspaceRoot?: string,
   ): Promise<SessionInfo> {
-    const body = workspace === undefined
-      ? undefined
-      : { workspaceId: workspace.id, workspaceLabel: workspace.label };
+    const body = workspace === undefined && workspaceRoot === undefined ? undefined : {
+      ...(workspace === undefined
+        ? {}
+        : { workspaceId: workspace.id, workspaceLabel: workspace.label }),
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+    };
     return await this.post("/v1/agent/sessions", body, signal);
+  }
+
+  /** Lists all known managed and manually located workspaces on the kernel. */
+  async listWorkspaces(signal?: AbortSignal): Promise<WorkspaceList> {
+    return await this.get("/v1/workspaces", signal);
+  }
+
+  /** Creates a managed workspace or opens/creates a workspace at an explicit path. */
+  async createOrOpenWorkspace(
+    request: WorkspaceCreateRequest,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo> {
+    return await this.post("/v1/workspaces", request, signal);
+  }
+
+  /** Mounts one external directory into an explicitly addressed workspace. */
+  async mountWorkspaceProject(
+    workspaceRoot: string,
+    path: string,
+    alias?: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo> {
+    return await this.post(
+      "/v1/workspaces/projects/mount",
+      { workspaceRoot, path, ...(alias ? { alias } : {}) },
+      signal,
+    );
+  }
+
+  /** Unmounts one project link from an explicitly addressed workspace. */
+  async unmountWorkspaceProject(
+    workspaceRoot: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo> {
+    return await this.post(
+      "/v1/workspaces/projects/unmount",
+      { workspaceRoot, name },
+      signal,
+    );
   }
 
   /** Assigns an unassociated session to the current editor workspace. */
@@ -320,10 +367,15 @@ export class FrontendClient {
     sessionId: string,
     workspace: WorkspaceAssociation,
     signal?: AbortSignal,
+    workspaceRoot?: string,
   ): Promise<SessionInfo> {
     return await this.post(
       `/v1/agent/sessions/${sessionId}/workspace`,
-      { workspaceId: workspace.id, workspaceLabel: workspace.label },
+      {
+        workspaceId: workspace.id,
+        workspaceLabel: workspace.label,
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      },
       signal,
     );
   }
@@ -387,16 +439,17 @@ export class FrontendClient {
     return await this.get(`/v1/agent/sessions/${sessionId}/transcript`, signal);
   }
 
-  /** Lists the session's live task-plane resources (ADR 0028): the subagent
-   * child runs and timed-out one-shot terminal commands the session owns,
-   * `task://{kind}/{agentSessionId}/{…}`. Entries may be full snapshots or
-   * catalog identities (status optional), and unknown kinds are tolerated —
-   * list first, decide per entry. Children vanish from the plane when their
-   * parent run joins them, so entries disappear between reads. */
-  /** The plugins surface (ADR 0038 stage 4): every discovered plugin with its
+  /** Every discovered plugin visible to the addressed session or workspace, with its
    * approval state, declarative form template, and approved gateway page URL. */
-  async plugins(signal?: AbortSignal): Promise<PluginsResponse> {
-    return await this.get("/v1/plugins", signal);
+  async plugins(
+    signal?: AbortSignal,
+    scope?: { sessionId?: string; workspaceRoot?: string },
+  ): Promise<PluginsResponse> {
+    const params = new URLSearchParams();
+    if (scope?.sessionId) params.set("sessionId", scope.sessionId);
+    if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
+    const query = params.toString();
+    return await this.get(query ? `/v1/plugins?${query}` : "/v1/plugins", signal);
   }
 
   async changePluginView(
@@ -872,8 +925,15 @@ export class FrontendClient {
     return await this.post(`/v1/agent/sessions/${sessionId}/fork`, boundary, signal);
   }
 
-  async skills(signal?: AbortSignal): Promise<{ skills: SkillChoice[] }> {
-    return await this.get("/v1/skills", signal);
+  async skills(
+    signal?: AbortSignal,
+    scope?: { sessionId?: string; workspaceRoot?: string },
+  ): Promise<{ skills: SkillChoice[] }> {
+    const params = new URLSearchParams();
+    if (scope?.sessionId) params.set("sessionId", scope.sessionId);
+    if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
+    const query = params.toString();
+    return await this.get(query ? `/v1/skills?${query}` : "/v1/skills", signal);
   }
   async issueUpload(
     session: string,
@@ -929,11 +989,16 @@ export class FrontendClient {
   }
   async prompts(
     signal?: AbortSignal,
+    scope?: { sessionId?: string; workspaceRoot?: string },
   ): Promise<{
     prompts: PromptChoice[];
     templates?: readonly import("../maieutics-frontend/frontendProtocol.ts").PromptTemplateInfo[];
   }> {
-    return await this.get("/v1/prompts", signal);
+    const params = new URLSearchParams();
+    if (scope?.sessionId) params.set("sessionId", scope.sessionId);
+    if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
+    const query = params.toString();
+    return await this.get(query ? `/v1/prompts?${query}` : "/v1/prompts", signal);
   }
   async complete(
     text: string,

@@ -1075,7 +1075,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             debugRegistry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var start = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_start");
 
         const string bothKinds = """{"launchName":"probe","configuration":{"type":"node","request":"launch"}}""";
@@ -1107,7 +1107,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             registry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var start = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_start");
         debugSockets.Announce("probe", (_, _) => Task.CompletedTask);
 
@@ -1138,7 +1138,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             registry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var state = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_state");
         debugSockets.Announce("probe", (_, _) => Task.CompletedTask);
         var control = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_control");
@@ -1174,7 +1174,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             debugRegistry,
             gate,
             debugSockets,
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var variables = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_variables");
 
         var failure = await InvokeAsync(
@@ -1285,7 +1285,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             registry,
             gate,
             new FrontendIdeSockets(),
-            Workspace.Create(workspace.Path, workspace.Path));
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var breakpoints = debugFunctions.Functions.Single(static function => function.Name == "ide_debug_breakpoints");
 
         const string patch = "*** Begin Patch\n*** Update File: src/app.ts\n@@\n-const b = 2;\n+const b = 20;\n*** End Patch\n";
@@ -1446,18 +1446,18 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             toolName: "ide_hover",
             toolArgumentsJson: """{"uri":"workspace://local/a.cs","select":{"line":1,"column":1}}""",
             expectedToolResultText: "class C");
-        // Pin the composed workspace root to the throwaway directory so the model's
-        // workspace://local/a.cs call resolves against a file this test owns.
         await using var harness = await FrontendApiIntegrationTests.FrontendHarness.StartAsync(
             cancellationToken,
             provider,
-            hanging: false,
-            transformConfiguration: body => body.Replace(
-                "\"Maieutics\": {",
-                "\"Maieutics\": {\n    \"Workspace\": { \"Root\": " +
-                JsonSerializer.Serialize(workspace.Path) + " },"));
+            hanging: false);
 
-        var sessionId = await harness.GetSessionIdAsync(cancellationToken);
+        using var created = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceRoot = workspace.Path },
+            cancellationToken);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var createdSession = await created.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+        var sessionId = Assert.IsType<string>(createdSession.GetProperty("id").GetString());
         await using var events = await harness.OpenEventsAsync(sessionId, cancellationToken, announceIde: true);
         // The announce registration precedes the hello frame, so the hello frame is its
         // strict successor and the gate read after it is a synchronous state assertion.
@@ -1490,7 +1490,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             ? announcedId
             : throw new InvalidOperationException("The tool.progress frame carried no requestId.");
         Assert.StartsWith("ide-", requestId);
-        Assert.Equal(new Uri(Path.Combine(workspace.Path, "a.cs")).AbsoluteUri, ideRequest.GetProperty("params").GetProperty("uri").GetString());
+        Assert.Equal(new Uri(Path.Combine(WorkspacePaths.Normalize(workspace.Path), "a.cs")).AbsoluteUri, ideRequest.GetProperty("params").GetProperty("uri").GetString());
         Assert.Equal(0, ideRequest.GetProperty("params").GetProperty("position").GetProperty("line").GetInt32());
 
         // Playing the frontend: the answer completes the pending request through the
@@ -1528,18 +1528,18 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             toolName: "read_text",
             toolArgumentsJson: """{"uri":"workspace://local/a.txt"}""",
             expectedToolResultText: "buffer state");
-        // Pin the composed workspace root to the throwaway directory so the model's
-        // workspace://local/a.txt call resolves against a file this test owns.
         await using var harness = await FrontendApiIntegrationTests.FrontendHarness.StartAsync(
             cancellationToken,
             provider,
-            hanging: false,
-            transformConfiguration: body => body.Replace(
-                "\"Maieutics\": {",
-                "\"Maieutics\": {\n    \"Workspace\": { \"Root\": " +
-                JsonSerializer.Serialize(workspace.Path) + " },"));
+            hanging: false);
 
-        var sessionId = await harness.GetSessionIdAsync(cancellationToken);
+        using var created = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceRoot = workspace.Path },
+            cancellationToken);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var createdSession = await created.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+        var sessionId = Assert.IsType<string>(createdSession.GetProperty("id").GetString());
         await using var events = await harness.OpenEventsAsync(sessionId, cancellationToken, announceIde: true);
         // The announce registration precedes the hello frame, so the hello frame is its
         // strict successor and the gate read after it is a synchronous state assertion.
@@ -1565,7 +1565,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
         var readFrames = await events.CollectUntilAsync(
             frame => IsIdeRequestMethod(frame, "maieutics/fs/local/read"), cancellationToken);
         var readRequest = readFrames[^1].GetProperty("data");
-        Assert.Equal(new Uri(Path.Combine(workspace.Path, "a.txt")).AbsoluteUri, readRequest.GetProperty("params").GetProperty("uri").GetString());
+        Assert.Equal(new Uri(Path.Combine(WorkspacePaths.Normalize(workspace.Path), "a.txt")).AbsoluteUri, readRequest.GetProperty("params").GetProperty("uri").GetString());
         await AnswerIdeRequestAsync(
             harness,
             readRequest.GetProperty("requestId").GetString()!,
@@ -1617,10 +1617,10 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
         var registry = new IdeRequestRegistry();
         var gate = new FakeGate();
         var functions = new IdeFunctions(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             registry,
             gate,
-            new WorkspaceEditFunctions(Workspace.Create(root, root)),
+            new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(root, root))),
             sockets)
         {
             RequestTimeout = timeout ?? TimeSpan.FromSeconds(10)

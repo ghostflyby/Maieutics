@@ -17,7 +17,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FrontendClient } from "./client.ts";
 import type { ConnectionMode, ProjectFolderStatus } from "./connectionDiagnostics.ts";
-import { type ProjectFolder, ProjectMounts } from "./projectMounts.ts";
+import {
+  type ProjectFolder,
+  ProjectMounts,
+  WorkspaceRootResolver,
+  type WorkspaceRootStorage,
+} from "./projectMounts.ts";
 import type { Capabilities } from "./protocol.ts";
 
 const LaunchTimeoutMs = 20_000;
@@ -32,6 +37,10 @@ export interface ConnectionOptions {
   executablePath: string;
   /** Attach to an externally launched executable through this discovery file. */
   discoveryFile?: string;
+  /** Extension storage binding this editor window to its kernel workspace root. */
+  workspaceRootStorage?: WorkspaceRootStorage;
+  /** Display label for this editor workspace when creating a new managed workspace. */
+  workspaceLabel?: () => string | undefined;
   signal?: AbortSignal;
 }
 
@@ -52,6 +61,7 @@ export interface Connection {
   verify(signal?: AbortSignal): Promise<boolean>;
   onDidExit(listener: (reason: string) => void): { dispose(): void };
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
+  ensureWorkspaceRoot(signal?: AbortSignal): Promise<string | undefined>;
   syncProjects(folders: readonly ProjectFolder[]): Promise<void>;
   waitForPendingProjects(): Promise<void>;
   projectStatuses(): readonly ProjectFolderStatus[];
@@ -59,11 +69,17 @@ export interface Connection {
 }
 
 export async function connect(options: ConnectionOptions): Promise<Connection> {
-  if (options.discoveryFile) return await attach(options.discoveryFile, options.signal);
+  if (options.discoveryFile) {
+    return await attach(
+      options.discoveryFile,
+      options.signal,
+      options.workspaceRootStorage,
+      options.workspaceLabel,
+    );
+  }
 
   const discoveryPath = join(tmpdir(), `maieutics-vscode-discovery-${randomUUID()}.json`);
   const args = ["--frontend-discovery", discoveryPath];
-  // --workspace selects the fixed Agent home, never the editor's project folder.
   const child = spawn(options.executablePath, args, {
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
@@ -85,6 +101,9 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
       { mode: "launch", executablePath: options.executablePath },
       () => disposeOwned(child, discoveryPath),
       (notify) => watchChildExit(child, notify),
+      undefined,
+      options.workspaceRootStorage,
+      options.workspaceLabel,
     );
   } catch (error) {
     await stopChild(child);
@@ -92,7 +111,12 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
   }
 }
 
-async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Connection> {
+async function attach(
+  discoveryPath: string,
+  signal?: AbortSignal,
+  workspaceRootStorage?: WorkspaceRootStorage,
+  workspaceLabel?: () => string | undefined,
+): Promise<Connection> {
   const discovery = await readDiscovery(discoveryPath, signal);
   const identity = discoveryIdentity(discovery);
   const client = FrontendClient.fromDiscovery(discovery);
@@ -120,6 +144,8 @@ async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Conn
         return false;
       }
     },
+    workspaceRootStorage,
+    workspaceLabel,
   );
 }
 
@@ -140,6 +166,8 @@ function ownConnection(
   disposeTransport: () => Promise<void>,
   watchExit?: (notify: (reason: string) => void) => () => void,
   verifyIdentity?: (signal?: AbortSignal) => Promise<boolean>,
+  workspaceRootStorage?: WorkspaceRootStorage,
+  workspaceLabel?: () => string | undefined,
 ): Connection {
   let capabilities: Promise<Capabilities> | undefined;
   let agentHome: string | undefined;
@@ -159,16 +187,38 @@ function ownConnection(
   if (watchExit !== undefined) detachExit = watchExit(notifyExit);
   const getCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
     capabilities ??= client.capabilities(signal).then((value) => {
-      agentHome = value.workspaceRoot ?? agentHome;
+      agentHome = value.workspaceRoot ?? value.workspacesRoot ?? agentHome;
       return value;
     }).catch((error) => {
       capabilities = undefined;
       throw error;
     });
-  const projects = new ProjectMounts({
+  const workspaceClient = {
     capabilities: getCapabilities,
-    executeCommand: (text, signal) => client.executeCommand(text, signal),
-  });
+    executeCommand: (text: string, signal?: AbortSignal) => client.executeCommand(text, signal),
+    createOrOpenWorkspace: (
+      request: Parameters<FrontendClient["createOrOpenWorkspace"]>[0],
+      signal?: AbortSignal,
+    ) => client.createOrOpenWorkspace(request, signal),
+    mountWorkspaceProject: (
+      workspaceRoot: string,
+      path: string,
+      alias?: string,
+      signal?: AbortSignal,
+    ) => client.mountWorkspaceProject(workspaceRoot, path, alias, signal),
+  };
+  const workspaceResolver = new WorkspaceRootResolver(
+    workspaceClient,
+    workspaceRootStorage,
+    workspaceLabel,
+  );
+  const projects = new ProjectMounts(
+    workspaceClient,
+    undefined,
+    workspaceRootStorage,
+    workspaceLabel,
+    workspaceResolver,
+  );
   let disposal: Promise<void> | undefined;
   return {
     client,
@@ -183,7 +233,7 @@ function ownConnection(
       return !disposed && exitReason === undefined;
     },
     get agentHome() {
-      return agentHome;
+      return workspaceResolver.current ?? agentHome;
     },
     verify: async (signal) => {
       if (disposed || exitReason !== undefined) return false;
@@ -203,6 +253,7 @@ function ownConnection(
       };
     },
     capabilities: getCapabilities,
+    ensureWorkspaceRoot: async (signal) => (await workspaceResolver.resolve(signal)).rootPath,
     syncProjects: (folders) => projects.syncFolders(folders),
     waitForPendingProjects: () => projects.waitForPending(),
     projectStatuses: () => projects.statuses(),

@@ -38,7 +38,7 @@ public sealed class FrontendRouteAuthenticationTests
         public FrontendPluginSsrFragment? Fragment { get; set; }
         public FrontendPluginActorResult ActorResult { get; set; } = new("void", null);
         public FrontendPluginGateway? GetHttpGateway() => null;
-        public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces() =>
+        public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null) =>
             [new("demo", "Demo", Approved ? "Approved" : "PendingApproval", null, null, url)];
         public Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
             string pluginId,

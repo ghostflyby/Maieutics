@@ -98,7 +98,6 @@ public sealed class SystemPromptProfileProviderTests
     {
         var source = new MutableSource
         {
-            Extensions = ["Tool"],
             Entries =
             [
                 new("plugin", "exact", "Applicable",
@@ -137,8 +136,6 @@ public sealed class SystemPromptProfileProviderTests
     {
         internal IReadOnlyList<SystemPromptContribution> Entries { get; set; } = [];
         internal bool CancelOnRead { get; init; }
-        internal IReadOnlyCollection<string> Extensions { get; init; } = [];
-        public IReadOnlyCollection<string> ActiveExtensionPoints() => Extensions;
 
         public Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(CancellationToken cancellationToken)
         {

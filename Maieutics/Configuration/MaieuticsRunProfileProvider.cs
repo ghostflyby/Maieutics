@@ -27,14 +27,19 @@ internal sealed class MaieuticsRunProfileProvider(
 {
     private const string TerminalShellCapability = "Shell";
 
-    public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
+    public Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default) =>
+        AcquireAsync(workspaceRoot: null, cancellationToken);
+
+    public async Task<IAgentRunProfileLease> AcquireAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         MaieuticsModelCatalog.ModelClientLease? modelLease = null;
         try
         {
             modelLease = modelCatalog.AcquireModel();
-            return await FinishAcquisitionAsync(modelLease, cancellationToken).ConfigureAwait(false);
+            return await FinishAcquisitionAsync(modelLease, workspaceRoot, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -43,8 +48,14 @@ internal sealed class MaieuticsRunProfileProvider(
         }
     }
 
+    public Task<IAgentRunProfileLease?> AcquireProfileAsync(
+        string profileId,
+        CancellationToken cancellationToken = default) =>
+        AcquireProfileAsync(profileId, workspaceRoot: null, cancellationToken);
+
     public async Task<IAgentRunProfileLease?> AcquireProfileAsync(
         string profileId,
+        string? workspaceRoot,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
@@ -54,7 +65,7 @@ internal sealed class MaieuticsRunProfileProvider(
         {
             modelLease = modelCatalog.AcquireModelProfile(profileId);
             if (modelLease is null) return null;
-            return await FinishAcquisitionAsync(modelLease, cancellationToken).ConfigureAwait(false);
+            return await FinishAcquisitionAsync(modelLease, workspaceRoot, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -65,13 +76,15 @@ internal sealed class MaieuticsRunProfileProvider(
 
     private async Task<IAgentRunProfileLease> FinishAcquisitionAsync(
         MaieuticsModelCatalog.ModelClientLease modelLease,
+        string? workspaceRoot,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var scopedPlugins = pluginHosts.ForWorkspace(workspaceRoot);
         var mcpLeases = new List<McpServerGeneration.McpServerLease>();
         try
         {
-            var dynamicLeases = await pluginHosts
+            var dynamicLeases = await scopedPlugins
                 .AcquireDynamicMcpLeasesAsync(cancellationToken)
                 .ConfigureAwait(false);
             mcpLeases.AddRange(dynamicLeases);
@@ -116,7 +129,7 @@ internal sealed class MaieuticsRunProfileProvider(
                     lease.ServerId);
         }
 
-        foreach (var function in pluginHosts.SnapshotPluginTools())
+        foreach (var function in scopedPlugins.SnapshotPluginTools())
         {
             if (!exposedToolNames.Add(function.Name))
             {
@@ -146,7 +159,7 @@ internal sealed class MaieuticsRunProfileProvider(
             mcpLeases,
             new AgentRunProfile(
                 modelLease.ChatClient,
-                CreateAgentOptions(modelLease.Options, modelLease.MaxBuiltinToolCalls, approvalOptions),
+                CreateAgentOptions(modelLease.Options, modelLease.MaxBuiltinToolCalls, approvalOptions, scopedPlugins),
                 modelLease.Identity,
                 modelLease.Capabilities,
                 modelLease.HostedCapabilities,
@@ -155,17 +168,18 @@ internal sealed class MaieuticsRunProfileProvider(
                 modelLease.ContextWindow));
     }
 
-    private AgentSessionOptions CreateAgentOptions(
+    private static AgentSessionOptions CreateAgentOptions(
         MaieuticsOptions options,
         int? maxBuiltinToolCalls,
-        AgentToolApprovalOptions? toolApproval)
+        AgentToolApprovalOptions? toolApproval,
+        PluginHostManager.WorkspaceView scopedPlugins)
     {
         return new AgentSessionOptions
         {
-            Lifecycle = pluginHosts.CaptureAgentHooks(),
-            ToolPreInvoke = pluginHosts.CaptureToolPreInvokeHook(),
-            TurnStop = pluginHosts.CaptureTurnStopHook(),
-            ToolPostInvokeTransform = pluginHosts.CaptureToolPostInvokeTransformHook(),
+            Lifecycle = scopedPlugins.CaptureAgentHooks(),
+            ToolPreInvoke = scopedPlugins.CaptureToolPreInvokeHook(),
+            TurnStop = scopedPlugins.CaptureTurnStopHook(),
+            ToolPostInvokeTransform = scopedPlugins.CaptureToolPostInvokeTransformHook(),
             SystemPrompt = options.SystemPrompt,
             MaxRetainedTurns = options.Agent.MaxRetainedTurns,
             MaxHistoryBytes = options.Agent.MaxHistoryBytes,

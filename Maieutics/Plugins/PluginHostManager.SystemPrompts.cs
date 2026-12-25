@@ -39,7 +39,7 @@ internal sealed partial class PluginHostManager
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabledCore(context?.WorkspaceRoot)) return [];
         try
         {
             return await CollectSystemPromptsAsync(context, optionsAccessor, cancellationToken).ConfigureAwait(false);
@@ -54,22 +54,30 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    public IReadOnlyCollection<string> ActiveExtensionPoints()
+    public IReadOnlyCollection<string> ActiveExtensionPoints() =>
+        ForWorkspace(null).ActiveExtensionPoints();
+
+    private IReadOnlyCollection<string> ActiveExtensionPointsCore(string? workspaceRoot)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabledCore(workspaceRoot)) return [];
         lock (_gate)
-            return _contributions.Registrations.Where(registration => IsPluginActiveLock(registration.PluginId))
+            return _contributions.Registrations
+                .Where(registration => IsPluginVisibleToWorkspaceLock(registration.PluginId, workspaceRoot))
                 .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders()
+    public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() =>
+        ForWorkspace(null).DescribeProviders();
+
+    private IReadOnlyList<SystemPromptProviderDescriptor> DescribeProvidersCore(string? workspaceRoot)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabledCore(workspaceRoot)) return [];
         lock (_gate)
         {
             var result = new List<SystemPromptProviderDescriptor>();
             foreach (var descriptor in PublishedDescriptorsLock())
             {
+                if (!IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot)) continue;
                 var declarations = descriptor.Extensions
                     .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
                     .ToArray();
@@ -103,12 +111,16 @@ internal sealed partial class PluginHostManager
     /// <summary>The instruction-surface patterns of every active, approved plugin.
     /// Revocation, disablement, and reload withdraw their patterns immediately because
     /// the snapshot is read per classification.</summary>
-    internal IReadOnlyList<string> GetInstructionSurfacePatterns()
+    internal IReadOnlyList<string> GetInstructionSurfacePatterns() =>
+        ForWorkspace(null).GetInstructionSurfacePatterns();
+
+    private IReadOnlyList<string> GetInstructionSurfacePatternsCore(string? workspaceRoot)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabledCore(workspaceRoot)) return [];
         lock (_gate)
         {
             return PublishedDescriptorsLock()
+                .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot))
                 .SelectMany(static descriptor => descriptor.InstructionSurfacePatterns)
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
@@ -119,14 +131,19 @@ internal sealed partial class PluginHostManager
     /// and its host is ready (or starting) with contributions enabled. Used by the host
     /// fallback for semantics that survive a missing or failed plugin host (for example the
     /// output-target instruction).</summary>
-    internal bool IsBuiltInPluginAvailable(string pluginId)
+    internal bool IsBuiltInPluginAvailable(string pluginId) =>
+        ForWorkspace(null).IsBuiltInPluginAvailable(pluginId);
+
+    private bool IsBuiltInPluginAvailableCore(string pluginId, string? workspaceRoot)
     {
         bool present;
         lock (_gate)
         {
-            if (!_contributionsEnabled) return false;
+            if (!IsContributionsEnabledLock(workspaceRoot)) return false;
             present = PublishedDescriptorsLock().Any(descriptor =>
-                descriptor.Id == pluginId && descriptor.IsBuiltIn);
+                descriptor.Id == pluginId &&
+                descriptor.IsBuiltIn &&
+                IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot));
         }
 
         if (!present) return false;
@@ -155,6 +172,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             sources = PublishedDescriptorsLock()
+                .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, context?.WorkspaceRoot))
                 .Select(descriptor => (descriptor, descriptor.Extensions
                     .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
                     .Select(TryReadProviderDeclaration)
@@ -242,7 +260,7 @@ internal sealed partial class PluginHostManager
     {
         if (context is null)
             return new SystemPromptInvokePayload(
-                _workspaceRootAccessor?.Invoke(),
+                null,
                 "root",
                 null,
                 [],

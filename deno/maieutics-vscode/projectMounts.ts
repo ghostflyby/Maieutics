@@ -7,6 +7,12 @@ import {
   sanitizeDiagnostic,
 } from "./connectionDiagnostics.ts";
 
+/** Extension-managed persistence binding one editor workspace to its kernel workspaceRoot. */
+export interface WorkspaceRootStorage {
+  get(): string | undefined;
+  set(rootPath: string): Promise<void> | void;
+}
+
 /** Minimal workspace-folder shape accepted by project registration. */
 export interface ProjectFolder {
   name: string;
@@ -65,21 +71,113 @@ export function initialProjectStatuses(
   });
 }
 
-/** Connection-owned, serialized registration of editor projects in the kernel's fixed home. */
+/** Resolved workspace root binding shared by one connection and its project mounts. */
+export interface ResolvedWorkspaceRoot {
+  readonly rootPath: string | undefined;
+  readonly usesWorkspaceApi: boolean;
+}
+
+/** Single-flight owner resolving and persisting the editor window's kernel workspace root. */
+export class WorkspaceRootResolver {
+  private resolved: ResolvedWorkspaceRoot | undefined;
+  private inflight: Promise<ResolvedWorkspaceRoot> | undefined;
+
+  constructor(
+    private readonly client:
+      & Pick<FrontendClient, "capabilities">
+      & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
+    private readonly storage?: WorkspaceRootStorage,
+    private readonly workspaceLabel?: () => string | undefined,
+  ) {}
+
+  get current(): string | undefined {
+    return this.resolved?.rootPath;
+  }
+
+  resolve(signal?: AbortSignal): Promise<ResolvedWorkspaceRoot> {
+    if (this.resolved !== undefined) return Promise.resolve(this.resolved);
+    if (this.inflight === undefined) {
+      const pending = this.resolveCore(signal).then((result) => {
+        this.resolved = result;
+        return result;
+      }).catch((error) => {
+        if (this.inflight === pending) this.inflight = undefined;
+        throw error;
+      });
+      this.inflight = pending;
+    }
+    return signal ? waitForAbort(this.inflight, signal) : this.inflight;
+  }
+
+  private async resolveCore(signal?: AbortSignal): Promise<ResolvedWorkspaceRoot> {
+    const capabilities = signal
+      ? await waitForAbort(this.client.capabilities(signal), signal)
+      : await this.client.capabilities();
+    if (
+      capabilities.workspaces?.version === 1 &&
+      this.client.createOrOpenWorkspace !== undefined
+    ) {
+      const label = this.workspaceLabel?.();
+      const savedRoot = this.storage?.get()?.trim();
+      let ensured;
+      if (savedRoot) {
+        try {
+          const openSaved = this.client.createOrOpenWorkspace(
+            { rootPath: savedRoot, label },
+            signal,
+          );
+          ensured = signal ? await waitForAbort(openSaved, signal) : await openSaved;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          ensured = undefined;
+        }
+      }
+      if (ensured === undefined) {
+        const created = this.client.createOrOpenWorkspace({ label }, signal);
+        ensured = signal ? await waitForAbort(created, signal) : await created;
+      }
+      await this.storage?.set(ensured.rootPath);
+      return {
+        rootPath: ensured.rootPath,
+        usesWorkspaceApi: this.client.mountWorkspaceProject !== undefined,
+      };
+    }
+
+    return {
+      rootPath: capabilities.workspaceRoot ?? capabilities.workspacesRoot,
+      usesWorkspaceApi: false,
+    };
+  }
+}
+
+/** Connection-owned, serialized registration of editor projects in the editor's kernel workspace. */
 export class ProjectMounts {
   private readonly lifetime = new AbortController();
   private readonly opened = new Set<string>();
   private readonly statusesByKey = new Map<string, ProjectFolderStatus>();
   private readonly inflight = new Map<string, Promise<void>>();
+  private readonly workspaceResolver: WorkspaceRootResolver;
   private targets = new Map<string, FolderTarget>();
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
-  private home: string | undefined;
 
   constructor(
-    private readonly client: Pick<FrontendClient, "capabilities" | "executeCommand">,
+    private readonly client:
+      & Pick<FrontendClient, "capabilities" | "executeCommand">
+      & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
     private readonly registrationTimeoutMs = 20_000,
-  ) {}
+    workspaceRootStorage?: WorkspaceRootStorage,
+    workspaceLabel?: () => string | undefined,
+    workspaceResolver?: WorkspaceRootResolver,
+  ) {
+    this.workspaceResolver = workspaceResolver ??
+      new WorkspaceRootResolver(client, workspaceRootStorage, workspaceLabel);
+  }
+
+  /** Resolved kernel workspace root for this editor window, once discovered or created. */
+  get workspaceRoot(): string | undefined {
+    return this.workspaceResolver.current;
+  }
 
   sync(paths: readonly string[]): Promise<void> {
     return this.syncFolders(paths.map((path) => ({
@@ -98,13 +196,14 @@ export class ProjectMounts {
     });
     this.targets = new Map(targets.map((target) => [target.key, target]));
     this.statusesByKey.clear();
+    const currentHome = this.workspaceResolver.current;
     for (const target of targets) {
       this.statusesByKey.set(target.key, {
         name: target.name,
         uri: target.uri,
         scheme: target.scheme,
         state: target.scheme !== "file" ? "unsupported" : target.path !== undefined &&
-            (this.opened.has(target.path) || target.path === this.home)
+            (this.opened.has(target.path) || target.path === currentHome)
           ? "registered"
           : "pending",
       });
@@ -114,7 +213,7 @@ export class ProjectMounts {
     for (const target of targets) {
       const path = target.path;
       if (target.scheme !== "file" || path === undefined) continue;
-      if (path === this.home || this.opened.has(path)) continue;
+      if (path === currentHome || this.opened.has(path)) continue;
       let task = this.inflight.get(target.key);
       if (task === undefined) {
         deadline ??= AbortSignal.timeout(this.registrationTimeoutMs);
@@ -168,36 +267,45 @@ export class ProjectMounts {
     const path = target.path;
     if (target.scheme !== "file" || path === undefined) return;
     if (!this.targets.has(target.key)) return;
-    if (path === this.home || this.opened.has(path)) {
+    if (path === this.workspaceResolver.current || this.opened.has(path)) {
       this.setStatus(target, "registered");
       return;
     }
     const signal = AbortSignal.any([this.lifetime.signal, deadline]);
     try {
       signal.throwIfAborted();
-      if (this.home === undefined) {
-        this.home = (await waitForAbort(this.client.capabilities(signal), signal)).workspaceRoot;
-      }
+      const resolved = await this.workspaceResolver.resolve(signal);
       signal.throwIfAborted();
       if (!this.targets.has(target.key)) return;
-      if (path === this.home || this.opened.has(path)) {
+      if (path === resolved.rootPath || this.opened.has(path)) {
         this.setStatus(target, "registered");
         return;
       }
-      if (/[\r\n]/.test(path) || path.trimEnd() !== path) {
-        throw new Error("The IDE project path cannot be represented by the workspace command.");
-      }
-      // An explicit single-token alias disambiguates paths ending in ' as <word>'.
-      // Ordinary names and collisions remain the kernel registry's responsibility.
-      const ambiguous = /\s+as\s+\S+$/i.test(path);
-      const alias = basename(path).replace(/[\s<>:"/\\|?*]+/g, "_");
-      await waitForAbort(
-        this.client.executeCommand(
-          `%workspace open ${path}${ambiguous ? ` as ${alias}` : ""}`,
+      if (
+        resolved.usesWorkspaceApi &&
+        resolved.rootPath !== undefined &&
+        this.client.mountWorkspaceProject !== undefined
+      ) {
+        await waitForAbort(
+          this.client.mountWorkspaceProject(resolved.rootPath, path, undefined, signal),
           signal,
-        ),
-        signal,
-      );
+        );
+      } else {
+        if (/[\r\n]/.test(path) || path.trimEnd() !== path) {
+          throw new Error("The IDE project path cannot be represented by the workspace command.");
+        }
+        // An explicit single-token alias disambiguates paths ending in ' as <word>'.
+        // Ordinary names and collisions remain the kernel registry's responsibility.
+        const ambiguous = /\s+as\s+\S+$/i.test(path);
+        const alias = basename(path).replace(/[\s<>:"/\\|?*]+/g, "_");
+        await waitForAbort(
+          this.client.executeCommand(
+            `%workspace open ${path}${ambiguous ? ` as ${alias}` : ""}`,
+            signal,
+          ),
+          signal,
+        );
+      }
       signal.throwIfAborted();
       this.opened.add(path);
       this.setStatus(target, "registered");

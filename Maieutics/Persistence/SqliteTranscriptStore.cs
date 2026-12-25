@@ -61,16 +61,23 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     private TranscriptConnectionCache? _cache;
     private readonly Dictionary<(AgentSessionId Session, AgentRunId Run), int> _boundaries = [];
     internal Action? BoundaryQueryStarted { get; init; }
-    private readonly Func<string?>? _workspaceRootAccessor;
+    private readonly Func<AgentSessionId, string?>? _workspaceRootResolver;
     private bool _disposed;
     private bool _initialized;
 
     public SqliteTranscriptStore(
         string databasePath,
         Func<string?>? workspaceRootAccessor = null)
+        : this(databasePath, workspaceRootAccessor is null ? null : _ => workspaceRootAccessor())
+    {
+    }
+
+    internal SqliteTranscriptStore(
+        string databasePath,
+        Func<AgentSessionId, string?>? workspaceRootResolver)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
-        _workspaceRootAccessor = workspaceRootAccessor;
+        _workspaceRootResolver = workspaceRootResolver;
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = Path.GetFullPath(databasePath),
@@ -168,12 +175,14 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             session.CommandText = """
                 INSERT INTO sessions(id, created_at, last_activity_at, turn_count, preview, workspace_root)
                 VALUES($id, $now, $now, 0, $preview, $workspace)
-                ON CONFLICT(id) DO UPDATE SET preview = COALESCE(sessions.preview, excluded.preview);
+                ON CONFLICT(id) DO UPDATE SET
+                    preview = COALESCE(sessions.preview, excluded.preview),
+                    workspace_root = COALESCE(NULLIF(sessions.workspace_root, ''), excluded.workspace_root);
                 """;
             session.Parameters.AddWithValue("$id", familyId);
             session.Parameters.AddWithValue("$now", now);
             session.Parameters.AddWithValue("$preview", (object?)ComputePreview(turn) ?? DBNull.Value);
-            session.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            session.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
             session.ExecuteNonQuery();
 
             var append = _connection.CreateCommand();
@@ -297,7 +306,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
             command.Parameters.AddWithValue("$title", (object?)title ?? DBNull.Value);
             command.Parameters.AddWithValue("$manual", title is null ? 0 : 1);
-            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
             command.ExecuteNonQuery();
             transaction.Commit();
         }
@@ -341,7 +350,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                     """;
                 ensure.Parameters.AddWithValue("$id", sessionId.ToString());
                 ensure.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-                ensure.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+                ensure.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
                 ensure.ExecuteNonQuery();
             }
             using var update = _connection.CreateCommand();
@@ -401,7 +410,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                     id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
                     parent_session_id, fork_point_seq, title_manual, title_mode, title_source, title_initial,
                     workspace_id, workspace_label)
-                SELECT $id, $now, $now, 0, $title, NULL, $workspace, $parent, $forkPoint, $manual, $mode,
+                SELECT $id, $now, $now, 0, $title, NULL, COALESCE(workspace_root, $workspace), $parent, $forkPoint, $manual, $mode,
                     CASE WHEN $manual = 1 THEN 'manual' ELSE 'derived' END,
                     CASE WHEN $manual = 1 THEN 'settled' ELSE 'eligible' END,
                     workspace_id, workspace_label
@@ -411,7 +420,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
             command.Parameters.AddWithValue("$title", (object?)title ?? DBNull.Value);
             command.Parameters.AddWithValue("$manual", manualTitle && title is not null ? 1 : 0);
-            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(forkId) ?? DBNull.Value);
             command.Parameters.AddWithValue("$parent", parentSessionId.Value.ToString("N"));
             command.Parameters.AddWithValue("$forkPoint", forkPointSeq);
             command.Parameters.AddWithValue("$mode", (object?)titleMode ?? DBNull.Value);
@@ -423,9 +432,14 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     /// <summary>Associates an unassociated session row with an editor workspace, creating a
     /// zero-turn row when the live session has not persisted yet. An existing association is
     /// never replaced.</summary>
-    internal bool AssignWorkspace(AgentSessionId sessionId, string workspaceId, string workspaceLabel)
+    internal bool AssignWorkspace(
+        AgentSessionId sessionId,
+        string workspaceId,
+        string workspaceLabel,
+        string? workspaceRoot = null)
     {
         var id = sessionId.Value.ToString("N");
+        var effectiveRoot = workspaceRoot ?? _workspaceRootResolver?.Invoke(sessionId);
         using var reservation = Reserve();
         lock (_gate)
         {
@@ -440,21 +454,105 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 """;
             ensure.Parameters.AddWithValue("$id", id);
             ensure.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-            ensure.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            ensure.Parameters.AddWithValue("$workspace", (object?)effectiveRoot ?? DBNull.Value);
             ensure.ExecuteNonQuery();
 
             using var update = _connection.CreateCommand();
             update.Transaction = transaction;
             update.CommandText = """
                 UPDATE sessions
-                SET workspace_id = $workspaceId, workspace_label = $workspaceLabel
+                SET workspace_id = $workspaceId,
+                    workspace_label = $workspaceLabel,
+                    workspace_root = COALESCE($workspaceRoot, workspace_root)
                 WHERE id = $id AND deleted_at IS NULL
                     AND (workspace_id IS NULL OR workspace_id = '');
                 """;
             update.Parameters.AddWithValue("$id", id);
             update.Parameters.AddWithValue("$workspaceId", workspaceId);
             update.Parameters.AddWithValue("$workspaceLabel", workspaceLabel);
+            update.Parameters.AddWithValue("$workspaceRoot", (object?)workspaceRoot ?? DBNull.Value);
             var changed = update.ExecuteNonQuery() == 1;
+            transaction.Commit();
+            return changed;
+        }
+    }
+
+    /// <summary>Persists the workspace root path for a session row, creating a zero-turn row when
+    /// the session has not committed turns yet, without overwriting an existing binding.</summary>
+    internal void EnsureWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO sessions(id, created_at, last_activity_at, turn_count, workspace_root)
+                VALUES($id, $now, $now, 0, $workspaceRoot)
+                ON CONFLICT(id) DO UPDATE SET
+                    workspace_root = COALESCE(NULLIF(sessions.workspace_root, ''), excluded.workspace_root);
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
+
+    /// <summary>Updates <c>workspace_root</c> on an existing session row. When
+    /// <paramref name="expectedWorkspaceRoot" /> is supplied, performs a conditional compare-and-set;
+    /// when <paramref name="overwrite" /> is true, replaces any existing root; otherwise only fills
+    /// rows whose <c>workspace_root</c> is currently unset.</summary>
+    internal bool TryUpdateWorkspaceRoot(
+        AgentSessionId sessionId,
+        string workspaceRoot,
+        string? expectedWorkspaceRoot = null,
+        bool overwrite = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            if (!string.IsNullOrWhiteSpace(expectedWorkspaceRoot))
+            {
+                command.CommandText = """
+                    UPDATE sessions
+                    SET workspace_root = $workspaceRoot
+                    WHERE id = $id AND deleted_at IS NULL AND workspace_root = $expectedRoot;
+                    """;
+                command.Parameters.AddWithValue("$expectedRoot", expectedWorkspaceRoot);
+            }
+            else if (overwrite)
+            {
+                command.CommandText = """
+                    UPDATE sessions
+                    SET workspace_root = $workspaceRoot
+                    WHERE id = $id AND deleted_at IS NULL;
+                    """;
+            }
+            else
+            {
+                command.CommandText = """
+                    UPDATE sessions
+                    SET workspace_root = $workspaceRoot
+                    WHERE id = $id AND deleted_at IS NULL
+                        AND (workspace_root IS NULL OR workspace_root = '');
+                    """;
+            }
+
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$workspaceRoot", workspaceRoot);
+            var changed = command.ExecuteNonQuery() == 1;
             transaction.Commit();
             return changed;
         }
@@ -504,7 +602,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 """;
             command.Parameters.AddWithValue("$id", sessionId.ToString());
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
             command.Parameters.AddWithValue("$run", report.RunId.ToString("N"));
             command.Parameters.AddWithValue("$report",
                 JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport));
@@ -861,6 +959,59 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         }
     }
 
+    public AgentSessionDescriptor? FindSession(AgentSessionId sessionId)
+    {
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var query = _connection.CreateCommand();
+            query.CommandText = """
+                SELECT id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
+                       parent_session_id, fork_point_seq, archived, pinned, workspace_id, workspace_label
+                FROM sessions
+                WHERE id = $id AND deleted_at IS NULL;
+                """;
+            query.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
+            using var reader = query.ExecuteReader();
+            return reader.Read() ? ReadSessionDescriptor(reader) : null;
+        }
+    }
+
+    internal bool HasSessionReferencingWorkspace(
+        string workspaceRoot,
+        AgentSessionId? excludeSessionId = null,
+        Func<string, string?>? canonicalize = null)
+    {
+        var excluded = excludeSessionId?.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var query = _connection.CreateCommand();
+            query.CommandText = """
+                SELECT id, workspace_root
+                FROM sessions
+                WHERE deleted_at IS NULL AND workspace_root IS NOT NULL AND workspace_root != '';
+                """;
+            using var reader = query.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                if (excluded is not null && string.Equals(id, excluded, StringComparison.Ordinal))
+                    continue;
+                var storedRoot = reader.GetString(1);
+                if (Execution.WorkspacePaths.Equals(storedRoot, workspaceRoot))
+                    return true;
+                if (canonicalize?.Invoke(storedRoot) is { Length: > 0 } canonical &&
+                    Execution.WorkspacePaths.Equals(canonical, workspaceRoot))
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
     public IReadOnlyList<AgentSessionDescriptor> ListSessions()
     {
         using var reservation = Reserve();
@@ -879,27 +1030,30 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             var sessions = new List<AgentSessionDescriptor>();
             while (reader.Read())
             {
-                sessions.Add(new AgentSessionDescriptor(
-                    new AgentSessionId(Guid.ParseExact(reader.GetString(0), "N")),
-                    DateTimeOffset.Parse(reader.GetString(1), CultureInfo.InvariantCulture),
-                    DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
-                    reader.GetInt32(3),
-                    reader.IsDBNull(4) ? null : reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5),
-                    reader.IsDBNull(6) ? null : reader.GetString(6),
-                    reader.IsDBNull(7)
-                        ? null
-                        : new AgentSessionId(Guid.ParseExact(reader.GetString(7), "N")),
-                    reader.IsDBNull(8) ? null : reader.GetInt32(8),
-                    reader.GetInt64(9) != 0,
-                    reader.GetInt64(10) != 0,
-                    reader.IsDBNull(11) ? null : reader.GetString(11),
-                    reader.IsDBNull(12) ? null : reader.GetString(12)));
+                sessions.Add(ReadSessionDescriptor(reader));
             }
 
             return sessions;
         }
     }
+
+    private static AgentSessionDescriptor ReadSessionDescriptor(SqliteDataReader reader) =>
+        new(
+            new AgentSessionId(Guid.ParseExact(reader.GetString(0), "N")),
+            DateTimeOffset.Parse(reader.GetString(1), CultureInfo.InvariantCulture),
+            DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
+            reader.GetInt32(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4),
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7)
+                ? null
+                : new AgentSessionId(Guid.ParseExact(reader.GetString(7), "N")),
+            reader.IsDBNull(8) ? null : reader.GetInt32(8),
+            reader.GetInt64(9) != 0,
+            reader.GetInt64(10) != 0,
+            reader.IsDBNull(11) ? null : reader.GetString(11),
+            reader.IsDBNull(12) ? null : reader.GetString(12));
 
     /// <inheritdoc />
     public bool SetSessionRetention(AgentSessionId sessionId, bool? archived = null, bool? pinned = null)

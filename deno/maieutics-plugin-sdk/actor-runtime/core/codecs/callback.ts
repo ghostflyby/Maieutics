@@ -183,7 +183,7 @@ const fnByChannel = new Map<Channel, AnyFunction>();
 const fnChannels = new WeakMap<AnyFunction, Set<Channel>>();
 
 /** Owner-side explicit release: the actor decides its callback dies. */
-export function releaseCallback(fn: AnyFunction): void {
+export function releaseCallback(fn: (...args: never[]) => unknown): void {
   const channels = fnChannels.get(fn);
   for (const channel of channels ? [...channels] : []) {
     channel.send({ type: "released" } satisfies CallbackFrame);
@@ -283,7 +283,7 @@ function onRegistryFail(state: CallbackCodecState | undefined): void {
   // open channels are closed by the registry's failAll() via registerChannel.
 }
 
-export const callbackCodec: Codec<AnyFunction> = {
+export const callbackCodec: Codec<(...args: never[]) => unknown> = {
   tag: "callback",
   matches,
   encode,

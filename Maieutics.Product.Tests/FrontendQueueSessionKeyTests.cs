@@ -182,7 +182,26 @@ public sealed class FrontendQueueSessionKeyTests(ITestOutputHelper output)
         {
             harness.TurnQueue.RunningPublishGateForTests = null;
             provider.ReleaseAll();
+            using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            cleanup.CancelAfter(TimeSpan.FromSeconds(15));
+            try
+            {
+                await harness.Client.DeleteAsync(
+                    $"/v1/agent/sessions/{sessionId}/queue",
+                    cleanup.Token);
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or InvalidOperationException or OperationCanceledException)
+            {
+                Trace($"cleanup clear did not complete: {exception.Message}");
+            }
+
+            releaseRunning.TrySetResult();
         }
+
+        // Let the parked head finish so no run is left in flight at harness disposal.
+        await harness.TurnQueue.WaitUntilIdleAsync(sessionId, TestContext.Current.CancellationToken);
+        Trace("queue drained");
     }
 
     private static Task<Harness> StartHarnessAsync(CancellationToken cancellationToken, GatedProvider provider)

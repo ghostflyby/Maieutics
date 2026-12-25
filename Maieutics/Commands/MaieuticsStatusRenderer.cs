@@ -85,11 +85,18 @@ internal static class MaieuticsStatusRenderer
             }
         }
 
-        output.Append("- Workspace: ")
-            .Append("fixed home")
-            .Append(" (version ")
-            .Append(MarkdownText.CodeSpan(snapshot.Workspace.Version.ToString()))
-            .AppendLine("; path redacted)");
+        if (snapshot.Workspace is { } workspace)
+        {
+            output.Append("- Workspace: ")
+                .Append("bound")
+                .Append(" (version ")
+                .Append(MarkdownText.CodeSpan(workspace.Version.ToString()))
+                .AppendLine("; path redacted)");
+        }
+        else
+        {
+            output.AppendLine("- Workspace: unbound");
+        }
 
         if (snapshot.Runtime.Sandbox is { } sandbox)
         {

@@ -300,7 +300,17 @@ internal interface IFrontendPluginSurface
     FrontendPluginGateway? GetHttpGateway();
 
     /// <summary>Every discovered plugin's surface entry, approval state included.</summary>
-    IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces();
+    IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null);
+
+    /// <summary>Looks up one plugin's surface entry by id after enforcing workspace ownership
+    /// and enablement checks.</summary>
+    FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot = null) =>
+        GetPluginSurfaces(workspaceRoot).FirstOrDefault(entry =>
+            string.Equals(entry.Id, pluginId, StringComparison.Ordinal));
+
+    /// <summary>Returns whether a plugin's HTTP/SSR/actor/form endpoint is accessible under
+    /// <paramref name="workspaceRoot" />.</summary>
+    bool IsPluginEndpointAccessible(string pluginId, string? workspaceRoot = null) => true;
 
     /// <summary>Reads one declared SSR module for an approved, enabled plugin.</summary>
     Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
@@ -341,12 +351,12 @@ internal interface IFrontendPluginSurface
 
 internal interface IFrontendPluginManagement
 {
-    FrontendPluginStatus[] GetStatus();
+    FrontendPluginStatus[] GetStatus(string? workspaceRoot = null);
     FrontendPluginDeclaration? Review(string pluginId);
     Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken);
     Task RevokeAsync(string pluginId, CancellationToken cancellationToken);
 
-    /// <summary>Enables or disables plugin contributions process-wide (the untrusted-workspace
-    /// control). The plugin host stays running; Agent-facing snapshots are filtered.</summary>
-    void SetEnabled(bool enabled);
+    /// <summary>Enables or disables plugin contributions host-wide or for one workspace. The
+    /// plugin host stays running; all Agent-facing snapshots and hooks are filtered.</summary>
+    void SetEnabled(bool enabled, string? workspaceRoot = null);
 }

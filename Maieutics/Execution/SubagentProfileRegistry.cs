@@ -54,18 +54,18 @@ internal sealed class SubagentProfileRegistry
         _logger = logger;
     }
 
-    internal SubagentProfileDefinition? Resolve(string name)
+    internal SubagentProfileDefinition? Resolve(string name, string? workspaceRoot = null)
     {
-        foreach (var profile in Snapshot())
+        foreach (var profile in Snapshot(workspaceRoot))
             if (profile.Enabled && string.Equals(profile.Name, name, StringComparison.Ordinal))
                 return profile;
         return null;
     }
 
-    internal IReadOnlyList<SubagentProfileDefinition> Snapshot()
+    internal IReadOnlyList<SubagentProfileDefinition> Snapshot(string? workspaceRoot = null)
     {
         var declared = new Dictionary<string, PluginSubagentProfile>(StringComparer.Ordinal);
-        foreach (var profile in _pluginsAccessor()?.SnapshotSubagentProfiles() ?? [])
+        foreach (var profile in _pluginsAccessor()?.ForWorkspace(workspaceRoot).SnapshotSubagentProfiles() ?? [])
         {
             if (declared.TryGetValue(profile.Declaration.Name, out var existing) &&
                 (!profile.IsBuiltIn || existing.IsBuiltIn) &&

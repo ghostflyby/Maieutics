@@ -338,7 +338,7 @@ public sealed class FrontendTaskPlaneTests
             var workspace = TemporaryWorkspace.Create();
             var processes = new TrackingTerminalProcessFactory();
             var terminals = new TerminalRegistry(
-                Workspace.Create(workspace.Path, workspace.Path),
+                SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
                 new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(30) },
                 processes,
                 NullLogger<TerminalSession>.Instance,

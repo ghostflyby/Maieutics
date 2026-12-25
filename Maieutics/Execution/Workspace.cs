@@ -8,11 +8,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Maieutics.Execution;
 
-/// <summary>The authoritative workspace: a fixed, product-owned home directory
-/// (ADR 0027). The root never changes mid-process; external projects are opened as managed
-/// links under <c>projects/</c>, which bumps the snapshot version. Exposes the permission
-/// variable seam: <c>workspace</c> is the home root, <c>project.&lt;name&gt;</c> is a
-/// registered link's canonical target.</summary>
+/// <summary>One workspace directory holding managed project links under <c>projects/</c> and
+/// exposing <c>workspace</c> and <c>project.&lt;name&gt;</c> permission variables.</summary>
 internal sealed class Workspace : IPermissionVariableSource
 {
     private const string WorkspaceVariableName = "workspace";
@@ -243,7 +240,7 @@ internal sealed partial record WorkspaceSnapshot(
         string candidate;
         try
         {
-            candidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(physicalPath));
+            candidate = WorkspacePaths.Normalize(physicalPath);
         }
         catch (Exception exception) when
             (exception is ArgumentException or NotSupportedException or PathTooLongException
@@ -252,8 +249,8 @@ internal sealed partial record WorkspaceSnapshot(
             return false;
         }
 
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var root = Path.TrimEndingDirectorySeparator(RootPath);
+        var comparison = WorkspacePaths.PathComparison;
+        var root = WorkspacePaths.Normalize(RootPath);
 
         IReadOnlyList<string> segments;
         if (candidate.Equals(root, comparison))
@@ -273,7 +270,18 @@ internal sealed partial record WorkspaceSnapshot(
             {
                 foreach (var (name, target) in Links.TargetsByName)
                 {
-                    var trimmedTarget = Path.TrimEndingDirectorySeparator(target);
+                    string trimmedTarget;
+                    try
+                    {
+                        trimmedTarget = WorkspacePaths.Normalize(target);
+                    }
+                    catch (Exception exception) when
+                        (exception is ArgumentException or NotSupportedException or PathTooLongException
+                             or SecurityException)
+                    {
+                        continue;
+                    }
+
                     string rest;
                     if (candidate.Equals(trimmedTarget, comparison)) rest = string.Empty;
                     else if (IsUnder(candidate, trimmedTarget, comparison)) rest = candidate[(trimmedTarget.Length + 1)..];

@@ -18,7 +18,7 @@ public sealed class WorkspaceEditToolTests
         using var second = TemporaryWorkspace.Create();
         static AgentToolApprovalScope? Scope(string root, string uri)
         {
-            var tool = new WorkspaceEditFunctions(Workspace.Create(root, root)).Functions.Single(item => item.Name == "write_text");
+            var tool = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(root, root))).Functions.Single(item => item.Name == "write_text");
             return AgentToolApprovalScope.Resolve(tool, JsonSerializer.SerializeToElement(new { uri }));
         }
 
@@ -91,7 +91,7 @@ public sealed class WorkspaceEditToolTests
         var acquirer = new PermissionPolicyAcquirer(() => LayerSource(registry), new EmptyVariableSource());
         var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
         var managed = Workspace.Create(home);
-        var edits = new WorkspaceEditFunctions(managed, acquirer: acquirer);
+        var edits = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(managed), acquirer: acquirer);
         var sessionId = AgentSessionId.Create();
         var context = ContextArguments(sessionId).Context;
 
@@ -441,7 +441,7 @@ public sealed class WorkspaceEditToolTests
         int maximumDiffLines = 400)
     {
         return new WorkspaceEditFunctions(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             acquirer: null,
             maximumWriteBytes,
             maximumEditedFileBytes,
@@ -508,7 +508,7 @@ public sealed class WorkspaceEditToolTests
         var registry = new PermissionOverrideRegistry();
         var acquirer = new PermissionPolicyAcquirer(
             () => LayerSource(registry), new EmptyVariableSource());
-        var functions = new WorkspaceEditFunctions(workspace, acquirer: acquirer);
+        var functions = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: acquirer);
         var write = functions.Functions.Single(static function => function.Name == "write_text");
 
         async Task<JsonElement> InvokeWrite(string uri)

@@ -390,7 +390,7 @@ public sealed class FrontendTerminalViewTests
             var workspace = TemporaryWorkspace.Create();
             var process = new FakeTerminalProcess();
             var terminals = new TerminalRegistry(
-                Workspace.Create(workspace.Path, workspace.Path),
+                SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
                 new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(500) },
                 new FakeTerminalProcessFactory(process),
                 NullLogger<TerminalSession>.Instance,

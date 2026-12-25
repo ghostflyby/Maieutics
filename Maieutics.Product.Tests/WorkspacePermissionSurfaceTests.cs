@@ -24,7 +24,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
     public async Task AnUnconfiguredPolicyKeepsTheContainmentPosture()
     {
         var functions = CreateFunctions(TestPermissionPolicies.Unconfigured());
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: TestPermissionPolicies.Unconfigured());
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: TestPermissionPolicies.Unconfigured());
         await File.WriteAllTextAsync(Path.Combine(_workspace.Path, "notes.md"), "hello\n", TestContext.Current.CancellationToken);
 
         await InvokeAsync(functions.Functions, "read_text", """{"uri":"workspace://local/notes.md"}""");
@@ -94,7 +94,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         var denied = Path.Combine(_workspace.Path, "docs");
         Directory.CreateDirectory(denied);
         await File.WriteAllTextAsync(Path.Combine(denied, "code.cs"), "int a = 1;\n", TestContext.Current.CancellationToken);
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: Denying(PermissionKind.Write, denied));
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: Denying(PermissionKind.Write, denied));
 
         var writeFailure = await Record.ExceptionAsync(() =>
             InvokeAsync(edit.Functions, "write_text", """{"uri":"workspace://local/docs/new.md","content":"x"}"""));
@@ -117,7 +117,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         // GatePatchSurface used to feed the full workspace:// URI where a relative path is
         // expected, so ".agents/**" paths escaped the instruction classification; the gate
         // judges the patch-relative path now, like every other write entry point.
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: TestPermissionPolicies.Unconfigured());
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: TestPermissionPolicies.Unconfigured());
 
         var failure = await Record.ExceptionAsync(() =>
             InvokeAsync(edit.Functions, "apply_patch", """{"patch":"*** Begin Patch\n*** Add File: .agents/skills/x/SKILL.md\n+payload\n*** End Patch\n"}"""));
@@ -136,7 +136,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         var skillPath = Path.Combine(project, ".agents", "skills", "x", "SKILL.md");
 
         var denied = await Record.ExceptionAsync(() => InvokeAsync(
-            new WorkspaceEditFunctions(workspace, acquirer: TestPermissionPolicies.Unconfigured()).Functions,
+            new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: TestPermissionPolicies.Unconfigured()).Functions,
             "write_text",
             $$"""{"uri":"{{skillUri}}","content":"payload"}"""));
         Assert.Equal("instructions_write_forbidden", Assert.IsType<AgentToolException>(denied).Code);
@@ -149,7 +149,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         Assert.Equal(Path.Combine(project, "AGENTS.md"), WorkspacePermissionSurface.PhysicalInstructionPath(
             workspace, "projects/linked/AGENTS.md"));
 
-        var allowed = new WorkspaceEditFunctions(workspace, acquirer: new PermissionPolicyAcquirer(
+        var allowed = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: new PermissionPolicyAcquirer(
             () => new FixedLayerSource(new PermissionLayer
             {
                 Kinds = new Dictionary<PermissionKind, PermissionKindRules>
@@ -245,8 +245,8 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         Directory.CreateDirectory(Path.Combine(project, "src"));
         await File.WriteAllTextAsync(Path.Combine(project, "src", "main.cs"), "needle\n", cancellationToken);
         var workspace = CreateLinkedWorkspace(project, "linked");
-        var functions = new WorkspaceFunctions(workspace, acquirer: TestPermissionPolicies.Unconfigured());
-        var edit = new WorkspaceEditFunctions(workspace, acquirer: TestPermissionPolicies.Unconfigured());
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: TestPermissionPolicies.Unconfigured());
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: TestPermissionPolicies.Unconfigured());
 
         var read = Assert.IsType<JsonElement>(await InvokeAsync(
             functions.Functions, "read_text", """{"uri":"workspace://local/projects/linked/src/main.cs"}"""));
@@ -287,12 +287,12 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         var workspace = CreateLinkedWorkspace(project, "linked");
 
         var readFailure = await Record.ExceptionAsync(() => InvokeAsync(
-            new WorkspaceFunctions(workspace, acquirer: Denying(PermissionKind.Read, denied)).Functions,
+            new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: Denying(PermissionKind.Read, denied)).Functions,
             "read_text",
             """{"uri":"workspace://local/projects/linked/private/key.txt"}"""));
         Assert.Equal("workspace_read_forbidden", Assert.IsType<AgentToolException>(readFailure).Code);
 
-        var edit = new WorkspaceEditFunctions(workspace, acquirer: Denying(PermissionKind.Write, denied));
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: Denying(PermissionKind.Write, denied));
         var writeFailure = await Record.ExceptionAsync(() => InvokeAsync(
             edit.Functions, "write_text",
             """{"uri":"workspace://local/projects/linked/private/new.md","content":"x"}"""));
@@ -315,7 +315,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(project, "src", "main.cs"), "needle\n", cancellationToken);
         var workspace = CreateLinkedWorkspace(project, "linked");
         var acquirer = TestPermissionPolicies.Unconfigured(PermissionPreset.ReadOnly);
-        var functions = new WorkspaceFunctions(workspace, acquirer: acquirer);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: acquirer);
 
         var rootRead = Assert.IsType<JsonElement>(await InvokeAsync(
             functions.Functions, "read_text", """{"uri":"workspace://local/notes.md"}"""));
@@ -359,7 +359,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(project, "linked.cs"), "int a = 1;\n", cancellationToken);
         var workspace = CreateLinkedWorkspace(project, "linked");
         var edit = new WorkspaceEditFunctions(
-            workspace, acquirer: TestPermissionPolicies.Unconfigured(PermissionPreset.ReadOnly));
+            SessionWorkspaceRouter.Fixed(workspace), acquirer: TestPermissionPolicies.Unconfigured(PermissionPreset.ReadOnly));
 
         var writeFailure = await Record.ExceptionAsync(() => InvokeAsync(
             edit.Functions, "write_text", """{"uri":"workspace://local/new.md","content":"x"}"""));
@@ -397,7 +397,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(_workspace.Path, "code.cs"), "int a = 1;\n", cancellationToken);
         await File.WriteAllTextAsync(Path.Combine(project, "linked.cs"), "int a = 1;\n", cancellationToken);
         var workspace = CreateLinkedWorkspace(project, "linked");
-        var edit = new WorkspaceEditFunctions(workspace, acquirer: TestPermissionPolicies.Unconfigured(preset));
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(workspace), acquirer: TestPermissionPolicies.Unconfigured(preset));
 
         await InvokeAsync(edit.Functions, "write_text",
             """{"uri":"workspace://local/new.md","content":"written"}""");
@@ -424,7 +424,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         Directory.CreateDirectory(denied);
         await File.WriteAllTextAsync(Path.Combine(denied, "code.cs"), "int a = 1;\n", cancellationToken);
         var edit = new WorkspaceEditFunctions(
-            CreateWorkspace(),
+            SessionWorkspaceRouter.Fixed(CreateWorkspace()),
             acquirer: Denying(PermissionKind.Write, denied));
 
         var writeFailure = await Record.ExceptionAsync(() => InvokeAsync(
@@ -451,14 +451,14 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
     public void DocumentEditsRetainWriteAndInstructionGatesWithoutWritingFiles()
     {
         var denied = Path.Combine(_workspace.Path, "docs");
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: Denying(PermissionKind.Write, denied));
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: Denying(PermissionKind.Write, denied));
         var arguments = new AIFunctionArguments();
         var write = Assert.Throws<AgentToolException>(() =>
             edit.PrepareDocumentEdit("workspace://local/docs/code.ts", "buffer", "changed", arguments));
         Assert.Equal("workspace_write_forbidden", write.Code);
         Assert.Equal("workspace_write_forbidden", Assert.Throws<AgentToolException>(() =>
             edit.AuthorizeDocumentSave("workspace://local/docs/code.ts", arguments)).Code);
-        var instructions = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: TestPermissionPolicies.Unconfigured());
+        var instructions = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: TestPermissionPolicies.Unconfigured());
         var instruction = Assert.Throws<AgentToolException>(() =>
             instructions.PrepareDocumentEdit("workspace://local/AGENTS.md", "buffer", "changed", arguments));
         Assert.Equal("instructions_write_forbidden", instruction.Code);
@@ -470,7 +470,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
     [Fact]
     public void DocumentEditsEnforceTheSameWriteSizeBound()
     {
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), maximumWriteBytes: 4);
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), maximumWriteBytes: 4);
         var failure = Assert.Throws<AgentToolException>(() =>
             edit.PrepareDocumentEdit("workspace://local/a.ts", "x", "too long", new AIFunctionArguments()));
         Assert.Equal("ide_edit_rejected", failure.Code);
@@ -487,7 +487,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
                 [PermissionKind.Instructions] = new() { Allow = [Path.Combine(_workspace.Path, "literal", "AGENTS.md")] }
             }
         }), new NullVariableSource());
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: acquirer);
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: acquirer);
         var arguments = new AIFunctionArguments
         {
             Context = new Dictionary<object, object?>
@@ -503,7 +503,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
 
     private WorkspaceFunctions CreateFunctions(PermissionPolicyAcquirer acquirer)
     {
-        return new WorkspaceFunctions(CreateWorkspace(), acquirer: acquirer);
+        return new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: acquirer);
     }
 
     private static async Task<object?> InvokeAsync(

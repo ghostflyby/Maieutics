@@ -27,7 +27,7 @@ public sealed class PluginWorkspaceCapabilityTests : IDisposable
             TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(Path.Combine(root, "src", "nested", "b.txt"), "beta\n",
             TestContext.Current.CancellationToken);
-        var capabilities = new PluginWorkspaceCapabilities(CreateWorkspace());
+        var capabilities = new PluginWorkspaceCapabilities(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: null);
 
         var roots = await ExecuteAsync(capabilities, new { method = "getRoots" });
         var rootEntry = Assert.Single(roots.GetProperty("roots").EnumerateArray());
@@ -72,7 +72,7 @@ public sealed class PluginWorkspaceCapabilityTests : IDisposable
             TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(Path.Combine(root, "binary.bin"), [0xff, 0xfe, 0xfd],
             TestContext.Current.CancellationToken);
-        var capabilities = new PluginWorkspaceCapabilities(CreateWorkspace());
+        var capabilities = new PluginWorkspaceCapabilities(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer: null);
 
         var large = await Assert.ThrowsAnyAsync<PluginCapabilityException>(() =>
             ExecuteAsync(capabilities,
@@ -100,7 +100,7 @@ public sealed class PluginWorkspaceCapabilityTests : IDisposable
                 }
             }),
             new NullVariableSource());
-        var capabilities = new PluginWorkspaceCapabilities(CreateWorkspace(), acquirer);
+        var capabilities = new PluginWorkspaceCapabilities(SessionWorkspaceRouter.Fixed(CreateWorkspace()), acquirer);
 
         // A plugin-provided session id cannot relax the global workspace policy.
         var denied = await Assert.ThrowsAnyAsync<PluginCapabilityException>(() =>

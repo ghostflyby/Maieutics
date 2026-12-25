@@ -1,12 +1,10 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using ScriptedWorkspaceChatClient = Maieutics.Testing.ScriptedChatClient;
 
@@ -472,7 +470,7 @@ public sealed class WorkspaceToolsTests
         await File.WriteAllTextAsync(Path.Combine(other, "other.txt"), "other", TestContext.Current.CancellationToken);
         var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
         var context = Workspace.Create(home);
-        var tool = Function(new WorkspaceFunctions(context), "list_directory");
+        var tool = Function(new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context)), "list_directory");
 
         var startup = Result<ListDirectoryResult>(await InvokeAsync(
                 tool,
@@ -515,73 +513,36 @@ public sealed class WorkspaceToolsTests
     }
 
     [Fact]
-    public void HostFreezesWorkspaceStartupConfigurationAndRegistersProductionTools()
+    public void HostRegistersMultiWorkspaceServicesAndProductionTools()
     {
         // The tool list below is the workspace-only surface: an ephemeral host keeps object
         // persistence (read_image and object_fetch) out of this snapshot.
         using var workspace = TemporaryWorkspace.Create();
-        var jsonRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "json")).FullName;
-        var aliasRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "alias")).FullName;
-        var standardRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "standard")).FullName;
-        var commandRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "command")).FullName;
-        var reloadRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "reload")).FullName;
+        var dataRoot = Path.Combine(workspace.Path, "data");
+        var manualRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "manual")).FullName;
         var configurationFile = Path.Combine(workspace.Path, "maieutics.json");
-        WriteWorkspaceConfiguration(configurationFile, jsonRoot);
+        File.WriteAllText(configurationFile, """{"Maieutics":{}}""");
 
         using (new EnvironmentVariableScope(new Dictionary<string, string?>
         {
-            ["MAIEUTICS_CONFIG"] = null,
-            ["MAIEUTICS_WORKSPACE"] = aliasRoot,
-            ["Maieutics__Workspace__Root"] = standardRoot
+            ["MAIEUTICS_CONFIG"] = null
         }))
         {
-            var standardBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
-            using var standardHost = standardBuilder.Build();
-            Assert.Equal(standardRoot, standardHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
-
-            var commandBuilder = TestMaieuticsHost.CreateApplicationBuilder(
-                ["--config", configurationFile, "--workspace", commandRoot, "--ephemeral"]);
-            using var commandHost = commandBuilder.Build();
-            Assert.Equal(commandRoot, commandHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
+            var builder = TestMaieuticsHost.CreateApplicationBuilder(
+                ["--config", configurationFile, "--Maieutics:DataRoot", dataRoot, "--ephemeral"]);
+            using var host = builder.Build();
+            var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
+            Assert.Equal(WorkspacePaths.Normalize(Path.Combine(dataRoot, "workspaces")), registry.ManagedRoot);
+            var manual = registry.OpenOrCreateAtPath(manualRoot);
+            Assert.Equal(WorkspacePaths.Normalize(manualRoot), manual.RootPath);
             Assert.Equal([
                 "list_directory", "read_text", "search_text", "memory_list",
                 "memory_write", "memory_delete", "write_text", "edit_text", "apply_patch", "list_resources",
                 "repl_execute", "repl_create", "repl_list", "repl_restart", "repl_close", "agent_spawn",
                 "task_wait", "task_cancel", "update_plan",
-            ], commandHost.Services.GetRequiredService<IReadOnlyList<AIFunction>>()
+            ], host.Services.GetRequiredService<IReadOnlyList<AIFunction>>()
                 .Select(static function => function.Name));
         }
-
-        using (new EnvironmentVariableScope(new Dictionary<string, string?>
-        {
-            ["MAIEUTICS_CONFIG"] = null,
-            ["MAIEUTICS_WORKSPACE"] = aliasRoot,
-            ["Maieutics__Workspace__Root"] = null
-        }))
-        {
-            var aliasBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
-            using var aliasHost = aliasBuilder.Build();
-            Assert.Equal(aliasRoot, aliasHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
-        }
-
-        using (new EnvironmentVariableScope(new Dictionary<string, string?>
-        {
-            ["MAIEUTICS_CONFIG"] = null,
-            ["MAIEUTICS_WORKSPACE"] = null,
-            ["Maieutics__Workspace__Root"] = null
-        }))
-        {
-            var frozenBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
-            WriteWorkspaceConfiguration(configurationFile, reloadRoot);
-            ((IConfigurationRoot)frozenBuilder.Configuration).Reload();
-            using var frozenHost = frozenBuilder.Build();
-            Assert.Equal(jsonRoot, frozenHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
-        }
-
-        var path = workspace.Path;
-
-        Assert.ThrowsAny<DirectoryNotFoundException>(() => TestMaieuticsHost.CreateApplicationBuilder(
-            ["--config", configurationFile, "--workspace", Path.Combine(path, "missing")]));
     }
 
     [Fact]
@@ -610,7 +571,7 @@ public sealed class WorkspaceToolsTests
         ResourceRegistry? resources = null)
     {
         return new WorkspaceFunctions(
-            Workspace.Create(root, root),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)),
             maximumFiles,
             maximumDirectoryEntries,
             maximumFileBytes,
@@ -678,20 +639,6 @@ public sealed class WorkspaceToolsTests
         var result = Assert.IsType<JsonElement>(invocation.Result);
         return result.Deserialize(jsonTypeInfo)
                ?? throw new InvalidOperationException("The tool returned an empty JSON result.");
-    }
-
-    private static void WriteWorkspaceConfiguration(string path, string root)
-    {
-        File.WriteAllText(path, new JsonObject
-        {
-            ["Maieutics"] = new JsonObject
-            {
-                ["Workspace"] = new JsonObject
-                {
-                    ["Root"] = root
-                }
-            }
-        }.ToJsonString());
     }
 
     private sealed record ToolInvocation(object? Result, AgentToolException? Failure);

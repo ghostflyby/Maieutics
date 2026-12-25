@@ -159,13 +159,21 @@ public sealed record AgentToolApprovalScope(string Kind, string Value)
 {
     internal const string ResolverKey = "maieutics.approvalScope";
 
-    internal static AgentToolApprovalScope? Resolve(AIFunction function, JsonElement arguments)
+    internal static AgentToolApprovalScope? Resolve(
+        AIFunction function,
+        JsonElement arguments,
+        AgentSessionId? sessionId = null)
     {
-        if (!function.AdditionalProperties.TryGetValue(ResolverKey, out var value) ||
-            value is not Func<JsonElement, AgentToolApprovalScope?> resolver) return null;
+        if (!function.AdditionalProperties.TryGetValue(ResolverKey, out var value)) return null;
         try
         {
-            return resolver(arguments);
+            return value switch
+            {
+                Func<JsonElement, AgentSessionId?, AgentToolApprovalScope?> sessionResolver =>
+                    sessionResolver(arguments, sessionId),
+                Func<JsonElement, AgentToolApprovalScope?> resolver => resolver(arguments),
+                _ => null
+            };
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

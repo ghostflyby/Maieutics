@@ -117,9 +117,34 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
             loggerFactory ?? NullLoggerFactory.Instance,
             clock,
             pluginApprovalsPath: approvalsPath,
-            skillCatalog: catalog,
-            manifestVariables: variables,
-            workspaceRootAccessor: () => null);
+            skillCatalog: new SingleCatalogSkillSink(catalog),
+            manifestVariables: variables);
+    }
+
+    private sealed class SingleCatalogSkillSink(SkillCatalog catalog) : IPluginSkillSink
+    {
+        private Func<string?, bool>? _enablementSource;
+
+        public void UpdatePluginSkillContribution(
+            string pluginId,
+            IReadOnlyList<SkillDescriptor> descriptors,
+            string? ownerWorkspaceRoot = null) =>
+            catalog.UpdatePluginContribution(pluginId, descriptors);
+
+        public void RemovePluginSkillContribution(string pluginId) =>
+            catalog.RemovePluginContribution(pluginId);
+
+        public void AttachEnablementSource(Func<string?, bool> isEnabled)
+        {
+            _enablementSource = isEnabled;
+            catalog.SetPluginContributionsEnabled(isEnabled(null));
+        }
+
+        public void RefreshPluginEnablement(string? workspaceRoot = null)
+        {
+            if (_enablementSource is { } source)
+                catalog.SetPluginContributionsEnabled(source(workspaceRoot));
+        }
     }
 
     private static async Task<PluginCapabilityService> StartCapabilitiesAsync(

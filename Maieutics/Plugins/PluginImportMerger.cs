@@ -11,7 +11,8 @@ internal sealed record PluginImportEntry(string Key, string Value, bool ValueWas
 internal sealed record PluginImportMergeResult(
     IReadOnlyList<KeyValuePair<string, string>> Imports,
     IReadOnlyList<PluginExclusion> Exclusions,
-    IReadOnlyList<string> Warnings)
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>>? Scopes = null)
 {
     public IReadOnlySet<string> ExcludedPluginIds { get; init; } =
         Exclusions.Select(exclusion => exclusion.PluginId).ToHashSet(StringComparer.Ordinal);
@@ -55,8 +56,15 @@ internal static class PluginImportMerger
 
         var merged = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var ownerByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        var scopedMerged = new SortedDictionary<string, SortedDictionary<string, string>>(StringComparer.Ordinal);
+        var scopedOwners = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
 
-        foreach (var plugin in plugins.OrderBy(plugin => plugin.Id, StringComparer.Ordinal))
+        // Process higher-trust layers first (BuiltIn -> User -> Workspace). Built-in and user
+        // plugins populate top-level imports; workspace plugins land in per-plugin-root import
+        // map scopes so independent workspaces never collide or exclude each other.
+        foreach (var plugin in plugins
+                     .OrderBy(static plugin => plugin.Scope)
+                     .ThenBy(static plugin => plugin.Id, StringComparer.Ordinal))
         {
             if (excluded.Contains(plugin.Id)) continue;
 
@@ -132,6 +140,48 @@ internal static class PluginImportMerger
                 continue;
             }
 
+            if (plugin.Scope == PluginScope.Workspace)
+            {
+                if (staged.Count == 0) continue;
+                var scopeUri = DirectoryScopeUri(plugin.RootDirectory);
+                if (!scopedMerged.TryGetValue(scopeUri, out var scopeMap))
+                {
+                    scopeMap = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                    scopedMerged[scopeUri] = scopeMap;
+                    scopedOwners[scopeUri] = new Dictionary<string, string>(StringComparer.Ordinal);
+                }
+
+                var scopeOwner = scopedOwners[scopeUri];
+                string? scopeConflict = null;
+                foreach (var pair in staged)
+                {
+                    if (scopeMap.TryGetValue(pair.Key, out var existing) && existing != pair.Value)
+                    {
+                        scopeConflict = pair.Key;
+                        break;
+                    }
+                }
+
+                if (scopeConflict is not null)
+                {
+                    exclusions.Add(new PluginExclusion(
+                        plugin.Id,
+                        PluginExclusionReason.ImportMapping,
+                        $"Import '{scopeConflict}' is mapped to '{scopeMap[scopeConflict]}' by plugin '{scopeOwner[scopeConflict]}' and to " +
+                        $"'{staged.First(pair => pair.Key == scopeConflict).Value}' by plugin '{plugin.Id}'; " +
+                        "the later plugin id is excluded."));
+                    excluded.Add(plugin.Id);
+                    continue;
+                }
+
+                foreach (var (key, value) in staged)
+                {
+                    scopeMap[key] = value;
+                    scopeOwner.TryAdd(key, plugin.Id);
+                }
+                continue;
+            }
+
             // Iteration is in ascending plugin-id order, so the current plugin is the
             // lexicographically later one and loses the conflict (§4 R8).
             string? conflictKey = null;
@@ -165,10 +215,24 @@ internal static class PluginImportMerger
             }
         }
 
+        IReadOnlyList<KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>> scopes =
+            scopedMerged.Count == 0
+                ? []
+                : [.. scopedMerged.Select(entry => new KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>(
+                    entry.Key,
+                    [.. entry.Value.Select(pair => new KeyValuePair<string, string>(pair.Key, pair.Value))]))];
+
         return new PluginImportMergeResult(
             [.. merged.Select(pair => new KeyValuePair<string, string>(pair.Key, pair.Value))],
             exclusions,
-            warnings);
+            warnings,
+            scopes);
+    }
+
+    private static string DirectoryScopeUri(string directory)
+    {
+        var fullPath = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return new Uri(fullPath + Path.DirectorySeparatorChar).AbsoluteUri;
     }
 
     private static bool IsPathValue(string value) =>

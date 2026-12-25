@@ -821,7 +821,9 @@ public sealed class PluginHostInvokeTests
         deadline.CancelAfter(Deadline);
         using var workspace = TemporaryWorkspace.Create();
         await File.WriteAllTextAsync(Path.Combine(workspace.Path, "AGENTS.md"), "rules\n", deadline.Token);
-        var capability = new PluginWorkspaceCapabilities(Workspace.Create(workspace.Path, workspace.Path));
+        var capability = new PluginWorkspaceCapabilities(
+            SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)),
+            acquirer: null);
         await using var harness = await CreateHarnessAsync(deadline.Token, workspaceCapabilities: capability);
         harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.WorkspaceRead]);
 

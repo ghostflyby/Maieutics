@@ -127,6 +127,18 @@ export interface WorkspaceText {
 export interface WorkspaceCallOptions {
   /** Optional per-call timeout budget in milliseconds. */
   readonly timeoutMs?: number;
+  /** Optional session id whose bound workspace should be addressed. */
+  readonly sessionId?: string;
+  /** Optional registered workspace root path to address. */
+  readonly workspaceRoot?: string;
+}
+
+/** Per-call options for memory capabilities. */
+export interface MemoryCallOptions {
+  /** Optional per-call timeout budget in milliseconds. */
+  readonly timeoutMs?: number;
+  /** Optional session id for project-scoped memory. */
+  readonly sessionId?: string;
 }
 
 /** Request for one bounded, tool-free auxiliary model completion. */
@@ -310,24 +322,24 @@ export const capabilities: {
   };
   memory: {
     /** Lists notes in one scope. Requires `memory.read`. */
-    list(scope: "user" | "project", options?: { readonly timeoutMs?: number }): Promise<MemoryList>;
+    list(scope: "user" | "project", options?: MemoryCallOptions): Promise<MemoryList>;
     /** Finds one note by scope and id. Requires `memory.read`. */
     find(
       scope: "user" | "project",
       id: string,
-      options?: { readonly timeoutMs?: number },
+      options?: MemoryCallOptions,
     ): Promise<MemoryNote>;
     /** Creates or replaces one note. Requires `memory.write`. */
     write(
       scope: "user" | "project",
       input: MemoryWriteInput,
-      options?: { readonly timeoutMs?: number },
+      options?: MemoryCallOptions,
     ): Promise<MemoryNote>;
     /** Deletes one note by scope and id. Requires `memory.write`. */
     delete(
       scope: "user" | "project",
       id: string,
-      options?: { readonly timeoutMs?: number },
+      options?: MemoryCallOptions,
     ): Promise<MemoryDeleteResult>;
   };
 } = {
@@ -369,6 +381,8 @@ export const capabilities: {
     getRoots(options?: WorkspaceCallOptions): Promise<WorkspaceRoots> {
       return callCapability<WorkspaceRoots>("workspace.read", {
         method: "getRoots",
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+        ...(options?.workspaceRoot === undefined ? {} : { workspaceRoot: options.workspaceRoot }),
       }, options);
     },
 
@@ -376,6 +390,8 @@ export const capabilities: {
       return callCapability<WorkspaceStat>("workspace.read", {
         method: "stat",
         uri,
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+        ...(options?.workspaceRoot === undefined ? {} : { workspaceRoot: options.workspaceRoot }),
       }, options);
     },
 
@@ -388,6 +404,8 @@ export const capabilities: {
         uri,
         ...(options?.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
         ...(options?.maxEntries === undefined ? {} : { maxEntries: options.maxEntries }),
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+        ...(options?.workspaceRoot === undefined ? {} : { workspaceRoot: options.workspaceRoot }),
       }, options);
     },
 
@@ -399,6 +417,8 @@ export const capabilities: {
         method: "readText",
         uri,
         ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+        ...(options?.workspaceRoot === undefined ? {} : { workspaceRoot: options.workspaceRoot }),
       }, options);
     },
   },
@@ -439,27 +459,37 @@ export const capabilities: {
   memory: {
     list(
       scope: "user" | "project",
-      options?: { readonly timeoutMs?: number },
+      options?: MemoryCallOptions,
     ): Promise<MemoryList> {
-      return callCapability<MemoryList>("memory.read", { method: "list", scope }, options);
+      return callCapability<MemoryList>("memory.read", {
+        method: "list",
+        scope,
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      }, options);
     },
 
     find(
       scope: "user" | "project",
       id: string,
-      options?: { readonly timeoutMs?: number },
+      options?: MemoryCallOptions,
     ): Promise<MemoryNote> {
-      return callCapability<MemoryNote>("memory.read", { method: "find", scope, id }, options);
+      return callCapability<MemoryNote>("memory.read", {
+        method: "find",
+        scope,
+        id,
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      }, options);
     },
 
     write(
       scope: "user" | "project",
       input: MemoryWriteInput,
-      options?: { readonly timeoutMs?: number },
+      options?: MemoryCallOptions,
     ): Promise<MemoryNote> {
       return callCapability<MemoryNote>("memory.write", {
         method: "write",
         scope,
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
         input: {
           ...(input.id === undefined ? {} : { id: input.id }),
           text: input.text,
@@ -470,12 +500,13 @@ export const capabilities: {
     delete(
       scope: "user" | "project",
       id: string,
-      options?: { readonly timeoutMs?: number },
+      options?: MemoryCallOptions,
     ): Promise<MemoryDeleteResult> {
       return callCapability<MemoryDeleteResult>("memory.write", {
         method: "delete",
         scope,
         id,
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
       }, options);
     },
   },

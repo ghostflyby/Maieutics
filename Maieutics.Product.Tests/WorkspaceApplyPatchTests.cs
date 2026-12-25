@@ -184,7 +184,7 @@ public sealed class WorkspaceApplyPatchTests
 
     private static WorkspaceEditFunctions CreateFunctions(string root)
     {
-        return new WorkspaceEditFunctions(Workspace.Create(root, root));
+        return new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)));
     }
 
     private static AIFunction Function(IReadOnlyList<AIFunction> functions, string name)

@@ -34,9 +34,8 @@ internal sealed partial class PluginHostManager
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabledCore(context.WorkspaceRoot)) return [];
         PluginDescriptor[] descriptors;
         CancellationToken generation;
         lock (_lifecycleGate)
@@ -47,7 +46,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             descriptors = _contributions.ActiveDescriptors
-                .Where(descriptor => IsPluginActiveLock(descriptor.Id))
+                .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, context.WorkspaceRoot))
                 .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
                 .ToArray();
         }

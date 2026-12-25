@@ -85,8 +85,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly PromptOrchestrator _promptOrchestrator;
     private readonly CompactionPromptOrchestrator _compactionPromptOrchestrator;
     private readonly ISystemPromptSource? _systemPrompts;
-    private readonly Func<string?>? _workspaceRootAccessor;
+    private readonly SessionWorkspaceRouter? _workspaces;
     private readonly Lock _gate = new();
+    private readonly Lock[] _assignWorkspaceStripes = Enumerable.Range(0, 32).Select(static _ => new Lock()).ToArray();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
     internal const int FamilyConnectionCapacity = AgentSessionRegistry.FamilyConnectionCapacity;
     internal int OpenFamilyConnections => _sessionRegistry.OpenFamilyConnections;
@@ -114,27 +115,25 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         IMaieuticsRuntimeConfiguration runtimeConfiguration,
         IMaieuticsModelProfileController modelProfiles,
         ApplicationPaths paths,
-        SkillCatalog skillCatalog,
+        SessionWorkspaceRouter workspaces,
         AgentPlanStore plans,
-        Workspace workspace,
         PromptCompositionReportStore promptReports,
         SubagentProfileRegistry subagentProfiles,
-        IAgentObjectStore? objectStore = null,
-        IObjectReclaimer? reclaimer = null)
+        AgentObjectStoreSlot objectStore)
         : this(
             profileProvider,
             sessionRegistry,
             ownsSessionRegistry: false,
             logger,
-            persistence.Enabled ? objectStore : null,
-            persistence.Enabled ? reclaimer : null,
+            persistence.Enabled ? objectStore.Store : null,
+            persistence.Enabled ? objectStore.Store : null,
             persistence.Enabled ? paths.AgentViewSessionsRoot : null,
             persistence.Enabled ? paths.AgentObjectsRoot : null,
             runtimeConfiguration,
             modelProfiles,
             profileProvider,
             subagentSettings.Options,
-            skillCatalog,
+            skillCatalog: null,
             SessionTitleService.ValidateMode(configuration["Maieutics:Agent:Title:Mode"] ??
                 (configuration.GetValue<bool?>("Maieutics:Agent:AutoTitle") == false ? "manual" : "auto")),
             systemPrompts,
@@ -147,7 +146,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             memory,
             checkpoints,
             plans,
-            () => workspace.RootPath,
+            workspaces,
             promptReports,
             subagentProfiles)
     {
@@ -172,7 +171,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         MemoryStore? memory = null,
         WorkspaceCheckpointStore? checkpoints = null,
         AgentPlanStore? plans = null,
-        Func<string?>? workspaceRootAccessor = null,
         PromptCompositionReportStore? promptReports = null,
         SubagentProfileRegistry? subagentProfiles = null,
         IMaieuticsModelProfileController? modelProfiles = null,
@@ -202,7 +200,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             memory,
             checkpoints,
             plans,
-            workspaceRootAccessor,
+            workspaces: null,
             promptReports,
             subagentProfiles)
     {
@@ -231,12 +229,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         MemoryStore? memory,
         WorkspaceCheckpointStore? checkpoints,
         AgentPlanStore? plans,
-        Func<string?>? workspaceRootAccessor,
+        SessionWorkspaceRouter? workspaces,
         PromptCompositionReportStore? promptReports,
         SubagentProfileRegistry? subagentProfiles)
     {
-        _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
-        _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+        _profileProvider = profileProvider;
+        _sessionRegistry = sessionRegistry;
         _ownsSessionRegistry = ownsSessionRegistry;
         _modelProfiles = modelProfiles;
         _runProfileProvider = runProfileProvider;
@@ -246,13 +244,13 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _plans = plans;
         _viewSessionsRoot = viewSessionsRoot;
         _objectsRoot = objectsRoot;
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _logger = logger;
         _subagents = subagents;
         _interactionTools = interactionTools;
         _systemPrompts = systemPrompts;
         Titles = new SessionTitleService(
             this, titleMode, logger, sessionTitles, runtimeConfiguration);
-        _workspaceRootAccessor = workspaceRootAccessor;
+        _workspaces = workspaces;
         _compactionPromptOrchestrator = new CompactionPromptOrchestrator(
             compactionPrompts, runtimeConfiguration, _logger);
         PromptReports = promptReports ?? new PromptCompositionReportStore();
@@ -262,7 +260,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             new SubagentTaskPromptContributor(),
             new OutputTargetFallbackPromptContributor(OutputTargetFallbackNeeded)
         };
-        if (skillCatalog is not null) contributors.Add(new SkillsPromptContributor(skillCatalog, readTextTool));
+        if (workspaces is not null) contributors.Add(new SkillsPromptContributor(workspaces, readTextTool));
+        else if (skillCatalog is not null) contributors.Add(new SkillsPromptContributor(skillCatalog, readTextTool));
         if (memory is not null) contributors.Add(new MemoryPromptContributor(memory));
         if (systemPrompts is not null)
             contributors.Add(new PluginPromptContributor(systemPrompts, runtimeConfiguration));
@@ -278,9 +277,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     internal PromptOrchestrator PromptOrchestrator => _promptOrchestrator;
 
-    private bool OutputTargetFallbackNeeded()
+    private bool OutputTargetFallbackNeeded(string? workspaceRoot)
     {
-        return _systemPrompts?.IsBuiltInPluginAvailable("builtin:output-target") != true;
+        return _systemPrompts?.IsBuiltInPluginAvailable("builtin:output-target", workspaceRoot) != true;
     }
 
     private string? FamiliesRoot => _sessionRegistry.FamiliesRoot;
@@ -445,7 +444,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     /// <summary>Replaces the foreground session with a fresh one. The previous session stays
     /// live until evicted; its stored history remains.</summary>
-    public AgentSessionId StartNew(SessionWorkspaceAssociation? workspace = null)
+    public AgentSessionId StartNew(
+        SessionWorkspaceAssociation? workspace = null,
+        string? workspaceRoot = null)
     {
         var sessionId = AgentSessionId.Create();
         var wrapper = CreateWrapper();
@@ -456,11 +457,20 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             objectStore: _objectStore,
             sessionId: sessionId);
         IAgentSession session = new TitledAgentSession(runtimeSession, this);
+
+        Workspace? boundWorkspace = null;
+        if (_workspaces is not null)
+        {
+            boundWorkspace = !string.IsNullOrWhiteSpace(workspaceRoot)
+                ? _workspaces.BindWorkspaceRoot(sessionId, workspaceRoot, label: workspace?.Label)
+                : _workspaces.CreateAndBindManaged(sessionId, label: workspace?.Label);
+        }
+
         if (workspace is not null)
         {
             if (store is not null)
             {
-                if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label))
+                if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, boundWorkspace?.RootPath))
                     throw new InvalidOperationException("The new session could not record its workspace association.");
             }
             else
@@ -468,6 +478,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 lock (_gate) _volatileWorkspaces[sessionId] = workspace;
             }
         }
+        else if (boundWorkspace is not null && store is not null)
+        {
+            store.EnsureWorkspaceRoot(sessionId, boundWorkspace.RootPath);
+        }
+
         lock (_gate)
         {
             _live[sessionId.Value.ToString("N")] = new LiveSession(session, wrapper);
@@ -496,21 +511,106 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         lock (_gate) return _volatileWorkspaces.GetValueOrDefault(sessionId);
     }
 
+    /// <summary>Returns the resolved workspace root directory path bound to one session, or null
+    /// when no workspace is bound yet.</summary>
+    internal string? GetSessionWorkspaceRoot(AgentSessionId sessionId) =>
+        _workspaces?.TryGetWorkspaceRoot(sessionId);
+
     /// <summary>Associates an unassociated session with an editor workspace without claiming
-    /// sessions that already carry an association.</summary>
-    internal bool AssignWorkspace(AgentSessionId sessionId, SessionWorkspaceAssociation workspace)
+    /// sessions that already carry an association. Serializes per session stripe and validates/opens
+    /// any requested workspace root before committing so a rejected path never leaves a half-bound
+    /// session.</summary>
+    internal bool AssignWorkspace(
+        AgentSessionId sessionId,
+        SessionWorkspaceAssociation workspace,
+        string? workspaceRoot = null)
+    {
+        string? previousRoot;
+        string? boundRoot;
+
+        var stripe = _assignWorkspaceStripes[(uint)sessionId.GetHashCode() % (uint)_assignWorkspaceStripes.Length];
+        lock (stripe)
+        {
+            previousRoot = _workspaces?.TryGetWorkspaceRoot(sessionId);
+            var assignment = _workspaces is not null
+                ? _workspaces.RunUnderAllocationLock(() => AssignWorkspaceCore(sessionId, workspace, workspaceRoot))
+                : AssignWorkspaceCore(sessionId, workspace, workspaceRoot);
+            if (!assignment.Assigned) return false;
+            boundRoot = assignment.RootPath;
+        }
+
+        if (boundRoot is not null)
+            CleanupReplacedAutoWorkspace(sessionId, previousRoot, boundRoot);
+
+        return true;
+    }
+
+    private (bool Assigned, string? RootPath) AssignWorkspaceCore(
+        AgentSessionId sessionId,
+        SessionWorkspaceAssociation workspace,
+        string? workspaceRoot)
     {
         if (PersistenceEnabled)
         {
             var family = ResolveFamily(sessionId) ?? sessionId;
-            return RequiredStore(family).AssignWorkspace(sessionId, workspace.Id, workspace.Label);
+            var store = RequiredStore(family);
+            if (store.FindSession(sessionId) is { WorkspaceId: { Length: > 0 } })
+                return (false, null);
+
+            var targetWorkspace = OpenAssignmentWorkspace(workspaceRoot, workspace.Label);
+            if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, targetWorkspace?.RootPath))
+                return (false, null);
+
+            var root = targetWorkspace?.RootPath;
+            if (root is not null && _workspaces is not null)
+                _workspaces.RecordWorkspaceRootInMemory(sessionId, root);
+            return (true, root);
         }
 
         lock (_gate)
         {
-            if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
+            if (_volatileWorkspaces.ContainsKey(sessionId)) return (false, null);
+        }
+
+        var volatileTarget = OpenAssignmentWorkspace(workspaceRoot, workspace.Label);
+        lock (_gate)
+        {
+            if (_volatileWorkspaces.ContainsKey(sessionId)) return (false, null);
             _volatileWorkspaces[sessionId] = workspace;
-            return true;
+        }
+
+        var volatileRoot = volatileTarget?.RootPath;
+        if (volatileRoot is not null && _workspaces is not null)
+            _workspaces.RecordWorkspaceRootInMemory(sessionId, volatileRoot);
+        return (true, volatileRoot);
+    }
+
+    private Workspace? OpenAssignmentWorkspace(string? workspaceRoot, string label) =>
+        string.IsNullOrWhiteSpace(workspaceRoot) || _workspaces is null
+            ? null
+            : _workspaces.Registry.TryGetByPath(workspaceRoot)
+              ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, label);
+
+    private void CleanupReplacedAutoWorkspace(
+        AgentSessionId sessionId,
+        string? previousRoot,
+        string currentRoot)
+    {
+        if (_workspaces is null ||
+            string.IsNullOrWhiteSpace(previousRoot) ||
+            WorkspacePaths.Equals(previousRoot, currentRoot))
+            return;
+
+        try
+        {
+            _workspaces.TryDeleteUnreferencedEmptyManaged(previousRoot, sessionId);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Could not clean up replaced auto-allocated workspace '{WorkspaceRoot}'.",
+                previousRoot);
         }
     }
 
@@ -562,6 +662,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             forkPointSeq,
             objectStore: _objectStore);
         var inherited = GetTitleState(sourceId);
+        if (_workspaces?.TryGetWorkspaceRoot(sourceId) is { } sourceWorkspaceRoot)
+            _workspaces.BindWorkspaceRoot(forkId, sourceWorkspaceRoot);
         IAgentSession forked = new TitledAgentSession(runtimeFork, this);
         lock (_gate)
         {
@@ -641,6 +743,32 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                     if (member.Id != family) _sessionRegistry.RecordFamilyOwner(member.Id, family);
             }
             descriptors.AddRange(members);
+        }
+
+        if (_workspaces is not null)
+        {
+            for (var index = 0; index < descriptors.Count; index++)
+            {
+                var descriptor = descriptors[index];
+                var canonical = _workspaces.Registry.CanonicalizeWorkspaceRoot(descriptor.WorkspaceRoot);
+                if (!string.Equals(canonical, descriptor.WorkspaceRoot, StringComparison.Ordinal))
+                {
+                    descriptors[index] = new AgentSessionDescriptor(
+                        descriptor.Id,
+                        descriptor.CreatedAt,
+                        descriptor.LastActivityAt,
+                        descriptor.TurnCount,
+                        descriptor.Title,
+                        descriptor.Preview,
+                        canonical,
+                        descriptor.ParentSessionId,
+                        descriptor.ForkPointSeq,
+                        descriptor.Archived,
+                        descriptor.Pinned,
+                        descriptor.WorkspaceId,
+                        descriptor.WorkspaceLabel);
+                }
+            }
         }
 
         return
@@ -813,8 +941,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         var familyId = ResolveFamily(sessionId);
         if (familyId is not { } resolved) return null;
 
-        return RequiredStore(resolved).ListSessions()
-            .FirstOrDefault(session => session.Id == sessionId);
+        return RequiredStore(resolved).FindSession(sessionId);
     }
 
     /// <summary>Loads one stored session's committed transcript across family databases, or
@@ -913,6 +1040,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         }
 
         if (wasForeground) StartNew(replacementWorkspace);
+        _workspaces?.ForgetSession(sessionId);
         _plans?.Forget(sessionId);
         _logger.LogInformation("Deleted session {SessionId}.", sessionId.Value.ToString("N"));
         return SessionDeleteOutcome.Deleted;
@@ -1043,7 +1171,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentSessionId sourceId,
         int forkPointSeq)
     {
-        var source = store.ListSessions().FirstOrDefault(session => session.Id == sourceId);
+        var source = store.FindSession(sourceId);
         var display = source?.Title ?? source?.Preview;
         if (string.IsNullOrWhiteSpace(display)) return null;
 
@@ -1127,8 +1255,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private IAgentRunProfileProvider ProviderFor(MaieuticsSessionProfileProvider? wrapper, AgentSessionId sessionId)
     {
         var inner = wrapper ?? _profileProvider;
+        Func<string?> workspaceRoot = () => _workspaces?.Resolve(sessionId).RootPath;
         var composed = new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptOrchestrator,
-            _compactionPromptOrchestrator, _systemPrompts, _workspaceRootAccessor, () => InteractionFor(sessionId),
+            _compactionPromptOrchestrator, _systemPrompts, workspaceRoot, () => InteractionFor(sessionId),
             _objectStore is not null, BuildPromptHostState);
         return new TitleProfileProvider(composed, Titles, sessionId);
     }
@@ -1162,8 +1291,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             var settings = interaction();
             var availableInteractionTools = interactionTools is null
                 ? null : interactionTools with { HumanRequests = settings.HumanRequests };
-            var lease = await inner.AcquireAsync(cancellationToken).ConfigureAwait(false) ??
-                        throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
+            var resolvedWorkspaceRoot = workspaceRootAccessor?.Invoke();
+            var lease = (inner is IWorkspaceScopedRunProfileProvider scoped
+                            ? await scoped.AcquireAsync(resolvedWorkspaceRoot, cancellationToken).ConfigureAwait(false)
+                            : await inner.AcquireAsync(cancellationToken).ConfigureAwait(false))
+                        ?? throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
             var profile = lease.Profile;
             var innerOptions = profile.Options;
             var adjusted = new AgentRunProfile(
@@ -1188,10 +1320,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                         }),
                     ComposeInstructions = innerOptions.ComposeInstructions ?? (async (request, ct) =>
                     {
+                        var currentWorkspaceRoot = workspaceRootAccessor?.Invoke();
                         var context = PromptComposeContext.Create(
                             request,
-                            workspaceRootAccessor?.Invoke(),
-                            systemPrompts?.ActiveExtensionPoints().ToHashSet(StringComparer.Ordinal),
+                            currentWorkspaceRoot,
+                            systemPrompts?.ActiveExtensionPoints(currentWorkspaceRoot).ToHashSet(StringComparer.Ordinal),
                             hostStateAccessor(request.SessionId));
                         var result = await promptOrchestrator.ComposeAsync(
                             context,

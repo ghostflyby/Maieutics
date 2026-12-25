@@ -76,7 +76,7 @@ public sealed class ResourceUrlRegistryTests
         using var workspace = TemporaryWorkspace.Create();
         await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "content", TestContext.Current.CancellationToken);
 
-        var provider = new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path));
+        var provider = new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
 
         Assert.True(ResourceRegistry.TryParseUri("workspace://local/a.txt", out _));
         var read = await provider.ReadAsync(
@@ -96,7 +96,7 @@ public sealed class ResourceUrlRegistryTests
     {
         using var workspace = TemporaryWorkspace.Create();
         Directory.CreateDirectory(Path.Combine(workspace.Path, "folder"));
-        var provider = new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path));
+        var provider = new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
 
         Func<Task> notFile = async () => await provider.ReadAsync(
             "workspace://local/folder",
@@ -122,7 +122,7 @@ public sealed class ResourceUrlRegistryTests
             new string('x', 64),
             Encoding.UTF8,
             TestContext.Current.CancellationToken);
-        var provider = new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path));
+        var provider = new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
 
         Func<Task> tooLarge = async () => await provider.ReadAsync(
             "workspace://local/big.txt",

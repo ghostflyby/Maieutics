@@ -108,7 +108,7 @@ public sealed class ReplControlChannelIntegrationTests
         var socketPath = ReplControlHost.CreateSocketPath();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-tools-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
-        var functions = new WorkspaceFunctions(Workspace.Create(workspaceRoot, workspaceRoot)).Functions;
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspaceRoot, workspaceRoot))).Functions;
         var controlHost = new ReplControlHost(
             socketPath,
             registry,

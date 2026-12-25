@@ -182,9 +182,7 @@ public sealed class MaieuticsConfigurationTests
         {
             using (new EnvironmentVariableScope(new Dictionary<string, string?>
             {
-                ["MAIEUTICS_CONFIG"] = null,
-                ["MAIEUTICS_WORKSPACE"] = null,
-                ["Maieutics__Workspace__Root"] = null
+                ["MAIEUTICS_CONFIG"] = null
             }))
             {
                 var builder = MaieuticsHost.CreateApplicationBuilder(
@@ -196,9 +194,14 @@ public sealed class MaieuticsConfigurationTests
                 Assert.Equal(fullDataRoot, paths.DataRoot);
                 Assert.Equal(Path.Combine(fullDataRoot, "agent", "families"), paths.AgentFamiliesRoot);
                 Assert.Equal(Path.Combine(fullDataRoot, "plugin-approvals.json"), paths.PluginApprovalsPath);
-                Assert.Equal(
-                    Path.Combine(fullDataRoot, "workspaces"),
-                    host.Services.GetRequiredService<Workspace>().Capture().RootPath);
+                var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
+                Assert.Equal(WorkspacePaths.Normalize(Path.Combine(fullDataRoot, "workspaces")), registry.ManagedRoot);
+                var router = host.Services.GetRequiredService<SessionWorkspaceRouter>();
+                var first = router.Resolve(AgentSessionId.Create());
+                var second = router.Resolve(AgentSessionId.Create());
+                Assert.NotEqual(first.RootPath, second.RootPath);
+                Assert.StartsWith(registry.ManagedRoot, first.RootPath, WorkspacePaths.PathComparison);
+                Assert.StartsWith(registry.ManagedRoot, second.RootPath, WorkspacePaths.PathComparison);
             }
         }
         finally

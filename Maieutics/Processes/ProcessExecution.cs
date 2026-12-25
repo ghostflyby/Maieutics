@@ -74,7 +74,7 @@ internal sealed class ProcessExecution
         bool allowTerminalInputAfterApproval = false, bool rememberable = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var plan = _sandbox.Plan(policy, executable, arguments, outsideSandbox, workingDirectory, hasTerminal);
+        var plan = _sandbox.Plan(policy, executable, arguments, outsideSandbox, workingDirectory, hasTerminal, sessionId);
         if (plan is ProcessLaunchPlan.LaunchPlan launch) return launch;
         if (plan is ProcessLaunchPlan.DeniedPlan denied)
             throw new AgentToolException(denialCode, denied.Reason);

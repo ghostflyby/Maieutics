@@ -10,6 +10,7 @@ import type {
   SkillChoice,
 } from "../maieutics-ui/mod.ts";
 import type { HistoryHit, HistorySearchPage } from "../maieutics-frontend/frontendConversation.ts";
+import type { WorkspaceInfo } from "../maieutics-frontend/frontendProtocol.ts";
 import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
 import type {
   AppearanceModel,
@@ -163,6 +164,13 @@ export interface BrowserConnectedShellModel {
   readonly inspectorOpen: boolean;
   readonly sidebar: {
     readonly workspace: string;
+    readonly workspacePicker?: {
+      readonly workspaces: readonly WorkspaceInfo[];
+      readonly selectedRoot?: string;
+      readonly onSelect: (rootPath: string | undefined) => void;
+      readonly onCreateManaged: (name?: string) => void;
+      readonly onOpenPath: (rootPath: string) => void;
+    };
     readonly filter: string;
     readonly modal: boolean;
     readonly inert: boolean;

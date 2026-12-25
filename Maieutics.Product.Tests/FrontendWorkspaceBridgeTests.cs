@@ -8,6 +8,7 @@ using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
 
@@ -121,7 +122,7 @@ public sealed class FrontendWorkspaceBridgeTests
         await using var harness = BridgeHarness.Create();
         var logger = new BridgeLogger();
         harness.DiskFrontend.AnswerText["private-file"] = "private-result-content";
-        var bridge = new FrontendWorkspaceBridge(harness.Sockets, harness.Registry, harness.Workspace, logger);
+        var bridge = new FrontendWorkspaceBridge(harness.Sockets, harness.Registry, SessionWorkspaceRouter.Fixed(harness.Workspace), logger);
         var channel = bridge.Acquire(BridgeHarness.SessionId)
                       ?? throw new InvalidOperationException("The test frontend did not acquire the bridge.");
 
@@ -159,7 +160,7 @@ public sealed class FrontendWorkspaceBridgeTests
         });
         try
         {
-            var bridge = new FrontendWorkspaceBridge(sockets, registry, harness.Workspace, logger)
+            var bridge = new FrontendWorkspaceBridge(sockets, registry, SessionWorkspaceRouter.Fixed(harness.Workspace), logger)
             {
                 RequestTimeout = TimeSpan.Zero
             };
@@ -285,7 +286,7 @@ public sealed class FrontendWorkspaceBridgeTests
         await File.WriteAllTextAsync(Path.Combine(appFolder, "inside.cs"), "inside disk\n", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "docs", "outside.cs"), "outside disk\n", TestContext.Current.CancellationToken);
         harness.DiskFrontend.AnswerText["inside.cs"] = "inside buffer\n";
-        var functions = new WorkspaceFunctions(harness.Workspace, bridge: harness.Bridge);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: harness.Bridge);
         var read = functions.Functions.Single(static function => function.Name == "read_text");
 
         var inside = (JsonElement)(await read.InvokeAsync(
@@ -308,7 +309,7 @@ public sealed class FrontendWorkspaceBridgeTests
         Directory.CreateDirectory(appFolder);
         harness.DiskFrontend.CoverageRoot = appFolder;
         await File.WriteAllTextAsync(Path.Combine(appFolder, "covered.txt"), "covered one\n", TestContext.Current.CancellationToken);
-        var edit = new WorkspaceEditFunctions(harness.Workspace, bridge: harness.Bridge);
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: harness.Bridge);
         var patch = edit.Functions.Single(static function => function.Name == "apply_patch");
 
         var result = (JsonElement)(await patch.InvokeAsync(
@@ -334,7 +335,7 @@ public sealed class FrontendWorkspaceBridgeTests
         Directory.CreateDirectory(Path.Combine(harness.Root, "docs"));
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "docs", "cell.ts"), "native\n", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(Path.Combine(appFolder, "cell.ts"), "served\n", TestContext.Current.CancellationToken);
-        var functions = new WorkspaceBridgeFunctions(harness.Workspace, harness.Bridge);
+        var functions = new WorkspaceBridgeFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), harness.Bridge);
         var read = functions.Functions.Single(static function => function.Name == "workspace_fs_read");
 
         var uncovered = await Record.ExceptionAsync(async () => await read.InvokeAsync(
@@ -356,7 +357,7 @@ public sealed class FrontendWorkspaceBridgeTests
         await using var harness = BridgeHarness.Create();
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "a.cs"), "line one\nline two\n", TestContext.Current.CancellationToken);
         harness.DiskFrontend.AnswerText["a.cs"] = "buffer one\nbuffer two\nbuffer three\n";
-        var functions = new WorkspaceFunctions(harness.Workspace, bridge: harness.Bridge);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: harness.Bridge);
         var read = functions.Functions.Single(static function => function.Name == "read_text");
 
         var result = (JsonElement)(await read.InvokeAsync(
@@ -375,7 +376,7 @@ public sealed class FrontendWorkspaceBridgeTests
             Path.Combine(harness.Root, "sub", "a.cs"),
             "alpha needle beta\nsecond line\n",
             TestContext.Current.CancellationToken);
-        var functions = new WorkspaceFunctions(harness.Workspace, bridge: harness.Bridge);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: harness.Bridge);
         var search = functions.Functions.Single(static function => function.Name == "search_text");
 
         var result = (JsonElement)(await search.InvokeAsync(
@@ -415,7 +416,7 @@ public sealed class FrontendWorkspaceBridgeTests
         Directory.CreateDirectory(Path.Combine(workspace.Path, "generated"));
         await File.WriteAllTextAsync(Path.Combine(workspace.Path, "keep.ts"), "needle\n", cancellationToken);
         await File.WriteAllTextAsync(Path.Combine(workspace.Path, "generated", "drop.ts"), "needle\n", cancellationToken);
-        var functions = new WorkspaceFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)));
         var search = functions.Functions.Single(static function => function.Name == "search_text");
 
         var result = (JsonElement)(await search.InvokeAsync(new AIFunctionArguments(
@@ -480,7 +481,7 @@ public sealed class FrontendWorkspaceBridgeTests
             "maieutics/fs/local/delete",
             "maieutics/dirty",
         ];
-        var functions = new WorkspaceFunctions(harness.Workspace, bridge: harness.Bridge);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: harness.Bridge);
         var search = functions.Functions.Single(static function => function.Name == "search_text");
         var read = functions.Functions.Single(static function => function.Name == "read_text");
 
@@ -505,7 +506,7 @@ public sealed class FrontendWorkspaceBridgeTests
         harness.DiskFrontend.CoverageRoot = appFolder;
         Directory.CreateDirectory(Path.Combine(harness.Root, "docs"));
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "docs", "x.ts"), "needle here\n", TestContext.Current.CancellationToken);
-        var functions = new WorkspaceFunctions(harness.Workspace, bridge: harness.Bridge);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: harness.Bridge);
         var search = functions.Functions.Single(static function => function.Name == "search_text");
 
         var result = (JsonElement)(await search.InvokeAsync(
@@ -521,7 +522,7 @@ public sealed class FrontendWorkspaceBridgeTests
     {
         await using var harness = BridgeHarness.Create();
         var functions = new WorkspaceEditFunctions(
-            harness.Workspace,
+            SessionWorkspaceRouter.Fixed(harness.Workspace),
             acquirer: TestPermissionPolicies.Unconfigured(),
             bridge: harness.Bridge);
         var write = functions.Functions.Single(static function => function.Name == "write_text");
@@ -553,7 +554,7 @@ public sealed class FrontendWorkspaceBridgeTests
     {
         await using var harness = BridgeHarness.Create();
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "code.cs"), "int a = 1;\nint b = 2;\n", TestContext.Current.CancellationToken);
-        var edit = new WorkspaceEditFunctions(harness.Workspace, bridge: harness.Bridge);
+        var edit = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: harness.Bridge);
 
         var editText = edit.Functions.Single(static function => function.Name == "edit_text");
         var edited = (JsonElement)(await editText.InvokeAsync(
@@ -589,7 +590,7 @@ public sealed class FrontendWorkspaceBridgeTests
     {
         await using var harness = BridgeHarness.Create();
         await File.WriteAllTextAsync(Path.Combine(harness.Root, "cell.ts"), "const x = 1;\n", TestContext.Current.CancellationToken);
-        var functions = new WorkspaceBridgeFunctions(harness.Workspace, harness.Bridge);
+        var functions = new WorkspaceBridgeFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), harness.Bridge);
         var read = functions.Functions.Single(static function => function.Name == "workspace_fs_read");
         var list = functions.Functions.Single(static function => function.Name == "workspace_fs_list");
 
@@ -603,7 +604,7 @@ public sealed class FrontendWorkspaceBridgeTests
             TestContext.Current.CancellationToken))!;
         Assert.Equal("workspace://local/", listing.GetProperty("uri").GetString());
 
-        var inactive = new WorkspaceBridgeFunctions(harness.Workspace, bridge: null);
+        var inactive = new WorkspaceBridgeFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), bridge: null);
         var fallback = await Record.ExceptionAsync(async () => await inactive.Functions
             .Single(static function => function.Name == "workspace_fs_read")
             .InvokeAsync(
@@ -623,7 +624,7 @@ public sealed class FrontendWorkspaceBridgeTests
         // script surface must keep the workspace-root baseline, not deny by default — the
         // shim's fallback signal is bridge inactivity, never a permission failure.
         var functions = new WorkspaceBridgeFunctions(
-            harness.Workspace,
+            SessionWorkspaceRouter.Fixed(harness.Workspace),
             harness.Bridge,
             acquirer: TestPermissionPolicies.Unconfigured());
 
@@ -655,7 +656,7 @@ public sealed class FrontendWorkspaceBridgeTests
             ],
             new VariableTable(new NullVariableSource()));
         var functions = new WorkspaceBridgeFunctions(
-            harness.Workspace,
+            SessionWorkspaceRouter.Fixed(harness.Workspace),
             harness.Bridge,
             acquirer: TestPermissionPolicies.Unconfigured(),
             replPolicyLookup: id => id == BridgeHarness.SessionId ? replPolicy : null);
@@ -685,14 +686,14 @@ public sealed class FrontendWorkspaceBridgeTests
 
         // The bridged model write (IDE attached) and the local write (no bridge) deny with
         // the same code: attaching a frontend never changes what a session may write.
-        var bridged = new WorkspaceEditFunctions(harness.Workspace, acquirer: acquirer, bridge: harness.Bridge);
+        var bridged = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), acquirer: acquirer, bridge: harness.Bridge);
         var bridgedWrite = bridged.Functions.Single(static function => function.Name == "write_text");
         var bridgedFailure = await Record.ExceptionAsync(async () => await bridgedWrite.InvokeAsync(
             harness.ScriptArguments("""{"uri":"workspace://local/docs/notes.md","content":"x"}"""),
             TestContext.Current.CancellationToken));
         Assert.Equal("workspace_write_forbidden", Assert.IsType<AgentToolException>(bridgedFailure).Code);
 
-        var local = new WorkspaceEditFunctions(harness.Workspace, acquirer: acquirer);
+        var local = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(harness.Workspace), acquirer: acquirer);
         var localWrite = local.Functions.Single(static function => function.Name == "write_text");
         var localFailure = await Record.ExceptionAsync(async () => await localWrite.InvokeAsync(
             harness.ScriptArguments("""{"uri":"workspace://local/docs/notes.md","content":"x"}"""),
@@ -715,7 +716,7 @@ public sealed class FrontendWorkspaceBridgeTests
         Directory.CreateDirectory(Path.Combine(project, ".agents", "skills"));
         workspace.OpenLink(project, "linked");
         var functions = new WorkspaceBridgeFunctions(
-            workspace,
+            SessionWorkspaceRouter.Fixed(workspace),
             harness.Bridge,
             acquirer: TestPermissionPolicies.Unconfigured());
         var write = functions.Functions.Single(static function => function.Name == "workspace_fs_write");
@@ -800,14 +801,14 @@ public sealed class FrontendWorkspaceBridgeTests
             Directory.CreateDirectory(Root);
             Workspace = Workspace.Create(Root, Root);
             DiskFrontend = new FakeDiskFrontend(Root);
-            Bridge = new FrontendWorkspaceBridge(Sockets, Registry, Workspace) { RequestTimeout = BridgeTimeout };
+            Bridge = new FrontendWorkspaceBridge(Sockets, Registry, SessionWorkspaceRouter.Fixed(Workspace), NullLogger<FrontendWorkspaceBridge>.Instance) { RequestTimeout = BridgeTimeout };
             AttachFrontend();
         }
 
         public static BridgeHarness Create() => new();
 
         public FrontendWorkspaceBridge CreateBridge() =>
-            new(Sockets, Registry, Workspace) { RequestTimeout = BridgeTimeout };
+            new(Sockets, Registry, SessionWorkspaceRouter.Fixed(Workspace), NullLogger<FrontendWorkspaceBridge>.Instance) { RequestTimeout = BridgeTimeout };
 
         /// <summary>Announces one socket whose send delegate plays the answering
         /// extension host: parse the ide.request frame, serve from the local disk

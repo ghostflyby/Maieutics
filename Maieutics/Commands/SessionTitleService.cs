@@ -320,7 +320,8 @@ internal sealed class SessionTitleService : IAsyncDisposable
                 result = await _titleSource.GetSessionTitleAsync(
                     new SessionTitleContext(
                         job.Request, job.Answer, job.State.Title,
-                        job.Lease.Profile.ModelIdentity?.ProfileId.Value),
+                        job.Lease.Profile.ModelIdentity?.ProfileId.Value,
+                        _sessions.GetSessionWorkspaceRoot(job.Id)),
                     provider,
                     null,
                     job.Token).ConfigureAwait(false);

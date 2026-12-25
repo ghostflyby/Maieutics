@@ -451,3 +451,33 @@ function assertThrowsInvalidContext(value: Parameters<typeof validateContextChoi
   assert(thrown instanceof Error);
   assertEquals((thrown as { code?: unknown }).code, "invalid_request");
 }
+
+Deno.test("context skill queries forward session scope to client.skills", async () => {
+  const scopes: Array<{ sessionId?: string; workspaceRoot?: string } | undefined> = [];
+  const client = fakeClient({
+    skills: (
+      _signal?: AbortSignal,
+      scope?: { sessionId?: string; workspaceRoot?: string },
+    ) => {
+      scopes.push(scope);
+      return Promise.resolve({ skills: [{ name: "review", description: "Review changes" }] });
+    },
+  });
+  const scope = { sessionId: "session-42" };
+  const choices = await loadContextChoices(
+    client,
+    new ComposerPickerRegistry(),
+    new AbortController().signal,
+    localize,
+    scope,
+  );
+  assertEquals(choices.status, "ready");
+  await assertContextSkillAvailable(
+    client,
+    "review",
+    new AbortController().signal,
+    localize,
+    scope,
+  );
+  assertEquals(scopes, [scope, scope]);
+});

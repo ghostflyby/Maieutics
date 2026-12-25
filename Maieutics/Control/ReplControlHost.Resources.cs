@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Execution;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -39,12 +40,19 @@ internal sealed partial class ReplControlHost
             return;
         }
 
+        var peerProcessId = GetAttestedProcessId(context);
+        AgentSessionId? ownerSessionId = peerProcessId > 0 &&
+                                         _registry.TryGetOwnerSession(peerProcessId, out var ownerSession) &&
+                                         AgentSessionId.TryParse(ownerSession, out var parsedOwner)
+            ? parsedOwner
+            : null;
+
         ResourceReadResult read;
         try
         {
             read = await provider.ReadAsync(
                 uri,
-                new ResourceReadRequest(ReplControlLimits.MaximumResourceBytes),
+                new ResourceReadRequest(ReplControlLimits.MaximumResourceBytes, ownerSessionId),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (ResourceException exception)

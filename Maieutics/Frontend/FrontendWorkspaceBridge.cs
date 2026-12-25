@@ -5,7 +5,6 @@ using System.Text.Json.Serialization;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Frontend;
 
@@ -21,12 +20,16 @@ namespace Maieutics.Frontend;
 ///     answer is absorbed process-wide and the bridge reports itself inactive, which
 ///     returns every workspace tool to local I/O — the coherent pre-bridge behavior.
 /// </summary>
-internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
+internal sealed class FrontendWorkspaceBridge(
+    FrontendIdeSockets sockets,
+    IdeRequestRegistry requests,
+    SessionWorkspaceRouter workspaces,
+    ILogger<FrontendWorkspaceBridge> logger) : IWorkspaceIoBridge
 {
-    private readonly FrontendIdeSockets _sockets;
-    private readonly IdeRequestRegistry _requests;
-    private readonly Workspace _workspace;
-    private readonly ILogger<FrontendWorkspaceBridge> _logger;
+    private readonly FrontendIdeSockets _sockets = sockets;
+    private readonly IdeRequestRegistry _requests = requests;
+    private readonly SessionWorkspaceRouter _workspaces = workspaces;
+    private readonly ILogger<FrontendWorkspaceBridge> _logger = logger;
 
     /// <summary>The elected authority's coverage: the physical directory prefixes of
     /// the workspace folders it answered at election time (ADR 0042 decision 12's
@@ -39,18 +42,6 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
 
     private volatile bool _cohortPredates;
 
-    public FrontendWorkspaceBridge(
-        FrontendIdeSockets sockets,
-        IdeRequestRegistry requests,
-        Workspace workspace,
-        ILogger<FrontendWorkspaceBridge>? logger = null)
-    {
-        _sockets = sockets ?? throw new ArgumentNullException(nameof(sockets));
-        _requests = requests ?? throw new ArgumentNullException(nameof(requests));
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
-        _logger = logger ?? NullLogger<FrontendWorkspaceBridge>.Instance;
-    }
-
     /// <summary>How long one bridge request waits for the frontend's answer before the
     /// typed timeout. Internal-settable so integration tests shrink the wait.</summary>
     internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
@@ -60,18 +51,26 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
     {
         if (_cohortPredates) return null;
 
+        AgentSessionId? parsedSession = !string.IsNullOrWhiteSpace(sessionId) &&
+                                        AgentSessionId.TryParse(sessionId, out var parsed)
+            ? parsed
+            : null;
         return _sockets.TryGetAuthority(sessionId) is { } authority
-            ? new Channel(this, authority)
+            ? new Channel(this, authority, parsedSession)
             : null;
     }
 
     /// <summary>The coverage ruling's kernel half: the physical path must sit under
     /// (or be) one of the authority's workspace-folder roots; anything else falls
     /// back to the local channel per call.</summary>
-    private async Task EnsureCoveredAsync(IdeAnnouncerHandle authority, IReadOnlyList<string> segments, CancellationToken cancellationToken)
+    private async Task EnsureCoveredAsync(
+        IdeAnnouncerHandle authority,
+        AgentSessionId? sessionId,
+        IReadOnlyList<string> segments,
+        CancellationToken cancellationToken)
     {
         var roots = await GetCoverageAsync(authority, cancellationToken).ConfigureAwait(false);
-        var target = _workspace.Capture().ToPhysicalPath(segments);
+        var target = _workspaces.Resolve(sessionId).Capture().ToPhysicalPath(segments);
         if (!IsCovered(target, roots))
             throw new WorkspaceBridgeCoverageException(target);
     }
@@ -114,7 +113,7 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
 
             try
             {
-                roots.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(parsed.LocalPath)));
+                roots.Add(WorkspacePaths.Normalize(parsed.LocalPath));
             }
             catch (Exception exception) when (
                 exception is ArgumentException or NotSupportedException or PathTooLongException)
@@ -127,8 +126,8 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
 
     private static bool IsCovered(string target, string[] roots)
     {
-        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var normalized = WorkspacePaths.Normalize(target);
+        var comparison = WorkspacePaths.PathComparison;
         foreach (var root in roots)
         {
             if (string.Equals(normalized, root, comparison)) return true;
@@ -143,16 +142,17 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
 
     private sealed class Channel(
         FrontendWorkspaceBridge owner,
-        IdeAnnouncerHandle authority) : WorkspaceBridgeChannel
+        IdeAnnouncerHandle authority,
+        AgentSessionId? sessionId) : WorkspaceBridgeChannel
     {
         public override async Task<string> ReadTextAsync(
             IReadOnlyList<string> segments,
             int maximumBytes,
             CancellationToken cancellationToken)
         {
-            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
+            await owner.EnsureCoveredAsync(authority, sessionId, segments, cancellationToken).ConfigureAwait(false);
             var parameters = JsonSerializer.SerializeToElement(
-                new FsLocalReadParams(PhysicalUri(owner._workspace, segments)),
+                new FsLocalReadParams(PhysicalUri(owner._workspaces.Resolve(sessionId), segments)),
                 BridgeJsonContext.Default.FsLocalReadParams);
             var answer = await owner
                 .SendAsync(authority, "maieutics/fs/local/read", parameters, cancellationToken)
@@ -166,9 +166,9 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
             int maximumEntries,
             CancellationToken cancellationToken)
         {
-            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
+            await owner.EnsureCoveredAsync(authority, sessionId, segments, cancellationToken).ConfigureAwait(false);
             var parameters = JsonSerializer.SerializeToElement(
-                new FsLocalListParams(PhysicalUri(owner._workspace, segments), maximumEntries),
+                new FsLocalListParams(PhysicalUri(owner._workspaces.Resolve(sessionId), segments), maximumEntries),
                 BridgeJsonContext.Default.FsLocalListParams);
             var answer = await owner
                 .SendAsync(authority, "maieutics/fs/local/list", parameters, cancellationToken)
@@ -210,10 +210,10 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
             bool createExclusive,
             CancellationToken cancellationToken)
         {
-            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
+            await owner.EnsureCoveredAsync(authority, sessionId, segments, cancellationToken).ConfigureAwait(false);
             var parameters = JsonSerializer.SerializeToElement(
                 new FsLocalWriteParams(
-                    PhysicalUri(owner._workspace, segments),
+                    PhysicalUri(owner._workspaces.Resolve(sessionId), segments),
                     content,
                     expectedContentHash,
                     createExclusive),
@@ -227,9 +227,9 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
             IReadOnlyList<string> segments,
             CancellationToken cancellationToken)
         {
-            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
+            await owner.EnsureCoveredAsync(authority, sessionId, segments, cancellationToken).ConfigureAwait(false);
             var parameters = JsonSerializer.SerializeToElement(
-                new FsLocalDeleteParams(PhysicalUri(owner._workspace, segments)),
+                new FsLocalDeleteParams(PhysicalUri(owner._workspaces.Resolve(sessionId), segments)),
                 BridgeJsonContext.Default.FsLocalDeleteParams);
             await owner
                 .SendAsync(authority, "maieutics/fs/local/delete", parameters, cancellationToken)
@@ -239,9 +239,9 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
         internal override async Task RestoreAsync(IReadOnlyList<string> segments, string? content,
             string expectedRevision, CancellationToken cancellationToken)
         {
-            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
+            await owner.EnsureCoveredAsync(authority, sessionId, segments, cancellationToken).ConfigureAwait(false);
             var parameters = JsonSerializer.SerializeToElement(
-                new FsLocalRestoreParams(PhysicalUri(owner._workspace, segments), content, expectedRevision),
+                new FsLocalRestoreParams(PhysicalUri(owner._workspaces.Resolve(sessionId), segments), content, expectedRevision),
                 BridgeJsonContext.Default.FsLocalRestoreParams);
             try
             {
@@ -265,10 +265,10 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
             bool respectIgnore,
             CancellationToken cancellationToken)
         {
-            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
+            await owner.EnsureCoveredAsync(authority, sessionId, segments, cancellationToken).ConfigureAwait(false);
             var parameters = JsonSerializer.SerializeToElement(
                 new FsLocalSearchParams(
-                    PhysicalUri(owner._workspace, segments),
+                    PhysicalUri(owner._workspaces.Resolve(sessionId), segments),
                     query,
                     regex,
                     caseSensitive,
@@ -329,8 +329,8 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
         {
             if (segments.Count == 0) return;
 
-            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
-            var fileUri = new Uri(owner._workspace.Capture().ToPhysicalPath(segments)).AbsoluteUri;
+            await owner.EnsureCoveredAsync(authority, sessionId, segments, cancellationToken).ConfigureAwait(false);
+            var fileUri = new Uri(owner._workspaces.Resolve(sessionId).Capture().ToPhysicalPath(segments)).AbsoluteUri;
             var buffer = new MemoryStream();
             await using (var writer = new Utf8JsonWriter(buffer))
             {

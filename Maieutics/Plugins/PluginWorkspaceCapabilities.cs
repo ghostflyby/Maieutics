@@ -10,25 +10,15 @@ using Maieutics.Permissions;
 namespace Maieutics.Plugins;
 
 /// <summary>Kernel-side implementation of the read-only <c>workspace.read</c> capability.
-/// Every call resolves through a live workspace snapshot, so containment, mounted-link
-/// health, and the global workspace read policy apply without any Deno filesystem grant.
-/// Capability calls carry no authoritative invocation identity, so session-scoped
-/// permission overrides are not consulted here; plugins cannot supply their own session.</summary>
-internal sealed class PluginWorkspaceCapabilities
+/// Every call resolves through a live workspace snapshot and enforces the calling session's
+/// effective read policy (including per-workspace <c>permissions.json</c> and session overrides)
+/// without granting any Deno filesystem permission.</summary>
+internal sealed class PluginWorkspaceCapabilities(
+    SessionWorkspaceRouter workspaces,
+    PermissionPolicyAcquirer? acquirer)
 {
-    private readonly Workspace _workspace;
-    private readonly PermissionPolicyAcquirer? _acquirer;
-
-    public PluginWorkspaceCapabilities(Workspace workspace, PermissionPolicyAcquirer acquirer)
-    {
-        _workspace = workspace;
-        _acquirer = acquirer;
-    }
-
-    internal PluginWorkspaceCapabilities(Workspace workspace)
-    {
-        _workspace = workspace;
-    }
+    private readonly SessionWorkspaceRouter _workspaces = workspaces;
+    private readonly PermissionPolicyAcquirer? _acquirer = acquirer;
     internal const int DefaultListDepth = 1;
     internal const int MaximumListDepth = 4;
     internal const int DefaultListEntries = 128;
@@ -41,19 +31,21 @@ internal sealed class PluginWorkspaceCapabilities
     internal async Task<JsonElement> ExecuteAsync(
         string pluginId,
         JsonElement payload,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? restrictedWorkspaceRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         var request = payload.Deserialize(PluginWorkspaceJsonContext.Default.PluginWorkspaceRequest)
                       ?? throw new PluginCapabilityException(
                           "invalid_capability_invoke",
                           "The workspace.read payload must be an object.");
+        var (workspace, sessionId) = ResolveTarget(request, restrictedWorkspaceRoot);
         return request.Method switch
         {
-            "getRoots" => GetRoots(),
-            "stat" => Stat(request.Uri),
-            "listEntries" => ListEntries(request.Uri, request.MaxDepth, request.MaxEntries, cancellationToken),
-            "readText" => await ReadTextAsync(request.Uri, request.MaxBytes, cancellationToken)
+            "getRoots" => GetRoots(workspace),
+            "stat" => Stat(workspace, sessionId, request.Uri),
+            "listEntries" => ListEntries(workspace, sessionId, request.Uri, request.MaxDepth, request.MaxEntries, cancellationToken),
+            "readText" => await ReadTextAsync(workspace, sessionId, request.Uri, request.MaxBytes, cancellationToken)
                 .ConfigureAwait(false),
             _ => throw new PluginCapabilityException(
                 "invalid_capability_invoke",
@@ -61,9 +53,73 @@ internal sealed class PluginWorkspaceCapabilities
         };
     }
 
-    private JsonElement GetRoots()
+    private (Workspace Workspace, AgentSessionId? SessionId) ResolveTarget(
+        PluginWorkspaceRequest request,
+        string? restrictedWorkspaceRoot)
     {
-        var snapshot = _workspace.Capture();
+        AgentSessionId? sessionId = null;
+        if (!string.IsNullOrWhiteSpace(request.SessionId))
+        {
+            if (!AgentSessionId.TryParse(request.SessionId, out var parsed))
+                throw new PluginCapabilityException(
+                    "workspace_invalid_arguments",
+                    "sessionId must be a canonical 32-character session identifier.");
+            sessionId = parsed;
+        }
+
+        if (restrictedWorkspaceRoot is not null)
+        {
+            var owning = _workspaces.Registry.TryGetByPath(restrictedWorkspaceRoot)
+                         ?? throw new PluginCapabilityException(
+                             "workspace_not_found",
+                             $"The workspace '{restrictedWorkspaceRoot}' is not registered.");
+            if (!string.IsNullOrWhiteSpace(request.WorkspaceRoot))
+            {
+                var requested = _workspaces.Registry.TryGetByPath(request.WorkspaceRoot);
+                if (requested is null || !WorkspacePaths.Equals(requested.RootPath, owning.RootPath))
+                    throw new PluginCapabilityException(
+                        "workspace_forbidden",
+                        "A workspace-scoped plugin can only access its own workspace.");
+            }
+
+            if (sessionId is { } addressed)
+            {
+                var sessionWorkspace = _workspaces.TryResolve(addressed);
+                if (sessionWorkspace is null || !WorkspacePaths.Equals(sessionWorkspace.RootPath, owning.RootPath))
+                    throw new PluginCapabilityException(
+                        "workspace_forbidden",
+                        "A workspace-scoped plugin can only access sessions bound to its own workspace.");
+            }
+
+            return (owning, sessionId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.WorkspaceRoot))
+        {
+            var resolved = _workspaces.Registry.TryGetByPath(request.WorkspaceRoot)
+                           ?? throw new PluginCapabilityException(
+                               "workspace_not_found",
+                               $"The workspace '{request.WorkspaceRoot}' is not registered.");
+            if (sessionId is { } addressed &&
+                _workspaces.TryResolve(addressed) is { } boundSessionWorkspace &&
+                !WorkspacePaths.Equals(boundSessionWorkspace.RootPath, resolved.RootPath))
+                throw new PluginCapabilityException(
+                    "workspace_forbidden",
+                    "sessionId does not belong to the requested workspaceRoot.");
+            return (resolved, sessionId);
+        }
+
+        if (_workspaces.TryResolve(sessionId) is { } bound)
+            return (bound, sessionId);
+
+        throw new PluginCapabilityException(
+            "workspace_required",
+            "workspace.read requires a sessionId or a registered workspaceRoot.");
+    }
+
+    private static JsonElement GetRoots(Workspace workspace)
+    {
+        var snapshot = workspace.Capture();
         var roots = ImmutableArray.CreateBuilder<PluginWorkspaceRoot>();
         roots.Add(new PluginWorkspaceRoot("workspace://local", "workspace",
             Path.GetFileName(Path.TrimEndingDirectorySeparator(snapshot.RootPath)) is { Length: > 0 } workspaceName
@@ -76,11 +132,11 @@ internal sealed class PluginWorkspaceCapabilities
             PluginWorkspaceJsonContext.Default.PluginWorkspaceRoots);
     }
 
-    private JsonElement Stat(string? uri)
+    private JsonElement Stat(Workspace workspace, AgentSessionId? sessionId, string? uri)
     {
         if (string.IsNullOrWhiteSpace(uri))
             throw new PluginCapabilityException("workspace_invalid_arguments", "stat requires a uri.");
-        var snapshot = _workspace.Capture();
+        var snapshot = workspace.Capture();
         WorkspacePath path;
         try
         {
@@ -96,7 +152,7 @@ internal sealed class PluginWorkspaceCapabilities
             throw new PluginCapabilityException(exception.Code, exception.Message);
         }
 
-        EnforceRead(path);
+        EnforceRead(workspace, sessionId, path);
         var kind = path.IsDirectory ? "directory" : path.IsRegularFile ? "file" : "other";
         long? bytes = null;
         if (kind == "file")
@@ -117,6 +173,8 @@ internal sealed class PluginWorkspaceCapabilities
     }
 
     private JsonElement ListEntries(
+        Workspace workspace,
+        AgentSessionId? sessionId,
         string? uri,
         int? requestedDepth,
         int? requestedEntries,
@@ -135,7 +193,7 @@ internal sealed class PluginWorkspaceCapabilities
                 "workspace_invalid_arguments",
                 $"maxEntries must be between 1 and {MaximumListEntries}.");
 
-        var snapshot = _workspace.Capture();
+        var snapshot = workspace.Capture();
         WorkspacePath directory;
         try
         {
@@ -149,7 +207,7 @@ internal sealed class PluginWorkspaceCapabilities
         if (!directory.IsDirectory)
             throw new PluginCapabilityException("workspace_not_directory",
                 "The workspace URI does not identify a directory.");
-        EnforceRead(directory);
+        EnforceRead(workspace, sessionId, directory);
 
         var entries = ImmutableArray.CreateBuilder<PluginWorkspaceListEntry>();
         var pending = new Queue<(WorkspacePath Path, int Depth)>();
@@ -196,7 +254,7 @@ internal sealed class PluginWorkspaceCapabilities
                 if (!resolved.IsDirectory && !resolved.IsRegularFile) continue;
                 try
                 {
-                    EnforceRead(resolved);
+                    EnforceRead(workspace, sessionId, resolved);
                 }
                 catch (PluginCapabilityException exception) when (exception.Code == "workspace_read_forbidden")
                 {
@@ -217,6 +275,8 @@ internal sealed class PluginWorkspaceCapabilities
     }
 
     private async Task<JsonElement> ReadTextAsync(
+        Workspace workspace,
+        AgentSessionId? sessionId,
         string? uri,
         int? requestedBytes,
         CancellationToken cancellationToken)
@@ -229,7 +289,7 @@ internal sealed class PluginWorkspaceCapabilities
                 "workspace_invalid_arguments",
                 $"maxBytes must be between 1 and {MaximumReadBytes}.");
 
-        var snapshot = _workspace.Capture();
+        var snapshot = workspace.Capture();
         WorkspacePath path;
         try
         {
@@ -246,7 +306,7 @@ internal sealed class PluginWorkspaceCapabilities
         if (!path.IsRegularFile)
             throw new PluginCapabilityException("workspace_not_regular_file",
                 "workspace.read can read only regular files.");
-        EnforceRead(path);
+        EnforceRead(workspace, sessionId, path);
 
         BoundedFileContent content;
         try
@@ -280,17 +340,17 @@ internal sealed class PluginWorkspaceCapabilities
         }
     }
 
-    private void EnforceRead(WorkspacePath path)
+    private void EnforceRead(Workspace workspace, AgentSessionId? sessionId, WorkspacePath path)
     {
         try
         {
             WorkspacePermissionSurface.Enforce(
                 _acquirer,
-                _workspace,
+                workspace,
                 PermissionKind.Read,
                 path.FullPath,
                 WorkspaceSnapshot.ToDisplayPath(path.Segments),
-                sessionId: null);
+                sessionId);
         }
         catch (AgentToolException exception)
         {
@@ -314,7 +374,9 @@ internal sealed record PluginWorkspaceRequest(
     string? Uri = null,
     int? MaxDepth = null,
     int? MaxEntries = null,
-    int? MaxBytes = null);
+    int? MaxBytes = null,
+    string? SessionId = null,
+    string? WorkspaceRoot = null);
 
 internal sealed record PluginWorkspaceRoots(ImmutableArray<PluginWorkspaceRoot> Roots);
 

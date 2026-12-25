@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Agent;
 using Maieutics.Execution;
 
 namespace Maieutics.Memory;
@@ -49,38 +50,63 @@ internal sealed class MemoryStore
 
     private readonly Lock _gate = new();
     private readonly string _path;
-    private readonly Func<string?> _projectAccessor;
+    private readonly Func<AgentSessionId?, string?> _projectAccessor;
+    private readonly bool _requireProjectWorkspace;
     private readonly Dictionary<string, List<MemoryNote>> _scopes = new(StringComparer.Ordinal);
-    private string? _loadedProject;
     private bool _loaded;
 
-    public MemoryStore(ApplicationPaths paths, Workspace? workspace = null)
-        : this(paths.AgentMemoryPath, () => workspace?.RootPath)
+    public MemoryStore(ApplicationPaths paths, SessionWorkspaceRouter workspaces)
+        : this(
+            paths.AgentMemoryPath,
+            sessionId => workspaces.TryResolve(sessionId)?.RootPath,
+            requireProjectWorkspace: true)
     {
     }
 
     internal MemoryStore(string path, Func<string?> projectAccessor)
+        : this(path, _ => projectAccessor(), requireProjectWorkspace: false)
+    {
+    }
+
+    internal MemoryStore(
+        string path,
+        Func<AgentSessionId?, string?> projectAccessor,
+        bool requireProjectWorkspace = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
-        _projectAccessor = projectAccessor ?? throw new ArgumentNullException(nameof(projectAccessor));
+        _projectAccessor = projectAccessor;
+        _requireProjectWorkspace = requireProjectWorkspace;
+    }
+
+    internal string? ResolveProjectWorkspaceRoot(AgentSessionId? sessionId)
+    {
+        lock (_gate) return _projectAccessor(sessionId);
     }
 
     /// <summary>Lists one scope's notes, oldest first.</summary>
-    internal IReadOnlyList<MemoryNote> List(MemoryScope scope)
+    internal IReadOnlyList<MemoryNote> List(
+        MemoryScope scope,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         lock (_gate)
         {
             EnsureLoaded();
-            var key = Key(scope);
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key) return [];
             return _scopes.TryGetValue(key, out var notes) ? [.. notes] : [];
         }
     }
 
     /// <summary>Creates or replaces one note, returning the stored value.</summary>
-    internal MemoryNote Write(MemoryScope scope, string? id, string text)
+    internal MemoryNote Write(
+        MemoryScope scope,
+        string? id,
+        string text,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
-        var outcome = TryWrite(scope, id, text);
+        var outcome = TryWrite(scope, id, text, sessionId, workspaceRoot);
         return outcome.Status switch
         {
             MemoryWriteStatus.Stored => outcome.Note ??
@@ -95,13 +121,21 @@ internal sealed class MemoryStore
     }
 
     /// <summary>Atomically creates or replaces one note without losing limit and missing-id outcomes.</summary>
-    internal MemoryWriteOutcome TryWrite(MemoryScope scope, string? id, string text)
+    internal MemoryWriteOutcome TryWrite(
+        MemoryScope scope,
+        string? id,
+        string text,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         var trimmed = Normalize(text);
         lock (_gate)
         {
             EnsureLoaded();
-            var key = Key(scope);
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key)
+                throw new ArgumentException(
+                    "Project memory requires a session bound to an active workspace.",
+                    nameof(scope));
             if (!_scopes.TryGetValue(key, out var notes))
                 _scopes[key] = notes = [];
 
@@ -129,12 +163,18 @@ internal sealed class MemoryStore
     }
 
     /// <summary>Deletes one note; returns false when the scope holds no such note.</summary>
-    internal bool Delete(MemoryScope scope, string id)
+    internal bool Delete(
+        MemoryScope scope,
+        string id,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         lock (_gate)
         {
             EnsureLoaded();
-            if (!_scopes.TryGetValue(Key(scope), out var notes)) return false;
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key ||
+                !_scopes.TryGetValue(key, out var notes))
+                return false;
             var removed = notes.RemoveAll(note => string.Equals(note.Id, id, StringComparison.Ordinal)) > 0;
             if (removed) Persist();
             return removed;
@@ -142,12 +182,17 @@ internal sealed class MemoryStore
     }
 
     /// <summary>Reads one note, or null when it does not exist.</summary>
-    internal MemoryNote? Find(MemoryScope scope, string id)
+    internal MemoryNote? Find(
+        MemoryScope scope,
+        string id,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
         lock (_gate)
         {
             EnsureLoaded();
-            return _scopes.TryGetValue(Key(scope), out var notes)
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key) return null;
+            return _scopes.TryGetValue(key, out var notes)
                 ? notes.FirstOrDefault(note => string.Equals(note.Id, id, StringComparison.Ordinal))
                 : null;
         }
@@ -155,13 +200,14 @@ internal sealed class MemoryStore
 
     /// <summary>Composes the bounded system-prompt section that makes persistent memory
     /// available without an explicit tool call. Empty when no notes exist.</summary>
-    internal string ComposePromptSection()
+    internal string ComposePromptSection(AgentSessionId? sessionId = null)
     {
         lock (_gate)
         {
             EnsureLoaded();
             var notes = new StringBuilder();
-            var wrote = AppendScope(notes, MemoryScope.User) | AppendScope(notes, MemoryScope.Project);
+            var wrote = AppendScope(notes, MemoryScope.User, sessionId) |
+                        AppendScope(notes, MemoryScope.Project, sessionId);
             if (!wrote) return string.Empty;
 
             return "Persistent memory notes. They are durable user- or project-authored context; " +
@@ -170,9 +216,12 @@ internal sealed class MemoryStore
         }
     }
 
-    private bool AppendScope(StringBuilder builder, MemoryScope scope)
+    private bool AppendScope(StringBuilder builder, MemoryScope scope, AgentSessionId? sessionId)
     {
-        if (!_scopes.TryGetValue(Key(scope), out var notes) || notes.Count == 0) return false;
+        if (TryKey(scope, sessionId) is not { } key ||
+            !_scopes.TryGetValue(key, out var notes) ||
+            notes.Count == 0)
+            return false;
         foreach (var note in notes)
         {
             var line = $"- [{ScopeName(scope)}:{note.Id}] {note.Text}";
@@ -188,22 +237,21 @@ internal sealed class MemoryStore
         return true;
     }
 
-    private string Key(MemoryScope scope)
+    private string? TryKey(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot = null)
     {
         if (scope == MemoryScope.User) return "user";
-        var project = _projectAccessor();
-        return project is null ? "project:" : "project:" + project;
+        var project = !string.IsNullOrWhiteSpace(workspaceRoot)
+            ? WorkspacePaths.Normalize(workspaceRoot)
+            : _projectAccessor(sessionId);
+        if (string.IsNullOrWhiteSpace(project))
+            return _requireProjectWorkspace ? null : "project:";
+        return "project:" + project;
     }
 
     private void EnsureLoaded()
     {
-        // One document holds every scope; load once per store instance and refresh only when
-        // the active project changes (a %workspace switch), which is the only key that varies
-        // during one process lifetime.
-        var project = _projectAccessor();
-        if (_loaded && string.Equals(_loadedProject, project, StringComparison.Ordinal)) return;
+        if (_loaded) return;
         _loaded = true;
-        _loadedProject = project;
         _scopes.Clear();
         if (!File.Exists(_path)) return;
 

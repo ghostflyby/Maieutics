@@ -272,7 +272,7 @@ public sealed class ModelOrchestrationEndpointTests
             subagents: subagents);
         var terminalProcess = new FakeTerminalProcess();
         var terminals = new TerminalRegistry(
-            Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory()),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())),
             new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(30) },
             new FakeTerminalProcessFactory(terminalProcess),
             NullLogger<TerminalSession>.Instance,

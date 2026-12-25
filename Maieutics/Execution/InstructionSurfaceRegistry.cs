@@ -10,29 +10,34 @@ namespace Maieutics.Execution;
 /// patterns. Core rules are evaluated first and can never be removed by a plugin.</summary>
 internal sealed class InstructionSurfaceRegistry
 {
-    private readonly Func<IReadOnlyList<string>>? _declaredPatterns;
+    private readonly Func<string?, IReadOnlyList<string>>? _declaredPatterns;
     private readonly ConcurrentDictionary<string, Regex> _matchers = new(StringComparer.Ordinal);
     private const int MaximumCachedMatchers = 256;
 
     public InstructionSurfaceRegistry(PluginHostManager pluginHosts)
-        : this(pluginHosts.GetInstructionSurfacePatterns)
+        : this(workspaceRoot => pluginHosts.ForWorkspace(workspaceRoot).GetInstructionSurfacePatterns())
     {
     }
 
-    internal InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? declaredPatterns = null)
+    internal InstructionSurfaceRegistry(Func<string?, IReadOnlyList<string>>? declaredPatterns)
     {
         _declaredPatterns = declaredPatterns;
     }
 
-    internal static InstructionSurfaceRegistry Core { get; } = new();
+    internal InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? declaredPatterns = null)
+    {
+        _declaredPatterns = declaredPatterns is null ? null : _ => declaredPatterns();
+    }
 
-    internal bool IsInstructionSurface(string relativePath)
+    internal static InstructionSurfaceRegistry Core { get; } = new((Func<string?, IReadOnlyList<string>>?)null);
+
+    internal bool IsInstructionSurface(string relativePath, string? workspaceRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
         var normalized = Normalize(relativePath);
         if (IsCoreInstructionSurface(normalized)) return true;
         if (_declaredPatterns is null) return false;
-        foreach (var pattern in _declaredPatterns())
+        foreach (var pattern in _declaredPatterns(workspaceRoot))
         {
             if (pattern.Length == 0) continue;
             if (_matchers.Count >= MaximumCachedMatchers) _matchers.Clear();

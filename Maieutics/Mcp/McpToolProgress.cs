@@ -33,6 +33,7 @@ internal sealed class ProgressReportingAIFunction(
         attribution?.RegisterCall(toolContext.CallId, toolContext.SessionId, toolContext);
         try
         {
+
             // WithProgress copies the tool with one progress sink attached; a per-invocation copy
             // binds the sink to this call's context (the discovered tool instance is shared across
             // runs), and the SDK sends a progress token only while a sink is attached.

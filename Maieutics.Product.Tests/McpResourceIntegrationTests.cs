@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Mcp;
 using Microsoft.Extensions.AI;
@@ -103,7 +104,7 @@ public sealed class McpResourceIntegrationTests
         await using var harness = await ResourceServerHarness.StartAsync(deadline.Token);
         var source = harness.Source;
         var registry = new ResourceRegistry([
-            new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path)),
+            new WorkspaceResourceProvider(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path))),
             new McpResourceProvider(source)
         ]);
 
@@ -276,7 +277,7 @@ public sealed class McpResourceIntegrationTests
                 _currentGeneration = generation;
             }
 
-            public IReadOnlyList<McpResourceServerAccess> GetResourceServers()
+            public IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId = null)
             {
                 return _currentGeneration is { } value
                     ? [new McpResourceServerAccess("test-server", value.GetResourceCatalog(), value)]

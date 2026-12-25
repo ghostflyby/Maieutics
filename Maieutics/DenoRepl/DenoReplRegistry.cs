@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 namespace Maieutics.DenoRepl;
 
 internal sealed class DenoReplRegistry(
-    Workspace workspace,
+    SessionWorkspaceRouter workspaces,
     DenoReplOptions options,
     IDenoReplSessionFactory factory,
     IDenoReplPresentationRouter presentationRouter,
@@ -202,7 +202,7 @@ internal sealed class DenoReplRegistry(
                 ownerSessionId,
                 sessionId,
                 isDefault,
-                workspace.Capture().RootPath,
+                workspaces.Resolve(ownerSessionId).Capture().RootPath,
                 options,
                 factory,
                 presentationRouter,

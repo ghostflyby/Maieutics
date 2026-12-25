@@ -521,6 +521,169 @@ public sealed class PluginMcpCoordinatorTests
         return document.RootElement.Clone();
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task PerWorkspaceRootsAndWorkspacePluginServersOwnIsolatedConnections()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        await using var area = TempArea.Create("mcp-per-workspace-connections");
+        var wsA = Execution.WorkspacePaths.Normalize(Directory.CreateDirectory(Path.Combine(area.Path, "ws-a")).FullName);
+        var wsB = Execution.WorkspacePaths.Normalize(Directory.CreateDirectory(Path.Combine(area.Path, "ws-b")).FullName);
+
+        var globalPlainReg = new PluginRegistration("user:plain", "main", ReplExtensionPointName.McpDiscover);
+        var globalRootsReg = new PluginRegistration("user:roots", "main", ReplExtensionPointName.McpDiscover);
+        var wsAReg = new PluginRegistration("workspace:aaa/local", "main", ReplExtensionPointName.McpDiscover);
+        var wsBReg = new PluginRegistration("workspace:bbb/local", "main", ReplExtensionPointName.McpDiscover);
+
+        var plainDef = CreateDefinition("global-plain") with { Id = "global-plain" };
+        var rootsDef = CreateDefinition("global-roots") with
+        {
+            Id = "global-roots",
+            RootsEnabled = true,
+            GenerationKey = McpServerDefinition.CreateGenerationKey(
+                new StdioMcpTransportDefinition("global-roots", []),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.Zero,
+                rootsEnabled: true,
+                elicitationEnabled: false)
+        };
+        var localATransport = new StdioMcpTransportDefinition("server-a", []);
+        var localADef = CreateDefinition("server-a") with
+        {
+            Id = "repo-local",
+            RootsEnabled = true,
+            Transport = localATransport,
+            GenerationKey = McpServerDefinition.CreateGenerationKey(
+                localATransport,
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.Zero,
+                rootsEnabled: true,
+                elicitationEnabled: false)
+        };
+        var localBTransport = new StdioMcpTransportDefinition("server-b", []);
+        var localBDef = CreateDefinition("server-b") with
+        {
+            Id = "repo-local",
+            RootsEnabled = true,
+            Transport = localBTransport,
+            GenerationKey = McpServerDefinition.CreateGenerationKey(
+                localBTransport,
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.Zero,
+                rootsEnabled: true,
+                elicitationEnabled: false)
+        };
+
+        var createdScopes = new List<(string ServerId, string? WorkspaceRoot)>();
+        var createdGate = new Lock();
+        await using var generationFactory = new TestGenerationFactory();
+        await using var coordinator = new PluginMcpCoordinator(
+            (registration, cancellationToken) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(registration.PluginId switch
+                {
+                    "user:plain" => PluginMcpDiscoveryResult.Success([plainDef]),
+                    "user:roots" => PluginMcpDiscoveryResult.Success([rootsDef]),
+                    "workspace:aaa/local" => PluginMcpDiscoveryResult.Success([localADef]),
+                    "workspace:bbb/local" => PluginMcpDiscoveryResult.Success([localBDef]),
+                    _ => PluginMcpDiscoveryResult.Success([])
+                });
+            },
+            // The factory outlives the coordinator's callbacks; disposal runs after coordinator scope.
+            // ReSharper disable once AccessToDisposedClosure
+            async (definition, workspaceRoot, cancellationToken) =>
+            {
+                lock (createdGate) createdScopes.Add((definition.Id, workspaceRoot));
+                var rootsSource = definition.RootsEnabled && workspaceRoot is not null
+                    ? new FixedMcpWorkspaceRootsSource(workspaceRoot)
+                    : null;
+                return await generationFactory.CreateAsync(definition, cancellationToken, rootsSource);
+            },
+            NullLogger<PluginHostManager>.Instance,
+            getPluginWorkspaceRoot: pluginId => pluginId switch
+            {
+                "workspace:aaa/local" => wsA,
+                "workspace:bbb/local" => wsB,
+                _ => null
+            },
+            perWorkspaceRoots: true);
+        coordinator.Start();
+
+        Assert.True(await coordinator.PublishRegistryAsync(
+            [globalPlainReg, globalRootsReg, wsAReg, wsBReg]).WaitAsync(deadline.Token));
+
+        // Before any workspace materializes global-roots, only global-plain and the two workspace-owned
+        // servers have connections; null workspaceRoot sees ONLY global-plain.
+        Assert.Equal(["global-plain"], coordinator.SnapshotGenerations(workspaceRoot: null).Select(static g => g.Id));
+        lock (createdGate)
+        {
+            Assert.Contains(("global-plain", (string?)null), createdScopes);
+            Assert.Contains(("repo-local", wsA), createdScopes);
+            Assert.Contains(("repo-local", wsB), createdScopes);
+            Assert.DoesNotContain(createdScopes, static entry => entry.ServerId == "global-roots");
+        }
+
+        // Acquiring leases for wsA and wsB lazily opens one dedicated global-roots connection per workspace
+        // while sharing the single global-plain connection and keeping each workspace's repo-local isolated.
+        var leasesA = await coordinator.AcquireLeasesAsync(wsA, cancellationToken: deadline.Token);
+        var leasesB = await coordinator.AcquireLeasesAsync(wsB, cancellationToken: deadline.Token);
+        try
+        {
+            Assert.Equal(["global-plain", "global-roots", "repo-local"],
+                leasesA.Select(static l => l.ServerId).Order(StringComparer.Ordinal));
+            Assert.Equal(["global-plain", "global-roots", "repo-local"],
+                leasesB.Select(static l => l.ServerId).Order(StringComparer.Ordinal));
+
+            var gensA = coordinator.SnapshotGenerations(workspaceRoot: wsA).ToDictionary(static g => g.Id);
+            var gensB = coordinator.SnapshotGenerations(workspaceRoot: wsB).ToDictionary(static g => g.Id);
+            Assert.Same(gensA["global-plain"], gensB["global-plain"]);
+            Assert.NotSame(gensA["global-roots"], gensB["global-roots"]);
+            Assert.NotSame(gensA["repo-local"], gensB["repo-local"]);
+
+            // Each workspace's global-roots connection reports ONLY its own workspace root over MCP roots/list.
+            var rootsToolA = leasesA.Single(static l => l.ServerId == "global-roots").Tools
+                .Single(static t => t.Name == "list_roots");
+            var rootsToolB = leasesB.Single(static l => l.ServerId == "global-roots").Tools
+                .Single(static t => t.Name == "list_roots");
+            var resultA = await rootsToolA.InvokeAsync(new AIFunctionArguments(), deadline.Token);
+            var resultB = await rootsToolB.InvokeAsync(new AIFunctionArguments(), deadline.Token);
+            Assert.Contains(new Uri(wsA).AbsoluteUri, resultA?.ToString() ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain(new Uri(wsB).AbsoluteUri, resultA?.ToString() ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains(new Uri(wsB).AbsoluteUri, resultB?.ToString() ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain(new Uri(wsA).AbsoluteUri, resultB?.ToString() ?? string.Empty, StringComparison.Ordinal);
+        }
+        finally
+        {
+            foreach (var lease in leasesA) await lease.DisposeAsync();
+            foreach (var lease in leasesB) await lease.DisposeAsync();
+        }
+
+        // Concurrent EnsureWorkspaceGenerationsAsync calls for wsA reuse the existing connection without duplicating.
+        var ensureTasks = new Task[6];
+        for (var index = 0; index < ensureTasks.Length; index++)
+            ensureTasks[index] = coordinator.EnsureWorkspaceGenerationsAsync(wsA, cancellationToken: deadline.Token);
+        await Task.WhenAll(ensureTasks);
+        lock (createdGate)
+        {
+            Assert.Equal(1, createdScopes.Count(entry => entry.ServerId == "global-roots" && entry.WorkspaceRoot == wsA));
+            Assert.Equal(1, createdScopes.Count(entry => entry.ServerId == "global-roots" && entry.WorkspaceRoot == wsB));
+        }
+
+        // Pruning a removed workspace retires its materialized global-roots connection cleanly.
+        coordinator.PruneMissingWorkspaces([wsA]);
+        Assert.Equal(["global-plain", "repo-local"],
+            coordinator.SnapshotGenerations(workspaceRoot: wsB).Select(static g => g.Id));
+        Assert.Equal(["global-plain", "global-roots", "repo-local"],
+            coordinator.SnapshotGenerations(workspaceRoot: wsA).Select(static g => g.Id));
+    }
+
     private sealed class TestGenerationFactory : IAsyncDisposable
     {
         private readonly CancellationTokenSource _lifetime = new();
@@ -553,7 +716,8 @@ public sealed class PluginMcpCoordinatorTests
 
         internal async Task<McpServerGeneration> CreateAsync(
             McpServerDefinition definition,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IMcpWorkspaceRootsSource? rootsSource)
         {
             if (string.Equals(FailGenerationKey, definition.GenerationKey, StringComparison.Ordinal))
                 throw new InvalidOperationException("simulated generation construction failure");
@@ -564,11 +728,17 @@ public sealed class PluginMcpCoordinatorTests
                 TimeProvider.System,
                 cancellationToken,
                 CreateTransportAsync,
+                rootsSource: rootsSource,
                 toolSurfaceAdjuster: ToolSurfaceAdjuster);
             Definitions.Add(definition);
             Generations.Add(generation);
             return generation;
         }
+
+        internal Task<McpServerGeneration> CreateAsync(
+            McpServerDefinition definition,
+            CancellationToken cancellationToken) =>
+            CreateAsync(definition, cancellationToken, rootsSource: null);
 
         private ValueTask<IClientTransport> CreateTransportAsync(
             McpServerDefinition definition,
@@ -587,6 +757,15 @@ public sealed class PluginMcpCoordinatorTests
                 (string value) => new EchoResult(value),
                 "echo",
                 "Echoes one value.");
+            var listRootsTool = McpServerTool.Create(
+                async (McpServer mcpServer, CancellationToken ct) =>
+                {
+#pragma warning disable MCP9005
+                    var roots = await mcpServer.RequestRootsAsync(new ListRootsRequestParams(), ct);
+#pragma warning restore MCP9005
+                    return string.Join(",", roots.Roots.Select(static r => r.Uri));
+                },
+                new McpServerToolCreateOptions { Name = "list_roots", Description = "Lists client roots." });
             var server = McpServer.Create(
                 serverTransport,
                 new McpServerOptions
@@ -596,7 +775,8 @@ public sealed class PluginMcpCoordinatorTests
                     [
                         McpServerTool.Create(
                             function,
-                            new McpServerToolCreateOptions { UseStructuredContent = true })
+                            new McpServerToolCreateOptions { UseStructuredContent = true }),
+                        listRootsTool
                     ]
                 },
                 loggerFactory);

@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
+using Maieutics.Execution;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Plugins;
@@ -33,7 +34,10 @@ internal sealed class PluginSessionCapabilities
         _modelProfilesAccessor = modelProfilesAccessor;
     }
 
-    internal JsonElement Execute(string pluginId, JsonElement payload)
+    internal JsonElement Execute(
+        string pluginId,
+        JsonElement payload,
+        string? restrictedWorkspaceRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         PluginSessionRequest? request;
@@ -66,6 +70,15 @@ internal sealed class PluginSessionCapabilities
             throw new PluginCapabilityException(
                 "session_unavailable", "The kernel session registry is not available.");
         var sessionId = ResolveSessionId(manager, request.SessionId);
+        if (restrictedWorkspaceRoot is not null)
+        {
+            var sessionWorkspaceRoot = manager.GetSessionWorkspaceRoot(sessionId);
+            if (sessionWorkspaceRoot is null ||
+                !WorkspacePaths.Equals(sessionWorkspaceRoot, restrictedWorkspaceRoot))
+                throw new PluginCapabilityException(
+                    "session_forbidden",
+                    "A workspace-scoped plugin can only read sessions belonging to its own workspace.");
+        }
         SessionReadSnapshot? snapshot;
         try
         {

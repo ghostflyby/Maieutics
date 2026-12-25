@@ -899,7 +899,7 @@ export class ConversationPanel {
       );
     }
     if (request.method === "pluginViews") {
-      const { plugins } = await client.plugins(signal);
+      const { plugins } = await client.plugins(signal, { sessionId: this.sessionId });
       const selected = this.requestedPlugin;
       this.requestedPlugin = undefined;
       return {
@@ -913,7 +913,8 @@ export class ConversationPanel {
         throw new Error("invalid_plugin");
       }
       if (request.method === "pluginPage") {
-        const selected = (await client.plugins(signal)).plugins.find((item) => item.id === id);
+        const selected = (await client.plugins(signal, { sessionId: this.sessionId })).plugins
+          .find((item) => item.id === id);
         const path = pluginPagePath(selected?.pageUrl, id);
         if (!path || !pluginApprovalActive(selected?.approvalState)) {
           throw new Error("unavailable_plugin_page");
@@ -1023,7 +1024,10 @@ export class ConversationPanel {
     }
     if (request.method === "catalog") {
       if (!this.structured) return { skills: [], prompts: [] };
-      const [skills, prompts] = await Promise.all([client.skills(signal), client.prompts(signal)]);
+      const [skills, prompts] = await Promise.all([
+        client.skills(signal, { sessionId: this.sessionId }),
+        client.prompts(signal, { sessionId: this.sessionId }),
+      ]);
       return { skills: skills.skills, prompts: prompts.prompts };
     }
     if (request.method === "selectPrompt") {
@@ -1837,6 +1841,7 @@ export class ConversationPanel {
       this.composerPickers,
       signal,
       this.localizePicker,
+      { sessionId: this.sessionId },
     );
   }
 
@@ -1868,7 +1873,9 @@ export class ConversationPanel {
     }
     let chosen: InputContext;
     if (record.kind === "skill") {
-      await assertContextSkillAvailable(client, record.name, signal, this.localizePicker);
+      await assertContextSkillAvailable(client, record.name, signal, this.localizePicker, {
+        sessionId: this.sessionId,
+      });
       if (signal.aborted) return undefined;
       chosen = { kind: "skill", name: record.name };
     } else {
@@ -1884,6 +1891,7 @@ export class ConversationPanel {
         record.prompt,
         signal,
         this.localizePicker,
+        { sessionId: this.sessionId },
       );
       if (signal.aborted) return undefined;
       const selected = await this.collectPromptArguments(

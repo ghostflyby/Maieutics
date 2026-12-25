@@ -1,7 +1,7 @@
 namespace Maieutics.Execution;
 
-/// <summary>How a managed link last fared against the file system (ADR 0027 amendment).
-/// Runtime state rebuilt at startup and open; never persisted.</summary>
+/// <summary>How a managed link last fared against the file system. Runtime state rebuilt at
+/// startup and open; never persisted.</summary>
 internal enum WorkspaceLinkState
 {
     /// <summary>The registered object was found at the registered path (fingerprint match,
@@ -35,7 +35,7 @@ internal sealed record WorkspaceLinkHealth(WorkspaceLinkState State, string? Det
 
 /// <summary>Immutable link view handed to each workspace snapshot: the registered targets
 /// by link name (case-insensitive) drive managed-hop validation and
-/// <c>${var.project.*}</c> permission variables (ADR 0027 §7).</summary>
+/// <c>${var.project.*}</c> permission variables.</summary>
 internal sealed class WorkspaceLinks
 {
     private WorkspaceLinks(
@@ -75,11 +75,10 @@ internal sealed class WorkspaceLinks
     }
 }
 
-/// <summary>Owns the fixed workspace home: the product-owned directory that is the
-/// workspace root, holding managed project links under <c>projects/</c>, the agent-owned
-/// <c>scratch/</c> space, and product state under <c>.maieutics/</c> (ADR 0027). The
-/// registry is authoritative; the physical links on disk are derived state this class
-/// creates, repairs at startup, and removes on close.</summary>
+/// <summary>Owns one workspace home directory holding managed project links under
+/// <c>projects/</c>, the agent-owned <c>scratch/</c> space, and managed state under
+/// <c>.maieutics/</c> (or an external kernel-owned registry path). The registry is
+/// authoritative; physical links on disk are derived state.</summary>
 internal sealed class WorkspaceHome
 {
     internal const string ProjectsDirectoryName = "projects";
@@ -131,14 +130,68 @@ internal sealed class WorkspaceHome
                 "The workspace home cannot be a symbolic link.",
                 nameof(configuredHome));
 
-        var projectsRoot = Path.Combine(homePath, ProjectsDirectoryName);
-        Directory.CreateDirectory(projectsRoot);
-        Directory.CreateDirectory(Path.Combine(homePath, ScratchDirectoryName));
-        Directory.CreateDirectory(Path.Combine(homePath, StateDirectoryName));
+        return EnsureDirectoryCore(homePath);
+    }
 
-        var home = new WorkspaceHome(homePath, projectsRoot, WorkspaceLinkRegistry.Load(homePath));
+    /// <summary>Ensures one workspace home directory (<c>projects/</c>, <c>scratch/</c>,
+    /// <c>.maieutics/</c>), loads its link registry, and remounts open links. When
+    /// <paramref name="registryPath" /> is supplied, link state is stored at that kernel-owned
+    /// path instead of reading <c>.maieutics/registry.json</c> from inside the directory.</summary>
+    internal static WorkspaceHome EnsureDirectory(string homePath, string? registryPath = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(homePath);
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(homePath));
+        Directory.CreateDirectory(normalized);
+        if ((File.GetAttributes(normalized) & FileAttributes.ReparsePoint) != 0)
+            throw new ArgumentException(
+                "The workspace home cannot be a symbolic link.",
+                nameof(homePath));
+
+        return EnsureDirectoryCore(normalized, registryPath);
+    }
+
+    private static WorkspaceHome EnsureDirectoryCore(string homePath, string? registryPath = null)
+    {
+        var projectsRoot = Path.Combine(homePath, ProjectsDirectoryName);
+        EnsureReservedSubdirectory(projectsRoot);
+        EnsureReservedSubdirectory(Path.Combine(homePath, ScratchDirectoryName));
+
+        var statePath = Path.Combine(homePath, StateDirectoryName);
+        if (string.IsNullOrWhiteSpace(registryPath))
+            EnsureReservedSubdirectory(statePath);
+        else
+            ValidateOptionalReservedSubdirectory(statePath);
+
+        var registry = string.IsNullOrWhiteSpace(registryPath)
+            ? WorkspaceLinkRegistry.Load(homePath)
+            : WorkspaceLinkRegistry.LoadFromFile(registryPath);
+        var home = new WorkspaceHome(homePath, projectsRoot, registry);
         home.Remount();
         return home;
+    }
+
+    private static void ValidateOptionalReservedSubdirectory(string path)
+    {
+        if (File.Exists(path))
+            throw new ArgumentException($"The workspace path '{path}' is a file, not a directory.");
+        if (Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new ArgumentException($"The workspace subdirectory '{path}' cannot be a symbolic link.");
+    }
+
+    private static void EnsureReservedSubdirectory(string path)
+    {
+        if (File.Exists(path))
+            throw new ArgumentException($"The workspace path '{path}' is a file, not a directory.");
+        if (Directory.Exists(path))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException($"The workspace subdirectory '{path}' cannot be a symbolic link.");
+            return;
+        }
+
+        Directory.CreateDirectory(path);
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new ArgumentException($"The workspace subdirectory '{path}' cannot be a symbolic link.");
     }
 
     internal WorkspaceLinks LinksView() =>
@@ -147,7 +200,7 @@ internal sealed class WorkspaceHome
     /// <summary>Opens an external directory as a managed project link. Opening the same
     /// target twice is idempotent and returns the existing record; opening the same
     /// <em>object</em> at a path it moved to re-points the existing record to the new
-    /// path (ADR 0027 amendment). The physical link and the registry entry are written
+    /// path. The physical link and the registry entry are written
     /// only after the target passed validation; a stray physical link at the allocated
     /// name is removed because the registry is authoritative for the name.</summary>
     internal WorkspaceLinkRecord Open(string path, string? alias)
@@ -209,9 +262,7 @@ internal sealed class WorkspaceHome
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // The registry is the authority and the link is derived state (ADR 0027 §4):
-            // committing it first means a crash leaves at most a registered link the next
-            // startup's remount repairs — never an unregistered link nothing owns.
+            // Commit the registry first so a crash leaves a repairable link rather than an unowned one.
             _registry.Rollback(name);
             ForgetHealth(name);
             throw;
@@ -277,6 +328,80 @@ internal sealed class WorkspaceHome
     /// object at the registered path) — the two cases the path-only model confused.</summary>
     private void RemountRecord(WorkspaceLinkRecord record)
     {
+        var health = EvaluateRecord(HomePath, record, allowRelocationScan: true, out var relocated);
+        switch (health.State)
+        {
+            case WorkspaceLinkState.Verified:
+                EnsurePhysicalLink(record);
+                SetHealth(record.Name, WorkspaceLinkHealth.Verified);
+                return;
+            case WorkspaceLinkState.Relocated when relocated is not null:
+                _registry.UpdateTarget(record.Name, relocated);
+                EnsurePhysicalLink(record with { Target = relocated });
+                SetHealth(record.Name, health);
+                return;
+            case WorkspaceLinkState.IdentityChanged:
+                // The registered path validates against the record, so a physical link left
+                // from an earlier session would let tools silently read the wrong project.
+                // The link is withheld; the entry and its name stay reserved.
+                WithholdLink(record, health.Detail ?? "the registered path now holds a different directory");
+                return;
+            default:
+                SetHealth(record.Name, health);
+                return;
+        }
+    }
+
+    /// <summary>Evaluates one registry entry's health against the file system without creating,
+    /// deleting, or rewriting any physical links or registry files, and without enumerating
+    /// sibling directories. Per-record I/O errors degrade to <see cref="WorkspaceLinkState.Failed" />.</summary>
+    internal static WorkspaceLinkHealth EvaluateRecordReadOnly(string homePath, WorkspaceLinkRecord record)
+    {
+        try
+        {
+            return EvaluateRecord(homePath, record, allowRelocationScan: false, out _);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new WorkspaceLinkHealth(WorkspaceLinkState.Failed, exception.Message);
+        }
+    }
+
+    private static WorkspaceLinkHealth EvaluateRecord(
+        string homePath,
+        WorkspaceLinkRecord record,
+        bool allowRelocationScan,
+        out string? relocatedTarget)
+    {
+        relocatedTarget = null;
+        if (!WorkspaceLinkRegistry.IsValidLinkName(record.Name))
+            return new WorkspaceLinkHealth(WorkspaceLinkState.Failed, "invalid workspace link name");
+
+        var projectsRoot = Path.Combine(homePath, ProjectsDirectoryName);
+        var fullLinkPath = Path.GetFullPath(Path.Combine(projectsRoot, record.Name));
+        var parentDir = Path.GetDirectoryName(fullLinkPath);
+        if (parentDir is null ||
+            !string.Equals(
+                Path.TrimEndingDirectorySeparator(parentDir),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectsRoot)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            return new WorkspaceLinkHealth(
+                WorkspaceLinkState.Failed,
+                "workspace link name escapes the projects directory");
+        }
+
+        try
+        {
+            var candidate = Path.GetFullPath(record.Target);
+            RejectUnsupportedTargetRoot(candidate);
+            RejectUnsupportedTargetCycle(homePath, CanonicalizeTarget(Path.TrimEndingDirectorySeparator(candidate)));
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return new WorkspaceLinkHealth(WorkspaceLinkState.Failed, exception.Message);
+        }
+
         var targetExists = Directory.Exists(record.Target);
         var identityHere = targetExists
             ? WorkspaceFileIdentityReader.TryRead(record.Target)
@@ -284,32 +409,22 @@ internal sealed class WorkspaceHome
 
         if (targetExists &&
             (record.Identity is null || identityHere is null || record.Identity.Matches(identityHere)))
-        {
-            EnsurePhysicalLink(record);
-            SetHealth(record.Name, WorkspaceLinkHealth.Verified);
-            return;
-        }
+            return WorkspaceLinkHealth.Verified;
 
-        if (record.Identity is not null && TryRelocate(record) is { } relocated)
+        if (allowRelocationScan && record.Identity is not null && TryRelocate(homePath, record) is { } relocated)
         {
-            _registry.UpdateTarget(record.Name, relocated);
-            EnsurePhysicalLink(record with { Target = relocated });
-            SetHealth(record.Name, new WorkspaceLinkHealth(
+            relocatedTarget = relocated;
+            return new WorkspaceLinkHealth(
                 WorkspaceLinkState.Relocated,
-                $"relocated from {record.Target} to {relocated}"));
-            return;
+                $"relocated from {record.Target} to {relocated}");
         }
 
         if (targetExists)
-        {
-            // The registered path validates against the record, so a physical link left
-            // from an earlier session would let tools silently read the wrong project.
-            // The link is withheld; the entry and its name stay reserved.
-            WithholdLink(record, "the registered path now holds a different directory");
-            return;
-        }
+            return new WorkspaceLinkHealth(
+                WorkspaceLinkState.IdentityChanged,
+                "the registered path now holds a different directory");
 
-        SetHealth(record.Name, new WorkspaceLinkHealth(WorkspaceLinkState.TargetMissing));
+        return new WorkspaceLinkHealth(WorkspaceLinkState.TargetMissing);
     }
 
     /// <summary>Searches the registered target's former parent directory for the recorded
@@ -317,7 +432,7 @@ internal sealed class WorkspaceHome
     /// without ever scanning a whole volume. Returns the candidate's path in the record's
     /// own path form, or null when the object is not found or its new location is not an
     /// allowed target.</summary>
-    private string? TryRelocate(WorkspaceLinkRecord record)
+    private static string? TryRelocate(string homePath, WorkspaceLinkRecord record)
     {
         var registered = record.Identity;
         var formerParent = Path.GetDirectoryName(record.Target);
@@ -340,7 +455,7 @@ internal sealed class WorkspaceHome
             try
             {
                 RejectUnsupportedTargetRoot(candidate);
-                RejectUnsupportedTargetCycle(CanonicalizeTarget(candidate));
+                RejectUnsupportedTargetCycle(homePath, CanonicalizeTarget(candidate));
             }
             catch (ArgumentException)
             {
@@ -422,7 +537,7 @@ internal sealed class WorkspaceHome
     /// <summary>Rejects a target whose volume root junctions cannot express (UNC on
     /// Windows). No file system access, so it fires before existence checks and any
     /// nonexistent network path still fails with the typed error.</summary>
-    private void RejectUnsupportedTargetRoot(string target)
+    private static void RejectUnsupportedTargetRoot(string target)
     {
         if (!OperatingSystem.IsWindows()) return;
 
@@ -433,12 +548,15 @@ internal sealed class WorkspaceHome
                 "junctions support local paths only.");
     }
 
-    private void RejectUnsupportedTargetCycle(string target)
+    private void RejectUnsupportedTargetCycle(string target) =>
+        RejectUnsupportedTargetCycle(HomePath, target);
+
+    private static void RejectUnsupportedTargetCycle(string homePath, string target)
     {
         // The caller passes the resolved target, so the home must be resolved the same way:
         // comparing a resolved path against an unresolved one fails whenever the home sits under
         // a platform alias (macOS /var -> /private/var), which would disable this guard entirely.
-        var home = CanonicalizeTarget(HomePath);
+        var home = CanonicalizeTarget(homePath);
         if (Contains(target, home) || Contains(home, target) || PathsEqual(target, home))
             throw new ArgumentException(
                 "A workspace link target must not contain, or be contained by, the workspace home.",
@@ -536,8 +654,7 @@ internal sealed class WorkspaceHome
 }
 
 /// <summary>Creates and deletes managed directory links: a symbolic link on POSIX, a
-/// directory junction on Windows (ADR 0027 §3). Deletion removes the reparse point only —
-/// never the target.</summary>
+/// directory junction on Windows. Deletion removes the reparse point only — never the target.</summary>
 internal static class ManagedWorkspaceLink
 {
     internal static void Create(string linkPath, string targetPath)

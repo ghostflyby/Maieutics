@@ -75,5 +75,7 @@ public static partial class MaieuticsHost
         if (OperatingSystem.IsWindows())
             builder.Services.AddSingleton<IWindowsPipeBootstrap>(static services =>
                 OperatingSystem.IsWindows() ? CreateWindowsBootstrap(services) : throw new UnreachableException());
+        else
+            builder.Services.AddSingleton<IWindowsPipeBootstrap, NullWindowsPipeBootstrap>();
     }
 }

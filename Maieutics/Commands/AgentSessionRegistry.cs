@@ -20,20 +20,19 @@ internal sealed class AgentSessionRegistry : IDisposable
     private readonly TranscriptConnectionCache _connections = new(FamilyConnectionCapacity);
     private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
     private readonly Dictionary<AgentSessionId, AgentSessionId> _familyOwners = [];
+    private readonly Dictionary<AgentSessionId, string> _sessionWorkspaceRoots = [];
     private bool _disposed;
 
     public AgentSessionRegistry(
         MaieuticsAgentPersistenceOptions persistence,
-        ApplicationPaths paths,
-        Workspace workspace)
-        : this(
-            persistence.Enabled ? paths.AgentFamiliesRoot : null,
-            persistence.Enabled
-                ? familyId => new SqliteTranscriptStore(
-                    SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId),
-                    () => workspace.RootPath)
-                : null)
+        ApplicationPaths paths)
     {
+        _familiesRoot = persistence.Enabled ? paths.AgentFamiliesRoot : null;
+        _storeFactory = persistence.Enabled
+            ? familyId => new SqliteTranscriptStore(
+                SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId),
+                TryGetRecordedWorkspaceRoot)
+            : null;
     }
 
     internal AgentSessionRegistry(
@@ -99,6 +98,109 @@ internal sealed class AgentSessionRegistry : IDisposable
         }
     }
 
+    internal void RecordWorkspaceRootInMemory(AgentSessionId sessionId, string workspaceRoot)
+    {
+        lock (_gate)
+        {
+            _sessionWorkspaceRoots[sessionId] = workspaceRoot;
+        }
+    }
+
+    internal void RecordWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        RecordWorkspaceRootInMemory(sessionId, workspaceRoot);
+
+        if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family)
+            RequiredStore(family).TryUpdateWorkspaceRoot(sessionId, workspaceRoot);
+    }
+
+    internal void CompareAndSetKnownWorkspaceRoot(
+        AgentSessionId sessionId,
+        string expectedWorkspaceRoot,
+        string newWorkspaceRoot)
+    {
+        if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family &&
+            RequiredStore(family).TryUpdateWorkspaceRoot(
+                sessionId, newWorkspaceRoot, expectedWorkspaceRoot: expectedWorkspaceRoot))
+        {
+            lock (_gate)
+            {
+                _sessionWorkspaceRoots[sessionId] = newWorkspaceRoot;
+            }
+        }
+    }
+
+    private AgentSessionId? TryResolveKnownFamily(AgentSessionId sessionId)
+    {
+        if (_familiesRoot is null) return null;
+        if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, sessionId))) return sessionId;
+
+        lock (_gate)
+        {
+            if (_familyOwners.TryGetValue(sessionId, out var owner) &&
+                File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner)))
+                return owner;
+        }
+
+        return null;
+    }
+
+    internal void ForgetWorkspaceRoot(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            _sessionWorkspaceRoots.Remove(sessionId);
+        }
+    }
+
+    internal string? TryGetRecordedWorkspaceRoot(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            return _sessionWorkspaceRoots.GetValueOrDefault(sessionId);
+        }
+    }
+
+    internal bool HasRecordedWorkspaceRoot(
+        string workspaceRoot,
+        AgentSessionId? excludeSessionId = null,
+        Func<string, string?>? canonicalize = null)
+    {
+        lock (_gate)
+        {
+            foreach (var (sessionId, boundRoot) in _sessionWorkspaceRoots)
+            {
+                if (excludeSessionId is { } excluded && sessionId == excluded) continue;
+                if (WorkspacePaths.Equals(boundRoot, workspaceRoot)) return true;
+                if (canonicalize?.Invoke(boundRoot) is { Length: > 0 } canonical &&
+                    WorkspacePaths.Equals(canonical, workspaceRoot))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal bool HasPersistedSessionReferencingWorkspace(
+        string workspaceRoot,
+        AgentSessionId? excludeSessionId = null,
+        Func<string, string?>? canonicalize = null)
+    {
+        if (_storeFactory is null || _familiesRoot is null || !Directory.Exists(_familiesRoot))
+            return false;
+
+        foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
+        {
+            if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
+            var family = new AgentSessionId(familyId);
+            if (!File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family))) continue;
+            if (RequiredStore(family).HasSessionReferencingWorkspace(workspaceRoot, excludeSessionId, canonicalize))
+                return true;
+        }
+
+        return false;
+    }
+
     internal SqliteTranscriptStore? OpenStore(AgentSessionId familyId)
     {
         if (_storeFactory is null) return null;
@@ -158,6 +260,12 @@ internal sealed class AgentSessionRegistry : IDisposable
         }
 
         return null;
+    }
+
+    internal AgentSessionDescriptor? FindSessionDescriptor(AgentSessionId sessionId)
+    {
+        if (_storeFactory is null || ResolveFamily(sessionId) is not { } family) return null;
+        return RequiredStore(family).FindSession(sessionId);
     }
 
     internal IReadOnlyList<AgentChildRunReport> ReadChildReports(

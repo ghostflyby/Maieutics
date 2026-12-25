@@ -32,9 +32,12 @@ internal sealed record PromptTemplateCandidate(
 
 internal sealed partial class PluginHostManager
 {
-    internal IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplates()
+    internal IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplates() =>
+        ForWorkspace(null).SnapshotPromptTemplates();
+
+    private IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplatesCore(string? workspaceRoot)
     {
-        return SelectPromptTemplateCandidates()
+        return SelectPromptTemplateCandidates(workspaceRoot)
             .Select(static candidate => new PluginPromptTemplateInfo(
                 candidate.Descriptor.Id,
                 candidate.Descriptor.IsBuiltIn ? "builtin" : "plugin",
@@ -46,10 +49,10 @@ internal sealed partial class PluginHostManager
             .ToArray();
     }
 
-    private IReadOnlyList<PromptTemplateCandidate> SelectPromptTemplateCandidates()
+    private IReadOnlyList<PromptTemplateCandidate> SelectPromptTemplateCandidates(string? workspaceRoot)
     {
         var candidates = new List<PromptTemplateCandidate>();
-        foreach (var descriptor in ActiveTemplateDescriptors())
+        foreach (var descriptor in ActiveTemplateDescriptors(workspaceRoot))
         {
             foreach (var entry in descriptor.Extensions)
             {
@@ -119,13 +122,13 @@ internal sealed partial class PluginHostManager
         return selected.Values.OrderBy(static candidate => candidate.Name, StringComparer.Ordinal).ToArray();
     }
 
-    private PluginDescriptor[] ActiveTemplateDescriptors()
+    private PluginDescriptor[] ActiveTemplateDescriptors(string? workspaceRoot)
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled) return [];
+            if (!IsContributionsEnabledLock(workspaceRoot)) return [];
             return _contributions.ActiveDescriptors
-                .Where(descriptor => IsPluginActiveLock(descriptor.Id))
+                .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot))
                 .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
                 .ToArray();
         }
@@ -141,7 +144,7 @@ internal sealed partial class PluginHostManager
             !PromptTemplateContributionKind.IsValidName(name))
             return new PromptTemplateExpansionResult(false, false);
 
-        var selected = SelectPromptTemplateCandidates()
+        var selected = SelectPromptTemplateCandidates(workspaceRoot)
             .FirstOrDefault(candidate => string.Equals(candidate.Name, name, StringComparison.Ordinal));
         if (selected is null) return new PromptTemplateExpansionResult(false, false);
 

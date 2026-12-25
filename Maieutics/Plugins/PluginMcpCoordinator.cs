@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Threading.Channels;
+using Maieutics.Execution;
 using Maieutics.Mcp;
 using Microsoft.Extensions.Logging;
 
@@ -12,6 +13,33 @@ internal delegate Task<PluginMcpDiscoveryResult> PluginMcpDiscovery(
 internal delegate Task<McpServerGeneration> PluginMcpGenerationFactory(
     McpServerDefinition definition,
     CancellationToken cancellationToken);
+
+internal delegate Task<McpServerGeneration> PluginScopedMcpGenerationFactory(
+    McpServerDefinition definition,
+    string? workspaceRoot,
+    CancellationToken cancellationToken);
+
+/// <summary>Identifies one MCP server generation scoped either host-wide (<c>WorkspaceRoot == null</c>)
+/// or to one canonical workspace root.</summary>
+internal readonly struct McpGenerationKey(string serverId, string? workspaceRoot) : IEquatable<McpGenerationKey>
+{
+    internal string ServerId { get; } = serverId;
+
+    internal string? WorkspaceRoot { get; } =
+        string.IsNullOrWhiteSpace(workspaceRoot) ? null : WorkspacePaths.Normalize(workspaceRoot);
+
+    public bool Equals(McpGenerationKey other) =>
+        string.Equals(ServerId, other.ServerId, StringComparison.Ordinal) &&
+        WorkspacePaths.Equals(WorkspaceRoot, other.WorkspaceRoot);
+
+    public override bool Equals(object? obj) => obj is McpGenerationKey other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        var rootHash = WorkspaceRoot is null ? 0 : WorkspacePaths.PathComparer.GetHashCode(WorkspaceRoot);
+        return HashCode.Combine(StringComparer.Ordinal.GetHashCode(ServerId), rootHash);
+    }
+}
 
 internal sealed record PluginMcpDiscoveryResult(
     bool IsSuccess,
@@ -43,22 +71,17 @@ internal sealed record PluginMcpDiscoveryResult(
 ///     view-only: the persisted contributions stay raw, so an adjuster that reverts (or re-judges)
 ///     a drop restores the server on the next revision without re-running discovery.
 /// </summary>
-internal sealed class PluginMcpCoordinator(
-    PluginMcpDiscovery discovery,
-    PluginMcpGenerationFactory generationFactory,
-    ILogger logger,
-    McpAdjustmentChain? adjustments = null) : IAsyncDisposable
+internal sealed class PluginMcpCoordinator : IAsyncDisposable
 {
-    private readonly PluginMcpDiscovery _discovery =
-        discovery ?? throw new ArgumentNullException(nameof(discovery));
-
+    private readonly PluginMcpDiscovery _discovery;
     private readonly Lock _gate = new();
-
-    private readonly PluginMcpGenerationFactory _generationFactory =
-        generationFactory ?? throw new ArgumentNullException(nameof(generationFactory));
+    private readonly PluginScopedMcpGenerationFactory _generationFactory;
+    private readonly McpAdjustmentChain? _adjustments;
+    private readonly Func<string, string?>? _getPluginWorkspaceRoot;
+    private readonly bool _perWorkspaceRoots;
 
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly ILogger _logger;
     private readonly List<Task> _retirementObservers = [];
 
     private readonly Channel<byte> _revisionSignals = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
@@ -68,7 +91,9 @@ internal sealed class PluginMcpCoordinator(
         FullMode = BoundedChannelFullMode.DropWrite
     });
 
-    private readonly Dictionary<string, string> _adjustmentFingerprints = new(StringComparer.Ordinal);
+    private readonly Dictionary<McpGenerationKey, string> _adjustmentFingerprints = [];
+    private readonly HashSet<string> _materializedWorkspaces = new(WorkspacePaths.PathComparer);
+    private readonly Dictionary<McpGenerationKey, Task<McpServerGeneration?>> _pendingWorkspaceCreations = [];
 
     /// <summary>The shared empty forced set for plain differential publishes.</summary>
     private static readonly IReadOnlySet<string> NoForcedPlugins = new HashSet<string>(StringComparer.Ordinal);
@@ -76,16 +101,49 @@ internal sealed class PluginMcpCoordinator(
     private IReadOnlyDictionary<PluginRegistration, IReadOnlyList<McpServerDefinition>> _contributions =
         new Dictionary<PluginRegistration, IReadOnlyList<McpServerDefinition>>();
 
+    private IReadOnlyDictionary<McpGenerationKey, McpServerDefinition> _definitions =
+        new Dictionary<McpGenerationKey, McpServerDefinition>();
+
     private Task? _disposal;
     private int _disposeState;
 
-    private IReadOnlyDictionary<string, McpServerGeneration> _generations =
-        new Dictionary<string, McpServerGeneration>(StringComparer.Ordinal);
+    private Dictionary<McpGenerationKey, McpServerGeneration> _generations = [];
 
     private RegistryRevision? _latestRevision;
     private long _nextRevision;
     private Task _refreshLoop = Task.CompletedTask;
     private int _startState;
+
+    internal PluginMcpCoordinator(
+        PluginMcpDiscovery discovery,
+        PluginMcpGenerationFactory generationFactory,
+        ILogger logger,
+        McpAdjustmentChain? adjustments = null)
+        : this(
+            discovery,
+            (definition, _, cancellationToken) => generationFactory(definition, cancellationToken),
+            logger,
+            adjustments,
+            getPluginWorkspaceRoot: null,
+            perWorkspaceRoots: false)
+    {
+    }
+
+    internal PluginMcpCoordinator(
+        PluginMcpDiscovery discovery,
+        PluginScopedMcpGenerationFactory generationFactory,
+        ILogger logger,
+        McpAdjustmentChain? adjustments = null,
+        Func<string, string?>? getPluginWorkspaceRoot = null,
+        bool perWorkspaceRoots = false)
+    {
+        _discovery = discovery;
+        _generationFactory = generationFactory;
+        _logger = logger;
+        _adjustments = adjustments;
+        _getPluginWorkspaceRoot = getPluginWorkspaceRoot;
+        _perWorkspaceRoots = perWorkspaceRoots;
+    }
 
     internal void Start()
     {
@@ -208,19 +266,160 @@ internal sealed class PluginMcpCoordinator(
         }
     }
 
-    internal IReadOnlyList<McpServerGeneration.McpServerLease> AcquireLeases()
+    /// <summary>Lazily connects any visible global <c>RootsEnabled</c> MCP servers for
+    /// <paramref name="workspaceRoot" /> so each workspace owns a dedicated MCP client session
+    /// with a fixed root. Concurrent callers for the same <c>(serverId, workspaceRoot)</c>
+    /// share one connection attempt; caller cancellation cancels waiting only.</summary>
+    internal async Task EnsureWorkspaceGenerationsAsync(
+        string? workspaceRoot,
+        Func<string, bool>? isPluginVisible = null,
+        CancellationToken cancellationToken = default)
     {
-        McpServerGeneration[] snapshot;
+        if (!_perWorkspaceRoots || string.IsNullOrWhiteSpace(workspaceRoot)) return;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var normalized = WorkspacePaths.Normalize(workspaceRoot);
+        List<Task<McpServerGeneration?>> pending = [];
+        List<(McpGenerationKey Key, McpServerDefinition Definition, TaskCompletionSource<McpServerGeneration?> Completion)> toStart = [];
+
         lock (_gate)
         {
-            if (Volatile.Read(ref _disposeState) != 0) return [];
+            if (Volatile.Read(ref _disposeState) != 0) return;
+            _materializedWorkspaces.Add(normalized);
 
-            snapshot = _generations.Values
-                .OrderBy(static generation => generation.Id, StringComparer.Ordinal)
-                .ToArray();
+            var visibleGlobalIds = ComputeVisibleServerKeysLock(isPluginVisible, normalized);
+            foreach (var (definitionKey, definition) in _definitions)
+            {
+                if (definitionKey.WorkspaceRoot is not null || !definition.RootsEnabled) continue;
+                if (visibleGlobalIds is not null && !visibleGlobalIds.Contains(definitionKey)) continue;
+
+                var targetKey = new McpGenerationKey(definition.Id, normalized);
+                if (_generations.ContainsKey(targetKey)) continue;
+
+                if (_pendingWorkspaceCreations.TryGetValue(targetKey, out var inflight))
+                {
+                    pending.Add(inflight);
+                    continue;
+                }
+
+                var tcs = new TaskCompletionSource<McpServerGeneration?>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                _pendingWorkspaceCreations[targetKey] = tcs.Task;
+                toStart.Add((targetKey, definition, tcs));
+                pending.Add(tcs.Task);
+            }
         }
 
-        var leases = new List<McpServerGeneration.McpServerLease>(snapshot.Length);
+        foreach (var (key, definition, completion) in toStart)
+            _ = RunWorkspaceGenerationCreationAsync(key, definition, completion, _lifetime.Token);
+
+        if (pending.Count == 0) return;
+        await Task.WhenAll(pending).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RunWorkspaceGenerationCreationAsync(
+        McpGenerationKey key,
+        McpServerDefinition definition,
+        TaskCompletionSource<McpServerGeneration?> completion,
+        CancellationToken lifetimeToken)
+    {
+        McpServerGeneration? created = null;
+        try
+        {
+            created = await _generationFactory(definition, key.WorkspaceRoot, lifetimeToken)
+                .ConfigureAwait(false);
+
+            var committed = false;
+            lock (_gate)
+            {
+                _pendingWorkspaceCreations.Remove(key);
+                var globalKey = new McpGenerationKey(definition.Id, null);
+                if (Volatile.Read(ref _disposeState) == 0 &&
+                    _definitions.TryGetValue(globalKey, out var current) &&
+                    current.RootsEnabled &&
+                    string.Equals(current.GenerationKey, definition.GenerationKey, StringComparison.Ordinal) &&
+                    !_generations.ContainsKey(key))
+                {
+                    _generations[key] = created;
+                    if (_adjustments is not null)
+                        _adjustmentFingerprints[key] = _adjustments.FingerprintFor(created.Id);
+                    committed = true;
+                }
+            }
+
+            if (!committed)
+            {
+                await created.Retire().ConfigureAwait(false);
+                completion.TrySetResult(null);
+                return;
+            }
+
+            completion.TrySetResult(created);
+        }
+        catch (OperationCanceledException) when (lifetimeToken.IsCancellationRequested)
+        {
+            lock (_gate) _pendingWorkspaceCreations.Remove(key);
+            if (created is not null) await created.Retire().ConfigureAwait(false);
+            completion.TrySetResult(null);
+        }
+        catch (Exception exception)
+        {
+            lock (_gate) _pendingWorkspaceCreations.Remove(key);
+            if (created is not null) await created.Retire().ConfigureAwait(false);
+            _logger.LogWarning(
+                exception,
+                "Plugin-discovered MCP server '{ServerId}' could not connect for workspace '{WorkspaceRoot}'.",
+                definition.Id,
+                key.WorkspaceRoot);
+            completion.TrySetResult(null);
+        }
+    }
+
+    /// <summary>Retires per-workspace MCP connections for workspaces that no longer exist.</summary>
+    internal void PruneMissingWorkspaces(IReadOnlyCollection<string> knownWorkspaceRoots)
+    {
+        var known = new HashSet<string>(knownWorkspaceRoots.Select(WorkspacePaths.Normalize), WorkspacePaths.PathComparer);
+        List<McpServerGeneration> retired = [];
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposeState) != 0) return;
+            foreach (var materialized in _materializedWorkspaces.ToArray())
+            {
+                if (!known.Contains(materialized))
+                    _materializedWorkspaces.Remove(materialized);
+            }
+
+            foreach (var (key, generation) in _generations.ToArray())
+            {
+                if (key.WorkspaceRoot is null || known.Contains(key.WorkspaceRoot)) continue;
+                // Only prune global roots-enabled connections here; workspace-plugin servers are
+                // reconciled through plugin discovery.
+                if (_definitions.ContainsKey(key)) continue;
+                _generations.Remove(key);
+                _adjustmentFingerprints.Remove(key);
+                retired.Add(generation);
+            }
+        }
+
+        foreach (var generation in retired) TrackRetirement(generation);
+    }
+
+    internal async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireLeasesAsync(
+        string? workspaceRoot,
+        Func<string, bool>? isPluginVisible = null,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureWorkspaceGenerationsAsync(workspaceRoot, isPluginVisible, cancellationToken)
+            .ConfigureAwait(false);
+        return AcquireLeases(isPluginVisible, workspaceRoot);
+    }
+
+    internal IReadOnlyList<McpServerGeneration.McpServerLease> AcquireLeases(
+        Func<string, bool>? isPluginVisible = null,
+        string? workspaceRoot = null)
+    {
+        var snapshot = SnapshotGenerations(isPluginVisible, workspaceRoot);
+        var leases = new List<McpServerGeneration.McpServerLease>(snapshot.Count);
         foreach (var generation in snapshot)
             if (generation.TryAcquire() is { } lease)
                 leases.Add(lease);
@@ -231,26 +430,73 @@ internal sealed class PluginMcpCoordinator(
     /// <summary>Status snapshot of the published MCP servers, ordered by id: reconnecting
     /// generations report the reconnecting state with an empty tool list. Disposed
     /// coordinators report nothing.</summary>
-    internal IReadOnlyList<MaieuticsMcpServerInfo> GetServerInfos()
+    internal IReadOnlyList<MaieuticsMcpServerInfo> GetServerInfos(
+        Func<string, bool>? isPluginVisible = null,
+        string? workspaceRoot = null)
     {
-        var snapshot = SnapshotGenerations();
+        var snapshot = SnapshotGenerations(isPluginVisible, workspaceRoot);
         return snapshot.Select(static generation => generation.GetInfo()).ToArray();
     }
 
     /// <summary>The published generations for resource access (ADR 0026 decision 3),
     /// ordered by id. A retired generation keeps answering reads with the typed
     /// unavailable error until the caller releases it, so a racy snapshot is safe.</summary>
-    internal IReadOnlyList<McpServerGeneration> SnapshotGenerations()
+    internal IReadOnlyList<McpServerGeneration> SnapshotGenerations(
+        Func<string, bool>? isPluginVisible = null,
+        string? workspaceRoot = null)
     {
+        var normalizedWorkspace = string.IsNullOrWhiteSpace(workspaceRoot)
+            ? null
+            : WorkspacePaths.Normalize(workspaceRoot);
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return [];
 
-            return _generations.Values
-                .OrderBy(static generation => generation.Id, StringComparer.Ordinal)
-                .ToArray();
+            var visibleKeys = ComputeVisibleServerKeysLock(isPluginVisible, normalizedWorkspace);
+            var results = new List<McpServerGeneration>();
+            foreach (var (key, generation) in _generations)
+            {
+                if (!MatchesWorkspace(key, normalizedWorkspace)) continue;
+                if (visibleKeys is not null &&
+                    !visibleKeys.Contains(key) &&
+                    !(key.WorkspaceRoot is not null && visibleKeys.Contains(new McpGenerationKey(key.ServerId, null))))
+                    continue;
+                results.Add(generation);
+            }
+
+            results.Sort(static (left, right) => string.CompareOrdinal(left.Id, right.Id));
+            return results;
         }
     }
+
+    private HashSet<McpGenerationKey>? ComputeVisibleServerKeysLock(
+        Func<string, bool>? isPluginVisible,
+        string? normalizedWorkspace)
+    {
+        if (isPluginVisible is null) return null;
+        var visible = new HashSet<McpGenerationKey>();
+        foreach (var (registration, definitions) in _contributions)
+        {
+            if (!isPluginVisible(registration.PluginId)) continue;
+            var ownerWorkspace = NormalizeOwnerWorkspace(_getPluginWorkspaceRoot?.Invoke(registration.PluginId));
+            if (ownerWorkspace is not null &&
+                (normalizedWorkspace is null || !WorkspacePaths.Equals(ownerWorkspace, normalizedWorkspace)))
+                continue;
+            foreach (var definition in definitions)
+                visible.Add(new McpGenerationKey(definition.Id, ownerWorkspace));
+        }
+
+        return visible;
+    }
+
+    private static bool MatchesWorkspace(McpGenerationKey key, string? normalizedWorkspace)
+    {
+        if (key.WorkspaceRoot is null) return true;
+        return normalizedWorkspace is not null && WorkspacePaths.Equals(key.WorkspaceRoot, normalizedWorkspace);
+    }
+
+    private static string? NormalizeOwnerWorkspace(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? null : WorkspacePaths.Normalize(raw);
 
     public ValueTask DisposeAsync()
     {
@@ -282,13 +528,25 @@ internal sealed class PluginMcpCoordinator(
         {
         }
 
+        Task[] pendingCreations;
+        lock (_gate)
+        {
+            pendingCreations = _pendingWorkspaceCreations.Values.Cast<Task>().ToArray();
+        }
+
+        if (pendingCreations.Length > 0)
+            await Task.WhenAll(pendingCreations).ConfigureAwait(false);
+
         McpServerGeneration[] active;
         RegistryRevision? pending;
         lock (_gate)
         {
             active = _generations.Values.ToArray();
-            _generations = new Dictionary<string, McpServerGeneration>(StringComparer.Ordinal);
+            _generations = [];
+            _definitions = new Dictionary<McpGenerationKey, McpServerDefinition>();
             _contributions = new Dictionary<PluginRegistration, IReadOnlyList<McpServerDefinition>>();
+            _materializedWorkspaces.Clear();
+            _adjustmentFingerprints.Clear();
             pending = _latestRevision;
             _latestRevision = null;
         }
@@ -418,7 +676,7 @@ internal sealed class PluginMcpCoordinator(
         // contributions stay raw — so a later revision whose adjusters no longer
         // drop the server restores it without re-running discovery.
         var mergeContributions = candidateContributions;
-        if (adjustments is not null)
+        if (_adjustments is not null)
         {
             var view = candidateContributions
                 .SelectMany(pair => pair.Value.Select(definition =>
@@ -426,7 +684,7 @@ internal sealed class PluginMcpCoordinator(
                 .ToList();
             if (view.Count > 0)
             {
-                var dropped = await adjustments.FoldCompositionAsync(view, cancellationToken)
+                var dropped = await _adjustments.FoldCompositionAsync(view, cancellationToken)
                     .ConfigureAwait(false);
                 if (dropped.Count > 0)
                 {
@@ -439,7 +697,7 @@ internal sealed class PluginMcpCoordinator(
             }
         }
 
-        if (!TryMergeDefinitions(mergeContributions.Values, out var definitions)) return false;
+        if (!TryMergeDefinitions(mergeContributions, out var definitions)) return false;
 
         return await ReconcileGenerationsAsync(
                 revision,
@@ -450,16 +708,37 @@ internal sealed class PluginMcpCoordinator(
     }
 
     private bool TryMergeDefinitions(
-        IEnumerable<IReadOnlyList<McpServerDefinition>> contributionSets,
-        out IReadOnlyList<McpServerDefinition> definitions)
+        IReadOnlyDictionary<PluginRegistration, IReadOnlyList<McpServerDefinition>> contributionSets,
+        out IReadOnlyDictionary<McpGenerationKey, McpServerDefinition> definitions)
     {
-        var merged = new Dictionary<string, McpServerDefinition>(StringComparer.Ordinal);
-        foreach (var definition in contributionSets.SelectMany(static values => values)
-                     .OrderBy(static definition => definition.Id, StringComparer.Ordinal))
-        {
-            if (!merged.TryGetValue(definition.Id, out var existing))
+        var merged = new Dictionary<McpGenerationKey, McpServerDefinition>();
+        var ordered = contributionSets
+            .SelectMany(pair =>
             {
-                merged.Add(definition.Id, definition);
+                var ownerWorkspace = NormalizeOwnerWorkspace(_getPluginWorkspaceRoot?.Invoke(pair.Key.PluginId));
+                return pair.Value.Select(definition => (OwnerWorkspace: ownerWorkspace, Definition: definition));
+            })
+            .OrderBy(static item => item.OwnerWorkspace is null ? 0 : 1)
+            .ThenBy(static item => item.Definition.Id, StringComparer.Ordinal)
+            .ThenBy(static item => item.OwnerWorkspace ?? string.Empty, WorkspacePaths.PathComparer);
+
+        foreach (var (ownerWorkspace, definition) in ordered)
+        {
+            var key = new McpGenerationKey(definition.Id, ownerWorkspace);
+            if (ownerWorkspace is not null &&
+                merged.TryGetValue(new McpGenerationKey(definition.Id, null), out var globalExisting) &&
+                !string.Equals(globalExisting.GenerationKey, definition.GenerationKey, StringComparison.Ordinal))
+            {
+                _logger.LogWarning(
+                    "Workspace MCP discovery produced a conflicting definition for global server '{ServerId}'; the previous snapshot remains active.",
+                    definition.Id);
+                definitions = new Dictionary<McpGenerationKey, McpServerDefinition>();
+                return false;
+            }
+
+            if (!merged.TryGetValue(key, out var existing))
+            {
+                merged.Add(key, definition);
                 continue;
             }
 
@@ -468,44 +747,68 @@ internal sealed class PluginMcpCoordinator(
             _logger.LogWarning(
                 "Plugin MCP discovery produced conflicting definitions for server '{ServerId}'; the previous snapshot remains active.",
                 definition.Id);
-            definitions = [];
+            definitions = new Dictionary<McpGenerationKey, McpServerDefinition>();
             return false;
         }
 
-        definitions = merged.Values.ToArray();
+        definitions = merged;
         return true;
     }
 
     private async Task<bool> ReconcileGenerationsAsync(
         RegistryRevision revision,
         IReadOnlyDictionary<PluginRegistration, IReadOnlyList<McpServerDefinition>> candidateContributions,
-        IReadOnlyList<McpServerDefinition> definitions,
+        IReadOnlyDictionary<McpGenerationKey, McpServerDefinition> definitions,
         CancellationToken cancellationToken)
     {
-        IReadOnlyDictionary<string, McpServerGeneration> previous;
+        Dictionary<McpGenerationKey, McpServerGeneration> previous;
+        string[] materializedWorkspaces;
         lock (_gate)
         {
-            previous = _generations;
+            previous = new Dictionary<McpGenerationKey, McpServerGeneration>(_generations);
+            materializedWorkspaces = [.. _materializedWorkspaces];
         }
 
-        var next = new Dictionary<string, McpServerGeneration>(StringComparer.Ordinal);
+        var desired = new List<(McpGenerationKey Key, McpServerDefinition Definition)>();
+        foreach (var (key, definition) in definitions)
+        {
+            if (key.WorkspaceRoot is not null)
+            {
+                desired.Add((key, definition));
+            }
+            else if (!_perWorkspaceRoots || !definition.RootsEnabled)
+            {
+                desired.Add((key, definition));
+            }
+            else
+            {
+                foreach (var workspaceRoot in materializedWorkspaces)
+                {
+                    if (!Directory.Exists(workspaceRoot)) continue;
+                    desired.Add((new McpGenerationKey(definition.Id, workspaceRoot), definition));
+                }
+            }
+        }
+
+        var next = new Dictionary<McpGenerationKey, McpServerGeneration>();
         var created = new List<McpServerGeneration>();
         try
         {
-            foreach (var definition in definitions)
+            foreach (var (key, definition) in desired)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!revision.RecreateGenerations &&
-                    previous.TryGetValue(definition.Id, out var existing) &&
+                    previous.TryGetValue(key, out var existing) &&
                     string.Equals(existing.GenerationKey, definition.GenerationKey, StringComparison.Ordinal))
                 {
-                    next.Add(definition.Id, existing);
+                    next[key] = existing;
                     continue;
                 }
 
-                var generation = await _generationFactory(definition, cancellationToken).ConfigureAwait(false);
+                var generation = await _generationFactory(definition, key.WorkspaceRoot, cancellationToken)
+                    .ConfigureAwait(false);
                 created.Add(generation);
-                next.Add(definition.Id, generation);
+                next[key] = generation;
             }
         }
         catch
@@ -530,9 +833,28 @@ internal sealed class PluginMcpCoordinator(
             }
             else
             {
+                // Preserve any per-workspace generation lazily materialized while this revision ran
+                // if its definition remained unchanged and this revision did not force recreation.
+                if (!revision.RecreateGenerations)
+                {
+                    foreach (var (liveKey, liveGen) in _generations)
+                    {
+                        if (next.ContainsKey(liveKey) || liveKey.WorkspaceRoot is null) continue;
+                        var globalKey = new McpGenerationKey(liveKey.ServerId, null);
+                        if (definitions.TryGetValue(globalKey, out var globalDef) &&
+                            globalDef.RootsEnabled &&
+                            string.Equals(liveGen.GenerationKey, globalDef.GenerationKey, StringComparison.Ordinal) &&
+                            Directory.Exists(liveKey.WorkspaceRoot))
+                        {
+                            next[liveKey] = liveGen;
+                        }
+                    }
+                }
+
                 var retained = next.Values.ToHashSet(ReferenceEqualityComparer.Instance);
-                retired = previous.Values.Where(generation => !retained.Contains(generation)).ToArray();
+                retired = _generations.Values.Where(generation => !retained.Contains(generation)).ToArray();
                 _generations = next;
+                _definitions = definitions;
                 _contributions = candidateContributions;
                 published = true;
             }
@@ -547,24 +869,27 @@ internal sealed class PluginMcpCoordinator(
         // A retained generation whose adjuster chain changed re-projects its tool
         // surface over the live connection; freshly created generations already
         // projected with the current chain (ADR 0034).
-        if (adjustments is not null)
+        if (_adjustments is not null)
         {
             var createdSet = created.ToHashSet(ReferenceEqualityComparer.Instance);
             var pendingRefresh = new List<McpServerGeneration>();
-            foreach (var generation in next.Values)
+            lock (_gate)
             {
-                var fingerprint = adjustments.FingerprintFor(generation.Id);
-                if (createdSet.Contains(generation))
+                foreach (var (key, generation) in next)
                 {
-                    _adjustmentFingerprints[generation.Id] = fingerprint;
-                    continue;
-                }
+                    var fingerprint = _adjustments.FingerprintFor(generation.Id);
+                    if (createdSet.Contains(generation))
+                    {
+                        _adjustmentFingerprints[key] = fingerprint;
+                        continue;
+                    }
 
-                if (_adjustmentFingerprints.TryGetValue(generation.Id, out var stored) &&
-                    string.Equals(stored, fingerprint, StringComparison.Ordinal))
-                    continue;
-                _adjustmentFingerprints[generation.Id] = fingerprint;
-                pendingRefresh.Add(generation);
+                    if (_adjustmentFingerprints.TryGetValue(key, out var stored) &&
+                        string.Equals(stored, fingerprint, StringComparison.Ordinal))
+                        continue;
+                    _adjustmentFingerprints[key] = fingerprint;
+                    pendingRefresh.Add(generation);
+                }
             }
 
             foreach (var generation in pendingRefresh)

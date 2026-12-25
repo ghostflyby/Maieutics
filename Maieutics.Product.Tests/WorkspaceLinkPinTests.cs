@@ -39,13 +39,13 @@ public sealed class WorkspaceLinkPinTests
         Directory.Move(replacement, project);
 
         var uri = "workspace://local/projects/project/marker.txt";
-        var functions = new WorkspaceFunctions(context);
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context));
         var readFailure = ShouldFailure(await InvokeAsync(
             Function(functions, "read_text"),
             $$"""{"uri":"{{uri}}"}"""));
         Assert.Equal("workspace_link_identity_changed", readFailure.Code);
 
-        var editFunctions = new WorkspaceEditFunctions(context);
+        var editFunctions = new WorkspaceEditFunctions(SessionWorkspaceRouter.Fixed(context));
         var writeFailure = ShouldFailure(await InvokeAsync(
             editFunctions.Functions.Single(function => function.Name == "write_text"),
             $$"""{"uri":"{{uri}}","content":"planted"}"""));
@@ -96,7 +96,7 @@ public sealed class WorkspaceLinkPinTests
         // Legacy semantics: without a fingerprint the swap is indistinguishable, and the
         // read follows the path like it always did.
         var read = Result<ReadTextResult>(await InvokeAsync(
-                Function(new WorkspaceFunctions(context), "read_text"),
+                Function(new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(context)), "read_text"),
                 """{"uri":"workspace://local/projects/project/marker.txt"}"""),
             WorkspaceJsonSerializerContext.Default.ReadTextResult);
         Assert.Equal("replacement", read.Text);

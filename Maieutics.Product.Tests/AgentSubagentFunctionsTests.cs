@@ -603,7 +603,9 @@ public sealed class AgentSubagentFunctionsTests
             permissionOverrides ?? new PermissionOverrideRegistry(),
             childScopes ?? new AgentChildScopeRegistry(),
             requests ?? new AgentRequestRegistry(TimeProvider.System),
-            profiles ?? new SubagentProfileRegistry(() => null));
+            profiles ?? new SubagentProfileRegistry(() => null),
+            SessionWorkspaceRouter.Fixed(
+                Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())));
 
     private static Harness CreateHarness()
     {

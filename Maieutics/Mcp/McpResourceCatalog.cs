@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Maieutics.Agent;
 using Maieutics.Execution;
 
 namespace Maieutics.Mcp;
@@ -57,7 +58,10 @@ internal sealed class McpResourceServerAccess(
 /// the runtime configuration, keeping the provider independent of reload mechanics.</summary>
 internal interface IMcpResourceCatalogSource
 {
-    IReadOnlyList<McpResourceServerAccess> GetResourceServers();
+    ValueTask EnsureWorkspaceAsync(AgentSessionId? sessionId, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
+    IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId = null);
 }
 
 /// <summary>Minimal RFC 6570 level 1–2 matcher for MCP resource templates:

@@ -52,7 +52,7 @@ internal sealed class McpPromptServerAccess(
 /// mechanics (the resource-catalog-source seam, on the prompt face).</summary>
 internal interface IMcpPromptServerSource
 {
-    IReadOnlyList<McpPromptServerAccess> GetPromptServers();
+    IReadOnlyList<McpPromptServerAccess> GetPromptServers(string? workspaceRoot = null);
 }
 
 /// <summary>The prompt reference grammar's charset decisions (ADR 0041 decision 2),

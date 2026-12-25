@@ -408,7 +408,7 @@ public sealed class PluginHostIntegrationTests
         var pluginsApprovals = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-hook-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
-        var functions = new WorkspaceFunctions(Workspace.Create(workspaceRoot, workspaceRoot)).Functions;
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspaceRoot, workspaceRoot))).Functions;
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
@@ -500,7 +500,7 @@ public sealed class PluginHostIntegrationTests
         var pluginsRoot = CreateCapabilityPluginsRoot();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-capability-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
-        var functions = new WorkspaceFunctions(Workspace.Create(workspaceRoot, workspaceRoot)).Functions;
+        var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspaceRoot, workspaceRoot))).Functions;
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Execution;
 
 namespace Maieutics.Skills;
@@ -11,13 +12,25 @@ namespace Maieutics.Skills;
 /// any broader filesystem grant. Bodies are read fresh from disk on every request, and the
 /// descriptor's root containment is re-checked so a post-discovery swap (rename, relink)
 /// cannot serve a path outside the declared root. Inert skills never reach this plane.</summary>
-internal sealed class SkillResourceProvider(SkillCatalog catalog) : IResourceCatalogProvider
+internal sealed class SkillResourceProvider : IResourceCatalogProvider
 {
     private const string Scheme = "skill";
 
     private const long MaximumSkillBytes = 4 * 1024 * 1024;
 
     private const string MimeType = "text/markdown";
+
+    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs;
+
+    public SkillResourceProvider(SessionWorkspaceRouter workspaces)
+    {
+        _catalogs = workspaces.ResolveSkillCatalog;
+    }
+
+    internal SkillResourceProvider(SkillCatalog catalog)
+    {
+        _catalogs = _ => catalog;
+    }
 
     public string Id => "skills";
 
@@ -47,7 +60,7 @@ internal sealed class SkillResourceProvider(SkillCatalog catalog) : IResourceCat
                 "The value must be a skill:// URI of the form skill://{name}.");
         }
 
-        var descriptor = FindCurrent(parsed.Host);
+        var descriptor = FindCurrent(parsed.Host, request.SessionId);
         if (descriptor is null || descriptor.Diagnostic is not null)
         {
             throw new ResourceException(
@@ -137,10 +150,15 @@ internal sealed class SkillResourceProvider(SkillCatalog catalog) : IResourceCat
         return new ResourceReadResult(bounded, MimeType);
     }
 
-    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken)
+    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken) =>
+        ListAsync(cancellationToken, sessionId: null);
+
+    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
+        CancellationToken cancellationToken,
+        AgentSessionId? sessionId)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var snapshot = catalog.Current;
+        var snapshot = _catalogs(sessionId).Current;
         var entries = snapshot.Skills
             .Select(skill => new ResourceCatalogEntry(
                 Id,
@@ -154,9 +172,9 @@ internal sealed class SkillResourceProvider(SkillCatalog catalog) : IResourceCat
         return ValueTask.FromResult(entries);
     }
 
-    private SkillDescriptor? FindCurrent(string name)
+    private SkillDescriptor? FindCurrent(string name, AgentSessionId? sessionId)
     {
-        foreach (var skill in catalog.Current.Skills)
+        foreach (var skill in _catalogs(sessionId).Current.Skills)
             if (string.Equals(skill.Name, name, StringComparison.Ordinal))
                 return skill;
         return null;

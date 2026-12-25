@@ -16,12 +16,12 @@ internal sealed class PluginSystemPromptSource(PluginHostManager pluginHosts) : 
         CancellationToken cancellationToken) =>
         pluginHosts.GetSystemPromptsAsync(context, optionsAccessor, cancellationToken);
 
-    public IReadOnlyCollection<string> ActiveExtensionPoints() =>
-        pluginHosts.ActiveExtensionPoints();
+    public IReadOnlyCollection<string> ActiveExtensionPoints(string? workspaceRoot = null) =>
+        pluginHosts.ForWorkspace(workspaceRoot).ActiveExtensionPoints();
 
-    public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() =>
-        pluginHosts.DescribeProviders();
+    public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders(string? workspaceRoot = null) =>
+        pluginHosts.ForWorkspace(workspaceRoot).DescribeProviders();
 
-    public bool IsBuiltInPluginAvailable(string pluginId) =>
-        pluginHosts.IsBuiltInPluginAvailable(pluginId);
+    public bool IsBuiltInPluginAvailable(string pluginId, string? workspaceRoot = null) =>
+        pluginHosts.ForWorkspace(workspaceRoot).IsBuiltInPluginAvailable(pluginId);
 }

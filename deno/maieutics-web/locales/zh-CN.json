@@ -397,5 +397,16 @@
   "chatGptSignOutCompleted": "已退出 ChatGPT（{0}）。",
   "chatGptOnboardingText": "尚未配置模型。可登录 ChatGPT 订阅账号或添加 API 提供商立即开始使用。",
   "configureApiProvider": "配置 API 提供商",
-  "openSettings": "打开设置"
+  "openSettings": "打开设置",
+  "workspaceSelector": "工作区",
+  "newManagedWorkspaceOption": "新建托管工作区",
+  "workspaceManualBadge": "{0}（自定义位置）",
+  "createWorkspace": "新建工作区",
+  "createWorkspacePrompt": "新托管工作区的可选名称（留空则自动命名）：",
+  "createWorkspacePlaceholder": "例如：research",
+  "openWorkspaceFolder": "打开目录",
+  "openWorkspacePathPrompt": "输入该工作区的本地绝对目录路径：",
+  "openWorkspacePathPlaceholder": "/path/to/workspace",
+  "confirmWorkspaceAction": "确认",
+  "cancelWorkspaceAction": "取消"
 }

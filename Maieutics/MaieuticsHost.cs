@@ -99,7 +99,6 @@ public static partial class MaieuticsHost
             {
                 ["--config"] = "Maieutics:ConfigurationFile",
                 ["--frontend-discovery"] = "Maieutics:Frontend:DiscoveryFile",
-                ["--workspace"] = "Maieutics:Workspace:Root",
                 ["--profile"] = "Maieutics:DefaultProfile",
                 ["--provider"] = "Maieutics:Model:Provider",
                 ["--model"] = "Maieutics:Model:Name",
@@ -191,11 +190,6 @@ public static partial class MaieuticsHost
             .GetSection($"{MaieuticsOptions.SectionName}:Secrets")
             .Bind(secretsOptions);
         secretsOptions.Validate();
-        // The workspace root is the fixed home; external projects open as managed links
-        // under projects/ inside it (ADR 0027).
-        var workspaceHome = WorkspaceHome.Ensure(
-            builder.Configuration["Maieutics:Workspace:Root"],
-            applicationPaths.DataRoot);
         var agentPersistenceOptions = new MaieuticsAgentPersistenceOptions();
         builder.Configuration
             .GetSection($"{MaieuticsOptions.SectionName}:Agent:Persistence")
@@ -211,6 +205,12 @@ public static partial class MaieuticsHost
                 services.GetRequiredService<ObjectStore>());
             builder.Services.AddSingleton<IReplDisplayObjectStore, ReplDisplayObjectStore>();
             builder.Services.AddSingleton<AgentObjectFunctions>();
+            builder.Services.AddSingleton(static services =>
+                new AgentObjectStoreSlot(services.GetRequiredService<ObjectStore>()));
+        }
+        else
+        {
+            builder.Services.AddSingleton(new AgentObjectStoreSlot(null));
         }
 
         builder.Services.AddSingleton<WorkspaceCheckpointStore>();
@@ -219,10 +219,17 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton(fileErrors);
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(applicationPaths);
-        builder.Services.AddSingleton(workspaceHome);
-        builder.Services.AddSingleton(Workspace.Create(workspaceHome));
-        builder.Services.AddSingleton<IPermissionVariableSource>(static services =>
-            services.GetRequiredService<Workspace>());
+        builder.Services.AddSingleton(static services =>
+        {
+            var registry = new WorkspaceRegistry(services.GetRequiredService<ApplicationPaths>());
+            registry.Initialize();
+            return registry;
+        });
+        builder.Services.AddSingleton<WorkspaceSkillCatalogRegistry>();
+        builder.Services.AddSingleton<WorkspacePermissionProfileStore>();
+        builder.Services.AddSingleton<AgentSessionRegistry>();
+        builder.Services.AddSingleton<SessionWorkspaceRouter>();
+        builder.Services.AddSingleton<IPermissionVariableSource, WorkspacePermissionVariableSource>();
         builder.Services.AddSingleton<IMcpWorkspaceRootsSource, WorkspaceRootsSource>();
         builder.Services.AddSingleton<EndpointProbeStore>();
         builder.Services.AddSingleton(services => SecretStoreFactory.Create(
@@ -265,15 +272,7 @@ public static partial class MaieuticsHost
         {
             Timeout = Timeout.InfiniteTimeSpan
         });
-        // The skill catalog owns one watcher per declared root and disposes with the host
-        // (IAsyncDisposable singleton); the resource plane and the profile decorator share
-        // this one instance.
-        builder.Services.AddSingleton(static services => SkillCatalog.Create(
-            ComposeSkillRoots(services),
-            services.GetRequiredService<TimeProvider>(),
-            services.GetRequiredService<ILogger<SkillCatalog>>(), includeBuiltIns: true));
         builder.Services.AddSingleton<MemoryStore>();
-        builder.Services.AddSingleton<AgentSessionRegistry>();
         builder.Services.AddSingleton<FrontendDenoReplPresentationRouter>();
         builder.Services.AddSingleton<IDenoReplPresentationRouter>(static services =>
             services.GetRequiredService<FrontendDenoReplPresentationRouter>());
@@ -360,6 +359,7 @@ public static partial class MaieuticsHost
         var builder = CreateApplicationBuilder(args);
         configure?.Invoke(builder);
         var application = builder.Build();
+        _ = application.Services.GetRequiredService<WorkspaceRegistry>();
         var controlHost = application.Services.GetRequiredService<ReplControlHost>();
         var evalHost = application.Services.GetRequiredService<ReplEvalWebSocketHost>();
         var outputHost = application.Services.GetRequiredService<ReplOutputWebSocketHost>();
@@ -423,32 +423,6 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<ResourceFunctions>();
     }
 
-    /// <summary>Resolves the declared skill roots (ADR 0039): the workspace root's
-    /// <c>.agents/skills</c> and the user profile's <c>~/.agents/skills</c>, each overridable
-    /// and both disabled when discovery is off. The user source is skipped when the platform
-    /// profile path is unresolvable rather than failing startup.</summary>
-    private static IEnumerable<(SkillSource Source, string RootDirectory)> ComposeSkillRoots(
-        IServiceProvider services)
-    {
-        var options = services.GetRequiredService<SkillsOptions>();
-        if (!options.Enabled) yield break;
-
-        var workspaceRoot = options.WorkspaceRoot is { Length: > 0 } workspaceConfigured
-            ? workspaceConfigured
-            : Path.Combine(services.GetRequiredService<Workspace>().RootPath, ".agents", "skills");
-        yield return (SkillSource.Workspace, workspaceRoot);
-
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (options.UserRoot is { Length: > 0 } userConfigured)
-        {
-            yield return (SkillSource.User, userConfigured);
-        }
-        else if (!string.IsNullOrWhiteSpace(userProfile))
-        {
-            yield return (SkillSource.User, Path.Combine(userProfile, ".agents", "skills"));
-        }
-    }
-
     /// <summary>Composes the task plane's subagent source over the live session registry.</summary>
     [SupportedOSPlatform("windows")]
     private static WindowsPipeBootstrap CreateWindowsBootstrap(IServiceProvider services)
@@ -473,7 +447,6 @@ public static partial class MaieuticsHost
         AddAlias(aliases, "MAIEUTICS_PROFILE", "Maieutics:DefaultProfile");
         AddAlias(aliases, "MAIEUTICS_PROVIDER", "Maieutics:Model:Provider");
         AddAlias(aliases, "MAIEUTICS_MODEL", "Maieutics:Model:Name");
-        AddAlias(aliases, "MAIEUTICS_WORKSPACE", "Maieutics:Workspace:Root");
         AddAlias(aliases, "MAIEUTICS_OPENAI_API", "Maieutics:Sources:openai:ApiFlavor");
         AddAlias(aliases, "OPENAI_API_KEY", "Maieutics:Sources:openai:ApiKey");
         AddAlias(aliases, "OPENAI_BASE_URL", "Maieutics:Sources:openai:Endpoint");
@@ -532,16 +505,32 @@ public static partial class MaieuticsHost
 internal sealed class FrontendPluginManagement(
     PluginHostManager manager) : IFrontendPluginManagement
 {
-    public FrontendPluginStatus[] GetStatus() => manager.ContributionsEnabled
-        ? manager.ListPluginApprovals().Take(256)
+    public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null)
+    {
+        var scoped = manager.ForWorkspace(workspaceRoot);
+        if (!scoped.IsContributionsEnabled) return [];
+        return scoped.ListPluginApprovals()
+            .Take(256)
             .Select(plugin =>
             {
                 var (schema, settings) = manager.DescribePluginSettings(plugin.PluginId);
                 return new FrontendPluginStatus(
-                    plugin.PluginId, plugin.Name, plugin.State.ToString(), plugin.WorkerCount, schema, settings);
+                    plugin.PluginId,
+                    plugin.Name,
+                    plugin.State.ToString(),
+                    plugin.WorkerCount,
+                    schema,
+                    settings,
+                    plugin.Scope switch
+                    {
+                        PluginScope.BuiltIn => "builtin",
+                        PluginScope.Workspace => "workspace",
+                        _ => "user"
+                    },
+                    plugin.WorkspaceRoot);
             })
-            .ToArray()
-        : [];
+            .ToArray();
+    }
 
     public FrontendPluginDeclaration? Review(string pluginId)
     {
@@ -572,7 +561,8 @@ internal sealed class FrontendPluginManagement(
         }
     }
 
-    public void SetEnabled(bool enabled) => manager.SetContributionsEnabled(enabled);
+    public void SetEnabled(bool enabled, string? workspaceRoot = null) =>
+        manager.SetContributionsEnabled(enabled, workspaceRoot);
 
     public async Task RevokeAsync(string pluginId, CancellationToken cancellationToken)
     {
@@ -592,8 +582,8 @@ internal sealed class FrontendPluginManagement(
 }
 
 /// <summary>
-///     Binds the Frontend plugin-surface seam (ADR 0038 stage 4) to the plugin host
-///     manager and view service, translating the Plugins-side snapshot into Frontend-owned records.
+///     Binds the Frontend plugin-surface seam to the plugin host manager and view service,
+///     translating the Plugins-side snapshot into Frontend-owned records.
 /// </summary>
 internal sealed class FrontendPluginSurface(
     PluginHostManager manager,
@@ -608,41 +598,52 @@ internal sealed class FrontendPluginSurface(
             : new FrontendPluginGateway(gateway.Hostname, gateway.Port, gateway.Token);
     }
 
-    public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces()
+    public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null)
     {
         var gateway = manager.GetHttpGateway();
-        var surfaces = manager.GetPluginSurfaces(gateway);
-        return
-        [
-            .. surfaces.Select(surface => new FrontendPluginSurfaceEntry(
-                surface.Id,
-                surface.Name,
-                surface.ApprovalState.ToString(),
-                surface.Form is null
-                    ? null
-                    : new FrontendUiFormState(
-                        surface.Form.Title,
-                        [
-                            .. surface.Form.Fields
-                                .Select(field => new FrontendUiFormField(
-                                    field.Name,
-                                    field.Label,
-                                    field.Type,
-                                    field.Choices
-                                        ?.Select(choice => new FrontendUiFormChoice(choice.Value, choice.Label))
-                                        .ToArray(),
-                                    field.Required,
-                                    field.Placeholder)),
-                        ],
-                        surface.Form.SubmitLabel,
-                        surface.Form.CancelLabel),
-                surface.Form?.Error,
-                surface.PageUrl,
-                surface.Form?.Scope,
-                surface.Form?.Slots,
-                surface.Form?.SubmitTool is { Length: > 0 })),
-        ];
+        var surfaces = manager.ForWorkspace(workspaceRoot).GetPluginSurfaces(gateway);
+        return [.. surfaces.Select(ToSurfaceEntry)];
     }
+
+    public FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot = null)
+    {
+        var gateway = manager.GetHttpGateway();
+        return manager.ForWorkspace(workspaceRoot).TryGetPluginSurface(gateway, pluginId) is { } surface
+            ? ToSurfaceEntry(surface)
+            : null;
+    }
+
+    public bool IsPluginEndpointAccessible(string pluginId, string? workspaceRoot = null) =>
+        manager.ForWorkspace(workspaceRoot).IsPluginEndpointAccessible(pluginId);
+
+    private static FrontendPluginSurfaceEntry ToSurfaceEntry(PluginHostManager.PluginSurfaceInfo surface) =>
+        new(
+            surface.Id,
+            surface.Name,
+            surface.ApprovalState.ToString(),
+            surface.Form is null
+                ? null
+                : new FrontendUiFormState(
+                    surface.Form.Title,
+                    [
+                        .. surface.Form.Fields
+                            .Select(field => new FrontendUiFormField(
+                                field.Name,
+                                field.Label,
+                                field.Type,
+                                field.Choices
+                                    ?.Select(choice => new FrontendUiFormChoice(choice.Value, choice.Label))
+                                    .ToArray(),
+                                field.Required,
+                                field.Placeholder)),
+                    ],
+                    surface.Form.SubmitLabel,
+                    surface.Form.CancelLabel),
+            surface.Form?.Error,
+            surface.PageUrl,
+            surface.Form?.Scope,
+            surface.Form?.Slots,
+            surface.Form?.SubmitTool is { Length: > 0 });
 
     public async Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
         string pluginId,
@@ -715,10 +716,10 @@ internal sealed class FrontendPluginSurface(
         views.PublishUiFormAsync(pluginId, cancellationToken);
 }
 
-/// <summary>Exposes the live workspace root to MCP servers granted the roots capability
-/// (ADR 0029 decision 2): every query reads the current capture, so a workspace switch
-/// takes effect at the server's next query.</summary>
-internal sealed class WorkspaceRootsSource(Workspace workspace) : IMcpWorkspaceRootsSource
+/// <summary>Exposes a host-level workspace root only when the router wraps a single fixed
+/// workspace; multi-workspace hosts bind one dedicated <see cref="FixedMcpWorkspaceRootsSource" />
+/// per workspace connection instead.</summary>
+internal sealed class WorkspaceRootsSource(SessionWorkspaceRouter workspaces) : IMcpWorkspaceRootsSource
 {
-    public string GetRootPath() => workspace.Capture().RootPath;
+    public string? GetRootPath() => workspaces.TryResolve(null)?.RootPath;
 }

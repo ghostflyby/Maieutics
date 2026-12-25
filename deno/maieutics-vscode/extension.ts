@@ -58,8 +58,10 @@ const ScopeStateKey = "maieutics.sessions.scope";
 const StatusStateKey = "maieutics.sessions.status";
 const GroupByStateKey = "maieutics.sessions.groupBy";
 const SortByStateKey = "maieutics.sessions.sortBy";
+const WorkspaceRootStateKey = "maieutics.workspaceRoot";
 
 let output: vscode.OutputChannel | undefined;
+let extensionWorkspaceState: vscode.Memento | undefined;
 let connection: Connection | undefined;
 let connecting: Promise<Connection> | undefined;
 let connectionStartup: AbortController | undefined;
@@ -81,6 +83,9 @@ const treeEnvironment: SidebarEnvironment = {
   status: "active",
   groupBy: "auto",
   sortBy: "lastActivity",
+  get workspaceRoot() {
+    return connection?.agentHome;
+  },
 };
 
 function caseInsensitivePaths(): boolean {
@@ -135,6 +140,7 @@ function updateWorkspaceScopeContext(): void {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  extensionWorkspaceState = context.workspaceState;
   const quickInputs = new QuickInputCoordinator();
   context.subscriptions.push(quickInputs);
   output = vscode.window.createOutputChannel("Maieutics");
@@ -419,7 +425,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.newSession", async () => {
       const client = await clientOf();
-      const session = await client.newSession(undefined, currentWorkspaceAssociation());
+      const session = await client.newSession(
+        undefined,
+        currentWorkspaceAssociation(),
+        connection?.agentHome,
+      );
       treeProvider.refresh();
       conversations?.open(session.id);
     }),
@@ -688,8 +698,16 @@ export function activate(context: vscode.ExtensionContext): void {
       const owner = new AbortController();
       try {
         const session = await client.session(owner.signal);
-        const state = await client.management(session.id, owner.signal)
-          .mountProject(picked[0].fsPath);
+        const management = client.management(session.id, owner.signal);
+        const workspaceRoot = connection?.agentHome ??
+          (await management.status()).workspaceRoot;
+        await client.mountWorkspaceProject(
+          workspaceRoot,
+          picked[0].fsPath,
+          undefined,
+          owner.signal,
+        );
+        const state = await management.status();
         output?.appendLine(managementSummary(state));
         output?.show();
         treeProvider.refresh();
@@ -733,7 +751,8 @@ export function activate(context: vscode.ExtensionContext): void {
           "Unmount",
         );
         if (confirmation !== "Unmount") return;
-        output?.appendLine(managementSummary(await management.unmountProject(picked.name)));
+        await client.unmountWorkspaceProject(state.workspaceRoot, picked.name, owner.signal);
+        output?.appendLine(managementSummary(await management.status()));
         output?.show();
         treeProvider.refresh();
       } catch (error) {
@@ -775,7 +794,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const client = await clientOf();
       const owner = new AbortController();
       try {
-        const { plugins } = await client.plugins();
+        const pluginScope = treeEnvironment.workspaceRoot
+          ? { workspaceRoot: treeEnvironment.workspaceRoot }
+          : undefined;
+        const { plugins } = await client.plugins(owner.signal, pluginScope);
         const approved = plugins.filter((plugin) => plugin.approvalState === "Approved");
         if (approved.length === 0) {
           await vscode.window.showInformationMessage("Maieutics: no approved plugin to revoke.");
@@ -926,7 +948,10 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const client = await clientOf();
-      const { plugins } = await client.plugins();
+      const pluginScope = treeEnvironment.workspaceRoot
+        ? { workspaceRoot: treeEnvironment.workspaceRoot }
+        : undefined;
+      const { plugins } = await client.plugins(undefined, pluginScope);
       if (plugins.length === 0) {
         await vscode.window.showInformationMessage(PluginsEmptyHint);
         return;
@@ -1154,7 +1179,12 @@ export function activate(context: vscode.ExtensionContext): void {
           label = sessionLabel(picked.session);
         }
         try {
-          const updated = await client.assignWorkspace(sessionId, workspace);
+          const updated = await client.assignWorkspace(
+            sessionId,
+            workspace,
+            undefined,
+            connection?.agentHome,
+          );
           treeProvider.refresh();
           const assignedLabel = label ?? sessionLabel({
             id: updated.id,
@@ -1617,7 +1647,8 @@ async function handleWorkspaceTrustGranted(): Promise<void> {
   try {
     const session = await connection.client.session(owner.signal);
     const management = connection.client.management(session.id, owner.signal);
-    await management.setPluginsEnabled(true);
+    const workspaceRoot = connection.agentHome ?? session.workspaceRoot;
+    await management.setPluginsEnabled(true, workspaceRoot);
     await management.updatePermissions(trustedPermissionUpdate());
   } catch {
     // The next connection applies the configured preset.
@@ -1635,7 +1666,11 @@ async function refreshPendingPluginsBadge(handle: Connection | undefined): Promi
     return;
   }
   try {
-    const { plugins } = await handle.client.plugins();
+    const workspaceRoot = handle.agentHome;
+    const { plugins } = await handle.client.plugins(
+      undefined,
+      workspaceRoot ? { workspaceRoot } : undefined,
+    );
     const pending = plugins.filter((plugin) => plugin.approvalState === "PendingApproval").length;
     if (pending === 0) {
       pendingPluginsBadge.hide();
@@ -1738,6 +1773,7 @@ function startConnection(): Promise<Connection> {
       throw new Error("The Maieutics kernel exited during startup.");
     }
     setConnectionPhase("connected");
+    refreshSessionsView?.();
     await syncEditorProjects(attached);
     if (connection !== attached || !attached.isAlive) {
       throw new Error("The connection ended during startup.");
@@ -1943,21 +1979,27 @@ async function openConnection(cancellation: AbortSignal): Promise<Connection> {
   const settings = vscode.workspace.getConfiguration();
   const discoveryFile = settings.get<string>(DiscoveryFileSetting);
   const executablePath = settings.get<string>(ExecutablePathSetting) ?? "maieutics";
-  // Editor folders are project targets, while capabilities.workspaceRoot is the fixed Agent home.
-  // They normally differ and must never be compared as a connection mismatch.
   treeEnvironment.caseInsensitive = platform() === "win32" || platform() === "darwin";
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(20_000)]);
+  const workspaceRootStorage = extensionWorkspaceState === undefined ? undefined : {
+    get: () => extensionWorkspaceState?.get<string>(WorkspaceRootStateKey),
+    set: async (rootPath: string) => {
+      await extensionWorkspaceState?.update(WorkspaceRootStateKey, rootPath);
+    },
+  };
+  const workspaceLabel = () => currentWorkspaceAssociation()?.label;
   const handle = await connect({
     executablePath,
     discoveryFile: discoveryFile || undefined,
+    workspaceRootStorage,
+    workspaceLabel,
     signal,
   });
   try {
     const capabilities = await handle.capabilities(signal);
-    treeEnvironment.workspaceRoot = capabilities.workspaceRoot;
+    await handle.ensureWorkspaceRoot(signal);
     treeEnvironment.workspaceOwnershipSupported = capabilities.workspaceOwnership?.version === 1;
     updateWorkspaceScopeContext();
-    refreshSessionsView?.();
     output?.appendLine(`Connected to ${sanitizeDiagnostic(handle.client.baseUrl)}.`);
     return handle;
   } catch (error) {

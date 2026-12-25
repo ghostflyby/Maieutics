@@ -21,7 +21,7 @@ public sealed class NativeImageProjectionTests
         using var workspace = TemporaryWorkspace.Create();
         using var objects = TemporaryWorkspace.Create();
         var store = new ObjectStore(objects.Path);
-        var tools = new WorkspaceFunctions(Workspace.Create(workspace.Path, workspace.Path), imageStore: store);
+        var tools = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspace.Path, workspace.Path)), imageStore: store);
         var tool = Assert.Single(tools.Functions, function => function.Name == "read_image");
         var context = new AgentToolContext(AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(),
             static (_, _) => ValueTask.CompletedTask);

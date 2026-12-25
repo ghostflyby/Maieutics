@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace Maieutics.Execution;
 
-/// <summary>One open managed project link (ADR 0027). <paramref name="Target"/> is the
+/// <summary>One open managed project link. <paramref name="Target"/> is the
 /// canonical final target path; the link name is bound to it for the lifetime of the
 /// registry. <paramref name="Identity"/> is the rename-surviving file fingerprint captured
 /// at open; null on capture failure or a pre-amendment registry, which keeps path-only
@@ -28,8 +28,7 @@ internal sealed record WorkspaceLinkRegistryState(
     List<WorkspaceLinkRecord>? Links,
     List<WorkspaceRetiredLink>? Retired);
 
-/// <summary>The authoritative record of managed workspace links, persisted at
-/// <c>.maieutics/registry.json</c> inside the workspace home (ADR 0027 §4). Physical links
+/// <summary>The authoritative record of managed workspace links. Physical links
 /// are derived state repaired against this registry at startup; resolution validates every
 /// managed traversal against it.</summary>
 internal sealed class WorkspaceLinkRegistry
@@ -61,13 +60,15 @@ internal sealed class WorkspaceLinkRegistry
         _retired = retired;
     }
 
-    /// <summary>Loads the registry or starts a fresh one. A file that cannot be parsed is
-    /// moved aside (kept for inspection) instead of failing process startup; an unparseable
-    /// registry carries no safe link identities, and recreating links is always possible by
-    /// opening the projects again.</summary>
-    internal static WorkspaceLinkRegistry Load(string homePath)
+    /// <summary>Loads the registry from the workspace home's <c>.maieutics/registry.json</c>
+    /// or starts a fresh one.</summary>
+    internal static WorkspaceLinkRegistry Load(string homePath) =>
+        LoadFromFile(Path.Combine(homePath, WorkspaceHome.StateDirectoryName, "registry.json"));
+
+    /// <summary>Loads the registry from an explicit file path or starts a fresh one. Invalid
+    /// or malformed link entries are dropped on load rather than trusted.</summary>
+    internal static WorkspaceLinkRegistry LoadFromFile(string path)
     {
-        var path = Path.Combine(homePath, WorkspaceHome.StateDirectoryName, "registry.json");
         if (!File.Exists(path)) return new WorkspaceLinkRegistry(path, [], []);
 
         WorkspaceLinkRegistryState? state;
@@ -92,7 +93,68 @@ internal sealed class WorkspaceLinkRegistry
             return new WorkspaceLinkRegistry(path, [], []);
         }
 
-        return new WorkspaceLinkRegistry(path, state?.Links ?? [], state?.Retired ?? []);
+        var links = (state?.Links ?? [])
+            .Where(static record => IsValidRecord(record.Name, record.Target))
+            .ToList();
+        var retired = (state?.Retired ?? [])
+            .Where(static record => IsValidRecord(record.Name, record.Target))
+            .ToList();
+        return new WorkspaceLinkRegistry(path, links, retired);
+    }
+
+    /// <summary>Reads valid link records from <paramref name="path" /> without modifying or
+    /// moving files on disk.</summary>
+    internal static IReadOnlyList<WorkspaceLinkRecord> ReadEntriesReadOnly(string path)
+    {
+        if (!File.Exists(path)) return [];
+
+        try
+        {
+            var state = JsonSerializer.Deserialize(
+                File.ReadAllText(path),
+                WorkspaceLinkJsonContext.Default.WorkspaceLinkRegistryState);
+            if (state?.Links is null) return [];
+            return state.Links
+                .Where(static record => IsValidRecord(record.Name, record.Target))
+                .ToArray();
+        }
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    internal static bool IsValidLinkName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (name.Length > MaximumNameCharacters) return false;
+        if (name != name.Trim()) return false;
+        if (name is "." or "..") return false;
+        if (name.EndsWith('.') || name.EndsWith(' ')) return false;
+        foreach (var character in name)
+        {
+            if (char.IsControl(character) || IsWindowsReservedCharacter(character))
+                return false;
+        }
+
+        var stem = name.Split('.')[0];
+        return !WindowsReservedNames.Contains(stem);
+    }
+
+    private static bool IsValidRecord(string? name, string? target)
+    {
+        if (!IsValidLinkName(name) || string.IsNullOrWhiteSpace(target)) return false;
+        try
+        {
+            if (!Path.IsPathFullyQualified(target)) return false;
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+            var root = Path.GetPathRoot(full);
+            return root is null || !PathsEqual(full, Path.TrimEndingDirectorySeparator(root));
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     private static void TryMoveAside(string path)

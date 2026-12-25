@@ -147,6 +147,8 @@ internal sealed class PluginCapabilityDispatcher(
                 return;
             }
 
+            var pluginWorkspaceRoot = pluginHosts.GetPluginWorkspaceRoot(request.PluginId);
+
             if (request.Capability == ReplCapabilityName.WorkspaceRead)
             {
                 if (workspace is not { } workspaceCapabilities)
@@ -163,7 +165,8 @@ internal sealed class PluginCapabilityDispatcher(
                 try
                 {
                     var workspaceResult = await workspaceCapabilities
-                        .ExecuteAsync(request.PluginId, payload, budget.Token).ConfigureAwait(false);
+                        .ExecuteAsync(request.PluginId, payload, budget.Token, pluginWorkspaceRoot)
+                        .ConfigureAwait(false);
                     await PushCapabilityReplyAsync(
                         socket,
                         new ReplEnvelope(
@@ -200,11 +203,11 @@ internal sealed class PluginCapabilityDispatcher(
                         ReplCapabilityName.ModelComplete when modelCapabilities is { } model =>
                             await model.ExecuteAsync(request.PluginId, payload, budget.Token).ConfigureAwait(false),
                         ReplCapabilityName.SessionRead when sessionCapabilities is { } session =>
-                            session.Execute(request.PluginId, payload),
+                            session.Execute(request.PluginId, payload, pluginWorkspaceRoot),
                         ReplCapabilityName.MemoryRead when memoryCapabilities is { } memory =>
-                            memory.Execute(request.PluginId, write: false, payload),
+                            memory.Execute(request.PluginId, write: false, payload, pluginWorkspaceRoot),
                         ReplCapabilityName.MemoryWrite when memoryCapabilities is { } memory =>
-                            memory.Execute(request.PluginId, write: true, payload),
+                            memory.Execute(request.PluginId, write: true, payload, pluginWorkspaceRoot),
                         _ => throw new PluginCapabilityException(
                             "capability_unavailable", "The kernel companion capability is not available.")
                     };

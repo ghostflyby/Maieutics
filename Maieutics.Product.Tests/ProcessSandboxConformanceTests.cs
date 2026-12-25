@@ -53,7 +53,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         await File.WriteAllTextAsync(outside, "outside", budget.Token);
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require);
         await using var registry = new TerminalRegistry(
-            Workspace.Create(PhysicalWorkspace, PhysicalWorkspace),
+            SessionWorkspaceRouter.Fixed(Workspace.Create(PhysicalWorkspace, PhysicalWorkspace)),
             new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
 
@@ -156,7 +156,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
             trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
         await using var registry = new TerminalRegistry(
-            context, new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
+            SessionWorkspaceRouter.Fixed(context), new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
 
         var result = await registry.RunOnceAsync(AgentSessionId.Create(), "/bin/sh",
@@ -181,7 +181,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var output = Path.Combine(project, "written.txt");
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require);
         await using var registry = new TerminalRegistry(
-            context, new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
+            SessionWorkspaceRouter.Fixed(context), new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
 
         var result = await registry.RunOnceAsync(AgentSessionId.Create(), "/bin/sh",
@@ -208,7 +208,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             readMode: MaieuticsProcessSandboxReadMode.HostRead, optionalProtectedPaths: protections);
         var workspace = Workspace.Create(PhysicalWorkspace, PhysicalWorkspace);
         await using var registry = new TerminalRegistry(
-            workspace, new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
+            SessionWorkspaceRouter.Fixed(workspace), new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
 
         var terminal = await registry.RunOnceAsync(AgentSessionId.Create(), "/bin/sh",
@@ -860,7 +860,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             new ProcessExecution(new PolicyProcessSandboxPolicy(
                 mode, createTemporaryDirectory: createTemporaryDirectory, readMode: readMode,
                 protectedPaths: protectedPaths)),
-            acquirer, Workspace.Create(root, root));
+            acquirer, SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)));
     }
 
     private static Task<JsonElement> ShellAsync(

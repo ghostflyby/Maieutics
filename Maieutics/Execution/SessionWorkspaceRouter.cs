@@ -179,16 +179,37 @@ internal sealed class SessionWorkspaceRouter
 
     internal string? TryGetWorkspaceRoot(AgentSessionId sessionId) => TryResolve(sessionId)?.RootPath;
 
-    internal void RecordWorkspaceRootInMemory(AgentSessionId sessionId, string workspaceRoot) =>
-        _sessionRegistry?.RecordWorkspaceRootInMemory(sessionId, workspaceRoot);
+    internal void RecordWorkspaceRootInMemory(AgentSessionId sessionId, string workspaceRoot)
+    {
+        lock (_allocationGate)
+        {
+            _sessionRegistry?.RecordWorkspaceRootInMemory(sessionId, workspaceRoot);
+        }
+    }
 
-    internal bool HasAnySessionReferencingWorkspace(string workspaceRoot, AgentSessionId? excludeSessionId = null) =>
-        _sessionRegistry is not null &&
-        _registry is not null &&
-        _sessionRegistry.HasAnySessionReferencingWorkspace(
-            workspaceRoot,
-            excludeSessionId,
-            _registry.CanonicalizeWorkspaceRoot);
+    /// <summary>Deletes an empty managed workspace only when no other live or persisted session
+    /// references it. Runs the persisted family DB scan outside locks, then re-checks in-memory
+    /// references atomically under <see cref="_allocationGate" /> and the registry lock before
+    /// deleting the directory.</summary>
+    internal bool TryDeleteUnreferencedEmptyManaged(string workspaceRoot, AgentSessionId excludeSessionId)
+    {
+        if (_sessionRegistry is null || _registry is null) return false;
+        if (!_registry.IsEmptyManagedCandidate(workspaceRoot)) return false;
+        if (_sessionRegistry.HasRecordedWorkspaceRoot(workspaceRoot, excludeSessionId, _registry.CanonicalizeWorkspaceRoot))
+            return false;
+        if (_sessionRegistry.HasPersistedSessionReferencingWorkspace(workspaceRoot, excludeSessionId, _registry.CanonicalizeWorkspaceRoot))
+            return false;
+
+        lock (_allocationGate)
+        {
+            return _registry.TryDeleteEmptyManaged(
+                workspaceRoot,
+                canDelete: () => !_sessionRegistry.HasRecordedWorkspaceRoot(
+                    workspaceRoot,
+                    excludeSessionId,
+                    _registry.CanonicalizeWorkspaceRoot));
+        }
+    }
 
     internal void ForgetSession(AgentSessionId sessionId) =>
         _sessionRegistry?.ForgetWorkspaceRoot(sessionId);

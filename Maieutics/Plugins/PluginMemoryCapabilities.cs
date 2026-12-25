@@ -55,7 +55,7 @@ internal sealed class PluginMemoryCapabilities
             if (sessionId is { } addressed)
             {
                 var sessionRoot = RequireStore().ResolveProjectWorkspaceRoot(addressed);
-                if (sessionRoot is null || !WorkspaceRegistry.PathsEqual(sessionRoot, restrictedWorkspaceRoot))
+                if (sessionRoot is null || !WorkspacePaths.Equals(sessionRoot, restrictedWorkspaceRoot))
                     throw new PluginCapabilityException(
                         "memory_forbidden",
                         "A workspace-scoped plugin can only access project memory for its own workspace.");

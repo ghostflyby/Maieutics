@@ -74,7 +74,7 @@ internal sealed class PluginSessionCapabilities
         {
             var sessionWorkspaceRoot = manager.GetSessionWorkspaceRoot(sessionId);
             if (sessionWorkspaceRoot is null ||
-                !WorkspaceRegistry.PathsEqual(sessionWorkspaceRoot, restrictedWorkspaceRoot))
+                !WorkspacePaths.Equals(sessionWorkspaceRoot, restrictedWorkspaceRoot))
                 throw new PluginCapabilityException(
                     "session_forbidden",
                     "A workspace-scoped plugin can only read sessions belonging to its own workspace.");

@@ -45,7 +45,7 @@ internal sealed record SkillCatalogSnapshot(
 ///     (workspace outranks user); a same-name skill from a lower source is shadowed with a
 ///     diagnostic. Discovery failures are diagnostics, never load failures.
 /// </summary>
-internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
+internal sealed class SkillCatalog : IAsyncDisposable
 {
     /// <summary>The settle window a watched root waits after the last event before
     /// rescanning, collapsing a write burst into one scan.</summary>
@@ -285,30 +285,6 @@ internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
             _pluginContributions[pluginId] = descriptors;
             RebuildSnapshot();
         }
-    }
-
-    private Func<string?, bool>? _enablementSource;
-
-    void IPluginSkillSink.UpdatePluginSkillContribution(
-        string pluginId,
-        IReadOnlyList<SkillDescriptor> descriptors,
-        string? ownerWorkspaceRoot) =>
-        UpdatePluginContribution(pluginId, descriptors);
-
-    void IPluginSkillSink.RemovePluginSkillContribution(string pluginId) =>
-        RemovePluginContribution(pluginId);
-
-    void IPluginSkillSink.AttachEnablementSource(Func<string?, bool> isEnabled)
-    {
-        ArgumentNullException.ThrowIfNull(isEnabled);
-        _enablementSource = isEnabled;
-        SetPluginContributionsEnabled(isEnabled(null));
-    }
-
-    void IPluginSkillSink.RefreshPluginEnablement(string? workspaceRoot)
-    {
-        if (_enablementSource is { } source)
-            SetPluginContributionsEnabled(source(workspaceRoot));
     }
 
     /// <summary>Clears one plugin's contribution (approval revoked, plugin removed, or

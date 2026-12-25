@@ -527,8 +527,8 @@ public sealed class PluginMcpCoordinatorTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         await using var area = TempArea.Create("mcp-per-workspace-connections");
-        var wsA = Directory.CreateDirectory(Path.Combine(area.Path, "ws-a")).FullName;
-        var wsB = Directory.CreateDirectory(Path.Combine(area.Path, "ws-b")).FullName;
+        var wsA = Execution.WorkspacePaths.Normalize(Directory.CreateDirectory(Path.Combine(area.Path, "ws-a")).FullName);
+        var wsB = Execution.WorkspacePaths.Normalize(Directory.CreateDirectory(Path.Combine(area.Path, "ws-b")).FullName);
 
         var globalPlainReg = new PluginRegistration("user:plain", "main", ReplExtensionPointName.McpDiscover);
         var globalRootsReg = new PluginRegistration("user:roots", "main", ReplExtensionPointName.McpDiscover);

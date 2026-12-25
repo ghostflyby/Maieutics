@@ -23,17 +23,17 @@ internal sealed class WorkspacePermissionProfileStore(
     internal PermissionLayer? GetProfile(string workspaceRoot)
     {
         if (string.IsNullOrWhiteSpace(workspaceRoot)) return null;
-        var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+        var normalized = WorkspacePaths.Normalize(workspaceRoot);
         var path = workspaces.GetPermissionsProfilePath(normalized);
         var parentDirectory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(parentDirectory) &&
             Directory.Exists(parentDirectory) &&
-            WorkspaceRegistry.IsReparsePoint(parentDirectory))
+            WorkspacePaths.IsReparsePoint(parentDirectory))
             return null;
 
         lock (_gate)
         {
-            if (!File.Exists(path) || WorkspaceRegistry.IsReparsePoint(path))
+            if (!File.Exists(path) || WorkspacePaths.IsReparsePoint(path))
             {
                 _cache.Remove(normalized);
                 return null;

@@ -161,7 +161,7 @@ internal sealed class AgentSessionRegistry : IDisposable
         }
     }
 
-    internal bool HasAnySessionReferencingWorkspace(
+    internal bool HasRecordedWorkspaceRoot(
         string workspaceRoot,
         AgentSessionId? excludeSessionId = null,
         Func<string, string?>? canonicalize = null)
@@ -178,6 +178,14 @@ internal sealed class AgentSessionRegistry : IDisposable
             }
         }
 
+        return false;
+    }
+
+    internal bool HasPersistedSessionReferencingWorkspace(
+        string workspaceRoot,
+        AgentSessionId? excludeSessionId = null,
+        Func<string, string?>? canonicalize = null)
+    {
         if (_storeFactory is null || _familiesRoot is null || !Directory.Exists(_familiesRoot))
             return false;
 

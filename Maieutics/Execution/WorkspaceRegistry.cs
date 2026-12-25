@@ -19,12 +19,6 @@ internal sealed record WorkspaceListing(
 /// </summary>
 internal sealed class WorkspaceRegistry
 {
-    internal const string MetadataFileName = WorkspaceLayout.MetadataFileName;
-    internal const string LocationsFileName = WorkspaceLayout.LocationsFileName;
-    internal const string PermissionsFileName = WorkspaceLayout.PermissionsFileName;
-    internal const string LegacyWorkspaceDirectoryName = WorkspaceLayout.LegacyWorkspaceDirectoryName;
-    internal const string ExternalStateDirectoryName = WorkspaceLayout.ExternalStateDirectoryName;
-
     private static StringComparer PathComparer => WorkspacePaths.PathComparer;
 
     private readonly Lock _gate = new();
@@ -42,8 +36,6 @@ internal sealed class WorkspaceRegistry
         _layout = new WorkspaceLayout(paths);
         _store = new WorkspaceStore(_layout);
     }
-
-    internal WorkspaceLayout Layout => _layout;
 
     internal string ManagedRoot => _layout.ManagedRoot;
 
@@ -83,7 +75,7 @@ internal sealed class WorkspaceRegistry
         try
         {
             if (!Path.IsPathFullyQualified(rootPath)) return null;
-            normalized = NormalizePath(rootPath);
+            normalized = WorkspacePaths.Normalize(rootPath);
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -96,12 +88,12 @@ internal sealed class WorkspaceRegistry
             {
                 EnsureInitializedLocked();
                 var legacy = _layout.LegacyWorkspaceRoot;
-                if (Directory.Exists(legacy) && !IsReparsePoint(legacy))
+                if (Directory.Exists(legacy) && !WorkspacePaths.IsReparsePoint(legacy))
                     return LoadWorkspaceLocked(legacy, label: null, recordExternal: false);
                 return null;
             }
 
-            if (!Directory.Exists(normalized) || IsReparsePoint(normalized))
+            if (!Directory.Exists(normalized) || WorkspacePaths.IsReparsePoint(normalized))
             {
                 _loadedWorkspaces.Remove(normalized);
                 return null;
@@ -167,9 +159,9 @@ internal sealed class WorkspaceRegistry
         if (!Path.IsPathFullyQualified(rootPath))
             throw new ArgumentException("A manual workspace path must be an absolute path.", nameof(rootPath));
 
-        var normalized = NormalizePath(rootPath);
+        var normalized = WorkspacePaths.Normalize(rootPath);
         var pathRoot = Path.GetPathRoot(normalized);
-        if (pathRoot is not null && PathComparer.Equals(NormalizePath(pathRoot), normalized))
+        if (pathRoot is not null && PathComparer.Equals(WorkspacePaths.Normalize(pathRoot), normalized))
             throw new ArgumentException("A filesystem root cannot be used as a workspace home.", nameof(rootPath));
 
         if (PathComparer.Equals(normalized, _layout.ManagedRoot))
@@ -189,7 +181,7 @@ internal sealed class WorkspaceRegistry
 
         if (File.Exists(normalized))
             throw new ArgumentException($"The path '{normalized}' is a file, not a directory.", nameof(rootPath));
-        if (Directory.Exists(normalized) && IsReparsePoint(normalized))
+        if (Directory.Exists(normalized) && WorkspacePaths.IsReparsePoint(normalized))
             throw new ArgumentException("The workspace home cannot be a symbolic link.", nameof(rootPath));
 
         Workspace opened;
@@ -217,12 +209,12 @@ internal sealed class WorkspaceRegistry
     {
         if (string.IsNullOrWhiteSpace(rootPath)) return rootPath;
         if (!Path.IsPathFullyQualified(rootPath)) return rootPath;
-        var normalized = NormalizePath(rootPath);
+        var normalized = WorkspacePaths.Normalize(rootPath);
 
         if (PathComparer.Equals(normalized, _layout.ManagedRoot))
         {
             var legacy = _layout.LegacyWorkspaceRoot;
-            if (Directory.Exists(legacy) && !IsReparsePoint(legacy)) return legacy;
+            if (Directory.Exists(legacy) && !WorkspacePaths.IsReparsePoint(legacy)) return legacy;
         }
 
         return rootPath;
@@ -240,7 +232,7 @@ internal sealed class WorkspaceRegistry
             var roots = _metadataByRoot.Keys
                 .Concat(_externalRoots)
                 .Distinct(PathComparer)
-                .Where(static root => Directory.Exists(root) && !IsReparsePoint(root))
+                .Where(static root => Directory.Exists(root) && !WorkspacePaths.IsReparsePoint(root))
                 .ToArray();
             var results = new List<WorkspaceListing>(roots.Length);
             foreach (var root in roots)
@@ -265,7 +257,7 @@ internal sealed class WorkspaceRegistry
             return _metadataByRoot.Keys
                 .Concat(_externalRoots)
                 .Distinct(PathComparer)
-                .Where(static root => Directory.Exists(root) && !IsReparsePoint(root))
+                .Where(static root => Directory.Exists(root) && !WorkspacePaths.IsReparsePoint(root))
                 .OrderBy(static root => root, PathComparer)
                 .ToArray();
         }
@@ -274,7 +266,7 @@ internal sealed class WorkspaceRegistry
     internal WorkspaceInfo? TryGetInfo(string? rootPath)
     {
         if (string.IsNullOrWhiteSpace(rootPath)) return null;
-        var normalized = NormalizePath(rootPath);
+        var normalized = WorkspacePaths.Normalize(rootPath);
         lock (_gate)
         {
             RefreshReadOnlyDiscoveryLocked();
@@ -285,34 +277,32 @@ internal sealed class WorkspaceRegistry
     internal string GetPermissionsProfilePath(string workspaceRoot) =>
         _layout.GetPermissionsProfilePath(workspaceRoot);
 
-    internal static string NormalizePath(string path) => WorkspacePaths.Normalize(path);
-
-    internal static bool PathsEqual(string left, string right) => WorkspacePaths.Equals(left, right);
-
     /// <summary>Fast local check for whether <paramref name="rootPath" /> is an existing,
     /// non-symlink managed workspace with no user files, scratch files, or mounted projects.</summary>
     internal bool IsEmptyManagedCandidate(string rootPath)
     {
         if (string.IsNullOrWhiteSpace(rootPath)) return false;
-        var normalized = NormalizePath(rootPath);
+        var normalized = WorkspacePaths.Normalize(rootPath);
         if (!IsManagedPath(normalized)) return false;
         return Directory.Exists(normalized) &&
-               !IsReparsePoint(normalized) &&
+               !WorkspacePaths.IsReparsePoint(normalized) &&
                WorkspaceLayout.IsEmptyManagedWorkspace(normalized);
     }
 
     /// <summary>Removes an auto-allocated managed workspace directory only when it holds no
-    /// user files, scratch files, or mounted projects.</summary>
-    internal bool TryDeleteEmptyManaged(string rootPath)
+    /// user files, scratch files, or mounted projects and <paramref name="canDelete" /> (when
+    /// supplied) still approves under the registry lock.</summary>
+    internal bool TryDeleteEmptyManaged(string rootPath, Func<bool>? canDelete = null)
     {
         if (string.IsNullOrWhiteSpace(rootPath)) return false;
-        var normalized = NormalizePath(rootPath);
+        var normalized = WorkspacePaths.Normalize(rootPath);
         if (!IsManagedPath(normalized)) return false;
 
         bool removed = false;
         lock (_gate)
         {
-            if (!Directory.Exists(normalized) || IsReparsePoint(normalized)) return false;
+            if (canDelete is not null && !canDelete()) return false;
+            if (!Directory.Exists(normalized) || WorkspacePaths.IsReparsePoint(normalized)) return false;
             if (!WorkspaceLayout.IsEmptyManagedWorkspace(normalized)) return false;
             try
             {
@@ -337,7 +327,7 @@ internal sealed class WorkspaceRegistry
         _initialized = true;
 
         Directory.CreateDirectory(_layout.ManagedRoot);
-        if (IsReparsePoint(_layout.ManagedRoot))
+        if (WorkspacePaths.IsReparsePoint(_layout.ManagedRoot))
             throw new InvalidOperationException(
                 $"The managed workspaces directory '{_layout.ManagedRoot}' cannot be a symbolic link.");
 
@@ -373,7 +363,7 @@ internal sealed class WorkspaceRegistry
         string? label,
         bool recordExternal)
     {
-        var normalized = NormalizePath(rootPath);
+        var normalized = WorkspacePaths.Normalize(rootPath);
         EnsureNoWorkspaceNestingLocked(normalized);
 
         var isManaged = IsManagedPath(normalized);
@@ -424,7 +414,7 @@ internal sealed class WorkspaceRegistry
         foreach (var existing in _metadataByRoot.Keys.Concat(_externalRoots).Distinct(PathComparer))
         {
             if (PathComparer.Equals(existing, candidate)) continue;
-            if (!Directory.Exists(existing) || IsReparsePoint(existing)) continue;
+            if (!Directory.Exists(existing) || WorkspacePaths.IsReparsePoint(existing)) continue;
             if (WorkspacePaths.IsStrictlyInside(candidate, existing) ||
                 WorkspacePaths.IsStrictlyInside(existing, candidate))
                 throw new ArgumentException(
@@ -445,9 +435,4 @@ internal sealed class WorkspaceRegistry
             IsManagedPath(rootPath),
             metadata.CreatedUtc);
     }
-
-    internal static bool LooksLikeWorkspaceHome(string directory) =>
-        WorkspaceLayout.LooksLikeWorkspaceHome(directory);
-
-    internal static bool IsReparsePoint(string path) => WorkspacePaths.IsReparsePoint(path);
 }

@@ -1804,7 +1804,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         {
             if (!string.IsNullOrWhiteSpace(workspaceRoot))
             {
-                var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+                var normalized = WorkspacePaths.Normalize(workspaceRoot);
                 if (_workspaceContributionsEnabled.TryGetValue(normalized, out var current) && current == enabled)
                     return;
                 _workspaceContributionsEnabled[normalized] = enabled;

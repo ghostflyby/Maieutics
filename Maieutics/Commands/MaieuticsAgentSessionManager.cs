@@ -87,7 +87,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly ISystemPromptSource? _systemPrompts;
     private readonly SessionWorkspaceRouter? _workspaces;
     private readonly Lock _gate = new();
-    private readonly Lock _assignWorkspaceGate = new();
+    private readonly Lock[] _assignWorkspaceStripes = Enumerable.Range(0, 32).Select(static _ => new Lock()).ToArray();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
     internal const int FamilyConnectionCapacity = AgentSessionRegistry.FamilyConnectionCapacity;
     internal int OpenFamilyConnections => _sessionRegistry.OpenFamilyConnections;
@@ -517,8 +517,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _workspaces?.TryGetWorkspaceRoot(sessionId);
 
     /// <summary>Associates an unassociated session with an editor workspace without claiming
-    /// sessions that already carry an association. Validates and opens any requested workspace
-    /// root before committing so a rejected path never leaves a half-bound session.</summary>
+    /// sessions that already carry an association. Serializes per session stripe and validates/opens
+    /// any requested workspace root before committing so a rejected path never leaves a half-bound
+    /// session.</summary>
     internal bool AssignWorkspace(
         AgentSessionId sessionId,
         SessionWorkspaceAssociation workspace,
@@ -527,7 +528,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         string? previousRoot;
         string? boundRoot;
 
-        lock (_assignWorkspaceGate)
+        var stripe = _assignWorkspaceStripes[(uint)sessionId.GetHashCode() % (uint)_assignWorkspaceStripes.Length];
+        lock (stripe)
         {
             previousRoot = _workspaces?.TryGetWorkspaceRoot(sessionId);
             if (PersistenceEnabled)
@@ -595,12 +597,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         try
         {
-            if (!_workspaces.Registry.IsEmptyManagedCandidate(previousRoot))
-                return;
-            if (_workspaces.HasAnySessionReferencingWorkspace(previousRoot, excludeSessionId: sessionId))
-                return;
-
-            _workspaces.Registry.TryDeleteEmptyManaged(previousRoot);
+            _workspaces.TryDeleteUnreferencedEmptyManaged(previousRoot, sessionId);
         }
         catch (Exception exception)
         {

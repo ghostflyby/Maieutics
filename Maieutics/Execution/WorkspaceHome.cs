@@ -328,7 +328,7 @@ internal sealed class WorkspaceHome
     /// object at the registered path) — the two cases the path-only model confused.</summary>
     private void RemountRecord(WorkspaceLinkRecord record)
     {
-        var health = EvaluateRecord(HomePath, record, out var relocated);
+        var health = EvaluateRecord(HomePath, record, allowRelocationScan: true, out var relocated);
         switch (health.State)
         {
             case WorkspaceLinkState.Verified:
@@ -353,13 +353,24 @@ internal sealed class WorkspaceHome
     }
 
     /// <summary>Evaluates one registry entry's health against the file system without creating,
-    /// deleting, or rewriting any physical links or registry files.</summary>
-    internal static WorkspaceLinkHealth EvaluateRecordReadOnly(string homePath, WorkspaceLinkRecord record) =>
-        EvaluateRecord(homePath, record, out _);
+    /// deleting, or rewriting any physical links or registry files, and without enumerating
+    /// sibling directories. Per-record I/O errors degrade to <see cref="WorkspaceLinkState.Failed" />.</summary>
+    internal static WorkspaceLinkHealth EvaluateRecordReadOnly(string homePath, WorkspaceLinkRecord record)
+    {
+        try
+        {
+            return EvaluateRecord(homePath, record, allowRelocationScan: false, out _);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new WorkspaceLinkHealth(WorkspaceLinkState.Failed, exception.Message);
+        }
+    }
 
     private static WorkspaceLinkHealth EvaluateRecord(
         string homePath,
         WorkspaceLinkRecord record,
+        bool allowRelocationScan,
         out string? relocatedTarget)
     {
         relocatedTarget = null;
@@ -400,7 +411,7 @@ internal sealed class WorkspaceHome
             (record.Identity is null || identityHere is null || record.Identity.Matches(identityHere)))
             return WorkspaceLinkHealth.Verified;
 
-        if (record.Identity is not null && TryRelocate(homePath, record) is { } relocated)
+        if (allowRelocationScan && record.Identity is not null && TryRelocate(homePath, record) is { } relocated)
         {
             relocatedTarget = relocated;
             return new WorkspaceLinkHealth(

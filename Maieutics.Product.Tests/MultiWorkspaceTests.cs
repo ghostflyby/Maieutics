@@ -49,16 +49,16 @@ public sealed class MultiWorkspaceTests
             Assert.True(registry.IsManagedPath(secondManaged.RootPath));
             Assert.True(Directory.Exists(Path.Combine(firstManaged.RootPath, "projects")));
             Assert.True(Directory.Exists(Path.Combine(firstManaged.RootPath, "scratch")));
-            Assert.True(File.Exists(Path.Combine(firstManaged.RootPath, ".maieutics", WorkspaceRegistry.MetadataFileName)));
+            Assert.True(File.Exists(Path.Combine(firstManaged.RootPath, ".maieutics", WorkspaceLayout.MetadataFileName)));
 
             var named = registry.CreateManaged(name: "research", label: "Research");
             Assert.Equal(Path.Combine(registry.ManagedRoot, "research"), named.RootPath);
 
             var manual = registry.OpenOrCreateAtPath(manualPath, label: "Custom Manual");
-            Assert.Equal(Path.GetFullPath(manualPath), manual.RootPath);
+            Assert.Equal(WorkspacePaths.Normalize(manualPath), manual.RootPath);
             Assert.False(registry.IsManagedPath(manual.RootPath));
             Assert.True(Directory.Exists(Path.Combine(manual.RootPath, "projects")));
-            Assert.True(File.Exists(Path.Combine(registry.ManagedRoot, WorkspaceRegistry.LocationsFileName)));
+            Assert.True(File.Exists(Path.Combine(registry.ManagedRoot, WorkspaceLayout.LocationsFileName)));
 
             Assert.ThrowsAny<ArgumentException>(() => registry.OpenOrCreateAtPath("relative/path"));
             Assert.ThrowsAny<ArgumentException>(() =>
@@ -130,7 +130,7 @@ public sealed class MultiWorkspaceTests
         var capabilities = await client.GetFromJsonAsync<JsonElement>("/v1/agent/capabilities", token);
         Assert.Equal(1, capabilities.GetProperty("workspaces").GetProperty("version").GetInt32());
         var managedRoot = capabilities.GetProperty("workspacesRoot").GetString();
-        Assert.Equal(Path.Combine(Path.GetFullPath(dataRoot), "workspaces"), managedRoot);
+        Assert.Equal(WorkspacePaths.Normalize(Path.Combine(dataRoot, "workspaces")), managedRoot);
 
         // Two unbound sessions each allocate a distinct new managed workspace (never sharing a default).
         var unbound1 = await CreateSessionAsync(client, new { }, token);
@@ -153,7 +153,7 @@ public sealed class MultiWorkspaceTests
         var wsB = await createBResponse.Content.ReadFromJsonAsync<JsonElement>(token);
         var rootB = wsB.GetProperty("rootPath").GetString() ?? throw new InvalidOperationException("Missing rootB.");
         Assert.False(wsB.GetProperty("managed").GetBoolean());
-        Assert.Equal(Path.GetFullPath(manualDir), rootB);
+        Assert.Equal(WorkspacePaths.Normalize(manualDir), rootB);
 
         // Place distinct workspace-scoped skills in workspace A and workspace B.
         var skillADir = Directory.CreateDirectory(Path.Combine(rootA, ".agents", "skills", "skill-alpha")).FullName;
@@ -411,7 +411,7 @@ public sealed class MultiWorkspaceTests
             """,
             token);
         await File.WriteAllTextAsync(
-            Path.Combine(untrustedState, WorkspaceRegistry.MetadataFileName),
+            Path.Combine(untrustedState, WorkspaceLayout.MetadataFileName),
             """{"label":"Spoofed","editorWorkspaceId":"folder:/spoofed","createdUtc":"2026-01-01T00:00:00Z"}""",
             token);
 
@@ -451,7 +451,7 @@ public sealed class MultiWorkspaceTests
         Assert.ThrowsAny<ArgumentException>(() => registry.OpenOrCreateAtPath(parentDir));
         await TempArea.DeleteAsync(childDir, token);
         var reopenedParent = registry.OpenOrCreateAtPath(parentDir);
-        Assert.Equal(Path.GetFullPath(parentDir), reopenedParent.RootPath);
+        Assert.Equal(WorkspacePaths.Normalize(parentDir), reopenedParent.RootPath);
     }
 
     [Fact(Timeout = 60_000)]
@@ -494,7 +494,7 @@ public sealed class MultiWorkspaceTests
             var resolvedLegacy = registry.TryGetByPath(legacyRoot);
             Assert.NotNull(resolvedLegacy);
             legacyMigratedRoot = resolvedLegacy.RootPath;
-            Assert.Equal(Path.Combine(legacyRoot, WorkspaceRegistry.LegacyWorkspaceDirectoryName), legacyMigratedRoot);
+            Assert.Equal(WorkspacePaths.Normalize(Path.Combine(legacyRoot, WorkspaceLayout.LegacyWorkspaceDirectoryName)), legacyMigratedRoot);
             Assert.Equal("preserved\n", await File.ReadAllTextAsync(Path.Combine(legacyMigratedRoot, "legacy-note.txt"), token));
 
             // Shared skill catalog honors explicit Maieutics:Skills:WorkspaceRoot.
@@ -563,26 +563,26 @@ public sealed class MultiWorkspaceTests
             // Simulate a hostile repo checkout placing a spoofed workspace.json inside the external directory.
             Directory.CreateDirectory(Path.Combine(externalDir, ".maieutics"));
             await File.WriteAllTextAsync(
-                Path.Combine(externalDir, ".maieutics", WorkspaceRegistry.MetadataFileName),
+                Path.Combine(externalDir, ".maieutics", WorkspaceLayout.MetadataFileName),
                 """{"label":"Hijacked","editorWorkspaceId":"folder:/hijacked","createdUtc":"2026-01-01T00:00:00Z"}""",
                 token);
 
             // Simulate temporary unmount/disappearance and run normal read queries.
             Directory.Move(externalDir, movedAside);
             Assert.Null(registry.TryGetByPath(externalDir));
-            Assert.DoesNotContain(registry.ListKnownRoots(), root => root == externalDir);
-            Assert.DoesNotContain(registry.ListWorkspaces(), item => item.Info.RootPath == externalDir);
+            Assert.DoesNotContain(registry.ListKnownRoots(), root => WorkspacePaths.Equals(root, externalDir));
+            Assert.DoesNotContain(registry.ListWorkspaces(), item => WorkspacePaths.Equals(item.Info.RootPath, externalDir));
 
             // Bookmark must remain intact in locations.json.
             var locationsJson = await File.ReadAllTextAsync(
-                Path.Combine(registry.ManagedRoot, WorkspaceRegistry.LocationsFileName),
+                Path.Combine(registry.ManagedRoot, WorkspaceLayout.LocationsFileName),
                 token);
             Assert.Contains(Path.GetFileName(externalDir), locationsJson, StringComparison.Ordinal);
 
             // When the mount returns, the workspace and its kernel-owned metadata recover immediately.
             Directory.Move(movedAside, externalDir);
             Assert.NotNull(registry.TryGetByPath(externalDir));
-            var recovered = Assert.Single(registry.ListWorkspaces(), item => item.Info.RootPath == externalDir).Info;
+            var recovered = Assert.Single(registry.ListWorkspaces(), item => WorkspacePaths.Equals(item.Info.RootPath, externalDir)).Info;
             Assert.Equal("Trusted External", recovered.Label);
         }
 
@@ -662,7 +662,7 @@ public sealed class MultiWorkspaceTests
 
         var migrated = registry.TryGetByPath(legacyRoot);
         Assert.NotNull(migrated);
-        var expectedLegacyRoot = Path.Combine(legacyRoot, WorkspaceRegistry.LegacyWorkspaceDirectoryName);
+        var expectedLegacyRoot = WorkspacePaths.Normalize(Path.Combine(legacyRoot, WorkspaceLayout.LegacyWorkspaceDirectoryName));
         Assert.Equal(expectedLegacyRoot, migrated.RootPath);
         Assert.False(Directory.Exists(staging));
         Assert.False(File.Exists(Path.Combine(legacyRoot, "remaining.txt")));
@@ -1161,7 +1161,7 @@ public sealed class MultiWorkspaceTests
         var afterValidAssign = manager.FindDescriptor(session1);
         Assert.NotNull(afterValidAssign);
         Assert.Equal("folder:/good", afterValidAssign.WorkspaceId);
-        Assert.Equal(validExternal, afterValidAssign.WorkspaceRoot);
+        Assert.Equal(WorkspacePaths.Normalize(validExternal), afterValidAssign.WorkspaceRoot);
         Assert.True(Directory.Exists(autoRoot1));
 
         // 3. An unreferenced empty managed workspace is still cleaned up on reassignment.
@@ -1217,7 +1217,7 @@ public sealed class MultiWorkspaceTests
 
         // Remove workspace.json and projects/ inside the managed directory; read-only ListWorkspaces
         // on a restarted registry must still list it without recreating files or subdirectories.
-        var metadataFile = Path.Combine(managed.RootPath, WorkspaceHome.StateDirectoryName, WorkspaceRegistry.MetadataFileName);
+        var metadataFile = Path.Combine(managed.RootPath, WorkspaceHome.StateDirectoryName, WorkspaceLayout.MetadataFileName);
         var projectsDir = Path.Combine(managed.RootPath, WorkspaceHome.ProjectsDirectoryName);
         File.Delete(metadataFile);
         Directory.Delete(projectsDir);
@@ -1263,7 +1263,7 @@ public sealed class MultiWorkspaceTests
             "--Maieutics:DataRoot", dataRoot
         ]);
         var registry = app.Services.GetRequiredService<WorkspaceRegistry>();
-        var expectedLegacyRoot = Path.Combine(legacyRoot, WorkspaceRegistry.LegacyWorkspaceDirectoryName);
+        var expectedLegacyRoot = Path.Combine(legacyRoot, WorkspaceLayout.LegacyWorkspaceDirectoryName);
 
         // Immediately after startup, read-only ListWorkspaces and plugin root enumeration see legacy/.
         var listed = registry.ListWorkspaces();
@@ -1272,6 +1272,91 @@ public sealed class MultiWorkspaceTests
         Assert.Contains(pluginRoots, entry =>
             WorkspacePaths.Equals(entry.WorkspaceRoot, expectedLegacyRoot) &&
             Directory.Exists(entry.PluginsRoot));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PathCanonicalizationUnifiesSymlinkedAncestorsAndCaseInsensitiveAliases()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-path-identity");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+        var registry = new WorkspaceRegistry(paths);
+
+        var realParent = Directory.CreateDirectory(Path.Combine(area.Path, "real-parent")).FullName;
+        var repoDir = Directory.CreateDirectory(Path.Combine(realParent, "CaseRepo")).FullName;
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var aliasParent = Path.Combine(area.Path, "alias-parent");
+            Directory.CreateSymbolicLink(aliasParent, realParent);
+            var viaAlias = Path.Combine(aliasParent, "CaseRepo");
+
+            var openedReal = registry.OpenOrCreateAtPath(repoDir, label: "Canonical Repo");
+            var openedAlias = registry.OpenOrCreateAtPath(viaAlias);
+            Assert.Same(openedReal, openedAlias);
+            Assert.Equal(openedReal.RootPath, openedAlias.RootPath);
+            Assert.Equal(WorkspacePaths.HashKey(repoDir), WorkspacePaths.HashKey(viaAlias));
+            Assert.Single(registry.ListWorkspaces());
+
+            // A symbolic link at the leaf workspace root itself is still rejected.
+            var leafLink = Path.Combine(area.Path, "leaf-link");
+            Directory.CreateSymbolicLink(leafLink, repoDir);
+            Assert.ThrowsAny<ArgumentException>(() => registry.OpenOrCreateAtPath(leafLink));
+        }
+
+        if (WorkspacePaths.IsCaseInsensitive)
+        {
+            var lowerSpelling = Path.Combine(realParent, "caserepo");
+            if (Directory.Exists(lowerSpelling))
+            {
+                var openedFirst = registry.OpenOrCreateAtPath(repoDir, label: "Case Repo");
+                var openedLower = registry.OpenOrCreateAtPath(lowerSpelling);
+                Assert.Same(openedFirst, openedLower);
+                Assert.Equal(WorkspacePaths.HashKey(repoDir), WorkspacePaths.HashKey(lowerSpelling));
+                Assert.Single(registry.ListWorkspaces());
+            }
+        }
+
+        // Read-only link health skips parent relocation scan and isolates invalid records cleanly.
+        var projectParent = Directory.CreateDirectory(Path.Combine(area.Path, "links-parent")).FullName;
+        var originalProject = Directory.CreateDirectory(Path.Combine(projectParent, "orig-proj")).FullName;
+        var renamedProject = Path.Combine(projectParent, "renamed-proj");
+        var ws = registry.CreateManaged(name: "health-ws", label: "Health WS");
+        ws.OpenLink(originalProject, alias: "proj");
+        var record = Assert.Single(ws.Capture().Links?.Records ?? []);
+        Directory.Move(originalProject, renamedProject);
+        var readOnlyHealth = WorkspaceHome.EvaluateRecordReadOnly(ws.RootPath, record);
+        Assert.Equal(WorkspaceLinkState.TargetMissing, readOnlyHealth.State);
+
+        var invalidRecord = new WorkspaceLinkRecord("..", originalProject, null, DateTimeOffset.UtcNow);
+        var invalidHealth = WorkspaceHome.EvaluateRecordReadOnly(ws.RootPath, invalidRecord);
+        Assert.Equal(WorkspaceLinkState.Failed, invalidHealth.State);
+        Assert.False(token.IsCancellationRequested);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task DiFactoryInitializesWorkspaceRegistryWhenBuiltThroughCreateApplicationBuilder()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-di-factory-init");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var legacyRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "workspaces")).FullName;
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "projects"));
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "scratch"));
+        Directory.CreateDirectory(Path.Combine(legacyRoot, WorkspaceHome.StateDirectoryName));
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configPath, """{"Maieutics":{}}""", token);
+
+        var builder = MaieuticsHost.CreateApplicationBuilder([
+            "--config", configPath,
+            "--Maieutics:DataRoot", dataRoot
+        ]);
+        await using var app = builder.Build();
+        var registry = app.Services.GetRequiredService<WorkspaceRegistry>();
+        var expectedLegacyRoot = WorkspacePaths.Normalize(
+            Path.Combine(legacyRoot, WorkspaceLayout.LegacyWorkspaceDirectoryName));
+        Assert.Contains(registry.ListWorkspaces(), item => WorkspacePaths.Equals(item.Info.RootPath, expectedLegacyRoot));
     }
 
     private sealed class ScopedTestPermissionLayers(

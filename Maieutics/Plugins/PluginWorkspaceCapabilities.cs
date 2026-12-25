@@ -76,7 +76,7 @@ internal sealed class PluginWorkspaceCapabilities(
             if (!string.IsNullOrWhiteSpace(request.WorkspaceRoot))
             {
                 var requested = _workspaces.Registry.TryGetByPath(request.WorkspaceRoot);
-                if (requested is null || !WorkspaceRegistry.PathsEqual(requested.RootPath, owning.RootPath))
+                if (requested is null || !WorkspacePaths.Equals(requested.RootPath, owning.RootPath))
                     throw new PluginCapabilityException(
                         "workspace_forbidden",
                         "A workspace-scoped plugin can only access its own workspace.");
@@ -85,7 +85,7 @@ internal sealed class PluginWorkspaceCapabilities(
             if (sessionId is { } addressed)
             {
                 var sessionWorkspace = _workspaces.TryResolve(addressed);
-                if (sessionWorkspace is null || !WorkspaceRegistry.PathsEqual(sessionWorkspace.RootPath, owning.RootPath))
+                if (sessionWorkspace is null || !WorkspacePaths.Equals(sessionWorkspace.RootPath, owning.RootPath))
                     throw new PluginCapabilityException(
                         "workspace_forbidden",
                         "A workspace-scoped plugin can only access sessions bound to its own workspace.");
@@ -102,7 +102,7 @@ internal sealed class PluginWorkspaceCapabilities(
                                $"The workspace '{request.WorkspaceRoot}' is not registered.");
             if (sessionId is { } addressed &&
                 _workspaces.TryResolve(addressed) is { } boundSessionWorkspace &&
-                !WorkspaceRegistry.PathsEqual(boundSessionWorkspace.RootPath, resolved.RootPath))
+                !WorkspacePaths.Equals(boundSessionWorkspace.RootPath, resolved.RootPath))
                 throw new PluginCapabilityException(
                     "workspace_forbidden",
                     "sessionId does not belong to the requested workspaceRoot.");

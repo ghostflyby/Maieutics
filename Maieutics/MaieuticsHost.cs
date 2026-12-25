@@ -219,7 +219,12 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton(fileErrors);
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(applicationPaths);
-        builder.Services.AddSingleton<WorkspaceRegistry>();
+        builder.Services.AddSingleton(static services =>
+        {
+            var registry = new WorkspaceRegistry(services.GetRequiredService<ApplicationPaths>());
+            registry.Initialize();
+            return registry;
+        });
         builder.Services.AddSingleton<WorkspaceSkillCatalogRegistry>();
         builder.Services.AddSingleton<WorkspacePermissionProfileStore>();
         builder.Services.AddSingleton<AgentSessionRegistry>();
@@ -354,7 +359,7 @@ public static partial class MaieuticsHost
         var builder = CreateApplicationBuilder(args);
         configure?.Invoke(builder);
         var application = builder.Build();
-        application.Services.GetRequiredService<WorkspaceRegistry>().Initialize();
+        _ = application.Services.GetRequiredService<WorkspaceRegistry>();
         var controlHost = application.Services.GetRequiredService<ReplControlHost>();
         var evalHost = application.Services.GetRequiredService<ReplEvalWebSocketHost>();
         var outputHost = application.Services.GetRequiredService<ReplOutputWebSocketHost>();

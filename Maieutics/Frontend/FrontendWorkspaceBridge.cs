@@ -114,7 +114,7 @@ internal sealed class FrontendWorkspaceBridge(
 
             try
             {
-                roots.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(parsed.LocalPath)));
+                roots.Add(WorkspacePaths.Normalize(parsed.LocalPath));
             }
             catch (Exception exception) when (
                 exception is ArgumentException or NotSupportedException or PathTooLongException)
@@ -127,8 +127,8 @@ internal sealed class FrontendWorkspaceBridge(
 
     private static bool IsCovered(string target, string[] roots)
     {
-        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var normalized = WorkspacePaths.Normalize(target);
+        var comparison = WorkspacePaths.PathComparison;
         foreach (var root in roots)
         {
             if (string.Equals(normalized, root, comparison)) return true;

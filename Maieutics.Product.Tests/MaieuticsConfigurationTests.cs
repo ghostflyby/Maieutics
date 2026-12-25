@@ -195,13 +195,13 @@ public sealed class MaieuticsConfigurationTests
                 Assert.Equal(Path.Combine(fullDataRoot, "agent", "families"), paths.AgentFamiliesRoot);
                 Assert.Equal(Path.Combine(fullDataRoot, "plugin-approvals.json"), paths.PluginApprovalsPath);
                 var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
-                Assert.Equal(Path.Combine(fullDataRoot, "workspaces"), registry.ManagedRoot);
+                Assert.Equal(WorkspacePaths.Normalize(Path.Combine(fullDataRoot, "workspaces")), registry.ManagedRoot);
                 var router = host.Services.GetRequiredService<SessionWorkspaceRouter>();
                 var first = router.Resolve(AgentSessionId.Create());
                 var second = router.Resolve(AgentSessionId.Create());
                 Assert.NotEqual(first.RootPath, second.RootPath);
-                Assert.StartsWith(registry.ManagedRoot, first.RootPath, StringComparison.Ordinal);
-                Assert.StartsWith(registry.ManagedRoot, second.RootPath, StringComparison.Ordinal);
+                Assert.StartsWith(registry.ManagedRoot, first.RootPath, WorkspacePaths.PathComparison);
+                Assert.StartsWith(registry.ManagedRoot, second.RootPath, WorkspacePaths.PathComparison);
             }
         }
         finally

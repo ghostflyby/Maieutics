@@ -240,7 +240,7 @@ internal sealed partial record WorkspaceSnapshot(
         string candidate;
         try
         {
-            candidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(physicalPath));
+            candidate = WorkspacePaths.Normalize(physicalPath);
         }
         catch (Exception exception) when
             (exception is ArgumentException or NotSupportedException or PathTooLongException
@@ -249,8 +249,8 @@ internal sealed partial record WorkspaceSnapshot(
             return false;
         }
 
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var root = Path.TrimEndingDirectorySeparator(RootPath);
+        var comparison = WorkspacePaths.PathComparison;
+        var root = WorkspacePaths.Normalize(RootPath);
 
         IReadOnlyList<string> segments;
         if (candidate.Equals(root, comparison))
@@ -270,7 +270,18 @@ internal sealed partial record WorkspaceSnapshot(
             {
                 foreach (var (name, target) in Links.TargetsByName)
                 {
-                    var trimmedTarget = Path.TrimEndingDirectorySeparator(target);
+                    string trimmedTarget;
+                    try
+                    {
+                        trimmedTarget = WorkspacePaths.Normalize(target);
+                    }
+                    catch (Exception exception) when
+                        (exception is ArgumentException or NotSupportedException or PathTooLongException
+                             or SecurityException)
+                    {
+                        continue;
+                    }
+
                     string rest;
                     if (candidate.Equals(trimmedTarget, comparison)) rest = string.Empty;
                     else if (IsUnder(candidate, trimmedTarget, comparison)) rest = candidate[(trimmedTarget.Length + 1)..];

@@ -534,9 +534,9 @@ public sealed class WorkspaceToolsTests
                 ["--config", configurationFile, "--Maieutics:DataRoot", dataRoot, "--ephemeral"]);
             using var host = builder.Build();
             var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
-            Assert.Equal(Path.Combine(Path.GetFullPath(dataRoot), "workspaces"), registry.ManagedRoot);
+            Assert.Equal(WorkspacePaths.Normalize(Path.Combine(dataRoot, "workspaces")), registry.ManagedRoot);
             var manual = registry.OpenOrCreateAtPath(manualRoot);
-            Assert.Equal(manualRoot, manual.RootPath);
+            Assert.Equal(WorkspacePaths.Normalize(manualRoot), manual.RootPath);
             Assert.Equal([
                 "list_directory", "read_text", "search_text", "memory_list",
                 "memory_write", "memory_delete", "write_text", "edit_text", "apply_patch", "list_resources",

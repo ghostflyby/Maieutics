@@ -1490,7 +1490,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
             ? announcedId
             : throw new InvalidOperationException("The tool.progress frame carried no requestId.");
         Assert.StartsWith("ide-", requestId);
-        Assert.Equal(new Uri(Path.Combine(workspace.Path, "a.cs")).AbsoluteUri, ideRequest.GetProperty("params").GetProperty("uri").GetString());
+        Assert.Equal(new Uri(Path.Combine(WorkspacePaths.Normalize(workspace.Path), "a.cs")).AbsoluteUri, ideRequest.GetProperty("params").GetProperty("uri").GetString());
         Assert.Equal(0, ideRequest.GetProperty("params").GetProperty("position").GetProperty("line").GetInt32());
 
         // Playing the frontend: the answer completes the pending request through the
@@ -1565,7 +1565,7 @@ public sealed class FrontendIdeBridgeTests(ITestOutputHelper output)
         var readFrames = await events.CollectUntilAsync(
             frame => IsIdeRequestMethod(frame, "maieutics/fs/local/read"), cancellationToken);
         var readRequest = readFrames[^1].GetProperty("data");
-        Assert.Equal(new Uri(Path.Combine(workspace.Path, "a.txt")).AbsoluteUri, readRequest.GetProperty("params").GetProperty("uri").GetString());
+        Assert.Equal(new Uri(Path.Combine(WorkspacePaths.Normalize(workspace.Path), "a.txt")).AbsoluteUri, readRequest.GetProperty("params").GetProperty("uri").GetString());
         await AnswerIdeRequestAsync(
             harness,
             readRequest.GetProperty("requestId").GetString()!,

@@ -63,6 +63,17 @@ internal readonly struct PluginWorkspaceView(PluginHostManager host, string? wor
     internal IReadOnlyList<PluginHostManager.PluginSurfaceInfo> GetPluginSurfaces(PluginHttpGatewayPayload? gateway) =>
         host.GetPluginSurfaces(gateway, WorkspaceRoot);
 
+    internal PluginHostManager.PluginSurfaceInfo? TryGetPluginSurface(
+        PluginHttpGatewayPayload? gateway,
+        string pluginId) =>
+        host.TryGetPluginSurface(gateway, pluginId, WorkspaceRoot);
+
+    internal bool IsPluginEndpointAccessible(string pluginId) =>
+        host.IsPluginEndpointAccessible(pluginId, WorkspaceRoot);
+
+    internal IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() =>
+        host.ListPluginApprovals(WorkspaceRoot);
+
     internal PluginHostStatus GetStatus() =>
         host.GetStatus(WorkspaceRoot);
 

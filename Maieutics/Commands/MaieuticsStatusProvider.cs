@@ -49,7 +49,7 @@ internal sealed class MaieuticsStatusProvider(
         return new MaieuticsStatusSnapshot(
             runtimeStatus,
             workspace?.Capture(),
-            pluginHosts.GetStatus(workspaceRoot),
+            pluginHosts.ForWorkspace(workspaceRoot).GetStatus(),
             mcpController.GetMcpServers(workspaceRoot),
             replRegistry.List(addressed),
             new SkillCatalogStatus(

@@ -10,7 +10,7 @@ internal interface IMaieuticsMcpController
 }
 
 /// <summary>Supplies the workspace root path exposed to one MCP client connection granted the
-/// roots capability (ADR 0029): one fixed root per workspace-bound connection.</summary>
+/// roots capability: one fixed root per workspace-bound connection.</summary>
 internal interface IMcpWorkspaceRootsSource
 {
     /// <summary>Gets the workspace root path exposed by this MCP connection, or null when no

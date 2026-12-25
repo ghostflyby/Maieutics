@@ -8,11 +8,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Maieutics.Execution;
 
-/// <summary>The authoritative workspace: a fixed, product-owned home directory
-/// (ADR 0027). The root never changes mid-process; external projects are opened as managed
-/// links under <c>projects/</c>, which bumps the snapshot version. Exposes the permission
-/// variable seam: <c>workspace</c> is the home root, <c>project.&lt;name&gt;</c> is a
-/// registered link's canonical target.</summary>
+/// <summary>One workspace directory holding managed project links under <c>projects/</c> and
+/// exposing <c>workspace</c> and <c>project.&lt;name&gt;</c> permission variables.</summary>
 internal sealed class Workspace : IPermissionVariableSource
 {
     private const string WorkspaceVariableName = "workspace";

@@ -959,6 +959,59 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         }
     }
 
+    public AgentSessionDescriptor? FindSession(AgentSessionId sessionId)
+    {
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var query = _connection.CreateCommand();
+            query.CommandText = """
+                SELECT id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
+                       parent_session_id, fork_point_seq, archived, pinned, workspace_id, workspace_label
+                FROM sessions
+                WHERE id = $id AND deleted_at IS NULL;
+                """;
+            query.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
+            using var reader = query.ExecuteReader();
+            return reader.Read() ? ReadSessionDescriptor(reader) : null;
+        }
+    }
+
+    internal bool HasSessionReferencingWorkspace(
+        string workspaceRoot,
+        AgentSessionId? excludeSessionId = null,
+        Func<string, string?>? canonicalize = null)
+    {
+        var excluded = excludeSessionId?.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var query = _connection.CreateCommand();
+            query.CommandText = """
+                SELECT id, workspace_root
+                FROM sessions
+                WHERE deleted_at IS NULL AND workspace_root IS NOT NULL AND workspace_root != '';
+                """;
+            using var reader = query.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                if (excluded is not null && string.Equals(id, excluded, StringComparison.Ordinal))
+                    continue;
+                var storedRoot = reader.GetString(1);
+                if (Execution.WorkspacePaths.Equals(storedRoot, workspaceRoot))
+                    return true;
+                if (canonicalize?.Invoke(storedRoot) is { Length: > 0 } canonical &&
+                    Execution.WorkspacePaths.Equals(canonical, workspaceRoot))
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
     public IReadOnlyList<AgentSessionDescriptor> ListSessions()
     {
         using var reservation = Reserve();
@@ -977,27 +1030,30 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             var sessions = new List<AgentSessionDescriptor>();
             while (reader.Read())
             {
-                sessions.Add(new AgentSessionDescriptor(
-                    new AgentSessionId(Guid.ParseExact(reader.GetString(0), "N")),
-                    DateTimeOffset.Parse(reader.GetString(1), CultureInfo.InvariantCulture),
-                    DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
-                    reader.GetInt32(3),
-                    reader.IsDBNull(4) ? null : reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5),
-                    reader.IsDBNull(6) ? null : reader.GetString(6),
-                    reader.IsDBNull(7)
-                        ? null
-                        : new AgentSessionId(Guid.ParseExact(reader.GetString(7), "N")),
-                    reader.IsDBNull(8) ? null : reader.GetInt32(8),
-                    reader.GetInt64(9) != 0,
-                    reader.GetInt64(10) != 0,
-                    reader.IsDBNull(11) ? null : reader.GetString(11),
-                    reader.IsDBNull(12) ? null : reader.GetString(12)));
+                sessions.Add(ReadSessionDescriptor(reader));
             }
 
             return sessions;
         }
     }
+
+    private static AgentSessionDescriptor ReadSessionDescriptor(SqliteDataReader reader) =>
+        new(
+            new AgentSessionId(Guid.ParseExact(reader.GetString(0), "N")),
+            DateTimeOffset.Parse(reader.GetString(1), CultureInfo.InvariantCulture),
+            DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
+            reader.GetInt32(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4),
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7)
+                ? null
+                : new AgentSessionId(Guid.ParseExact(reader.GetString(7), "N")),
+            reader.IsDBNull(8) ? null : reader.GetInt32(8),
+            reader.GetInt64(9) != 0,
+            reader.GetInt64(10) != 0,
+            reader.IsDBNull(11) ? null : reader.GetString(11),
+            reader.IsDBNull(12) ? null : reader.GetString(12));
 
     /// <inheritdoc />
     public bool SetSessionRetention(AgentSessionId sessionId, bool? archived = null, bool? pinned = null)

@@ -198,8 +198,7 @@ internal sealed class PluginWatcherReloadCoordinator(
 
     private PluginDescriptor? OwnerLock(string path)
     {
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return descriptors.Where(descriptor => IsWithin(path, descriptor.RootDirectory, comparison))
+        return descriptors.Where(descriptor => WorkspacePaths.IsSameOrInside(path, descriptor.RootDirectory))
             .MaxBy(static descriptor => descriptor.RootDirectory.Length);
     }
 
@@ -376,29 +375,17 @@ internal sealed class PluginWatcherReloadCoordinator(
         out bool workers,
         out HashSet<string> processIsolatedRoots)
     {
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        var comparer = StringComparer.FromComparison(comparison);
-        var roots = new HashSet<string>(comparer);
-        processIsolatedRoots = new HashSet<string>(comparer);
+        var roots = new HashSet<string>(WorkspacePaths.PathComparer);
+        processIsolatedRoots = new HashSet<string>(WorkspacePaths.PathComparer);
         workers = false;
-        ScanPluginTree(pluginsRoot, manifestVariables, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: false);
+        ScanPluginTree(pluginsRoot, manifestVariables, roots, processIsolatedRoots, ref workers, rejectReparsePoints: false);
 
         if (workspacePluginRootsAccessor is not null)
         {
-            foreach (var (rawWorkspaceRoot, rawPluginsDir) in workspacePluginRootsAccessor())
+            foreach (var (workspaceRoot, workspacePluginsDir) in PluginDiscovery.EnumerateValidWorkspacePluginRoots(workspacePluginRootsAccessor))
             {
-                if (string.IsNullOrWhiteSpace(rawWorkspaceRoot) ||
-                    string.IsNullOrWhiteSpace(rawPluginsDir) ||
-                    !Directory.Exists(rawPluginsDir))
-                    continue;
-                var parentDir = Path.GetDirectoryName(rawPluginsDir);
-                if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && IsReparsePoint(parentDir)) ||
-                    IsReparsePoint(rawPluginsDir))
-                    continue;
-                var workspaceVariables = manifestVariables?.WithWorkspace(rawWorkspaceRoot);
-                ScanPluginTree(rawPluginsDir, workspaceVariables, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: true);
+                var workspaceVariables = manifestVariables?.WithWorkspace(workspaceRoot);
+                ScanPluginTree(workspacePluginsDir, workspaceVariables, roots, processIsolatedRoots, ref workers, rejectReparsePoints: true);
             }
         }
 
@@ -411,57 +398,32 @@ internal sealed class PluginWatcherReloadCoordinator(
         HashSet<string> roots,
         HashSet<string> processIsolatedRoots,
         ref bool workers,
-        StringComparison comparison,
         bool rejectReparsePoints)
     {
-        var normalizedTreeRoot = NormalizeRoot(treeRoot);
-        if (PluginManifest.TryLoad(normalizedTreeRoot, effectiveVariables, out var project, out _))
+        Action<string>? onOutOfRoot = rejectReparsePoints ? null : WarnOutOfRootImportTargetOnce;
+        foreach (var directory in PluginDiscovery.EnumeratePluginTreeDirectories(treeRoot, rejectReparsePoints, onOutOfRoot))
         {
-            roots.Add(normalizedTreeRoot);
-            workers |= project.Workers.Count > 0;
-            if (PluginHostManager.RequiresProcessIsolation(project)) processIsolatedRoots.Add(normalizedTreeRoot);
-        }
-
-        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(normalizedTreeRoot))
-        {
-            var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
-            if (rejectReparsePoints && IsReparsePoint(packageDirectory)) continue;
-
-            var normalized = NormalizeRoot(packageDirectory);
-            if (!IsWithin(normalized, normalizedTreeRoot, comparison))
-            {
-                if (!rejectReparsePoints) WarnOutOfRootImportTargetOnce(normalized);
-                continue;
-            }
-
-            if (!PluginManifest.TryLoad(normalized, effectiveVariables, out var package, out _)) continue;
-            workers |= package.Workers.Count > 0;
-            roots.Add(normalized);
-            if (PluginHostManager.RequiresProcessIsolation(package)) processIsolatedRoots.Add(normalized);
+            if (!PluginManifest.TryLoad(directory, effectiveVariables, out var descriptor, out _)) continue;
+            roots.Add(directory);
+            workers |= descriptor.Workers.Count > 0;
+            if (PluginHostManager.RequiresProcessIsolation(descriptor)) processIsolatedRoots.Add(directory);
         }
     }
-
-    private static bool IsReparsePoint(string path) => WorkspacePaths.IsReparsePoint(path);
 
     private void SyncWorkspacePluginWatchers()
     {
         if (workspacePluginRootsAccessor is null) return;
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        var comparer = StringComparer.FromComparison(comparison);
-        var desired = new HashSet<string>(comparer);
-        var desiredParents = new Dictionary<string, string>(comparer);
+        var desired = new HashSet<string>(WorkspacePaths.PathComparer);
+        var desiredParents = new Dictionary<string, string>(WorkspacePaths.PathComparer);
         foreach (var (_, rawPluginsDir) in workspacePluginRootsAccessor())
         {
             if (string.IsNullOrWhiteSpace(rawPluginsDir)) continue;
             var parentDir = Path.GetDirectoryName(rawPluginsDir);
-            if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && IsReparsePoint(parentDir))
+            if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir))
                 continue;
             if (Directory.Exists(rawPluginsDir))
             {
-                if (!IsReparsePoint(rawPluginsDir)) desired.Add(NormalizeRoot(rawPluginsDir));
+                if (!WorkspacePaths.IsReparsePoint(rawPluginsDir)) desired.Add(WorkspacePaths.Normalize(rawPluginsDir));
                 continue;
             }
 
@@ -469,7 +431,7 @@ internal sealed class PluginWatcherReloadCoordinator(
             {
                 var leaf = Path.GetFileName(rawPluginsDir);
                 if (!string.IsNullOrWhiteSpace(leaf))
-                    desiredParents[NormalizeRoot(parentDir)] = leaf;
+                    desiredParents[WorkspacePaths.Normalize(parentDir)] = leaf;
             }
         }
 
@@ -592,17 +554,6 @@ internal sealed class PluginWatcherReloadCoordinator(
             "Move the dependency at/under the plugins root to manage it as a plugin.",
             normalizedDirectory,
             pluginsRoot);
-    }
-
-    private static string NormalizeRoot(string directory)
-    {
-        return Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-    }
-
-    private static bool IsWithin(string path, string root, StringComparison comparison)
-    {
-        if (path.Equals(root, comparison)) return true;
-        return path.StartsWith(root + Path.DirectorySeparatorChar, comparison);
     }
 
     private bool _restartRequested;

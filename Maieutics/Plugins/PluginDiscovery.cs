@@ -245,29 +245,10 @@ internal sealed class PluginDiscovery(
         if (workspacePluginRootsAccessor is null) return result;
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (rawWorkspaceRoot, rawPluginsRoot) in workspacePluginRootsAccessor())
+        foreach (var (workspaceRoot, workspacePluginsRoot) in EnumerateValidWorkspacePluginRoots(workspacePluginRootsAccessor))
         {
-            if (string.IsNullOrWhiteSpace(rawWorkspaceRoot) || string.IsNullOrWhiteSpace(rawPluginsRoot)) continue;
-            string workspaceRoot;
-            string workspacePluginsRoot;
-            try
-            {
-                workspaceRoot = WorkspaceRegistry.NormalizePath(rawWorkspaceRoot);
-                workspacePluginsRoot = WorkspaceRegistry.NormalizePath(rawPluginsRoot);
-            }
-            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                continue;
-            }
-
-            var parentDir = Path.GetDirectoryName(workspacePluginsRoot);
-            if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && IsReparsePoint(parentDir)) ||
-                !Directory.Exists(workspacePluginsRoot) ||
-                IsReparsePoint(workspacePluginsRoot))
-                continue;
-
             var workspaceVariables = manifestVariables?.WithWorkspace(workspaceRoot);
-            foreach (var candidateDir in EnumerateWorkspacePluginDirectories(workspacePluginsRoot))
+            foreach (var candidateDir in EnumeratePluginTreeDirectories(workspacePluginsRoot, rejectReparsePoints: true))
             {
                 if (!PluginManifest.TryLoad(candidateDir, workspaceVariables, out var descriptor, out var error))
                 {
@@ -308,19 +289,61 @@ internal sealed class PluginDiscovery(
         return $"workspace:{rootKey}/{rawPluginId}";
     }
 
-    private static IEnumerable<string> EnumerateWorkspacePluginDirectories(string workspacePluginsRoot)
+    /// <summary>Normalizes and filters workspace plugin roots, rejecting missing directories
+    /// and reparse points on either the plugins directory or its immediate parent.</summary>
+    internal static IEnumerable<(string WorkspaceRoot, string PluginsRoot)> EnumerateValidWorkspacePluginRoots(
+        Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>> accessor)
     {
-        yield return workspacePluginsRoot;
-        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(workspacePluginsRoot))
+        foreach (var (rawWorkspaceRoot, rawPluginsRoot) in accessor())
         {
-            var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
-            var normalized = WorkspacePaths.Normalize(packageDirectory);
-            if (!WorkspacePaths.IsSameOrInside(normalized, workspacePluginsRoot) || WorkspacePaths.IsReparsePoint(normalized))
+            if (string.IsNullOrWhiteSpace(rawWorkspaceRoot) || string.IsNullOrWhiteSpace(rawPluginsRoot)) continue;
+            string workspaceRoot;
+            string workspacePluginsRoot;
+            try
+            {
+                workspaceRoot = WorkspacePaths.Normalize(rawWorkspaceRoot);
+                workspacePluginsRoot = WorkspacePaths.Normalize(rawPluginsRoot);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
                 continue;
-            yield return normalized;
+            }
+
+            var parentDir = Path.GetDirectoryName(workspacePluginsRoot);
+            if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir)) ||
+                !Directory.Exists(workspacePluginsRoot) ||
+                WorkspacePaths.IsReparsePoint(workspacePluginsRoot))
+                continue;
+
+            yield return (workspaceRoot, workspacePluginsRoot);
         }
     }
 
-    private static bool IsReparsePoint(string path) => WorkspacePaths.IsReparsePoint(path);
+    /// <summary>Enumerates a plugin tree root followed by every contained local import target
+    /// directory. Targets escaping <paramref name="treeRoot" /> are skipped (optionally invoking
+    /// <paramref name="onOutOfRootImportTarget" />), and reparse points are rejected when
+    /// <paramref name="rejectReparsePoints" /> is true.</summary>
+    internal static IEnumerable<string> EnumeratePluginTreeDirectories(
+        string treeRoot,
+        bool rejectReparsePoints,
+        Action<string>? onOutOfRootImportTarget = null)
+    {
+        var normalizedRoot = WorkspacePaths.Normalize(treeRoot);
+        yield return normalizedRoot;
+        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(normalizedRoot))
+        {
+            var packageDirectory = Path.GetDirectoryName(importTarget);
+            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
+            if (rejectReparsePoints && WorkspacePaths.IsReparsePoint(packageDirectory)) continue;
+
+            var normalized = WorkspacePaths.Normalize(packageDirectory);
+            if (!WorkspacePaths.IsSameOrInside(normalized, normalizedRoot))
+            {
+                onOutOfRootImportTarget?.Invoke(normalized);
+                continue;
+            }
+
+            yield return normalized;
+        }
+    }
 }

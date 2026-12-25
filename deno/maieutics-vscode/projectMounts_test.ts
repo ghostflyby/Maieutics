@@ -8,6 +8,7 @@ import {
   localProjectPaths,
   type ProjectFolder,
   ProjectMounts,
+  WorkspaceRootResolver,
 } from "./projectMounts.ts";
 
 const home = join(tmpdir(), "agent-home");
@@ -459,5 +460,62 @@ Deno.test("multi-workspace servers persist the workspace root in extension stora
     assertEquals(reopened.workspaceRoot, editorHome);
   } finally {
     await reopened.dispose();
+  }
+});
+
+Deno.test("shared WorkspaceRootResolver performs a single createOrOpenWorkspace across connection and ProjectMounts", async () => {
+  let createCalls = 0;
+  let storageWrites = 0;
+  let storedRoot: string | undefined;
+  const editorHome = join(tmpdir(), "managed-workspaces", "shared-owner-12345678");
+  const storage = {
+    get: () => storedRoot,
+    set: (rootPath: string) => {
+      storageWrites++;
+      storedRoot = rootPath;
+    },
+  };
+  const client = {
+    capabilities: () =>
+      Promise.resolve({
+        protocolVersion: 1,
+        serverVersion: "test",
+        session: { id: "s1", turns: 0, persistenceEnabled: true },
+        workspaces: { version: 1 },
+        workspacesRoot: join(tmpdir(), "managed-workspaces"),
+      }),
+    executeCommand: () => Promise.resolve(""),
+    createOrOpenWorkspace: (request: { rootPath?: string; label?: string }) => {
+      createCalls++;
+      return Promise.resolve({
+        rootPath: request.rootPath ?? editorHome,
+        label: request.label ?? "shared",
+        managed: true,
+        createdAt: "2026-01-01T00:00:00Z",
+        projects: [],
+      });
+    },
+    mountWorkspaceProject: (workspaceRoot: string) =>
+      Promise.resolve({
+        rootPath: workspaceRoot,
+        label: "shared",
+        managed: true,
+        createdAt: "2026-01-01T00:00:00Z",
+        projects: [],
+      }),
+  };
+  const resolver = new WorkspaceRootResolver(client, storage, () => "shared");
+  const mounts = new ProjectMounts(client, undefined, storage, () => "shared", resolver);
+  try {
+    const [resolved] = await Promise.all([
+      resolver.resolve(),
+      mounts.sync([first, second]),
+    ]);
+    assertEquals(resolved.rootPath, editorHome);
+    assertEquals(mounts.workspaceRoot, editorHome);
+    assertEquals(createCalls, 1);
+    assertEquals(storageWrites, 1);
+  } finally {
+    await mounts.dispose();
   }
 });

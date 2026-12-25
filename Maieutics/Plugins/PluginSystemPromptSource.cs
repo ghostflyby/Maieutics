@@ -17,11 +17,11 @@ internal sealed class PluginSystemPromptSource(PluginHostManager pluginHosts) : 
         pluginHosts.GetSystemPromptsAsync(context, optionsAccessor, cancellationToken);
 
     public IReadOnlyCollection<string> ActiveExtensionPoints(string? workspaceRoot = null) =>
-        pluginHosts.ActiveExtensionPoints(workspaceRoot);
+        pluginHosts.ForWorkspace(workspaceRoot).ActiveExtensionPoints();
 
     public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders(string? workspaceRoot = null) =>
-        pluginHosts.DescribeProviders(workspaceRoot);
+        pluginHosts.ForWorkspace(workspaceRoot).DescribeProviders();
 
     public bool IsBuiltInPluginAvailable(string pluginId, string? workspaceRoot = null) =>
-        pluginHosts.IsBuiltInPluginAvailable(pluginId, workspaceRoot);
+        pluginHosts.ForWorkspace(workspaceRoot).IsBuiltInPluginAvailable(pluginId);
 }

@@ -499,12 +499,11 @@ public static partial class MaieuticsHost
 internal sealed class FrontendPluginManagement(
     PluginHostManager manager) : IFrontendPluginManagement
 {
-    public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null) => manager.IsContributionsEnabled(workspaceRoot)
-        ? manager.ListPluginApprovals()
-            .Where(plugin => plugin.Scope != PluginScope.Workspace ||
-                             (workspaceRoot is not null &&
-                              plugin.WorkspaceRoot is not null &&
-                              WorkspacePaths.Equals(plugin.WorkspaceRoot, workspaceRoot)))
+    public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null)
+    {
+        var scoped = manager.ForWorkspace(workspaceRoot);
+        if (!scoped.IsContributionsEnabled) return [];
+        return scoped.ListPluginApprovals()
             .Take(256)
             .Select(plugin =>
             {
@@ -524,8 +523,8 @@ internal sealed class FrontendPluginManagement(
                     },
                     plugin.WorkspaceRoot);
             })
-            .ToArray()
-        : [];
+            .ToArray();
+    }
 
     public FrontendPluginDeclaration? Review(string pluginId)
     {
@@ -577,8 +576,8 @@ internal sealed class FrontendPluginManagement(
 }
 
 /// <summary>
-///     Binds the Frontend plugin-surface seam (ADR 0038 stage 4) to the plugin host
-///     manager and view service, translating the Plugins-side snapshot into Frontend-owned records.
+///     Binds the Frontend plugin-surface seam to the plugin host manager and view service,
+///     translating the Plugins-side snapshot into Frontend-owned records.
 /// </summary>
 internal sealed class FrontendPluginSurface(
     PluginHostManager manager,
@@ -596,20 +595,20 @@ internal sealed class FrontendPluginSurface(
     public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null)
     {
         var gateway = manager.GetHttpGateway();
-        var surfaces = manager.GetPluginSurfaces(gateway, workspaceRoot);
+        var surfaces = manager.ForWorkspace(workspaceRoot).GetPluginSurfaces(gateway);
         return [.. surfaces.Select(ToSurfaceEntry)];
     }
 
     public FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot = null)
     {
         var gateway = manager.GetHttpGateway();
-        return manager.TryGetPluginSurface(gateway, pluginId, workspaceRoot) is { } surface
+        return manager.ForWorkspace(workspaceRoot).TryGetPluginSurface(gateway, pluginId) is { } surface
             ? ToSurfaceEntry(surface)
             : null;
     }
 
     public bool IsPluginEndpointAccessible(string pluginId, string? workspaceRoot = null) =>
-        manager.IsPluginEndpointAccessible(pluginId, workspaceRoot);
+        manager.ForWorkspace(workspaceRoot).IsPluginEndpointAccessible(pluginId);
 
     private static FrontendPluginSurfaceEntry ToSurfaceEntry(PluginHostManager.PluginSurfaceInfo surface) =>
         new(
@@ -711,10 +710,10 @@ internal sealed class FrontendPluginSurface(
         views.PublishUiFormAsync(pluginId, cancellationToken);
 }
 
-/// <summary>Exposes the fixed single-workspace root to MCP servers granted the roots
-/// capability (ADR 0029 decision 2); multi-workspace hosts bind one dedicated
-/// <see cref="FixedMcpWorkspaceRootsSource" /> per workspace connection instead.</summary>
+/// <summary>Exposes a host-level workspace root only when the router wraps a single fixed
+/// workspace; multi-workspace hosts bind one dedicated <see cref="FixedMcpWorkspaceRootsSource" />
+/// per workspace connection instead.</summary>
 internal sealed class WorkspaceRootsSource(SessionWorkspaceRouter workspaces) : IMcpWorkspaceRootsSource
 {
-    public string? GetRootPath() => workspaces.Registry.FixedWorkspace?.RootPath;
+    public string? GetRootPath() => workspaces.TryResolve(null)?.RootPath;
 }

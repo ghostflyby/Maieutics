@@ -558,9 +558,10 @@ public sealed class MultiWorkspaceTests
         {
             var registry = new WorkspaceRegistry(paths);
             _ = registry.OpenOrCreateAtPath(externalDir, label: "Trusted External");
-            Assert.False(File.Exists(Path.Combine(externalDir, ".maieutics", WorkspaceRegistry.MetadataFileName)));
+            Assert.False(Directory.Exists(Path.Combine(externalDir, ".maieutics")));
 
             // Simulate a hostile repo checkout placing a spoofed workspace.json inside the external directory.
+            Directory.CreateDirectory(Path.Combine(externalDir, ".maieutics"));
             await File.WriteAllTextAsync(
                 Path.Combine(externalDir, ".maieutics", WorkspaceRegistry.MetadataFileName),
                 """{"label":"Hijacked","editorWorkspaceId":"folder:/hijacked","createdUtc":"2026-01-01T00:00:00Z"}""",
@@ -730,16 +731,21 @@ public sealed class MultiWorkspaceTests
             "plugin-skill", "Plugin skill", SkillSource.PluginPublished, expectedLegacyRoot,
             BodyPath: null, Diagnostic: null, BodyText: "body");
         var skillRegistry = skillCatalogs;
+        var enabledFlag = 1;
+        skillRegistry.AttachEnablementSource(_ => Volatile.Read(ref enabledFlag) != 0);
         var workers = Enumerable.Range(0, 16).Select(index => Task.Run(() =>
         {
             skillRegistry.UpdatePluginSkillContribution("p1", [descriptor]);
-            skillRegistry.SetPluginContributionsEnabled((index & 1) == 0);
+            Volatile.Write(ref enabledFlag, (index & 1) == 0 ? 1 : 0);
+            skillRegistry.RefreshPluginEnablement();
         }, token)).ToArray();
         await Task.WhenAll(workers);
-        skillCatalogs.SetPluginContributionsEnabled(true);
+        Volatile.Write(ref enabledFlag, 1);
+        skillCatalogs.RefreshPluginEnablement();
         skillCatalogs.UpdatePluginSkillContribution("p1", [descriptor]);
         Assert.Contains(catalog.Current.Skills, static s => s.Name == "plugin-skill");
-        skillCatalogs.SetPluginContributionsEnabled(false);
+        Volatile.Write(ref enabledFlag, 0);
+        skillCatalogs.RefreshPluginEnablement();
         Assert.DoesNotContain(catalog.Current.Skills, static s => s.Name == "plugin-skill");
     }
 
@@ -963,7 +969,10 @@ public sealed class MultiWorkspaceTests
         Assert.Contains(catalogB.Current.Skills, static s => s.Name == "global-skill");
         Assert.DoesNotContain(catalogB.Current.Skills, static s => s.Name == "alpha-skill");
 
-        skillCatalogs.SetPluginContributionsEnabled(false, workspaceA.RootPath);
+        var disabledWorkspaces = new HashSet<string>(WorkspacePaths.PathComparer);
+        skillCatalogs.AttachEnablementSource(root => root is null || !disabledWorkspaces.Contains(root));
+        disabledWorkspaces.Add(workspaceA.RootPath);
+        skillCatalogs.RefreshPluginEnablement(workspaceA.RootPath);
         Assert.DoesNotContain(catalogA.Current.Skills, static s => s.Name == "global-skill");
         Assert.DoesNotContain(catalogA.Current.Skills, static s => s.Name == "alpha-skill");
         Assert.Contains(catalogB.Current.Skills, static s => s.Name == "global-skill");
@@ -1097,6 +1106,113 @@ public sealed class MultiWorkspaceTests
             scope.Value.Any(pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@1"));
         Assert.Contains(mergeResult.Scopes, scope =>
             scope.Value.Any(pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@2"));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task AssignWorkspaceIsAtomicOnInvalidRootAndPreservesPersistedWorkspaceReferences()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-atomic-assign");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+        var invalidFile = Path.Combine(area.Path, "not-a-directory.txt");
+        await File.WriteAllTextAsync(invalidFile, "file", token);
+        var validExternal = Directory.CreateDirectory(Path.Combine(area.Path, "valid-external")).FullName;
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configPath, """{"Maieutics":{}}""", token);
+
+        await using var app = MaieuticsHost.CreateApplication([
+            "--config", configPath,
+            "--Maieutics:DataRoot", dataRoot
+        ]);
+        var manager = app.Services.GetRequiredService<MaieuticsAgentSessionManager>();
+
+        // 1. Failed AssignWorkspace with an invalid root leaves SQLite completely untouched (no half-binding).
+        var session1 = manager.StartNew();
+        var autoRoot1 = manager.GetSessionWorkspaceRoot(session1);
+        Assert.NotNull(autoRoot1);
+        Assert.True(Directory.Exists(autoRoot1));
+
+        Assert.Throws<ArgumentException>(() =>
+            manager.AssignWorkspace(session1, new SessionWorkspaceAssociation("folder:/bad", "Bad"), invalidFile));
+
+        var afterFailedAssign = manager.FindDescriptor(session1);
+        Assert.NotNull(afterFailedAssign);
+        Assert.Null(afterFailedAssign.WorkspaceId);
+        Assert.Equal(autoRoot1, afterFailedAssign.WorkspaceRoot);
+        Assert.True(Directory.Exists(autoRoot1));
+
+        // 2. An unloaded persisted session referencing autoRoot1 protects it from cleanup when session1 moves.
+        var persistedOtherSession = AgentSessionId.Create();
+        using (var otherStore = new SqliteTranscriptStore(
+                   SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, persistedOtherSession),
+                   () => autoRoot1))
+        {
+            otherStore.EnsureWorkspaceRoot(persistedOtherSession, autoRoot1);
+        }
+
+        Assert.True(manager.AssignWorkspace(
+            session1,
+            new SessionWorkspaceAssociation("folder:/good", "Good"),
+            validExternal));
+        var afterValidAssign = manager.FindDescriptor(session1);
+        Assert.NotNull(afterValidAssign);
+        Assert.Equal("folder:/good", afterValidAssign.WorkspaceId);
+        Assert.Equal(validExternal, afterValidAssign.WorkspaceRoot);
+        Assert.True(Directory.Exists(autoRoot1));
+
+        // 3. An unreferenced empty managed workspace is still cleaned up on reassignment.
+        var session2 = manager.StartNew();
+        var autoRoot2 = manager.GetSessionWorkspaceRoot(session2);
+        Assert.NotNull(autoRoot2);
+        Assert.True(Directory.Exists(autoRoot2));
+        Assert.True(manager.AssignWorkspace(
+            session2,
+            new SessionWorkspaceAssociation("folder:/good", "Good"),
+            validExternal));
+        Assert.False(Directory.Exists(autoRoot2));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ListWorkspacesIsSideEffectFreeAndExternalWorkspaceOmitsDotMaieutics()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-readonly-list");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+        var managedRoot = Path.Combine(dataRoot, "workspaces");
+
+        // Read-only listing on a fresh data root must not create directories on disk.
+        var fresh = new WorkspaceRegistry(paths);
+        Assert.Empty(fresh.ListWorkspaces());
+        Assert.Empty(fresh.ListKnownRoots());
+        Assert.Null(fresh.TryGetInfo(Path.Combine(managedRoot, "nonexistent")));
+        Assert.False(Directory.Exists(managedRoot));
+
+        // External workspace must not create an empty .maieutics/ shell inside the user directory.
+        var externalDir = Directory.CreateDirectory(Path.Combine(area.Path, "external-clean")).FullName;
+        var projectTarget = Directory.CreateDirectory(Path.Combine(area.Path, "mounted-project")).FullName;
+        var managed = fresh.CreateManaged(name: "managed-one", label: "Managed One");
+        var external = fresh.OpenOrCreateAtPath(externalDir, label: "External Clean");
+        external.OpenLink(projectTarget, alias: "proj");
+        Assert.False(Directory.Exists(Path.Combine(externalDir, WorkspaceHome.StateDirectoryName)));
+
+        // Remove workspace.json and projects/ inside the managed directory; read-only ListWorkspaces
+        // on a restarted registry must still list it without recreating files or subdirectories.
+        var metadataFile = Path.Combine(managed.RootPath, WorkspaceHome.StateDirectoryName, WorkspaceRegistry.MetadataFileName);
+        var projectsDir = Path.Combine(managed.RootPath, WorkspaceHome.ProjectsDirectoryName);
+        File.Delete(metadataFile);
+        Directory.Delete(projectsDir);
+
+        var restarted = new WorkspaceRegistry(paths);
+        var listed = restarted.ListWorkspaces();
+        Assert.Contains(listed, item => WorkspacePaths.Equals(item.Info.RootPath, managed.RootPath));
+        var listedExternal = Assert.Single(listed, item => WorkspacePaths.Equals(item.Info.RootPath, externalDir));
+        Assert.Contains(listedExternal.Links.Records, record => WorkspacePaths.Equals(record.Target, projectTarget));
+        Assert.False(File.Exists(metadataFile));
+        Assert.False(Directory.Exists(projectsDir));
+        Assert.False(Directory.Exists(Path.Combine(externalDir, WorkspaceHome.StateDirectoryName)));
+        Assert.False(token.IsCancellationRequested);
     }
 
     private sealed class ScopedTestPermissionLayers(

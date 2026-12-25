@@ -516,7 +516,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _workspaces?.TryGetWorkspaceRoot(sessionId);
 
     /// <summary>Associates an unassociated session with an editor workspace without claiming
-    /// sessions that already carry an association.</summary>
+    /// sessions that already carry an association. Validates and opens any requested workspace
+    /// root before committing so a rejected path never leaves a half-bound session.</summary>
     internal bool AssignWorkspace(
         AgentSessionId sessionId,
         SessionWorkspaceAssociation workspace,
@@ -527,16 +528,38 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         {
             var family = ResolveFamily(sessionId) ?? sessionId;
             var store = RequiredStore(family);
-            if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label))
+            if (store.FindSession(sessionId) is { WorkspaceId: { Length: > 0 } })
                 return false;
 
-            if (!string.IsNullOrWhiteSpace(workspaceRoot) &&
-                _workspaces?.BindWorkspaceRoot(sessionId, workspaceRoot, workspace.Label) is { } bound)
+            Workspace? targetWorkspace = null;
+            if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
             {
-                store.TryUpdateWorkspaceRoot(sessionId, bound.RootPath, overwrite: true);
-                CleanupReplacedAutoWorkspace(sessionId, previousRoot, bound.RootPath);
+                targetWorkspace = _workspaces.Registry.TryGetByPath(workspaceRoot)
+                                  ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
             }
+
+            if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, targetWorkspace?.RootPath))
+                return false;
+
+            if (targetWorkspace is not null && _workspaces is not null)
+            {
+                _workspaces.RecordWorkspaceRootInMemory(sessionId, targetWorkspace.RootPath);
+                CleanupReplacedAutoWorkspace(sessionId, previousRoot, targetWorkspace.RootPath);
+            }
+
             return true;
+        }
+
+        lock (_gate)
+        {
+            if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
+        }
+
+        Workspace? volatileTarget = null;
+        if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
+        {
+            volatileTarget = _workspaces.Registry.TryGetByPath(workspaceRoot)
+                             ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
         }
 
         lock (_gate)
@@ -545,9 +568,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             _volatileWorkspaces[sessionId] = workspace;
         }
 
-        if (!string.IsNullOrWhiteSpace(workspaceRoot) &&
-            _workspaces?.BindWorkspaceRoot(sessionId, workspaceRoot, workspace.Label) is { } volatileBound)
-            CleanupReplacedAutoWorkspace(sessionId, previousRoot, volatileBound.RootPath);
+        if (volatileTarget is not null && _workspaces is not null)
+        {
+            _workspaces.RecordWorkspaceRootInMemory(sessionId, volatileTarget.RootPath);
+            CleanupReplacedAutoWorkspace(sessionId, previousRoot, volatileTarget.RootPath);
+        }
+
         return true;
     }
 
@@ -559,7 +585,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (_workspaces is null ||
             string.IsNullOrWhiteSpace(previousRoot) ||
             WorkspacePaths.Equals(previousRoot, currentRoot) ||
-            _workspaces.HasLiveBindingToWorkspace(previousRoot, excludeSessionId: sessionId))
+            _workspaces.HasAnySessionReferencingWorkspace(previousRoot, excludeSessionId: sessionId))
             return;
 
         _workspaces.Registry.TryDeleteEmptyManaged(previousRoot);
@@ -892,8 +918,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         var familyId = ResolveFamily(sessionId);
         if (familyId is not { } resolved) return null;
 
-        return RequiredStore(resolved).ListSessions()
-            .FirstOrDefault(session => session.Id == sessionId);
+        return RequiredStore(resolved).FindSession(sessionId);
     }
 
     /// <summary>Loads one stored session's committed transcript across family databases, or
@@ -1123,7 +1148,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentSessionId sourceId,
         int forkPointSeq)
     {
-        var source = store.ListSessions().FirstOrDefault(session => session.Id == sourceId);
+        var source = store.FindSession(sourceId);
         var display = source?.Title ?? source?.Preview;
         if (string.IsNullOrWhiteSpace(display)) return null;
 

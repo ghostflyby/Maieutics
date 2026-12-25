@@ -83,6 +83,9 @@ const treeEnvironment: SidebarEnvironment = {
   status: "active",
   groupBy: "auto",
   sortBy: "lastActivity",
+  get workspaceRoot() {
+    return connection?.agentHome;
+  },
 };
 
 function caseInsensitivePaths(): boolean {
@@ -422,11 +425,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.newSession", async () => {
       const client = await clientOf();
-      const workspaceRoot = connection?.agentHome ?? treeEnvironment.workspaceRoot;
       const session = await client.newSession(
         undefined,
         currentWorkspaceAssociation(),
-        workspaceRoot,
+        connection?.agentHome,
       );
       treeProvider.refresh();
       conversations?.open(session.id);
@@ -698,7 +700,6 @@ export function activate(context: vscode.ExtensionContext): void {
         const session = await client.session(owner.signal);
         const management = client.management(session.id, owner.signal);
         const workspaceRoot = connection?.agentHome ??
-          treeEnvironment.workspaceRoot ??
           (await management.status()).workspaceRoot;
         await client.mountWorkspaceProject(
           workspaceRoot,
@@ -1178,12 +1179,11 @@ export function activate(context: vscode.ExtensionContext): void {
           label = sessionLabel(picked.session);
         }
         try {
-          const workspaceRoot = connection?.agentHome ?? treeEnvironment.workspaceRoot;
           const updated = await client.assignWorkspace(
             sessionId,
             workspace,
             undefined,
-            workspaceRoot,
+            connection?.agentHome,
           );
           treeProvider.refresh();
           const assignedLabel = label ?? sessionLabel({
@@ -1666,7 +1666,7 @@ async function refreshPendingPluginsBadge(handle: Connection | undefined): Promi
     return;
   }
   try {
-    const workspaceRoot = handle.agentHome ?? treeEnvironment.workspaceRoot;
+    const workspaceRoot = handle.agentHome;
     const { plugins } = await handle.client.plugins(
       undefined,
       workspaceRoot ? { workspaceRoot } : undefined,
@@ -1773,6 +1773,7 @@ function startConnection(): Promise<Connection> {
       throw new Error("The Maieutics kernel exited during startup.");
     }
     setConnectionPhase("connected");
+    refreshSessionsView?.();
     await syncEditorProjects(attached);
     if (connection !== attached || !attached.isAlive) {
       throw new Error("The connection ended during startup.");
@@ -1978,8 +1979,6 @@ async function openConnection(cancellation: AbortSignal): Promise<Connection> {
   const settings = vscode.workspace.getConfiguration();
   const discoveryFile = settings.get<string>(DiscoveryFileSetting);
   const executablePath = settings.get<string>(ExecutablePathSetting) ?? "maieutics";
-  // Editor folders are project targets, while capabilities.workspaceRoot is the fixed Agent home.
-  // They normally differ and must never be compared as a connection mismatch.
   treeEnvironment.caseInsensitive = platform() === "win32" || platform() === "darwin";
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(20_000)]);
   const workspaceRootStorage = extensionWorkspaceState === undefined ? undefined : {
@@ -1998,30 +1997,9 @@ async function openConnection(cancellation: AbortSignal): Promise<Connection> {
   });
   try {
     const capabilities = await handle.capabilities(signal);
-    let resolvedWorkspaceRoot = capabilities.workspaceRoot;
-    if (capabilities.workspaces?.version === 1) {
-      const label = workspaceLabel();
-      const savedRoot = workspaceRootStorage?.get()?.trim();
-      let ensured;
-      if (savedRoot) {
-        try {
-          ensured = await handle.client.createOrOpenWorkspace(
-            { rootPath: savedRoot, label },
-            signal,
-          );
-        } catch (error) {
-          if (signal.aborted) throw error;
-          ensured = undefined;
-        }
-      }
-      ensured ??= await handle.client.createOrOpenWorkspace({ label }, signal);
-      await workspaceRootStorage?.set(ensured.rootPath);
-      resolvedWorkspaceRoot = ensured.rootPath;
-    }
-    treeEnvironment.workspaceRoot = resolvedWorkspaceRoot ?? capabilities.workspacesRoot;
+    await handle.ensureWorkspaceRoot(signal);
     treeEnvironment.workspaceOwnershipSupported = capabilities.workspaceOwnership?.version === 1;
     updateWorkspaceScopeContext();
-    refreshSessionsView?.();
     output?.appendLine(`Connected to ${sanitizeDiagnostic(handle.client.baseUrl)}.`);
     return handle;
   } catch (error) {

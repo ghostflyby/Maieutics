@@ -365,6 +365,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly PluginDiscovery _discovery;
     private readonly string? _windowsPipeName;
     private readonly List<PluginDescriptor> _descriptors = [];
+    private readonly Dictionary<string, PluginDescriptor> _descriptorsById = new(StringComparer.Ordinal);
+
+    private PluginDescriptor? TryGetDescriptorLock(string pluginId) =>
+        _descriptorsById.GetValueOrDefault(pluginId);
     private PluginHttpGatewayPayload? _httpGateway;
     private readonly Lock _gate = new();
     private readonly Lock _lifecycleGate = new();
@@ -656,7 +660,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         string? requesterExportName;
         lock (_gate)
         {
-            descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            descriptor = TryGetDescriptorLock(pluginId);
             state = _approvals.StateLock(pluginId);
             fingerprint = _approvals.FingerprintLock(pluginId);
             targets = descriptor is null ? [] : SsrFragmentTargetsLock(descriptor);
@@ -679,7 +683,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             var source = await File.ReadAllTextAsync(uri.LocalPath, cancellationToken).ConfigureAwait(false);
             lock (_gate)
             {
-                var current = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+                var current = TryGetDescriptorLock(pluginId);
                 if (current is null || !ReferenceEquals(current, descriptor) ||
                     !LifecycleStillCurrentLock(lifecycles) ||
                     state != _approvals.StateLock(pluginId) ||
@@ -780,7 +784,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         bool valid;
         lock (_gate)
         {
-            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == routePluginId);
+            var descriptor = TryGetDescriptorLock(routePluginId);
             valid = _contributionsEnabled && descriptor is not null && IsPluginActiveLock(descriptor) &&
                 LifecycleStillCurrentLock(found.Lifecycles) &&
                 descriptor.SsrFragments.Any(fragment => fragment.Name == found.FragmentName) &&
@@ -841,6 +845,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// and dynamic MCP queries to <paramref name="workspaceRoot" />.</summary>
     internal PluginWorkspaceView ForWorkspace(string? workspaceRoot) => new(this, workspaceRoot);
 
+    /// <summary>Returns a host-only view exposing BuiltIn and User plugins while excluding all
+    /// workspace-scoped plugins.</summary>
+    internal PluginWorkspaceView HostOnly() => new(this, workspaceRoot: null);
+
     /// <summary>Returns whether a plugin's HTTP/SSR/actor/form endpoint may be accessed for
     /// <paramref name="callerWorkspaceRoot" />. Workspace-scoped plugins always require their
     /// owning workspace's plugin contributions to be enabled and reject mismatched caller
@@ -851,8 +859,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         PluginDescriptor? descriptor;
         lock (_gate)
         {
-            descriptor = _descriptors.FirstOrDefault(candidate =>
-                string.Equals(candidate.Id, pluginId, StringComparison.Ordinal));
+            descriptor = TryGetDescriptorLock(pluginId);
         }
 
         if (descriptor is null) return false;
@@ -879,13 +886,22 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         PluginApprovalState state;
         lock (_gate)
         {
-            descriptor = _descriptors.FirstOrDefault(candidate =>
-                string.Equals(candidate.Id, pluginId, StringComparison.Ordinal));
+            descriptor = TryGetDescriptorLock(pluginId);
             if (descriptor is null) return null;
             state = _approvals.StateLock(descriptor.Id);
         }
 
         return BuildPluginSurface(gateway, descriptor, state);
+    }
+
+    internal IReadOnlyList<PluginApprovalInfo> ListPluginApprovals(string? workspaceRoot)
+    {
+        return ListPluginApprovals()
+            .Where(plugin => plugin.Scope != PluginScope.Workspace ||
+                             (workspaceRoot is not null &&
+                              plugin.WorkspaceRoot is not null &&
+                              WorkspacePaths.Equals(plugin.WorkspaceRoot, workspaceRoot)))
+            .ToArray();
     }
 
     /// <summary>Snapshots every discovered plugin's surface entry. Gateway page URLs
@@ -1235,7 +1251,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         lock (_gate)
         {
-            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            var descriptor = TryGetDescriptorLock(pluginId);
             return descriptor is not null &&
                    IsPluginActiveLock(pluginId) &&
                    (descriptor.Permissions.Net.AllowAll || descriptor.Permissions.Net.Values.Count > 0);
@@ -1268,6 +1284,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             _watcher.SetSnapshotLock(plan.LocalRoots, plan.LocalProcessIsolatedRoots, plan.LocalWorkers);
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
+            _descriptorsById.Clear();
+            foreach (var item in _descriptors)
+                _descriptorsById[item.Id] = item;
             _approvals.RecomputeApprovalStatesLock();
             BumpAllPluginLifecyclesLock();
             _lastPluginReloadEpochs.Clear();
@@ -1368,7 +1387,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             _logger,
             _adjustmentChain,
             getPluginWorkspaceRoot: GetPluginWorkspaceRoot,
-            perWorkspaceRoots: _workspaceRegistry is { IsFixedSingleWorkspace: false });
+            perWorkspaceRoots: _workspaceRegistry is not null);
         coordinator.Start();
         lock (_gate) _dynamicMcpCoordinator = coordinator;
     }
@@ -1757,7 +1776,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         IsContributionsEnabled(workspaceRoot);
 
     internal string? GetPluginWorkspaceRootLock(string pluginId) =>
-        _descriptors.FirstOrDefault(descriptor => descriptor.Id == pluginId)?.WorkspaceRoot;
+        TryGetDescriptorLock(pluginId)?.WorkspaceRoot;
 
     private static bool IsDescriptorScopedToWorkspace(PluginDescriptor descriptor, string? workspaceRoot)
     {
@@ -1816,11 +1835,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             }
         }
         BumpGenerationEpoch();
-        if (_skillCatalog is { } sink)
-        {
-            sink.RefreshPluginEnablement(workspaceRoot);
-            sink.SetPluginContributionsEnabled(enabled, workspaceRoot);
-        }
+        _skillCatalog?.RefreshPluginEnablement(workspaceRoot);
         _logger.LogInformation(
             "Plugin contributions{Scope} are {State}.",
             string.IsNullOrWhiteSpace(workspaceRoot) ? string.Empty : $" for '{workspaceRoot}'",
@@ -1857,7 +1872,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     private bool IsPluginDisabledLock(string pluginId)
     {
-        if (_descriptors.FirstOrDefault(descriptor => descriptor.Id == pluginId) is not { IsBuiltIn: true })
+        if (TryGetDescriptorLock(pluginId) is not { IsBuiltIn: true })
             return false;
         return !IsBuiltInPluginEnabled(pluginId);
     }
@@ -2125,7 +2140,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate)
         {
             var invokeToken = _lifetime.Token;
-            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            var descriptor = TryGetDescriptorLock(pluginId);
             var holdsContribution = _skillsDelivery is not null && _skillsDelivery.HoldsFace(pluginId);
             IReadOnlyList<PluginExtensionEntry> entries;
             List<string> generatorExports;
@@ -2207,6 +2222,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private void ReplaceDescriptorLock(PluginDescriptor reloaded)
     {
         BumpPluginLifecycleLock(reloaded.Id);
+        _descriptorsById[reloaded.Id] = reloaded;
         for (var index = 0; index < _descriptors.Count; index++)
         {
             if (!string.Equals(_descriptors[index].Id, reloaded.Id, StringComparison.Ordinal)) continue;
@@ -2594,7 +2610,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         lock (_gate)
         {
-            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            var descriptor = TryGetDescriptorLock(pluginId);
             return descriptor is { Scope: PluginScope.Workspace } ? descriptor.WorkspaceRoot : null;
         }
     }
@@ -2642,7 +2658,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 registration.PluginId == pluginId &&
                 registration.ExtensionPoint == ReplExtensionPointName.Skills))
             return true;
-        return _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId) is { } descriptor &&
+        return TryGetDescriptorLock(pluginId) is { } descriptor &&
                descriptor.Extensions.Any(static entry =>
                    SkillsContributionKind.Instance.OwnsExtensionKind(entry.Kind));
     }
@@ -2711,7 +2727,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <see cref="_gate"/>.</summary>
     private EffectivePolicy? PluginScopePolicy(string pluginId)
     {
-        var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+        var descriptor = TryGetDescriptorLock(pluginId);
         if (descriptor is null) return null;
 
         var run = descriptor.Permissions.Run;

@@ -30,7 +30,7 @@ internal sealed class PluginResourceProvider(PluginHostManager manager) : IResou
         var seen = new HashSet<string>(StringComparer.Ordinal);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(5));
-        foreach (var provider in manager.Providers(ReplExtensionPointName.ResourceProvider, workspaceRoot))
+        foreach (var provider in manager.ForWorkspace(workspaceRoot).Providers(ReplExtensionPointName.ResourceProvider))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (budget.IsCancellationRequested || entries.Count >= 256) break;
@@ -66,7 +66,7 @@ internal sealed class PluginResourceProvider(PluginHostManager manager) : IResou
         cancellationToken.ThrowIfCancellationRequested();
         var workspaceRoot = manager.ResolveSessionWorkspaceRoot(request.SessionId);
         if (uri.Length > 4096 || !ResourceRegistry.TryParseUri(uri, out var parsed) ||
-            manager.Providers(ReplExtensionPointName.ResourceProvider, workspaceRoot)
+            manager.ForWorkspace(workspaceRoot).Providers(ReplExtensionPointName.ResourceProvider)
                 .FirstOrDefault(item => item.Name == parsed.Scheme) is not { } provider)
             throw new ResourceException("resource_not_found", "The plugin resource is unavailable.");
         var limit = Math.Min(request.MaxBytes, MaximumBytes);

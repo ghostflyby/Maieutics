@@ -47,7 +47,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly MaieuticsConfigurationReloader? _reloader;
     private readonly SessionWorkspaceRouter? _workspaces;
     private readonly SubagentEventBuffer? _subagentEvents;
-    private readonly SkillCatalog? _skillCatalog;
+    private readonly Func<AgentSessionId?, SkillCatalog?> _skillCatalogResolver;
     private readonly Func<string?, IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly MemoryStore? _memory;
     private readonly AgentPlanStore? _plans;
@@ -173,7 +173,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             runtimeConfiguration,
             statusProvider,
             subagentEvents,
-            skillCatalog: null,
+            workspaces.ResolveSkillCatalog,
             promptServers.GetPromptServers,
             memory,
             plans,
@@ -199,8 +199,42 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         AgentPlanStore? plans = null,
         FrontendRunStreams? runStreams = null,
         IMaieuticsModelProfileController? modelProfiles = null,
-        MaieuticsConfigurationReloader? reloader = null,
-        Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null)
+        MaieuticsConfigurationReloader? reloader = null)
+        : this(
+            sessionManager,
+            commandExecutor,
+            presentationRouter,
+            logger,
+            searchTextProjector,
+            runtimeConfiguration,
+            statusProvider,
+            subagentEvents,
+            _ => skillCatalog,
+            promptServersByWorkspace,
+            memory,
+            plans,
+            runStreams,
+            modelProfiles,
+            reloader)
+    {
+    }
+
+    private FrontendSessionService(
+        MaieuticsAgentSessionManager sessionManager,
+        MaieuticsCommandExecutor commandExecutor,
+        FrontendDenoReplPresentationRouter presentationRouter,
+        ILogger<FrontendSessionService> logger,
+        ISearchTextProjector searchTextProjector,
+        IMaieuticsRuntimeConfiguration? runtimeConfiguration,
+        MaieuticsStatusProvider? statusProvider,
+        SubagentEventBuffer? subagentEvents,
+        Func<AgentSessionId?, SkillCatalog?> skillCatalogResolver,
+        Func<string?, IReadOnlyList<McpPromptServerAccess>>? promptServersByWorkspace,
+        MemoryStore? memory,
+        AgentPlanStore? plans,
+        FrontendRunStreams? runStreams,
+        IMaieuticsModelProfileController? modelProfiles,
+        MaieuticsConfigurationReloader? reloader)
     {
         History = new FrontendCommittedHistory(sessionManager, searchTextProjector);
         _sessionManager = sessionManager;
@@ -212,8 +246,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         _reloader = reloader;
         _statusProvider = statusProvider;
         _subagentEvents = subagentEvents;
-        _skillCatalog = skillCatalog;
-        _promptServersAccessor = promptServersByWorkspace ?? (promptServersAccessor is null ? null : _ => promptServersAccessor());
+        _skillCatalogResolver = skillCatalogResolver;
+        _promptServersAccessor = promptServersByWorkspace;
         _memory = memory;
         _plans = plans;
         _runStreams = runStreams ?? new FrontendRunStreams();
@@ -275,11 +309,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var workspaceRoot = AgentSessionId.TryParse(request.SessionId, out var completeSessionId)
             ? _workspaces?.TryResolve(completeSessionId)?.RootPath
             : null;
+        var scopedPlugins = plugins.ForWorkspace(workspaceRoot);
         var before = request.Text[..request.Cursor].TrimStart();
         if (before.StartsWith('@') && !before.Any(char.IsWhiteSpace))
         {
             var parts = before[1..].Split('/', 2);
-            var providers = plugins.Providers(ReplExtensionPointName.ContextProvider, workspaceRoot);
+            var providers = scopedPlugins.Providers(ReplExtensionPointName.ContextProvider);
             if (parts.Length == 1)
                 return new(providers.Where(item => item.Name.StartsWith(parts[0], StringComparison.OrdinalIgnoreCase))
                     .Take(32).Select(item => $"@{item.Name}/").ToArray(), baseline.TokenStart, baseline.TokenEnd);
@@ -294,7 +329,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         if (!before.StartsWith('/')) return baseline;
         if (!before.Any(char.IsWhiteSpace))
         {
-            var commands = plugins.Providers(ReplExtensionPointName.Command, workspaceRoot).Select(item => "/" + item.Name)
+            var commands = scopedPlugins.Providers(ReplExtensionPointName.Command).Select(item => "/" + item.Name)
                 .Where(name => name.StartsWith(before, StringComparison.OrdinalIgnoreCase));
             return baseline with
             {
@@ -302,7 +337,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                     .Distinct(StringComparer.Ordinal).Take(128).ToArray()
             };
         }
-        if (plugins.FindCommand(before, workspaceRoot) is not { } command || before.Length > 4096) return baseline;
+        if (scopedPlugins.FindCommand(before) is not { } command || before.Length > 4096) return baseline;
         var id = request.SessionId is null ? null : ResolveSession(request.SessionId).Id.Value.ToString("N");
         var matches = await ProviderMatchesAsync(plugins, command,
             new("complete", command.Name, before[(command.Name.Length + 1)..].TrimStart(), id), token, workspaceRoot).ConfigureAwait(false);
@@ -1671,7 +1706,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             foreach (var reference in references)
             {
                 if (_commandExecutor.Plugins is not { } plugins ||
-                    plugins.Providers(ReplExtensionPointName.ContextProvider, sessionWorkspaceRoot).FirstOrDefault(item =>
+                    plugins.ForWorkspace(sessionWorkspaceRoot).Providers(ReplExtensionPointName.ContextProvider).FirstOrDefault(item =>
                         item.Name == reference.Provider) is not { } provider ||
                     plugins.ContextReference(provider, sessionId, reference.Name) != reference.Reference)
                     throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Select the plugin attachment again.");
@@ -1691,9 +1726,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 contents.Add(new TextContent(expanded));
             }
         }
-        var resolvedCatalog = _workspaces is not null
-            ? _workspaces.ResolveSkillCatalog(parsedSessionId)
-            : _skillCatalog;
+        var resolvedCatalog = _skillCatalogResolver(parsedSessionId);
         if (resolvedCatalog is { } catalog)
         {
             var skillParts = await FrontendSkillExpansion.ExpandAsync(

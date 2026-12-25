@@ -17,7 +17,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FrontendClient } from "./client.ts";
 import type { ConnectionMode, ProjectFolderStatus } from "./connectionDiagnostics.ts";
-import { type ProjectFolder, ProjectMounts, type WorkspaceRootStorage } from "./projectMounts.ts";
+import {
+  type ProjectFolder,
+  ProjectMounts,
+  WorkspaceRootResolver,
+  type WorkspaceRootStorage,
+} from "./projectMounts.ts";
 import type { Capabilities } from "./protocol.ts";
 
 const LaunchTimeoutMs = 20_000;
@@ -56,6 +61,7 @@ export interface Connection {
   verify(signal?: AbortSignal): Promise<boolean>;
   onDidExit(listener: (reason: string) => void): { dispose(): void };
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
+  ensureWorkspaceRoot(signal?: AbortSignal): Promise<string | undefined>;
   syncProjects(folders: readonly ProjectFolder[]): Promise<void>;
   waitForPendingProjects(): Promise<void>;
   projectStatuses(): readonly ProjectFolderStatus[];
@@ -187,17 +193,31 @@ function ownConnection(
       capabilities = undefined;
       throw error;
     });
+  const workspaceClient = {
+    capabilities: getCapabilities,
+    executeCommand: (text: string, signal?: AbortSignal) => client.executeCommand(text, signal),
+    createOrOpenWorkspace: (
+      request: Parameters<FrontendClient["createOrOpenWorkspace"]>[0],
+      signal?: AbortSignal,
+    ) => client.createOrOpenWorkspace(request, signal),
+    mountWorkspaceProject: (
+      workspaceRoot: string,
+      path: string,
+      alias?: string,
+      signal?: AbortSignal,
+    ) => client.mountWorkspaceProject(workspaceRoot, path, alias, signal),
+  };
+  const workspaceResolver = new WorkspaceRootResolver(
+    workspaceClient,
+    workspaceRootStorage,
+    workspaceLabel,
+  );
   const projects = new ProjectMounts(
-    {
-      capabilities: getCapabilities,
-      executeCommand: (text, signal) => client.executeCommand(text, signal),
-      createOrOpenWorkspace: (request, signal) => client.createOrOpenWorkspace(request, signal),
-      mountWorkspaceProject: (workspaceRoot, path, alias, signal) =>
-        client.mountWorkspaceProject(workspaceRoot, path, alias, signal),
-    },
+    workspaceClient,
     undefined,
     workspaceRootStorage,
     workspaceLabel,
+    workspaceResolver,
   );
   let disposal: Promise<void> | undefined;
   return {
@@ -213,7 +233,7 @@ function ownConnection(
       return !disposed && exitReason === undefined;
     },
     get agentHome() {
-      return projects.workspaceRoot ?? agentHome;
+      return workspaceResolver.current ?? projects.workspaceRoot ?? agentHome;
     },
     verify: async (signal) => {
       if (disposed || exitReason !== undefined) return false;
@@ -233,6 +253,7 @@ function ownConnection(
       };
     },
     capabilities: getCapabilities,
+    ensureWorkspaceRoot: async (signal) => (await workspaceResolver.resolve(signal)).rootPath,
     syncProjects: (folders) => projects.syncFolders(folders),
     waitForPendingProjects: () => projects.waitForPending(),
     projectStatuses: () => projects.statuses(),

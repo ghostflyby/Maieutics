@@ -15,7 +15,7 @@ internal sealed class InstructionSurfaceRegistry
     private const int MaximumCachedMatchers = 256;
 
     public InstructionSurfaceRegistry(PluginHostManager pluginHosts)
-        : this(pluginHosts.GetInstructionSurfacePatterns)
+        : this(workspaceRoot => pluginHosts.ForWorkspace(workspaceRoot).GetInstructionSurfacePatterns())
     {
     }
 

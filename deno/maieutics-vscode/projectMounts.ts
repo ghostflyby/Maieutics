@@ -71,12 +71,92 @@ export function initialProjectStatuses(
   });
 }
 
+/** Resolved workspace root binding shared by one connection and its project mounts. */
+export interface ResolvedWorkspaceRoot {
+  readonly rootPath: string | undefined;
+  readonly usesWorkspaceApi: boolean;
+}
+
+/** Single-flight owner resolving and persisting the editor window's kernel workspace root. */
+export class WorkspaceRootResolver {
+  private resolved: ResolvedWorkspaceRoot | undefined;
+  private inflight: Promise<ResolvedWorkspaceRoot> | undefined;
+
+  constructor(
+    private readonly client:
+      & Pick<FrontendClient, "capabilities">
+      & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
+    private readonly storage?: WorkspaceRootStorage,
+    private readonly workspaceLabel?: () => string | undefined,
+  ) {}
+
+  get current(): string | undefined {
+    return this.resolved?.rootPath;
+  }
+
+  resolve(signal?: AbortSignal): Promise<ResolvedWorkspaceRoot> {
+    if (this.resolved !== undefined) return Promise.resolve(this.resolved);
+    if (this.inflight === undefined) {
+      const pending = this.resolveCore(signal).then((result) => {
+        this.resolved = result;
+        return result;
+      }).catch((error) => {
+        if (this.inflight === pending) this.inflight = undefined;
+        throw error;
+      });
+      this.inflight = pending;
+    }
+    return signal ? waitForAbort(this.inflight, signal) : this.inflight;
+  }
+
+  private async resolveCore(signal?: AbortSignal): Promise<ResolvedWorkspaceRoot> {
+    const capabilities = signal
+      ? await waitForAbort(this.client.capabilities(signal), signal)
+      : await this.client.capabilities();
+    if (
+      capabilities.workspaces?.version === 1 &&
+      this.client.createOrOpenWorkspace !== undefined
+    ) {
+      const label = this.workspaceLabel?.();
+      const savedRoot = this.storage?.get()?.trim();
+      let ensured;
+      if (savedRoot) {
+        try {
+          const openSaved = this.client.createOrOpenWorkspace(
+            { rootPath: savedRoot, label },
+            signal,
+          );
+          ensured = signal ? await waitForAbort(openSaved, signal) : await openSaved;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          ensured = undefined;
+        }
+      }
+      if (ensured === undefined) {
+        const created = this.client.createOrOpenWorkspace({ label }, signal);
+        ensured = signal ? await waitForAbort(created, signal) : await created;
+      }
+      await this.storage?.set(ensured.rootPath);
+      return {
+        rootPath: ensured.rootPath,
+        usesWorkspaceApi: this.client.mountWorkspaceProject !== undefined,
+      };
+    }
+
+    return {
+      rootPath: capabilities.workspaceRoot ?? capabilities.workspacesRoot,
+      usesWorkspaceApi: false,
+    };
+  }
+}
+
 /** Connection-owned, serialized registration of editor projects in the editor's kernel workspace. */
 export class ProjectMounts {
   private readonly lifetime = new AbortController();
   private readonly opened = new Set<string>();
   private readonly statusesByKey = new Map<string, ProjectFolderStatus>();
   private readonly inflight = new Map<string, Promise<void>>();
+  private readonly workspaceResolver: WorkspaceRootResolver;
   private targets = new Map<string, FolderTarget>();
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
@@ -88,13 +168,17 @@ export class ProjectMounts {
       & Pick<FrontendClient, "capabilities" | "executeCommand">
       & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
     private readonly registrationTimeoutMs = 20_000,
-    private readonly workspaceRootStorage?: WorkspaceRootStorage,
-    private readonly workspaceLabel?: () => string | undefined,
-  ) {}
+    workspaceRootStorage?: WorkspaceRootStorage,
+    workspaceLabel?: () => string | undefined,
+    workspaceResolver?: WorkspaceRootResolver,
+  ) {
+    this.workspaceResolver = workspaceResolver ??
+      new WorkspaceRootResolver(client, workspaceRootStorage, workspaceLabel);
+  }
 
   /** Resolved kernel workspace root for this editor window, once discovered or created. */
   get workspaceRoot(): string | undefined {
-    return this.home;
+    return this.home ?? this.workspaceResolver.current;
   }
 
   sync(paths: readonly string[]): Promise<void> {
@@ -192,36 +276,9 @@ export class ProjectMounts {
     try {
       signal.throwIfAborted();
       if (this.home === undefined) {
-        const capabilities = await waitForAbort(this.client.capabilities(signal), signal);
-        if (
-          capabilities.workspaces?.version === 1 &&
-          this.client.createOrOpenWorkspace !== undefined &&
-          this.client.mountWorkspaceProject !== undefined
-        ) {
-          const label = this.workspaceLabel?.();
-          const savedRoot = this.workspaceRootStorage?.get()?.trim();
-          let ensured;
-          if (savedRoot) {
-            try {
-              ensured = await waitForAbort(
-                this.client.createOrOpenWorkspace({ rootPath: savedRoot, label }, signal),
-                signal,
-              );
-            } catch (error) {
-              if (signal.aborted) throw error;
-              ensured = undefined;
-            }
-          }
-          ensured ??= await waitForAbort(
-            this.client.createOrOpenWorkspace({ label }, signal),
-            signal,
-          );
-          await this.workspaceRootStorage?.set(ensured.rootPath);
-          this.home = ensured.rootPath;
-          this.usesWorkspaceApi = true;
-        } else {
-          this.home = capabilities.workspaceRoot;
-        }
+        const resolved = await this.workspaceResolver.resolve(signal);
+        this.home = resolved.rootPath;
+        this.usesWorkspaceApi = resolved.usesWorkspaceApi;
       }
       signal.throwIfAborted();
       if (!this.targets.has(target.key)) return;

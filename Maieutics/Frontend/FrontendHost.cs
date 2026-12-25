@@ -51,7 +51,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private readonly IFrontendPluginSurface? _pluginSurface;
     private readonly SessionWorkspaceRouter? _workspaces;
-    private readonly SkillCatalog? _skillCatalog;
+    private readonly Func<string?, SkillCatalogSnapshot> _skillSnapshotResolver;
     private readonly Func<string?, IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly PluginHostManager? _pluginHosts;
     private readonly IdeRequestRegistry? _ideRequests;
@@ -99,7 +99,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             objectStore.Store,
             commRouter,
             pluginSurface,
-            skillCatalog: null,
+            workspaceRoot => workspaceRoot is not null
+                ? workspaces.SkillCatalogs.GetCatalog(workspaceRoot).Current
+                : workspaces.SkillCatalogs.GetSharedCatalog().Current,
             promptServers,
             ideRequests,
             ideSockets,
@@ -148,7 +150,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             objectStore,
             commRouter,
             pluginSurface,
-            skillCatalog,
+            _ => skillCatalog?.Current ?? SkillCatalogSnapshot.Empty,
             promptServers,
             ideRequests,
             ideSockets,
@@ -172,7 +174,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         ObjectStore? objectStore,
         FrontendCommRouter? commRouter,
         IFrontendPluginSurface? pluginSurface,
-        SkillCatalog? skillCatalog,
+        Func<string?, SkillCatalogSnapshot> skillSnapshotResolver,
         IMcpPromptServerSource? promptServers,
         IdeRequestRegistry? ideRequests,
         FrontendIdeSockets? ideSockets,
@@ -212,7 +214,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _objectStore = objectStore;
         _commRouter = commRouter;
         _pluginSurface = pluginSurface;
-        _skillCatalog = skillCatalog;
+        _skillSnapshotResolver = skillSnapshotResolver;
         _promptServersAccessor = promptServers is null ? null : promptServers.GetPromptServers;
         _expectedToken = Encoding.UTF8.GetBytes(options.Token);
     }
@@ -872,18 +874,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// frontend built for skills degrades to "no skills offered" on hosts without them.</summary>
     private Task HandleSkills(HttpContext context) => GuardAsync(context, () =>
     {
-        SkillCatalogSnapshot snapshot;
-        if (_workspaces is not null)
-        {
-            var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-            snapshot = workspaceRoot is not null
-                ? _workspaces.SkillCatalogs.GetCatalog(workspaceRoot).Current
-                : _workspaces.SkillCatalogs.GetSharedCatalog().Current;
-        }
-        else
-        {
-            snapshot = _skillCatalog?.Current ?? SkillCatalogSnapshot.Empty;
-        }
+        var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        var snapshot = _skillSnapshotResolver(workspaceRoot);
 
         var skills = snapshot.Skills
             .Select(static skill => new FrontendSkillInfo(
@@ -903,8 +895,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private Task HandlePrompts(HttpContext context) => GuardAsync(context, async () =>
     {
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
-        if (_pluginHosts is not null && workspaceRoot is not null)
-            await _pluginHosts.EnsureDynamicMcpWorkspaceAsync(workspaceRoot, context.RequestAborted)
+        var scopedPlugins = _pluginHosts?.ForWorkspace(workspaceRoot);
+        if (scopedPlugins is { } activePlugins && workspaceRoot is not null)
+            await activePlugins.EnsureDynamicMcpWorkspaceAsync(context.RequestAborted)
                 .ConfigureAwait(false);
         var prompts = (_promptServersAccessor?.Invoke(workspaceRoot) ?? [])
             .SelectMany(static server => server.Catalog.Prompts.Select(prompt => (server, prompt)))
@@ -927,7 +920,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     McpPromptReferenceGrammar.IsValidPromptName(prompt.Name));
             })
             .ToArray();
-        var templates = (_pluginHosts?.SnapshotPromptTemplates(workspaceRoot) ?? [])
+        var templates = (scopedPlugins?.SnapshotPromptTemplates() ?? [])
             .Select(static template => new FrontendPromptTemplateInfo(
                 template.Name,
                 template.Description,

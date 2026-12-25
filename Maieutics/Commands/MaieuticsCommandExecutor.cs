@@ -105,7 +105,7 @@ internal sealed class MaieuticsCommandExecutor
         _workspaces?.TryResolve(session)?.RootPath;
 
     internal bool IsCommand(string text, AgentSessionId? session = null) => MaieuticsCommandLanguage.IsCommandCell(text) ||
-        _pluginHosts?.FindCommand(text, ResolveWorkspaceRoot(session)) is not null;
+        _pluginHosts?.ForWorkspace(ResolveWorkspaceRoot(session)).FindCommand(text) is not null;
 
     /// <summary>The command cell's markdown rendering plus whether this execution moved
     /// the foreground session (a switch the calling notebook should follow).</summary>
@@ -127,7 +127,7 @@ internal sealed class MaieuticsCommandExecutor
         var originalArguments = code.Split((char[]?)null,
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var workspaceRoot = ResolveWorkspaceRoot(session);
-        if (_pluginHosts?.FindCommand(code, workspaceRoot) is { } command)
+        if (_pluginHosts?.ForWorkspace(workspaceRoot).FindCommand(code) is { } command)
         {
             var input = code.TrimStart()[originalArguments[0].Length..].TrimStart();
             if (input.Length <= 32_000 &&

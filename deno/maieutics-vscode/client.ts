@@ -439,15 +439,8 @@ export class FrontendClient {
     return await this.get(`/v1/agent/sessions/${sessionId}/transcript`, signal);
   }
 
-  /** Lists the session's live task-plane resources (ADR 0028): the subagent
-   * child runs and timed-out one-shot terminal commands the session owns,
-   * `task://{kind}/{agentSessionId}/{…}`. Entries may be full snapshots or
-   * catalog identities (status optional), and unknown kinds are tolerated —
-   * list first, decide per entry. Children vanish from the plane when their
-   * parent run joins them, so entries disappear between reads. */
-  /** The plugins surface (ADR 0038 stage 4): every discovered plugin visible to the
-   * addressed session or workspace, with its approval state, declarative form template,
-   * and approved gateway page URL. */
+  /** Every discovered plugin visible to the addressed session or workspace, with its
+   * approval state, declarative form template, and approved gateway page URL. */
   async plugins(
     signal?: AbortSignal,
     scope?: { sessionId?: string; workspaceRoot?: string },

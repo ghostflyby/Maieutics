@@ -65,7 +65,7 @@ internal sealed class SubagentProfileRegistry
     internal IReadOnlyList<SubagentProfileDefinition> Snapshot(string? workspaceRoot = null)
     {
         var declared = new Dictionary<string, PluginSubagentProfile>(StringComparer.Ordinal);
-        foreach (var profile in _pluginsAccessor()?.SnapshotSubagentProfiles(workspaceRoot) ?? [])
+        foreach (var profile in _pluginsAccessor()?.ForWorkspace(workspaceRoot).SnapshotSubagentProfiles() ?? [])
         {
             if (declared.TryGetValue(profile.Declaration.Name, out var existing) &&
                 (!profile.IsBuiltIn || existing.IsBuiltIn) &&

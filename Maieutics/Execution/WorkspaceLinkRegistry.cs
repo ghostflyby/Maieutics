@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace Maieutics.Execution;
 
-/// <summary>One open managed project link (ADR 0027). <paramref name="Target"/> is the
+/// <summary>One open managed project link. <paramref name="Target"/> is the
 /// canonical final target path; the link name is bound to it for the lifetime of the
 /// registry. <paramref name="Identity"/> is the rename-surviving file fingerprint captured
 /// at open; null on capture failure or a pre-amendment registry, which keeps path-only
@@ -28,8 +28,7 @@ internal sealed record WorkspaceLinkRegistryState(
     List<WorkspaceLinkRecord>? Links,
     List<WorkspaceRetiredLink>? Retired);
 
-/// <summary>The authoritative record of managed workspace links, persisted at
-/// <c>.maieutics/registry.json</c> inside the workspace home (ADR 0027 §4). Physical links
+/// <summary>The authoritative record of managed workspace links. Physical links
 /// are derived state repaired against this registry at startup; resolution validates every
 /// managed traversal against it.</summary>
 internal sealed class WorkspaceLinkRegistry
@@ -101,6 +100,28 @@ internal sealed class WorkspaceLinkRegistry
             .Where(static record => IsValidRecord(record.Name, record.Target))
             .ToList();
         return new WorkspaceLinkRegistry(path, links, retired);
+    }
+
+    /// <summary>Reads valid link records from <paramref name="path" /> without modifying or
+    /// moving files on disk.</summary>
+    internal static IReadOnlyList<WorkspaceLinkRecord> ReadEntriesReadOnly(string path)
+    {
+        if (!File.Exists(path)) return [];
+
+        try
+        {
+            var state = JsonSerializer.Deserialize(
+                File.ReadAllText(path),
+                WorkspaceLinkJsonContext.Default.WorkspaceLinkRegistryState);
+            if (state?.Links is null) return [];
+            return state.Links
+                .Where(static record => IsValidRecord(record.Name, record.Target))
+                .ToArray();
+        }
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     internal static bool IsValidLinkName(string? name)

@@ -1,19 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-
 namespace Maieutics.Execution;
-
-/// <summary>Self-describing metadata stored in <c>&lt;workspaceRoot&gt;/.maieutics/workspace.json</c>.</summary>
-internal sealed record WorkspaceMetadata(
-    [property: JsonPropertyName("label")] string? Label,
-    [property: JsonPropertyName("createdUtc")] DateTimeOffset CreatedUtc);
-
-/// <summary>Bookmark list of manually located workspace roots outside the default managed prefix.</summary>
-internal sealed record WorkspaceLocationsDocument(
-    [property: JsonPropertyName("version")] int Version,
-    [property: JsonPropertyName("externalRoots")] string[] ExternalRoots);
 
 /// <summary>Summary of one known workspace directory.</summary>
 internal sealed record WorkspaceInfo(
@@ -22,97 +7,61 @@ internal sealed record WorkspaceInfo(
     bool Managed,
     DateTimeOffset CreatedUtc);
 
-[JsonSourceGenerationOptions(
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    WriteIndented = true,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(WorkspaceMetadata))]
-[JsonSerializable(typeof(WorkspaceLocationsDocument))]
-internal sealed partial class WorkspaceRegistryJsonContext : JsonSerializerContext;
+/// <summary>Read-only listing entry combining workspace metadata and its mounted links.</summary>
+internal sealed record WorkspaceListing(
+    WorkspaceInfo Info,
+    WorkspaceLinks Links);
 
 /// <summary>
-///     Owns all active workspaces keyed purely by canonical <c>workspaceRoot</c> directory path.
-///     Supports both managed workspaces under <c>&lt;DataRoot&gt;/workspaces/&lt;name&gt;/</c>
-///     and manually chosen workspace locations anywhere on disk, isolating external workspace
-///     kernel state (metadata, link registries, permissions, and plugins) under
-///     <c>.external-state/&lt;sha256&gt;/</c>.
+///     Owns active workspaces keyed purely by canonical <c>workspaceRoot</c> directory path.
+///     Delegates directory layout to <see cref="WorkspaceLayout" /> and disk persistence to
+///     <see cref="WorkspaceStore" />.
 /// </summary>
-internal sealed class WorkspaceRegistry(ApplicationPaths paths)
+internal sealed class WorkspaceRegistry
 {
-    internal const string MetadataFileName = "workspace.json";
-    internal const string LocationsFileName = "locations.json";
-    internal const string PermissionsFileName = "permissions.json";
-    internal const string LegacyWorkspaceDirectoryName = "legacy";
-    internal const string ExternalStateDirectoryName = ".external-state";
-    private const int CurrentLocationsVersion = 1;
-    private const int MaximumSlugLength = 32;
-    private const int MaximumLabelLength = 200;
+    internal const string MetadataFileName = WorkspaceLayout.MetadataFileName;
+    internal const string LocationsFileName = WorkspaceLayout.LocationsFileName;
+    internal const string PermissionsFileName = WorkspaceLayout.PermissionsFileName;
+    internal const string LegacyWorkspaceDirectoryName = WorkspaceLayout.LegacyWorkspaceDirectoryName;
+    internal const string ExternalStateDirectoryName = WorkspaceLayout.ExternalStateDirectoryName;
 
     private static StringComparer PathComparer => WorkspacePaths.PathComparer;
 
     private readonly Lock _gate = new();
-    private readonly string _managedRoot = NormalizePath(Path.Combine(paths.DataRoot, "workspaces"));
-    private readonly string _locationsPath = Path.Combine(NormalizePath(Path.Combine(paths.DataRoot, "workspaces")), LocationsFileName);
-    private readonly string _externalStateRoot = Path.Combine(NormalizePath(Path.Combine(paths.DataRoot, "workspaces")), ExternalStateDirectoryName);
-    private readonly Workspace? _fixedWorkspace;
+    private readonly WorkspaceLayout _layout;
+    private readonly WorkspaceStore _store;
     private readonly Dictionary<string, Workspace> _loadedWorkspaces = new(PathComparer);
     private readonly Dictionary<string, WorkspaceMetadata> _metadataByRoot = new(PathComparer);
     private readonly HashSet<string> _externalRoots = new(PathComparer);
 
-    private bool _discovered;
+    private bool _externalLocationsLoaded;
+    private bool _initialized;
 
-    private WorkspaceRegistry(Workspace fixedWorkspace)
-        : this(new ApplicationPaths(NormalizePath(fixedWorkspace.RootPath), string.Empty, null, string.Empty))
+    public WorkspaceRegistry(ApplicationPaths paths)
     {
-        _fixedWorkspace = fixedWorkspace;
-        _managedRoot = NormalizePath(fixedWorkspace.RootPath);
-        _locationsPath = string.Empty;
-        _externalStateRoot = string.Empty;
-        _loadedWorkspaces[_managedRoot] = fixedWorkspace;
-        _metadataByRoot[_managedRoot] = new WorkspaceMetadata(
-            Path.GetFileName(_managedRoot) is { Length: > 0 } name ? name : "Workspace",
-            DateTimeOffset.UtcNow);
-        _discovered = true;
+        _layout = new WorkspaceLayout(paths);
+        _store = new WorkspaceStore(_layout);
     }
 
-    internal static WorkspaceRegistry Fixed(Workspace workspace) => new(workspace);
+    internal WorkspaceLayout Layout => _layout;
 
-    internal string ManagedRoot => _managedRoot;
-
-    internal bool IsFixedSingleWorkspace => _fixedWorkspace is not null;
-
-    internal Workspace? FixedWorkspace => _fixedWorkspace;
+    internal string ManagedRoot => _layout.ManagedRoot;
 
     /// <summary>Raised outside the registry lock when a workspace is created, opened, or removed.</summary>
     internal event Action? WorkspacesChanged;
 
-    /// <summary>Gets the authoritative plugins root for <paramref name="workspaceRoot" />:
-    /// <c>&lt;workspaceRoot&gt;/.maieutics/plugins</c> for managed workspaces, and isolated under
-    /// <c>.external-state/&lt;hash&gt;/plugins</c> for external manual workspaces so untrusted
-    /// external directories cannot inject manifests or Deno imports.</summary>
-    internal string GetPluginsRootPath(string workspaceRoot)
-    {
-        var normalized = NormalizePath(workspaceRoot);
-        if (IsManagedPath(normalized) || string.IsNullOrEmpty(_externalStateRoot))
-            return Path.Combine(normalized, WorkspaceHome.StateDirectoryName, "plugins");
-        return Path.Combine(_externalStateRoot, ExternalStateKey(normalized), "plugins");
-    }
+    internal string GetPluginsRootPath(string workspaceRoot) =>
+        _layout.GetPluginsRootPath(workspaceRoot);
 
     /// <summary>Lists every known workspace root paired with its authoritative plugins directory.</summary>
     internal IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)> ListWorkspacePluginRoots()
     {
         return ListKnownRoots()
-            .Select(root => (root, GetPluginsRootPath(root)))
+            .Select(root => (root, _layout.GetPluginsRootPath(root)))
             .ToArray();
     }
 
-    internal bool IsManagedPath(string rootPath)
-    {
-        if (string.IsNullOrWhiteSpace(rootPath)) return false;
-        var normalized = NormalizePath(rootPath);
-        var parent = Path.GetDirectoryName(normalized);
-        return parent is not null && PathComparer.Equals(NormalizePath(parent), _managedRoot);
-    }
+    internal bool IsManagedPath(string rootPath) => _layout.IsManagedPath(rootPath);
 
     /// <summary>Gets an existing workspace at <paramref name="rootPath" /> if it exists on disk
     /// (managed or manual), without creating a new directory.</summary>
@@ -130,15 +79,12 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
             return null;
         }
 
-        if (_fixedWorkspace is not null)
-            return PathComparer.Equals(normalized, _managedRoot) ? _fixedWorkspace : null;
-
         lock (_gate)
         {
-            EnsureDiscoveredLocked();
-            if (PathComparer.Equals(normalized, _managedRoot))
+            if (PathComparer.Equals(normalized, _layout.ManagedRoot))
             {
-                var legacy = Path.Combine(_managedRoot, LegacyWorkspaceDirectoryName);
+                EnsureInitializedLocked();
+                var legacy = _layout.LegacyWorkspaceRoot;
                 if (Directory.Exists(legacy) && !IsReparsePoint(legacy))
                     return LoadWorkspaceLocked(legacy, label: null, recordExternal: false);
                 return null;
@@ -152,7 +98,8 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
 
             if (_loadedWorkspaces.TryGetValue(normalized, out var loaded)) return loaded;
 
-            var isKnown = (IsManagedPath(normalized) && !IsInternalStateDirectory(normalized)) ||
+            RefreshReadOnlyDiscoveryLocked();
+            var isKnown = (IsManagedPath(normalized) && !_layout.IsInternalStateDirectory(normalized)) ||
                           _externalRoots.Contains(normalized);
             if (!isKnown) return null;
 
@@ -164,36 +111,34 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
     /// strategy.</summary>
     internal Workspace CreateManaged(string? name = null, string? label = null, bool failIfExists = false)
     {
-        if (_fixedWorkspace is not null) return _fixedWorkspace;
-
         Workspace created;
         lock (_gate)
         {
-            EnsureDiscoveredLocked();
+            EnsureInitializedLocked();
             string directoryName;
             string effectiveLabel;
             if (!string.IsNullOrWhiteSpace(name))
             {
-                directoryName = ValidateManagedDirectoryName(name);
-                effectiveLabel = NormalizeLabel(label, name.Trim());
-                var candidate = Path.Combine(_managedRoot, directoryName);
+                directoryName = WorkspaceLayout.ValidateManagedDirectoryName(name);
+                effectiveLabel = WorkspaceLayout.NormalizeLabel(label, name.Trim());
+                var candidate = Path.Combine(_layout.ManagedRoot, directoryName);
                 if (Directory.Exists(candidate) || File.Exists(candidate))
                 {
                     if (failIfExists)
                         throw new ArgumentException(
-                            $"A workspace named '{directoryName}' already exists under '{_managedRoot}'.",
+                            $"A workspace named '{directoryName}' already exists under '{_layout.ManagedRoot}'.",
                             nameof(name));
-                    directoryName = AllocateUniqueManagedName(directoryName);
+                    directoryName = _layout.AllocateUniqueManagedName(directoryName);
                 }
             }
             else
             {
-                var baseSlug = string.IsNullOrWhiteSpace(label) ? "workspace" : BuildSlug(label);
-                directoryName = AllocateUniqueManagedName(baseSlug);
-                effectiveLabel = NormalizeLabel(label, directoryName);
+                var baseSlug = string.IsNullOrWhiteSpace(label) ? "workspace" : WorkspaceLayout.BuildSlug(label);
+                directoryName = _layout.AllocateUniqueManagedName(baseSlug);
+                effectiveLabel = WorkspaceLayout.NormalizeLabel(label, directoryName);
             }
 
-            var targetPath = Path.Combine(_managedRoot, directoryName);
+            var targetPath = Path.Combine(_layout.ManagedRoot, directoryName);
             created = LoadWorkspaceLocked(targetPath, effectiveLabel, recordExternal: false);
         }
 
@@ -216,23 +161,21 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         if (pathRoot is not null && PathComparer.Equals(NormalizePath(pathRoot), normalized))
             throw new ArgumentException("A filesystem root cannot be used as a workspace home.", nameof(rootPath));
 
-        if (_fixedWorkspace is not null) return _fixedWorkspace;
-
         Workspace opened;
         lock (_gate)
         {
-            EnsureDiscoveredLocked();
-            if (PathComparer.Equals(normalized, _managedRoot))
+            EnsureInitializedLocked();
+            if (PathComparer.Equals(normalized, _layout.ManagedRoot))
                 throw new ArgumentException(
                     "The managed workspaces prefix directory cannot be opened directly as a single workspace.",
                     nameof(rootPath));
 
-            if (IsStrictlyInside(_managedRoot, normalized))
+            if (WorkspacePaths.IsStrictlyInside(_layout.ManagedRoot, normalized))
                 throw new ArgumentException(
-                    $"The workspace path '{normalized}' encloses the managed workspaces root '{_managedRoot}'.",
+                    $"The workspace path '{normalized}' encloses the managed workspaces root '{_layout.ManagedRoot}'.",
                     nameof(rootPath));
 
-            if (IsInternalStateDirectory(normalized))
+            if (_layout.IsInternalStateDirectory(normalized))
                 throw new ArgumentException(
                     $"The path '{normalized}' is reserved for internal workspace state.",
                     nameof(rootPath));
@@ -243,7 +186,7 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
                 throw new ArgumentException("The workspace home cannot be a symbolic link.", nameof(rootPath));
 
             var fallbackLabel = Path.GetFileName(normalized) is { Length: > 0 } leaf ? leaf : "Workspace";
-            var effectiveLabel = string.IsNullOrWhiteSpace(label) ? null : NormalizeLabel(label, fallbackLabel);
+            var effectiveLabel = string.IsNullOrWhiteSpace(label) ? null : WorkspaceLayout.NormalizeLabel(label, fallbackLabel);
             opened = LoadWorkspaceLocked(
                 normalized,
                 effectiveLabel,
@@ -261,47 +204,37 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         if (string.IsNullOrWhiteSpace(rootPath)) return rootPath;
         if (!Path.IsPathFullyQualified(rootPath)) return rootPath;
         var normalized = NormalizePath(rootPath);
-        if (_fixedWorkspace is not null) return rootPath;
 
-        lock (_gate)
+        if (PathComparer.Equals(normalized, _layout.ManagedRoot))
         {
-            EnsureDiscoveredLocked();
-            if (PathComparer.Equals(normalized, _managedRoot))
-            {
-                var legacy = Path.Combine(_managedRoot, LegacyWorkspaceDirectoryName);
-                if (Directory.Exists(legacy) && !IsReparsePoint(legacy)) return legacy;
-            }
+            var legacy = _layout.LegacyWorkspaceRoot;
+            if (Directory.Exists(legacy) && !IsReparsePoint(legacy)) return legacy;
         }
 
         return rootPath;
     }
 
-    /// <summary>Lists every currently available workspace (managed under <see cref="ManagedRoot" />
-    /// and manually located external workspaces). Temporarily unavailable external mounts are
+    /// <summary>Lists every currently available workspace without mutating directories,
+    /// metadata files, or physical links on disk. Temporarily unavailable external mounts are
     /// skipped without removing their persisted bookmarks.</summary>
-    internal IReadOnlyList<(WorkspaceInfo Info, Workspace Workspace)> ListWorkspaces()
+    internal IReadOnlyList<WorkspaceListing> ListWorkspaces()
     {
-        if (_fixedWorkspace is { } fixedWorkspace)
-        {
-            lock (_gate)
-                return [(BuildInfoLocked(_managedRoot), fixedWorkspace)];
-        }
-
         lock (_gate)
         {
-            EnsureDiscoveredLocked();
-            RefreshManagedDiscoveryLocked();
+            RefreshReadOnlyDiscoveryLocked();
 
             var roots = _metadataByRoot.Keys
                 .Concat(_externalRoots)
                 .Distinct(PathComparer)
                 .Where(static root => Directory.Exists(root) && !IsReparsePoint(root))
                 .ToArray();
-            var results = new List<(WorkspaceInfo Info, Workspace Workspace)>(roots.Length);
+            var results = new List<WorkspaceListing>(roots.Length);
             foreach (var root in roots)
             {
-                var workspace = LoadWorkspaceLocked(root, label: null, recordExternal: false);
-                results.Add((BuildInfoLocked(root), workspace));
+                var links = _loadedWorkspaces.TryGetValue(root, out var loaded)
+                    ? loaded.Capture().Links ?? WorkspaceLinks.FromRecords([])
+                    : _store.ReadLinksReadOnly(root);
+                results.Add(new WorkspaceListing(BuildInfoLocked(root), links));
             }
 
             results.Sort(static (left, right) => right.Info.CreatedUtc.CompareTo(left.Info.CreatedUtc));
@@ -309,15 +242,12 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         }
     }
 
-    /// <summary>Returns all currently available workspace root paths.</summary>
+    /// <summary>Returns all currently available workspace root paths without mutating disk.</summary>
     internal IReadOnlyList<string> ListKnownRoots()
     {
-        if (_fixedWorkspace is { } fixedWorkspace) return [fixedWorkspace.RootPath];
-
         lock (_gate)
         {
-            EnsureDiscoveredLocked();
-            RefreshManagedDiscoveryLocked();
+            RefreshReadOnlyDiscoveryLocked();
             return _metadataByRoot.Keys
                 .Concat(_externalRoots)
                 .Distinct(PathComparer)
@@ -333,32 +263,23 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         var normalized = NormalizePath(rootPath);
         lock (_gate)
         {
-            EnsureDiscoveredLocked();
+            RefreshReadOnlyDiscoveryLocked();
             return _metadataByRoot.ContainsKey(normalized) ? BuildInfoLocked(normalized) : null;
         }
     }
 
-    /// <summary>Gets the authoritative per-workspace <c>permissions.json</c> path: inside
-    /// <c>.maieutics/</c> for managed workspaces and isolated under <c>.external-state/</c> for
-    /// external manual workspaces so untrusted directories cannot inject permission grants.</summary>
-    internal string GetPermissionsProfilePath(string workspaceRoot)
-    {
-        var normalized = NormalizePath(workspaceRoot);
-        if (IsManagedPath(normalized) || string.IsNullOrEmpty(_externalStateRoot))
-            return Path.Combine(normalized, WorkspaceHome.StateDirectoryName, PermissionsFileName);
-        return Path.Combine(_externalStateRoot, ExternalStateKey(normalized), PermissionsFileName);
-    }
+    internal string GetPermissionsProfilePath(string workspaceRoot) =>
+        _layout.GetPermissionsProfilePath(workspaceRoot);
 
     internal static string NormalizePath(string path) => WorkspacePaths.Normalize(path);
 
     internal static bool PathsEqual(string left, string right) => WorkspacePaths.Equals(left, right);
 
     /// <summary>Removes an auto-allocated managed workspace directory only when it holds no
-    /// user files, scratch files, or mounted projects. Used to clean up empty unassigned homes
-    /// when a session is reassigned to an editor workspace.</summary>
+    /// user files, scratch files, or mounted projects.</summary>
     internal bool TryDeleteEmptyManaged(string rootPath)
     {
-        if (_fixedWorkspace is not null || string.IsNullOrWhiteSpace(rootPath)) return false;
+        if (string.IsNullOrWhiteSpace(rootPath)) return false;
         var normalized = NormalizePath(rootPath);
         if (!IsManagedPath(normalized)) return false;
 
@@ -366,7 +287,7 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         lock (_gate)
         {
             if (!Directory.Exists(normalized) || IsReparsePoint(normalized)) return false;
-            if (!IsEmptyManagedWorkspaceLocked(normalized)) return false;
+            if (!WorkspaceLayout.IsEmptyManagedWorkspace(normalized)) return false;
             try
             {
                 Directory.Delete(normalized, recursive: true);
@@ -384,96 +305,40 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         return removed;
     }
 
-    private static bool IsEmptyManagedWorkspaceLocked(string root)
+    private void EnsureInitializedLocked()
     {
-        foreach (var entry in Directory.EnumerateFileSystemEntries(root))
-        {
-            var name = Path.GetFileName(entry);
-            if (string.Equals(name, WorkspaceHome.ProjectsDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, WorkspaceHome.ScratchDirectoryName, StringComparison.OrdinalIgnoreCase))
-            {
-                if (!Directory.Exists(entry) || IsReparsePoint(entry)) return false;
-                if (Directory.EnumerateFileSystemEntries(entry).Any()) return false;
-                continue;
-            }
+        if (_initialized) return;
+        _initialized = true;
 
-            if (string.Equals(name, WorkspaceHome.StateDirectoryName, StringComparison.OrdinalIgnoreCase))
-            {
-                if (!Directory.Exists(entry) || IsReparsePoint(entry)) return false;
-                foreach (var stateEntry in Directory.EnumerateFileSystemEntries(entry))
-                {
-                    var stateName = Path.GetFileName(stateEntry);
-                    if (!string.Equals(stateName, MetadataFileName, StringComparison.OrdinalIgnoreCase))
-                        return false;
-                }
-                continue;
-            }
-
-            return false;
-        }
-
-        return true;
-    }
-
-    private void EnsureDiscoveredLocked()
-    {
-        if (_discovered) return;
-        _discovered = true;
-
-        Directory.CreateDirectory(_managedRoot);
-        if (IsReparsePoint(_managedRoot))
+        Directory.CreateDirectory(_layout.ManagedRoot);
+        if (IsReparsePoint(_layout.ManagedRoot))
             throw new InvalidOperationException(
-                $"The managed workspaces directory '{_managedRoot}' cannot be a symbolic link.");
+                $"The managed workspaces directory '{_layout.ManagedRoot}' cannot be a symbolic link.");
 
         LegacyWorkspaceMigrator.MigrateIfNeeded(
-            _managedRoot,
-            ReadMetadataFromFileOrDefault,
-            WriteMetadataToFile);
-        RefreshManagedDiscoveryLocked();
-        LoadExternalLocationsLocked();
+            _layout.ManagedRoot,
+            WorkspaceStore.ReadMetadataFromFileOrDefault,
+            WorkspaceStore.WriteMetadataToFile);
+        RefreshReadOnlyDiscoveryLocked();
     }
 
-    private void RefreshManagedDiscoveryLocked()
+    private void RefreshReadOnlyDiscoveryLocked()
     {
-        if (!Directory.Exists(_managedRoot)) return;
-        foreach (var entry in new DirectoryInfo(_managedRoot).EnumerateDirectories(
-                     "*",
-                     new EnumerationOptions
-                     {
-                         IgnoreInaccessible = true,
-                         AttributesToSkip = FileAttributes.ReparsePoint
-                     }))
+        foreach (var full in _store.DiscoverManagedRoots())
         {
-            if (entry.Name.StartsWith('.')) continue;
-            var full = NormalizePath(entry.FullName);
-            if (!LooksLikeWorkspaceHome(full)) continue;
             if (!_metadataByRoot.ContainsKey(full))
-                _metadataByRoot[full] = ReadMetadataOrDefault(full);
+                _metadataByRoot[full] = _store.ReadMetadataOrDefault(full);
         }
-    }
 
-    private void LoadExternalLocationsLocked()
-    {
-        if (string.IsNullOrEmpty(_locationsPath) || !File.Exists(_locationsPath)) return;
-        try
+        if (!_externalLocationsLoaded)
         {
-            var document = JsonSerializer.Deserialize(
-                File.ReadAllBytes(_locationsPath),
-                WorkspaceRegistryJsonContext.Default.WorkspaceLocationsDocument);
-            if (document?.ExternalRoots is null) return;
-            foreach (var raw in document.ExternalRoots)
+            _externalLocationsLoaded = true;
+            foreach (var normalized in _store.LoadExternalLocations())
             {
-                if (string.IsNullOrWhiteSpace(raw) || !Path.IsPathFullyQualified(raw)) continue;
-                var normalized = NormalizePath(raw);
-                if (PathComparer.Equals(normalized, _managedRoot) || IsManagedPath(normalized)) continue;
                 _externalRoots.Add(normalized);
                 if (!_metadataByRoot.ContainsKey(normalized))
-                    _metadataByRoot[normalized] = ReadMetadataOrDefault(normalized);
+                    _metadataByRoot[normalized] = _store.ReadMetadataOrDefault(normalized);
             }
-        }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-        {
-            // Ignore unreadable bookmark files; valid workspaces remain accessible by direct path.
         }
     }
 
@@ -490,16 +355,12 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
 
         if (!_loadedWorkspaces.TryGetValue(normalized, out var workspace))
         {
-            // External manual workspaces never trust .maieutics/registry.json from inside
-            // arbitrary user directories; their authoritative link registry lives under DataRoot.
-            var registryPath = isManaged ? null : ExternalRegistryPath(normalized);
+            var registryPath = _layout.GetExternalLinkRegistryPath(normalized);
             var home = WorkspaceHome.EnsureDirectory(normalized, registryPath);
             workspace = Workspace.Create(home);
             _loadedWorkspaces[normalized] = workspace;
         }
 
-        // External manual workspaces store all kernel-trusted metadata and link registries
-        // under DataRoot/.external-state, never trusting .maieutics/ inside the external directory.
         WorkspaceMetadata existing;
         if (_metadataByRoot.TryGetValue(normalized, out var known))
         {
@@ -507,7 +368,7 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         }
         else if (isManaged || alreadyKnownExternal)
         {
-            existing = ReadMetadataOrDefault(normalized);
+            existing = _store.ReadMetadataOrDefault(normalized);
         }
         else
         {
@@ -520,30 +381,17 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         var updatedLabel = label ?? existing.Label;
         var metadata = existing with { Label = updatedLabel };
         if (!_metadataByRoot.ContainsKey(normalized) || metadata != existing ||
-            !File.Exists(MetadataPath(normalized)))
+            !File.Exists(_layout.GetMetadataPath(normalized)))
         {
             _metadataByRoot[normalized] = metadata;
-            WriteMetadata(normalized, metadata);
+            _store.WriteMetadata(normalized, metadata);
         }
 
         if (recordExternal && _externalRoots.Add(normalized))
-            PersistExternalLocationsLocked();
+            _store.SaveExternalLocations(_externalRoots);
 
         return workspace;
     }
-
-    private static string ExternalStateKey(string normalizedRoot) =>
-        WorkspacePaths.HashKey(normalizedRoot);
-
-    private string ExternalRegistryPath(string normalizedRoot) =>
-        Path.Combine(_externalStateRoot, ExternalStateKey(normalizedRoot), "registry.json");
-
-    private bool IsInternalStateDirectory(string normalizedPath) =>
-        (!string.IsNullOrEmpty(_externalStateRoot) &&
-         (PathComparer.Equals(normalizedPath, _externalStateRoot) ||
-          IsStrictlyInside(normalizedPath, _externalStateRoot))) ||
-        PathComparer.Equals(normalizedPath, Path.Combine(_managedRoot, LegacyWorkspaceMigrator.StagingDirectoryName)) ||
-        IsStrictlyInside(normalizedPath, Path.Combine(_managedRoot, LegacyWorkspaceMigrator.StagingDirectoryName));
 
     private void EnsureNoWorkspaceNestingLocked(string candidate)
     {
@@ -551,183 +399,29 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         {
             if (PathComparer.Equals(existing, candidate)) continue;
             if (!Directory.Exists(existing) || IsReparsePoint(existing)) continue;
-            if (IsStrictlyInside(candidate, existing) || IsStrictlyInside(existing, candidate))
+            if (WorkspacePaths.IsStrictlyInside(candidate, existing) ||
+                WorkspacePaths.IsStrictlyInside(existing, candidate))
                 throw new ArgumentException(
                     $"The workspace path '{candidate}' overlaps existing workspace '{existing}'.",
                     nameof(candidate));
         }
     }
 
-    private static bool IsStrictlyInside(string candidate, string ancestor) =>
-        WorkspacePaths.IsStrictlyInside(candidate, ancestor);
-
     private WorkspaceInfo BuildInfoLocked(string rootPath)
     {
         var metadata = _metadataByRoot.TryGetValue(rootPath, out var existing)
             ? existing
-            : ReadMetadataOrDefault(rootPath);
+            : _store.ReadMetadataOrDefault(rootPath);
         var fallback = Path.GetFileName(rootPath) is { Length: > 0 } leaf ? leaf : rootPath;
         return new WorkspaceInfo(
             rootPath,
-            NormalizeLabel(metadata.Label, fallback),
+            WorkspaceLayout.NormalizeLabel(metadata.Label, fallback),
             IsManagedPath(rootPath),
             metadata.CreatedUtc);
     }
 
-    private void PersistExternalLocationsLocked()
-    {
-        if (string.IsNullOrEmpty(_locationsPath)) return;
-        Directory.CreateDirectory(_managedRoot);
-        var document = new WorkspaceLocationsDocument(
-            CurrentLocationsVersion,
-            [.. _externalRoots.OrderBy(static root => root, PathComparer)]);
-        var json = JsonSerializer.SerializeToUtf8Bytes(
-            document,
-            WorkspaceRegistryJsonContext.Default.WorkspaceLocationsDocument);
-        AtomicWrite(_locationsPath, json);
-    }
-
-    private string MetadataPath(string workspaceRoot)
-    {
-        var normalized = NormalizePath(workspaceRoot);
-        if (IsManagedPath(normalized) || string.IsNullOrEmpty(_externalStateRoot))
-            return Path.Combine(normalized, WorkspaceHome.StateDirectoryName, MetadataFileName);
-        return Path.Combine(_externalStateRoot, ExternalStateKey(normalized), MetadataFileName);
-    }
-
-    private WorkspaceMetadata ReadMetadataOrDefault(string workspaceRoot) =>
-        ReadMetadataFromFileOrDefault(MetadataPath(workspaceRoot), workspaceRoot);
-
-    private static WorkspaceMetadata ReadMetadataFromFileOrDefault(string path, string workspaceRoot)
-    {
-        if (File.Exists(path))
-        {
-            try
-            {
-                if (JsonSerializer.Deserialize(
-                        File.ReadAllBytes(path),
-                        WorkspaceRegistryJsonContext.Default.WorkspaceMetadata) is { } parsed)
-                    return parsed;
-            }
-            catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-            {
-            }
-        }
-
-        var leaf = Path.GetFileName(workspaceRoot);
-        var created = Directory.Exists(workspaceRoot)
-            ? new DateTimeOffset(Directory.GetCreationTimeUtc(workspaceRoot), TimeSpan.Zero)
-            : DateTimeOffset.UtcNow;
-        return new WorkspaceMetadata(string.IsNullOrWhiteSpace(leaf) ? "Workspace" : leaf, created);
-    }
-
-    private void WriteMetadata(string workspaceRoot, WorkspaceMetadata metadata) =>
-        WriteMetadataToFile(MetadataPath(workspaceRoot), metadata);
-
-    private static void WriteMetadataToFile(string path, WorkspaceMetadata metadata)
-    {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-            if (IsReparsePoint(directory))
-                throw new ArgumentException(
-                    $"The workspace metadata directory '{directory}' cannot be a symbolic link.");
-        }
-
-        var json = JsonSerializer.SerializeToUtf8Bytes(
-            metadata,
-            WorkspaceRegistryJsonContext.Default.WorkspaceMetadata);
-        AtomicWrite(path, json);
-    }
-
-    private static void AtomicWrite(string path, byte[] bytes)
-    {
-        var directory = Path.GetDirectoryName(path) ?? ".";
-        var temporary = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            File.WriteAllBytes(temporary, bytes);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporary))
-            {
-                try
-                {
-                    File.Delete(temporary);
-                }
-                catch (IOException)
-                {
-                }
-            }
-        }
-    }
-
     internal static bool LooksLikeWorkspaceHome(string directory) =>
-        Directory.Exists(Path.Combine(directory, WorkspaceHome.StateDirectoryName)) ||
-        Directory.Exists(Path.Combine(directory, WorkspaceHome.ProjectsDirectoryName)) ||
-        Directory.Exists(Path.Combine(directory, WorkspaceHome.ScratchDirectoryName));
+        WorkspaceLayout.LooksLikeWorkspaceHome(directory);
 
     internal static bool IsReparsePoint(string path) => WorkspacePaths.IsReparsePoint(path);
-
-    private string AllocateUniqueManagedName(string baseSlug)
-    {
-        for (var attempt = 0; attempt < 16; attempt++)
-        {
-            var suffix = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
-            var candidate = $"{baseSlug}-{suffix}";
-            var full = Path.Combine(_managedRoot, candidate);
-            if (!Directory.Exists(full) && !File.Exists(full)) return candidate;
-        }
-
-        return $"{baseSlug}-{Guid.NewGuid():N}";
-    }
-
-    private static string BuildSlug(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return "workspace";
-        var builder = new StringBuilder(Math.Min(value.Length, MaximumSlugLength));
-        var lastDash = false;
-        foreach (var ch in value.Trim())
-        {
-            if (char.IsAsciiLetterOrDigit(ch))
-            {
-                builder.Append(char.ToLowerInvariant(ch));
-                lastDash = false;
-            }
-            else if (!lastDash && builder.Length > 0)
-            {
-                builder.Append('-');
-                lastDash = true;
-            }
-
-            if (builder.Length >= MaximumSlugLength) break;
-        }
-
-        var slug = builder.ToString().Trim('-');
-        return slug.Length > 0 ? slug : "workspace";
-    }
-
-    private static string ValidateManagedDirectoryName(string name)
-    {
-        var trimmed = name.Trim();
-        if (trimmed.Length == 0 || trimmed.Length > 64 ||
-            trimmed.StartsWith('.') ||
-            string.Equals(trimmed, LocationsFileName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, WorkspaceHome.ProjectsDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, WorkspaceHome.ScratchDirectoryName, StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains('/') || trimmed.Contains('\\') ||
-            trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            throw new ArgumentException($"Invalid workspace name '{name}'.", nameof(name));
-        return trimmed;
-    }
-
-    private static string NormalizeLabel(string? label, string fallback)
-    {
-        if (string.IsNullOrWhiteSpace(label)) return fallback;
-        var trimmed = label.Trim();
-        return trimmed.Length <= MaximumLabelLength ? trimmed : trimmed[..MaximumLabelLength];
-    }
 }

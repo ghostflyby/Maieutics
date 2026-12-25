@@ -90,8 +90,7 @@ internal sealed partial class PluginHostManager
                 var reasons = new List<string>();
                 var remaining = 6_144;
                 var resolvedWorkspaceRoot = workspaceRoot
-                                            ?? _sessionWorkspaceRootResolver?.Invoke(request.SessionId)
-                                            ?? _workspaceRegistry?.FixedWorkspace?.RootPath;
+                                            ?? _sessionWorkspaceRootResolver?.Invoke(request.SessionId);
                 foreach (var hook in hooks)
                 {
                     if (request.RunKind != AgentRunKind.Root &&

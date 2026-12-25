@@ -28,58 +28,75 @@ internal sealed class FrontendManagement(
     internal FrontendWorkspaceList ListWorkspaces()
     {
         var items = workspaces.Registry.ListWorkspaces()
-            .Select(static entry => ToWorkspaceInfo(entry.Info, entry.Workspace))
+            .Select(static entry => ToWorkspaceInfo(entry.Info, entry.Links))
             .ToArray();
         return new FrontendWorkspaceList(workspaces.Registry.ManagedRoot, items);
     }
 
     internal FrontendWorkspaceInfo CreateOrOpenWorkspace(FrontendWorkspaceCreateRequest request)
     {
-        try
+        return ExecuteWorkspaceOperation(() =>
         {
-            Workspace workspace;
-            if (!string.IsNullOrWhiteSpace(request.RootPath))
-            {
-                workspace = workspaces.Registry.OpenOrCreateAtPath(
-                    request.RootPath,
-                    request.Label);
-            }
-            else
-            {
-                workspace = workspaces.Registry.CreateManaged(
+            var workspace = !string.IsNullOrWhiteSpace(request.RootPath)
+                ? workspaces.Registry.OpenOrCreateAtPath(request.RootPath, request.Label)
+                : workspaces.Registry.CreateManaged(
                     request.Name,
                     request.Label,
                     failIfExists: !string.IsNullOrWhiteSpace(request.Name));
-            }
-
-            var info = workspaces.Registry.TryGetInfo(workspace.RootPath)
-                       ?? new WorkspaceInfo(
-                           workspace.RootPath,
-                           Path.GetFileName(workspace.RootPath),
-                           workspaces.Registry.IsManagedPath(workspace.RootPath),
-                           DateTimeOffset.UtcNow);
-            return ToWorkspaceInfo(info, workspace);
-        }
-        catch (Exception exception) when (
-            exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
-        {
-            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
-        }
+            return DescribeWorkspace(workspace);
+        });
     }
 
     internal FrontendWorkspaceInfo MountWorkspaceProject(string workspaceRoot, string path, string? alias)
     {
-        var workspace = workspaces.Registry.TryGetByPath(workspaceRoot)
-                        ?? throw new FrontendFailureException(
-                            FrontendErrors.NotFound,
-                            $"No registered workspace matches '{workspaceRoot}'.");
-        try
+        var workspace = RequireRegisteredWorkspace(workspaceRoot);
+        ExecuteWorkspaceOperation(() =>
         {
             workspace.OpenLink(path, alias);
+            return workspace;
+        });
+        return DescribeWorkspace(workspace);
+    }
+
+    internal FrontendWorkspaceInfo UnmountWorkspaceProject(string workspaceRoot, string name)
+    {
+        var workspace = RequireRegisteredWorkspace(workspaceRoot);
+        ExecuteWorkspaceOperation(
+            () =>
+            {
+                workspace.CloseLink(name);
+                return workspace;
+            },
+            argumentMeansNotFound: true);
+        return DescribeWorkspace(workspace);
+    }
+
+    private Workspace RequireRegisteredWorkspace(string workspaceRoot) =>
+        workspaces.Registry.TryGetByPath(workspaceRoot)
+        ?? throw new FrontendFailureException(
+            FrontendErrors.NotFound,
+            $"No registered workspace matches '{workspaceRoot}'.");
+
+    private FrontendWorkspaceInfo DescribeWorkspace(Workspace workspace)
+    {
+        var info = workspaces.Registry.TryGetInfo(workspace.RootPath)
+                   ?? new WorkspaceInfo(
+                       workspace.RootPath,
+                       Path.GetFileName(workspace.RootPath),
+                       workspaces.Registry.IsManagedPath(workspace.RootPath),
+                       DateTimeOffset.UtcNow);
+        return ToWorkspaceInfo(info, workspace.Capture().Links);
+    }
+
+    private static T ExecuteWorkspaceOperation<T>(Func<T> operation, bool argumentMeansNotFound = false)
+    {
+        try
+        {
+            return operation();
+        }
+        catch (ArgumentException exception) when (argumentMeansNotFound)
+        {
+            throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
         }
         catch (Exception exception) when (
             exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
@@ -90,48 +107,10 @@ internal sealed class FrontendManagement(
         {
             throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
         }
-
-        var info = workspaces.Registry.TryGetInfo(workspace.RootPath)
-                   ?? new WorkspaceInfo(
-                       workspace.RootPath,
-                       Path.GetFileName(workspace.RootPath),
-                       workspaces.Registry.IsManagedPath(workspace.RootPath),
-                       DateTimeOffset.UtcNow);
-        return ToWorkspaceInfo(info, workspace);
     }
 
-    internal FrontendWorkspaceInfo UnmountWorkspaceProject(string workspaceRoot, string name)
+    private static FrontendWorkspaceInfo ToWorkspaceInfo(WorkspaceInfo info, WorkspaceLinks? projects)
     {
-        var workspace = workspaces.Registry.TryGetByPath(workspaceRoot)
-                        ?? throw new FrontendFailureException(
-                            FrontendErrors.NotFound,
-                            $"No registered workspace matches '{workspaceRoot}'.");
-        try
-        {
-            workspace.CloseLink(name);
-        }
-        catch (ArgumentException exception)
-        {
-            throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
-        }
-
-        var info = workspaces.Registry.TryGetInfo(workspace.RootPath)
-                   ?? new WorkspaceInfo(
-                       workspace.RootPath,
-                       Path.GetFileName(workspace.RootPath),
-                       workspaces.Registry.IsManagedPath(workspace.RootPath),
-                       DateTimeOffset.UtcNow);
-        return ToWorkspaceInfo(info, workspace);
-    }
-
-    private static FrontendWorkspaceInfo ToWorkspaceInfo(WorkspaceInfo info, Workspace workspace)
-    {
-        var snapshot = workspace.Capture();
-        var projects = snapshot.Links;
         return new FrontendWorkspaceInfo(
             info.RootPath,
             info.Label,

@@ -687,15 +687,10 @@ internal sealed class McpServerGeneration
                     })
             ]
         };
-        // Roots are deprecated by SEP-2577 as of the 2026-07-28 revision (12-month window) but
-        // remain how today's installed filesystem-style servers learn their operating boundary;
-        // we adopt the surface for the transition and revisit when the replacement stabilizes
-        // (ADR 0029 decision 2).
 #pragma warning disable MCP9005
         if (definition.RootsEnabled && rootsSource is not null)
         {
-            // Capability follows handler presence (ADR 0029 decision 1): a server that never
-            // opted into roots sees no roots capability and must not ask.
+            // Capability follows handler presence: a server without roots opt-in sees no roots capability.
             handlers.RootsHandler = (_, token) => BuildRootsAsync(rootsSource, token);
         }
 #pragma warning restore MCP9005
@@ -742,7 +737,7 @@ internal sealed class McpServerGeneration
     }
 
     /// <summary>Answers a roots query with the single workspace root bound to this MCP
-    /// connection (ADR 0029 decision 2); an absent or deleted directory yields an empty result.</summary>
+    /// connection; an absent or deleted directory yields an empty result.</summary>
 #pragma warning disable MCP9005
     private static ValueTask<ListRootsResult> BuildRootsAsync(
         IMcpWorkspaceRootsSource rootsSource,

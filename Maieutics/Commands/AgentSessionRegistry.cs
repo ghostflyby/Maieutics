@@ -161,7 +161,10 @@ internal sealed class AgentSessionRegistry : IDisposable
         }
     }
 
-    internal bool HasRecordedWorkspaceRoot(string workspaceRoot, AgentSessionId? excludeSessionId = null)
+    internal bool HasAnySessionReferencingWorkspace(
+        string workspaceRoot,
+        AgentSessionId? excludeSessionId = null,
+        Func<string, string?>? canonicalize = null)
     {
         lock (_gate)
         {
@@ -169,7 +172,22 @@ internal sealed class AgentSessionRegistry : IDisposable
             {
                 if (excludeSessionId is { } excluded && sessionId == excluded) continue;
                 if (WorkspacePaths.Equals(boundRoot, workspaceRoot)) return true;
+                if (canonicalize?.Invoke(boundRoot) is { Length: > 0 } canonical &&
+                    WorkspacePaths.Equals(canonical, workspaceRoot))
+                    return true;
             }
+        }
+
+        if (_storeFactory is null || _familiesRoot is null || !Directory.Exists(_familiesRoot))
+            return false;
+
+        foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
+        {
+            if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
+            var family = new AgentSessionId(familyId);
+            if (!File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family))) continue;
+            if (RequiredStore(family).HasSessionReferencingWorkspace(workspaceRoot, excludeSessionId, canonicalize))
+                return true;
         }
 
         return false;
@@ -239,9 +257,7 @@ internal sealed class AgentSessionRegistry : IDisposable
     internal AgentSessionDescriptor? FindSessionDescriptor(AgentSessionId sessionId)
     {
         if (_storeFactory is null || ResolveFamily(sessionId) is not { } family) return null;
-        var store = RequiredStore(family);
-        if (store.IsSessionDeleted(sessionId)) return null;
-        return store.ListSessions().FirstOrDefault(descriptor => descriptor.Id == sessionId);
+        return RequiredStore(family).FindSession(sessionId);
     }
 
     internal IReadOnlyList<AgentChildRunReport> ReadChildReports(

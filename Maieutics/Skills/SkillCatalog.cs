@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Skills;
 
-/// <summary>Receives plugin skill contributions and enablement updates from the plugin host.</summary>
+/// <summary>Receives plugin skill contributions and enablement notifications from the plugin host.</summary>
 internal interface IPluginSkillSink
 {
     void UpdatePluginSkillContribution(
@@ -14,11 +14,9 @@ internal interface IPluginSkillSink
 
     void RemovePluginSkillContribution(string pluginId);
 
-    void AttachEnablementSource(Func<string?, bool> isEnabled) { }
+    void AttachEnablementSource(Func<string?, bool> isEnabled);
 
-    void RefreshPluginEnablement(string? workspaceRoot = null) { }
-
-    void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null);
+    void RefreshPluginEnablement(string? workspaceRoot = null);
 }
 
 /// <summary>The published catalog state: the active (non-inert) skills merged across
@@ -41,18 +39,11 @@ internal sealed record SkillCatalogSnapshot(
 }
 
 /// <summary>
-///     The kernel's merged skill catalog (ADR 0039 stage 1). Owns one filesystem watcher per
-///     declared root; each root's events feed a per-root signal channel drained by one pump
-///     loop that debounces, collects the event paths, and applies a differential update: a
-///     path inside a known skill directory revalidates exactly that directory, every other
-///     path rewalks only its own subtree and is diffed against the known skill directories
-///     under that region. The initial scan streams the same walk and commits per discovered
-///     skill directory, so the catalog goes live progressively. Sources merge by precedence
+///     The kernel's merged skill catalog. Owns one filesystem watcher per declared root; each
+///     root's events feed a per-root signal channel drained by one pump loop that debounces,
+///     collects the event paths, and applies a differential update. Sources merge by precedence
 ///     (workspace outranks user); a same-name skill from a lower source is shadowed with a
-///     diagnostic. Discovery failures are diagnostics, never load failures. Roots are fixed
-///     at start (the same lifetime semantics as the workspace home) and the snapshot is
-///     recomputed on watched changes, so consumers that read <see cref="Current" /> per run
-///     see changes at their next run boundary.
+///     diagnostic. Discovery failures are diagnostics, never load failures.
 /// </summary>
 internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
 {
@@ -290,6 +281,8 @@ internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
         }
     }
 
+    private Func<string?, bool>? _enablementSource;
+
     void IPluginSkillSink.UpdatePluginSkillContribution(
         string pluginId,
         IReadOnlyList<SkillDescriptor> descriptors,
@@ -299,8 +292,18 @@ internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
     void IPluginSkillSink.RemovePluginSkillContribution(string pluginId) =>
         RemovePluginContribution(pluginId);
 
-    void IPluginSkillSink.SetPluginContributionsEnabled(bool enabled, string? workspaceRoot) =>
-        SetPluginContributionsEnabled(enabled);
+    void IPluginSkillSink.AttachEnablementSource(Func<string?, bool> isEnabled)
+    {
+        ArgumentNullException.ThrowIfNull(isEnabled);
+        _enablementSource = isEnabled;
+        SetPluginContributionsEnabled(isEnabled(null));
+    }
+
+    void IPluginSkillSink.RefreshPluginEnablement(string? workspaceRoot)
+    {
+        if (_enablementSource is { } source)
+            SetPluginContributionsEnabled(source(workspaceRoot));
+    }
 
     /// <summary>Clears one plugin's contribution (approval revoked, plugin removed, or
     /// host shutdown).</summary>

@@ -1,12 +1,11 @@
 using Maieutics.Skills;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Execution;
 
 /// <summary>
-///     Owns per-workspace and shared <see cref="SkillCatalog" /> instances and propagates
-///     plugin skill contributions and per-workspace enablement state consistently across them.
+///     Owns per-workspace and shared <see cref="SkillCatalog" /> instances and routes plugin
+///     skill contributions to matching catalogs while querying a single enablement source.
 /// </summary>
 internal sealed class WorkspaceSkillCatalogRegistry(
     SkillsOptions skillsOptions,
@@ -19,40 +18,25 @@ internal sealed class WorkspaceSkillCatalogRegistry(
     private readonly SkillsOptions _skillsOptions = skillsOptions;
     private readonly TimeProvider _timeProvider = timeProvider;
     private readonly ILogger<SkillCatalog> _logger = logger;
-    private readonly string? _fixedRoot;
-    private readonly SkillCatalog? _fixedCatalog;
     private readonly Dictionary<string, SkillCatalog> _catalogs = new(PathComparer);
     private readonly Dictionary<string, (IReadOnlyList<SkillDescriptor> Descriptors, string? OwnerWorkspaceRoot)> _pluginSkills =
         new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> _fallbackWorkspaceEnablement = new(PathComparer);
     private readonly TaskCompletionSource _disposalCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private Func<string?, bool>? _enablementSource;
+    private Func<string?, bool> _enablementSource = static _ => true;
     private SkillCatalog? _sharedCatalog;
-    private bool _fallbackContributionsEnabled = true;
     private int _disposeState;
-
-    private WorkspaceSkillCatalogRegistry(string fixedRoot, SkillCatalog? fixedCatalog)
-        : this(new SkillsOptions { Enabled = false }, TimeProvider.System, NullLogger<SkillCatalog>.Instance)
-    {
-        _fixedRoot = WorkspaceRegistry.NormalizePath(fixedRoot);
-        _fixedCatalog = fixedCatalog;
-    }
-
-    internal static WorkspaceSkillCatalogRegistry Fixed(string fixedRoot, SkillCatalog? fixedCatalog = null) =>
-        new(fixedRoot, fixedCatalog);
 
     /// <summary>Gets or lazily creates the <see cref="SkillCatalog" /> watching one workspace's
     /// <c>.agents/skills</c> plus user and built-in skills.</summary>
     internal SkillCatalog GetCatalog(string workspaceRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
-        var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+        var normalized = WorkspacePaths.Normalize(workspaceRoot);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
-            if (_fixedCatalog is not null) return _fixedCatalog;
             if (_catalogs.TryGetValue(normalized, out var existing)) return existing;
 
             var catalog = SkillCatalog.Create(
@@ -73,7 +57,6 @@ internal sealed class WorkspaceSkillCatalogRegistry(
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
-            if (_fixedCatalog is not null) return _fixedCatalog;
             if (_sharedCatalog is not null) return _sharedCatalog;
 
             var catalog = SkillCatalog.Create(
@@ -95,7 +78,7 @@ internal sealed class WorkspaceSkillCatalogRegistry(
         ArgumentException.ThrowIfNullOrEmpty(pluginId);
         var normalizedOwner = string.IsNullOrWhiteSpace(ownerWorkspaceRoot)
             ? null
-            : WorkspaceRegistry.NormalizePath(ownerWorkspaceRoot);
+            : WorkspacePaths.Normalize(ownerWorkspaceRoot);
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return;
@@ -114,14 +97,6 @@ internal sealed class WorkspaceSkillCatalogRegistry(
                     _sharedCatalog.UpdatePluginContribution(pluginId, descriptors);
                 else
                     _sharedCatalog.RemovePluginContribution(pluginId);
-            }
-
-            if (_fixedCatalog is not null && _fixedRoot is not null)
-            {
-                if (normalizedOwner is null || PathComparer.Equals(_fixedRoot, normalizedOwner))
-                    _fixedCatalog.UpdatePluginContribution(pluginId, descriptors);
-                else
-                    _fixedCatalog.RemovePluginContribution(pluginId);
             }
         }
     }
@@ -158,49 +133,19 @@ internal sealed class WorkspaceSkillCatalogRegistry(
         }
     }
 
-    /// <summary>Controls plugin skill contribution visibility host-wide or for one workspace
-    /// when no external <see cref="PluginHostManager" /> enablement source is attached.</summary>
-    public void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null)
-    {
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _disposeState) != 0) return;
-            if (_enablementSource is not null)
-            {
-                RefreshPluginEnablementLocked(workspaceRoot);
-                return;
-            }
-            if (!string.IsNullOrWhiteSpace(workspaceRoot))
-            {
-                var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
-                _fallbackWorkspaceEnablement[normalized] = enabled;
-                RefreshPluginEnablementLocked(normalized);
-                return;
-            }
-
-            _fallbackContributionsEnabled = enabled;
-            RefreshPluginEnablementLocked(workspaceRoot: null);
-        }
-    }
-
     private void RefreshPluginEnablementLocked(string? workspaceRoot)
     {
         if (!string.IsNullOrWhiteSpace(workspaceRoot))
         {
-            var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
-            var enabled = IsPluginEnabledForWorkspaceLocked(normalized);
+            var normalized = WorkspacePaths.Normalize(workspaceRoot);
             if (_catalogs.TryGetValue(normalized, out var scopedCatalog))
-                scopedCatalog.SetPluginContributionsEnabled(enabled);
-            if (_fixedCatalog is not null && _fixedRoot is not null && PathComparer.Equals(_fixedRoot, normalized))
-                _fixedCatalog.SetPluginContributionsEnabled(enabled);
+                scopedCatalog.SetPluginContributionsEnabled(_enablementSource(normalized));
             return;
         }
 
         foreach (var (root, catalog) in _catalogs)
-            catalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(root));
-        _sharedCatalog?.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(workspaceRoot: null));
-        if (_fixedCatalog is not null)
-            _fixedCatalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(_fixedRoot));
+            catalog.SetPluginContributionsEnabled(_enablementSource(root));
+        _sharedCatalog?.SetPluginContributionsEnabled(_enablementSource(null));
     }
 
     public async ValueTask DisposeAsync()
@@ -258,7 +203,7 @@ internal sealed class WorkspaceSkillCatalogRegistry(
 
     private void ApplyPluginSkillsLocked(SkillCatalog catalog, string? workspaceRoot)
     {
-        catalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(workspaceRoot));
+        catalog.SetPluginContributionsEnabled(_enablementSource(workspaceRoot));
         foreach (var (pluginId, (descriptors, ownerWorkspaceRoot)) in _pluginSkills)
         {
             if (ownerWorkspaceRoot is null ||
@@ -267,20 +212,11 @@ internal sealed class WorkspaceSkillCatalogRegistry(
         }
     }
 
-    private bool IsPluginEnabledForWorkspaceLocked(string? workspaceRoot)
-    {
-        if (_enablementSource is { } source) return source(workspaceRoot);
-        if (!_fallbackContributionsEnabled) return false;
-        if (workspaceRoot is null) return true;
-        return !_fallbackWorkspaceEnablement.TryGetValue(workspaceRoot, out var enabled) || enabled;
-    }
-
     private SkillCatalog[] SnapshotCatalogsLocked()
     {
-        var list = new List<SkillCatalog>(_catalogs.Count + 2);
+        var list = new List<SkillCatalog>(_catalogs.Count + 1);
         list.AddRange(_catalogs.Values);
         if (_sharedCatalog is not null) list.Add(_sharedCatalog);
-        if (_fixedCatalog is not null) list.Add(_fixedCatalog);
         return list.ToArray();
     }
 }

@@ -11,7 +11,7 @@ internal sealed class McpController(PluginHostManager pluginHosts) : IMaieuticsM
         pluginHosts.RefreshDynamicMcpAsync(cancellationToken);
 
     public IReadOnlyList<MaieuticsMcpServerInfo> GetMcpServers(string? workspaceRoot = null) =>
-        pluginHosts.GetDynamicMcpServerInfos(workspaceRoot);
+        pluginHosts.ForWorkspace(workspaceRoot).GetDynamicMcpServerInfos();
 }
 
 /// <summary>Projects live MCP resource catalogs from the active plugin host.</summary>
@@ -35,18 +35,18 @@ internal sealed class McpResourceCatalogSource(
         }
         else
         {
-            workspaceRoot = workspaces.Registry.FixedWorkspace?.RootPath;
+            workspaceRoot = workspaces.TryResolve(null)?.RootPath;
         }
 
-        await pluginHosts.EnsureDynamicMcpWorkspaceAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
+        await pluginHosts.ForWorkspace(workspaceRoot).EnsureDynamicMcpWorkspaceAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId = null)
     {
         var workspaceRoot = sessionId is { } addressed
             ? workspaces.TryGetWorkspaceRoot(addressed)
-            : workspaces.Registry.FixedWorkspace?.RootPath;
-        return pluginHosts.SnapshotDynamicMcpGenerations(workspaceRoot)
+            : workspaces.TryResolve(null)?.RootPath;
+        return pluginHosts.ForWorkspace(workspaceRoot).SnapshotDynamicMcpGenerations()
             .Select(static generation => new McpResourceServerAccess(
                 generation.Id,
                 generation.GetResourceCatalog(),
@@ -60,7 +60,7 @@ internal sealed class McpPromptServerSource(PluginHostManager pluginHosts) : IMc
 {
     public IReadOnlyList<McpPromptServerAccess> GetPromptServers(string? workspaceRoot = null)
     {
-        return pluginHosts.SnapshotDynamicMcpGenerations(workspaceRoot)
+        return pluginHosts.ForWorkspace(workspaceRoot).SnapshotDynamicMcpGenerations()
             .Select(static generation => new McpPromptServerAccess(
                 generation.Id,
                 generation.GetPromptCatalog(),

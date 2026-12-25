@@ -1,6 +1,7 @@
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Skills;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Execution;
 
@@ -12,49 +13,66 @@ namespace Maieutics.Execution;
 ///     managed workspace on first <see cref="Resolve" /> instead of sharing a global default.
 ///     In-memory session bindings are owned solely by <see cref="AgentSessionRegistry" />.
 /// </summary>
-internal sealed class SessionWorkspaceRouter(
-    WorkspaceRegistry registry,
-    WorkspaceSkillCatalogRegistry skillCatalogs,
-    AgentSessionRegistry sessionRegistry)
+internal sealed class SessionWorkspaceRouter
 {
     private readonly Lock _allocationGate = new();
+    private readonly WorkspaceRegistry? _registry;
+    private readonly WorkspaceSkillCatalogRegistry? _skillCatalogs;
+    private readonly AgentSessionRegistry? _sessionRegistry;
+    private readonly Workspace? _fixedWorkspace;
+    private SkillCatalog? _fixedSkillCatalog;
+
+    public SessionWorkspaceRouter(
+        WorkspaceRegistry registry,
+        WorkspaceSkillCatalogRegistry skillCatalogs,
+        AgentSessionRegistry sessionRegistry)
+    {
+        _registry = registry;
+        _skillCatalogs = skillCatalogs;
+        _sessionRegistry = sessionRegistry;
+    }
+
+    private SessionWorkspaceRouter(Workspace fixedWorkspace, SkillCatalog? fixedSkillCatalog)
+    {
+        _fixedWorkspace = fixedWorkspace;
+        _fixedSkillCatalog = fixedSkillCatalog;
+    }
 
     internal static SessionWorkspaceRouter Fixed(Workspace workspace, SkillCatalog? skillCatalog = null) =>
-        new(
-            WorkspaceRegistry.Fixed(workspace),
-            WorkspaceSkillCatalogRegistry.Fixed(workspace.RootPath, skillCatalog),
-            new AgentSessionRegistry(familiesRoot: null, storeFactory: null));
+        new(workspace, skillCatalog);
 
-    internal WorkspaceRegistry Registry => registry;
+    internal WorkspaceRegistry Registry =>
+        _registry ?? throw new InvalidOperationException("This fixed workspace router has no multi-workspace registry.");
 
-    internal WorkspaceSkillCatalogRegistry SkillCatalogs => skillCatalogs;
+    internal WorkspaceSkillCatalogRegistry SkillCatalogs =>
+        _skillCatalogs ?? throw new InvalidOperationException("This fixed workspace router has no skill catalog registry.");
 
     /// <summary>Resolves the workspace currently bound to <paramref name="sessionId" />, or null
     /// when no workspace is bound yet.</summary>
     internal Workspace? TryResolve(AgentSessionId? sessionId)
     {
-        if (registry.FixedWorkspace is { } fixedWorkspace) return fixedWorkspace;
-        if (sessionId is not { } addressed) return null;
+        if (_fixedWorkspace is { } fixedWorkspace) return fixedWorkspace;
+        if (sessionId is not { } addressed || _sessionRegistry is null || _registry is null) return null;
 
-        if (sessionRegistry.TryGetRecordedWorkspaceRoot(addressed) is { } boundRoot &&
-            registry.TryGetByPath(boundRoot) is { } cached)
+        if (_sessionRegistry.TryGetRecordedWorkspaceRoot(addressed) is { } boundRoot &&
+            _registry.TryGetByPath(boundRoot) is { } cached)
             return cached;
 
-        if (sessionRegistry.FindSessionDescriptor(addressed) is { } descriptor)
+        if (_sessionRegistry.FindSessionDescriptor(addressed) is { } descriptor)
         {
             var storedRoot = descriptor.WorkspaceRoot;
             if (!string.IsNullOrWhiteSpace(storedRoot) &&
-                registry.TryGetByPath(storedRoot) is { } resolved)
+                _registry.TryGetByPath(storedRoot) is { } resolved)
             {
-                sessionRegistry.RecordWorkspaceRootInMemory(addressed, resolved.RootPath);
+                _sessionRegistry.RecordWorkspaceRootInMemory(addressed, resolved.RootPath);
 
                 if (!string.Equals(storedRoot, resolved.RootPath, StringComparison.Ordinal) &&
                     string.Equals(
-                        registry.CanonicalizeWorkspaceRoot(storedRoot),
+                        _registry.CanonicalizeWorkspaceRoot(storedRoot),
                         resolved.RootPath,
                         StringComparison.Ordinal))
                 {
-                    sessionRegistry.CompareAndSetKnownWorkspaceRoot(
+                    _sessionRegistry.CompareAndSetKnownWorkspaceRoot(
                         addressed,
                         storedRoot,
                         resolved.RootPath);
@@ -74,7 +92,7 @@ internal sealed class SessionWorkspaceRouter(
     internal string? TryResolveValidatedWorkspaceRoot(AgentSessionId sessionId)
     {
         if (TryResolve(sessionId) is { } existing) return existing.RootPath;
-        if (sessionRegistry.FindSessionDescriptor(sessionId) is { WorkspaceRoot: { Length: > 0 } missingRoot })
+        if (_sessionRegistry?.FindSessionDescriptor(sessionId) is { WorkspaceRoot: { Length: > 0 } missingRoot })
             throw new InvalidOperationException(
                 $"The workspace '{missingRoot}' bound to session '{sessionId}' is unavailable.");
         return null;
@@ -83,12 +101,11 @@ internal sealed class SessionWorkspaceRouter(
     /// <summary>Resolves the workspace owning <paramref name="sessionId" />. An unbound session
     /// lazily allocates a new managed workspace under <see cref="WorkspaceRegistry.ManagedRoot" />
     /// and records it for persistence. A persisted session whose recorded workspace root is missing
-    /// or unavailable fails closed instead of silently creating an orphan workspace; a session-less
-    /// call fails closed unless this router wraps a single fixed test workspace.</summary>
+    /// or unavailable fails closed instead of silently creating an orphan workspace.</summary>
     internal Workspace Resolve(AgentSessionId? sessionId)
     {
         if (TryResolve(sessionId) is { } existing) return existing;
-        if (sessionId is not { } addressed)
+        if (sessionId is not { } addressed || _registry is null || _sessionRegistry is null)
             throw new InvalidOperationException(
                 "No workspace is bound to this call; a session or explicit workspace root is required.");
 
@@ -96,15 +113,15 @@ internal sealed class SessionWorkspaceRouter(
         lock (_allocationGate)
         {
             if (TryResolve(addressed) is { } raced) return raced;
-            if (sessionRegistry.FindSessionDescriptor(addressed) is { WorkspaceRoot: { Length: > 0 } missingRoot })
+            if (_sessionRegistry.FindSessionDescriptor(addressed) is { WorkspaceRoot: { Length: > 0 } missingRoot })
                 throw new InvalidOperationException(
                     $"The workspace '{missingRoot}' bound to session '{addressed}' is unavailable.");
 
-            created = registry.CreateManaged();
-            sessionRegistry.RecordWorkspaceRootInMemory(addressed, created.RootPath);
+            created = _registry.CreateManaged();
+            _sessionRegistry.RecordWorkspaceRootInMemory(addressed, created.RootPath);
         }
 
-        sessionRegistry.RecordWorkspaceRoot(addressed, created.RootPath);
+        _sessionRegistry.RecordWorkspaceRoot(addressed, created.RootPath);
         return created;
     }
 
@@ -112,9 +129,18 @@ internal sealed class SessionWorkspaceRouter(
     /// workspace-free catalog (user, plugin, built-in skills) when no workspace is bound.</summary>
     internal SkillCatalog ResolveSkillCatalog(AgentSessionId? sessionId)
     {
+        if (_fixedWorkspace is not null)
+        {
+            lock (_allocationGate)
+            {
+                return _fixedSkillCatalog ??= SkillCatalog.Create(
+                    [], TimeProvider.System, NullLogger<SkillCatalog>.Instance, includeBuiltIns: true);
+            }
+        }
+
         return TryResolve(sessionId) is { } workspace
-            ? skillCatalogs.GetCatalog(workspace.RootPath)
-            : skillCatalogs.GetSharedCatalog();
+            ? SkillCatalogs.GetCatalog(workspace.RootPath)
+            : SkillCatalogs.GetSharedCatalog();
     }
 
     internal Workspace BindWorkspaceRoot(
@@ -122,15 +148,19 @@ internal sealed class SessionWorkspaceRouter(
         string rootPath,
         string? label = null)
     {
+        if (_fixedWorkspace is { } fixedWorkspace) return fixedWorkspace;
+        if (_sessionRegistry is null)
+            throw new InvalidOperationException("This workspace router has no session registry.");
+
         Workspace workspace;
         lock (_allocationGate)
         {
-            workspace = registry.TryGetByPath(rootPath)
-                        ?? registry.OpenOrCreateAtPath(rootPath, label);
-            sessionRegistry.RecordWorkspaceRootInMemory(sessionId, workspace.RootPath);
+            workspace = Registry.TryGetByPath(rootPath)
+                        ?? Registry.OpenOrCreateAtPath(rootPath, label);
+            _sessionRegistry.RecordWorkspaceRootInMemory(sessionId, workspace.RootPath);
         }
 
-        sessionRegistry.RecordWorkspaceRoot(sessionId, workspace.RootPath);
+        _sessionRegistry.RecordWorkspaceRoot(sessionId, workspace.RootPath);
         return workspace;
     }
 
@@ -139,24 +169,36 @@ internal sealed class SessionWorkspaceRouter(
         string? name = null,
         string? label = null)
     {
+        if (_fixedWorkspace is { } fixedWorkspace) return fixedWorkspace;
+        if (_sessionRegistry is null)
+            throw new InvalidOperationException("This workspace router has no session registry.");
+
         Workspace workspace;
         lock (_allocationGate)
         {
-            workspace = registry.CreateManaged(name, label);
-            sessionRegistry.RecordWorkspaceRootInMemory(sessionId, workspace.RootPath);
+            workspace = Registry.CreateManaged(name, label);
+            _sessionRegistry.RecordWorkspaceRootInMemory(sessionId, workspace.RootPath);
         }
 
-        sessionRegistry.RecordWorkspaceRoot(sessionId, workspace.RootPath);
+        _sessionRegistry.RecordWorkspaceRoot(sessionId, workspace.RootPath);
         return workspace;
     }
 
     internal string? TryGetWorkspaceRoot(AgentSessionId sessionId) => TryResolve(sessionId)?.RootPath;
 
-    internal bool HasLiveBindingToWorkspace(string workspaceRoot, AgentSessionId? excludeSessionId = null) =>
-        sessionRegistry.HasRecordedWorkspaceRoot(workspaceRoot, excludeSessionId);
+    internal void RecordWorkspaceRootInMemory(AgentSessionId sessionId, string workspaceRoot) =>
+        _sessionRegistry?.RecordWorkspaceRootInMemory(sessionId, workspaceRoot);
+
+    internal bool HasAnySessionReferencingWorkspace(string workspaceRoot, AgentSessionId? excludeSessionId = null) =>
+        _sessionRegistry is not null &&
+        _registry is not null &&
+        _sessionRegistry.HasAnySessionReferencingWorkspace(
+            workspaceRoot,
+            excludeSessionId,
+            _registry.CanonicalizeWorkspaceRoot);
 
     internal void ForgetSession(AgentSessionId sessionId) =>
-        sessionRegistry.ForgetWorkspaceRoot(sessionId);
+        _sessionRegistry?.ForgetWorkspaceRoot(sessionId);
 }
 
 /// <summary>Adapts <see cref="SessionWorkspaceRouter" /> as <see cref="IPermissionVariableSource" />

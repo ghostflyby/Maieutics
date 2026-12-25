@@ -84,7 +84,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             : [];
         _workspaceRoot = (sessionId, explicitRoot) => ResolveWorkspace(sessionId, explicitRoot)?.Capture().RootPath;
         _profiles = (sessionId, explicitRoot) =>
-            pluginHosts.SnapshotSandboxProfiles(ResolveWorkspace(sessionId, explicitRoot)?.RootPath);
+            pluginHosts.ForWorkspace(ResolveWorkspace(sessionId, explicitRoot)?.RootPath).SnapshotSandboxProfiles();
     }
 
     internal PolicyProcessSandboxPolicy(

@@ -40,7 +40,12 @@ internal sealed class MaieuticsSessionProfileProvider(IMaieuticsRunProfileProvid
         }
     }
 
-    public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
+    public Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default) =>
+        AcquireAsync(workspaceRoot: null, cancellationToken);
+
+    public async Task<IAgentRunProfileLease> AcquireAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken = default)
     {
         string? overrideId;
         lock (_gate)
@@ -49,12 +54,12 @@ internal sealed class MaieuticsSessionProfileProvider(IMaieuticsRunProfileProvid
         }
 
         if (overrideId is not null &&
-            await runProfiles.AcquireProfileAsync(overrideId, cancellationToken).ConfigureAwait(false)
+            await runProfiles.AcquireProfileAsync(overrideId, workspaceRoot, cancellationToken).ConfigureAwait(false)
                 is { } overrideLease)
         {
             return overrideLease;
         }
 
-        return await runProfiles.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        return await runProfiles.AcquireAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
     }
 }

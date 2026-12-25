@@ -119,15 +119,14 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentPlanStore plans,
         PromptCompositionReportStore promptReports,
         SubagentProfileRegistry subagentProfiles,
-        IAgentObjectStore? objectStore = null,
-        IObjectReclaimer? reclaimer = null)
+        AgentObjectStoreSlot objectStore)
         : this(
             profileProvider,
             sessionRegistry,
             ownsSessionRegistry: false,
             logger,
-            persistence.Enabled ? objectStore : null,
-            persistence.Enabled ? reclaimer : null,
+            persistence.Enabled ? objectStore.Store : null,
+            persistence.Enabled ? objectStore.Store : null,
             persistence.Enabled ? paths.AgentViewSessionsRoot : null,
             persistence.Enabled ? paths.AgentObjectsRoot : null,
             runtimeConfiguration,
@@ -1237,8 +1236,15 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             var settings = interaction();
             var availableInteractionTools = interactionTools is null
                 ? null : interactionTools with { HumanRequests = settings.HumanRequests };
-            var lease = await inner.AcquireAsync(cancellationToken).ConfigureAwait(false) ??
-                        throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
+            var resolvedWorkspaceRoot = workspaceRootAccessor?.Invoke();
+            var lease = inner switch
+            {
+                MaieuticsSessionProfileProvider sessionProvider =>
+                    await sessionProvider.AcquireAsync(resolvedWorkspaceRoot, cancellationToken).ConfigureAwait(false),
+                IMaieuticsRunProfileProvider runProvider =>
+                    await runProvider.AcquireAsync(resolvedWorkspaceRoot, cancellationToken).ConfigureAwait(false),
+                _ => await inner.AcquireAsync(cancellationToken).ConfigureAwait(false)
+            } ?? throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
             var profile = lease.Profile;
             var innerOptions = profile.Options;
             var adjusted = new AgentRunProfile(

@@ -6,6 +6,14 @@ using Maieutics.Mcp;
 
 namespace Maieutics.Plugins;
 
+/// <summary>The discovery layer that owns one plugin descriptor.</summary>
+internal enum PluginScope
+{
+    BuiltIn,
+    User,
+    Workspace
+}
+
 internal sealed record PluginDescriptor(
     string Id,
     string Name,
@@ -35,6 +43,13 @@ internal sealed record PluginDescriptor(
     /// <summary>Whether the kernel materialized this descriptor from its embedded
     /// built-in plugin set. Only kernel discovery sets it; manifests cannot.</summary>
     internal bool IsBuiltIn { get; init; }
+
+    /// <summary>The discovery layer that produced this plugin.</summary>
+    internal PluginScope Scope { get; init; } = PluginScope.User;
+
+    /// <summary>Canonical workspace root for workspace-scoped plugins, or null for built-in
+    /// and user-layer plugins.</summary>
+    internal string? WorkspaceRoot { get; init; }
 
     internal bool InspectionsUserInputRead { get; init; }
 
@@ -313,7 +328,7 @@ internal static class PluginManifest
             return false;
         }
 
-        descriptor = descriptor with { Id = "builtin:" + id, IsBuiltIn = true };
+        descriptor = descriptor with { Id = "builtin:" + id, IsBuiltIn = true, Scope = PluginScope.BuiltIn };
         return true;
     }
 

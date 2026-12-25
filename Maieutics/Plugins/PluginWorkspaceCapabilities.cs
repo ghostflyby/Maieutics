@@ -310,7 +310,6 @@ internal sealed class PluginWorkspaceCapabilities
 
     private void EnforceRead(Workspace workspace, AgentSessionId? sessionId, WorkspacePath path)
     {
-        _ = sessionId;
         try
         {
             WorkspacePermissionSurface.Enforce(
@@ -319,7 +318,7 @@ internal sealed class PluginWorkspaceCapabilities
                 PermissionKind.Read,
                 path.FullPath,
                 WorkspaceSnapshot.ToDisplayPath(path.Segments),
-                sessionId: null);
+                sessionId);
         }
         catch (AgentToolException exception)
         {

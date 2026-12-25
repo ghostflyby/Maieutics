@@ -346,7 +346,7 @@ internal interface IFrontendPluginManagement
     Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken);
     Task RevokeAsync(string pluginId, CancellationToken cancellationToken);
 
-    /// <summary>Enables or disables plugin contributions process-wide (the untrusted-workspace
-    /// control). The plugin host stays running; Agent-facing snapshots are filtered.</summary>
-    void SetEnabled(bool enabled);
+    /// <summary>Enables or disables plugin contributions host-wide or for one workspace. The
+    /// plugin host stays running; all Agent-facing snapshots and hooks are filtered.</summary>
+    void SetEnabled(bool enabled, string? workspaceRoot = null);
 }

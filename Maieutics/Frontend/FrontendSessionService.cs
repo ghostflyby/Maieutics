@@ -351,6 +351,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     internal string? GetSessionWorkspaceRoot(string sessionId) =>
         _sessionManager.GetSessionWorkspaceRoot(ResolveSession(sessionId).Id);
 
+    private string? TryResolveSessionWorkspaceRoot(string sessionId) =>
+        Guid.TryParseExact(sessionId, "N", out var parsed) && parsed != Guid.Empty
+            ? _workspaces?.TryGetWorkspaceRoot(new AgentSessionId(parsed)) ?? _workspaceRootAccessor?.Invoke()
+            : _workspaceRootAccessor?.Invoke();
+
     /// <summary>Gets the foreground session's wire description — the compatibility alias
     /// behind <c>GET /v1/agent/session</c> and the capabilities payload. Identity and turn
     /// count are read atomically; the title lookup follows the captured identity.</summary>
@@ -1498,7 +1503,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 submission.Text,
                 prepared.TemplateName,
                 prepared.AttachmentCount,
-                _workspaceRootAccessor?.Invoke()),
+                TryResolveSessionWorkspaceRoot(sessionId)),
             cancellationToken).ConfigureAwait(false);
         if (!evaluation.Allowed)
             throw new FrontendFailureException(
@@ -1571,7 +1576,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             _commandExecutor.Plugins is { } templatePlugins)
         {
             var expansion = await templatePlugins.ExpandPromptTemplateInvocationAsync(
-                text, sessionId, _workspaceRootAccessor?.Invoke(), cancellationToken).ConfigureAwait(false);
+                text, sessionId, TryResolveSessionWorkspaceRoot(sessionId), cancellationToken).ConfigureAwait(false);
             if (expansion.Found)
             {
                 if (!expansion.Success)

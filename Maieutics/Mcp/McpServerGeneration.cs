@@ -257,11 +257,11 @@ internal sealed class McpServerGeneration
         var effectivePolicy = policy ?? EffectivePolicy.Default;
         transportFactory ??= (serverDefinition, factoryLogger, factoryToken) =>
             CreateTransportAsync(serverDefinition, factoryLogger, factoryToken, effectivePolicy);
-        var coordinator = elicitationPresenter is null
-            ? null
-            : new McpElicitationCoordinator(
+        var coordinator = elicitationPresenter is not null || (definition.RootsEnabled && rootsSource is not null)
+            ? new McpElicitationCoordinator(
                 elicitationPresenter,
-                loggerFactory.CreateLogger($"Maieutics.Mcp.{definition.Id}"));
+                loggerFactory.CreateLogger($"Maieutics.Mcp.{definition.Id}"))
+            : null;
         var connection = await CreateConnectionAsync(
             definition,
             loggerFactory,
@@ -373,8 +373,14 @@ internal sealed class McpServerGeneration
     /// timeout. Throws <see cref="ResourceException"/> with
     /// <c>resource_provider_unavailable</c> while no connection is active; transport
     /// failures surface as <see cref="McpException"/>.</summary>
+    internal Task<ImmutableArray<ResourceContents>> ReadResourceAsync(
+        string uri,
+        CancellationToken cancellationToken) =>
+        ReadResourceAsync(uri, sessionId: null, cancellationToken);
+
     internal async Task<ImmutableArray<ResourceContents>> ReadResourceAsync(
         string uri,
+        AgentSessionId? sessionId,
         CancellationToken cancellationToken)
     {
         McpClient client;
@@ -388,12 +394,40 @@ internal sealed class McpServerGeneration
             client = connection.Client;
         }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_definition.RequestTimeout);
-        var result = await client.ReadResourceAsync(
-            new ReadResourceRequestParams { Uri = uri },
-            timeout.Token).ConfigureAwait(false);
-        return [.. result.Contents];
+        string? workspaceRoot = null;
+        if (sessionId is { } addressedSession && _rootsSource is not null)
+        {
+            try
+            {
+                workspaceRoot = _rootsSource.ResolveRequiredRootPath(addressedSession);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new ResourceException("workspace_unavailable", exception.Message);
+            }
+        }
+
+        AgentToolCallId? attributionCallId = null;
+        if (sessionId is { } callerSession && _elicitationCoordinator is not null)
+        {
+            attributionCallId = AgentToolCallId.Create();
+            _elicitationCoordinator.RegisterCall(attributionCallId.Value, callerSession, context: null, workspaceRoot);
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(_definition.RequestTimeout);
+            var result = await client.ReadResourceAsync(
+                new ReadResourceRequestParams { Uri = uri },
+                timeout.Token).ConfigureAwait(false);
+            return [.. result.Contents];
+        }
+        finally
+        {
+            if (attributionCallId is { } callId)
+                _elicitationCoordinator?.UnregisterCall(callId);
+        }
     }
 
     /// <summary>Re-projects the tool surface over the live connection without
@@ -696,7 +730,7 @@ internal sealed class McpServerGeneration
         {
             // Capability follows handler presence (ADR 0029 decision 1): a server that never
             // opted into roots sees no roots capability and must not ask.
-            handlers.RootsHandler = (_, token) => BuildRootsAsync(rootsSource, token);
+            handlers.RootsHandler = (_, token) => BuildRootsAsync(rootsSource, elicitationCoordinator, token);
         }
 #pragma warning restore MCP9005
         if (definition.ElicitationEnabled && elicitationCoordinator is { IsEnabled: true })
@@ -727,7 +761,8 @@ internal sealed class McpServerGeneration
             reservedToolNames,
             loggerFactory.CreateLogger($"Maieutics.Mcp.{definition.Id}"),
             elicitationCoordinator,
-            toolSurfaceAdjuster);
+            toolSurfaceAdjuster,
+            rootsSource);
         try
         {
             connection.StartSubscriptionListener();
@@ -741,41 +776,48 @@ internal sealed class McpServerGeneration
         }
     }
 
-    /// <summary>Answers a roots query with all known workspace roots (ADR 0029 decision 2);
-    /// no open workspace yields an empty result, never an error.</summary>
+    /// <summary>Answers a roots query with the active attributed caller's workspace root
+    /// (ADR 0029 decision 2); ambiguous cross-workspace concurrency or an unbound call yields
+    /// an empty result, never leaking another workspace's root.</summary>
 #pragma warning disable MCP9005
     private static ValueTask<ListRootsResult> BuildRootsAsync(
         IMcpWorkspaceRootsSource rootsSource,
+        McpElicitationCoordinator? attribution,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var rootPaths = rootsSource.GetRootPaths();
-        if (rootPaths.Count == 0)
-            return ValueTask.FromResult(new ListRootsResult { Roots = [] });
-
-        var roots = new List<Root>(rootPaths.Count);
-        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (var rootPath in rootPaths)
+        string? rootPath = null;
+        if (attribution is not null)
         {
-            if (string.IsNullOrWhiteSpace(rootPath)) continue;
-            try
-            {
-                var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
-                if (!seen.Add(fullPath) || !Directory.Exists(fullPath)) continue;
-
-                var name = Path.GetFileName(fullPath);
-                roots.Add(new Root
-                {
-                    Uri = new Uri(fullPath).AbsoluteUri,
-                    Name = string.IsNullOrEmpty(name) ? fullPath : name
-                });
-            }
-            catch (Exception exception) when (exception is ArgumentException or UriFormatException or IOException)
-            {
-            }
+            if (attribution.TryAttributeWorkspaceRoot(out var attributedRoot, out var ambiguous))
+                rootPath = attributedRoot;
+            else if (ambiguous)
+                return ValueTask.FromResult(new ListRootsResult { Roots = [] });
         }
 
-        return ValueTask.FromResult(new ListRootsResult { Roots = roots });
+        rootPath ??= rootsSource.GetRootPath();
+
+        if (string.IsNullOrWhiteSpace(rootPath))
+            return ValueTask.FromResult(new ListRootsResult { Roots = [] });
+
+        try
+        {
+            var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
+            if (!Directory.Exists(fullPath))
+                return ValueTask.FromResult(new ListRootsResult { Roots = [] });
+
+            var name = Path.GetFileName(fullPath);
+            var root = new Root
+            {
+                Uri = new Uri(fullPath).AbsoluteUri,
+                Name = string.IsNullOrEmpty(name) ? fullPath : name
+            };
+            return ValueTask.FromResult(new ListRootsResult { Roots = [root] });
+        }
+        catch (Exception exception) when (exception is ArgumentException or UriFormatException or IOException)
+        {
+            return ValueTask.FromResult(new ListRootsResult { Roots = [] });
+        }
     }
 #pragma warning restore MCP9005
 
@@ -892,7 +934,8 @@ internal sealed class McpServerGeneration
         IReadOnlySet<string>? reservedToolNames,
         ILogger logger,
         McpElicitationCoordinator? elicitationCoordinator = null,
-        IMcpToolSurfaceAdjuster? toolSurfaceAdjuster = null)
+        IMcpToolSurfaceAdjuster? toolSurfaceAdjuster = null,
+        IMcpWorkspaceRootsSource? rootsSource = null)
     {
         private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Lock _gate = new();
@@ -1049,7 +1092,7 @@ internal sealed class McpServerGeneration
 
                     exposed.Add(new TimeoutAIFunction(
                         new ClassifiedAIFunction(
-                            new ProgressReportingAIFunction(tool, definition.Id, _logger, elicitationCoordinator),
+                            new ProgressReportingAIFunction(tool, definition.Id, _logger, elicitationCoordinator, rootsSource),
                             Classify(tool), definition.Id),
                         definition.RequestTimeout, definition.Id));
                     info.Add(new MaieuticsMcpToolInfo(name, name, true));
@@ -1236,7 +1279,7 @@ internal sealed class McpServerGeneration
 
                 AIFunction surface = new TimeoutAIFunction(
                     new ClassifiedAIFunction(
-                        new ProgressReportingAIFunction(source, definition.Id, _logger, elicitationCoordinator),
+                        new ProgressReportingAIFunction(source, definition.Id, _logger, elicitationCoordinator, rootsSource),
                         Classify(source), definition.Id),
                     definition.RequestTimeout, definition.Id);
                 if (exposedName != remoteName || description is not null || schema is not null)

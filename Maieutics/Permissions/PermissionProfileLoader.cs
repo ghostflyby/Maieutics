@@ -12,7 +12,7 @@ internal static class PermissionProfileLoader
 {
     /// <summary>Loads the profile at <paramref name="path"/> and converts the selected set into a
     /// <see cref="PermissionLayer"/>. Returns an empty layer when the file does not exist.</summary>
-    internal static PermissionLayer Load(string path, string? selectedSet = null)
+    internal static PermissionLayer Load(string path, string? selectedSet = null, string? baseDirectory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!File.Exists(path)) return new PermissionLayer();
@@ -47,7 +47,7 @@ internal static class PermissionProfileLoader
                 "permission_profile_invalid",
                 $"The permissions profile '{path}' does not declare the set '{setName}'.");
 
-        return ToLayer(set, Path.GetDirectoryName(Path.GetFullPath(path)) ?? string.Empty);
+        return ToLayer(set, baseDirectory ?? Path.GetDirectoryName(Path.GetFullPath(path)) ?? string.Empty);
     }
 
     private static PermissionLayer ToLayer(PermissionProfileSet set, string baseDirectory)
@@ -127,12 +127,14 @@ internal static class PermissionProfileLoader
         return values
             .Where(static value => value.Length > 0)
             .Select(value =>
-                // Path.IsPathRooted is the cross-platform absolute-path test: it treats a leading
-                // '/' (e.g. /etc/ssl) as rooted on every platform, whereas IsPathFullyQualified
-                // would resolve such a path against the base directory on Windows.
-                Path.IsPathRooted(value)
-                    ? Path.GetFullPath(value)
-                    : Path.GetFullPath(value, baseDirectory))
+                // Variable-prefixed patterns (such as ${var.workspace}/...) are expanded later
+                // against the owning scope's VariableTable and must not be resolved as relative
+                // paths against the profile file's directory.
+                value.StartsWith("${", StringComparison.Ordinal)
+                    ? value
+                    : Path.IsPathRooted(value)
+                        ? Path.GetFullPath(value)
+                        : Path.GetFullPath(value, baseDirectory))
             .ToArray();
     }
 }

@@ -155,7 +155,7 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
 
         try
         {
-            var contents = await server.Generation.ReadResourceAsync(resourceUri, cancellationToken)
+            var contents = await server.Generation.ReadResourceAsync(resourceUri, request.SessionId, cancellationToken)
                 .ConfigureAwait(false);
             if (contents.Length == 0)
                 throw new ResourceException(

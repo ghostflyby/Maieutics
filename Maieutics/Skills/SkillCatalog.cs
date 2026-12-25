@@ -7,11 +7,14 @@ namespace Maieutics.Skills;
 /// <summary>Receives plugin skill contributions and enablement updates from the plugin host.</summary>
 internal interface IPluginSkillSink
 {
-    void UpdatePluginSkillContribution(string pluginId, IReadOnlyList<SkillDescriptor> descriptors);
+    void UpdatePluginSkillContribution(
+        string pluginId,
+        IReadOnlyList<SkillDescriptor> descriptors,
+        string? ownerWorkspaceRoot = null);
 
     void RemovePluginSkillContribution(string pluginId);
 
-    void SetPluginContributionsEnabled(bool enabled);
+    void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null);
 }
 
 /// <summary>The published catalog state: the active (non-inert) skills merged across
@@ -283,13 +286,16 @@ internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
         }
     }
 
-    void IPluginSkillSink.UpdatePluginSkillContribution(string pluginId, IReadOnlyList<SkillDescriptor> descriptors) =>
+    void IPluginSkillSink.UpdatePluginSkillContribution(
+        string pluginId,
+        IReadOnlyList<SkillDescriptor> descriptors,
+        string? ownerWorkspaceRoot) =>
         UpdatePluginContribution(pluginId, descriptors);
 
     void IPluginSkillSink.RemovePluginSkillContribution(string pluginId) =>
         RemovePluginContribution(pluginId);
 
-    void IPluginSkillSink.SetPluginContributionsEnabled(bool enabled) =>
+    void IPluginSkillSink.SetPluginContributionsEnabled(bool enabled, string? workspaceRoot) =>
         SetPluginContributionsEnabled(enabled);
 
     /// <summary>Clears one plugin's contribution (approval revoked, plugin removed, or

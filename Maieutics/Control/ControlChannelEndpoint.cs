@@ -9,12 +9,12 @@ internal sealed record ControlChannelOptions(string SocketPath);
 /// </summary>
 internal sealed class ControlChannelEndpoint(
     ControlChannelOptions options,
-    IWindowsPipeBootstrap? windowsPipeBootstrap = null)
+    IWindowsPipeBootstrap windowsPipeBootstrap)
 {
     private string? _controlAddress;
 
     internal ControlChannelEndpoint(string socketPath, IWindowsPipeBootstrap? windowsPipeBootstrap = null)
-        : this(new ControlChannelOptions(socketPath), windowsPipeBootstrap)
+        : this(new ControlChannelOptions(socketPath), windowsPipeBootstrap ?? new NullWindowsPipeBootstrap())
     {
     }
 
@@ -24,7 +24,7 @@ internal sealed class ControlChannelEndpoint(
 
     public string ControlAddress => Volatile.Read(ref _controlAddress) ?? SocketPath;
 
-    public string? WindowsPipeName => windowsPipeBootstrap?.PipeName;
+    public string? WindowsPipeName => windowsPipeBootstrap.PipeName;
 
     internal void SetControlAddress(string address)
     {

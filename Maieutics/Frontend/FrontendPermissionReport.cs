@@ -30,12 +30,15 @@ internal static class FrontendPermissionReportBuilder
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(layers);
 
-        var contributions = new List<(PermissionLayer Layer, string Source)>(4)
+        var contributions = new List<(PermissionLayer Layer, string Source)>(5)
         {
             (WorkspacePermissionSurface.ModelToolBaseline(workspace, preset), PresetSource)
         };
         if (layers.AppDefaults is { } appDefaults) contributions.Add((appDefaults, AppDefaultsSource));
         if (layers.WorkspaceProfile is { } profile) contributions.Add((profile, WorkspaceProfileSource));
+        if (layers.GetWorkspaceProfile(sessionId) is { } scopedProfile &&
+            !ReferenceEquals(scopedProfile, layers.WorkspaceProfile))
+            contributions.Add((scopedProfile, WorkspaceProfileSource));
         if (layers.GetSessionOverride(sessionId) is { } sessionOverride)
             contributions.Add((sessionOverride, SessionSource));
 

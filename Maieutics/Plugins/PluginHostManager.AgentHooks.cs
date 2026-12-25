@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Agent;
@@ -8,13 +9,15 @@ namespace Maieutics.Plugins;
 
 internal sealed partial class PluginHostManager
 {
-    internal AgentLifecycleHook? CaptureAgentHooks()
+    internal AgentLifecycleHook? CaptureAgentHooks(string? workspaceRoot = null)
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled) return null;
+            if (!IsContributionsEnabledLock(workspaceRoot)) return null;
             var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPostInvoke,
-                ReplExtensionPointName.SessionLifecycle).ToArray();
+                    ReplExtensionPointName.SessionLifecycle)
+                .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
+                .ToArray();
             if (hooks.Length == 0) return null;
 
             return async (notification, cancellationToken) =>
@@ -69,12 +72,14 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    internal AgentTurnStopHook? CaptureTurnStopHook()
+    internal AgentTurnStopHook? CaptureTurnStopHook(string? workspaceRoot = null)
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled) return null;
-            var hooks = _contributions.ExportsFor(ReplExtensionPointName.TurnStop).ToArray();
+            if (!IsContributionsEnabledLock(workspaceRoot)) return null;
+            var hooks = _contributions.ExportsFor(ReplExtensionPointName.TurnStop)
+                .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
+                .ToArray();
             if (hooks.Length == 0) return null;
 
             return async (request, cancellationToken) =>
@@ -84,6 +89,9 @@ internal sealed partial class PluginHostManager
                 var feedbacks = new List<string>();
                 var reasons = new List<string>();
                 var remaining = 6_144;
+                var resolvedWorkspaceRoot = workspaceRoot
+                                            ?? _sessionWorkspaceRootResolver?.Invoke(request.SessionId)
+                                            ?? _workspaceRootAccessor?.Invoke();
                 foreach (var hook in hooks)
                 {
                     if (request.RunKind != AgentRunKind.Root &&
@@ -102,7 +110,7 @@ internal sealed partial class PluginHostManager
                                 : null
                             : null,
                         request.ToolsInvoked.ToArray(),
-                        _workspaceRootAccessor?.Invoke(),
+                        resolvedWorkspaceRoot,
                         ResolveOptions(id));
                     try
                     {
@@ -163,14 +171,15 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    internal AgentToolPostInvokeTransformHook? CaptureToolPostInvokeTransformHook()
+    internal AgentToolPostInvokeTransformHook? CaptureToolPostInvokeTransformHook(string? workspaceRoot = null)
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled) return null;
+            if (!IsContributionsEnabledLock(workspaceRoot)) return null;
             var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPostInvoke)
-                .Where(static hook => hook.Descriptor.InspectionsToolResultTransform &&
-                                      hook.Descriptor.InspectionsContentReadAll)
+                .Where(hook => hook.Descriptor.InspectionsToolResultTransform &&
+                               hook.Descriptor.InspectionsContentReadAll &&
+                               IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
                 .ToArray();
             if (hooks.Length == 0) return null;
 
@@ -312,7 +321,7 @@ internal sealed partial class PluginHostManager
 
     private static string SanitizeHookReason(string reason)
     {
-        var builder = new System.Text.StringBuilder(reason.Length);
+        var builder = new StringBuilder(reason.Length);
         foreach (var character in reason)
             builder.Append(char.IsControl(character) ? ' ' : character);
         return builder.ToString().Trim();
@@ -357,12 +366,14 @@ internal sealed partial class PluginHostManager
         return text[..length] + "…";
     }
 
-    internal AgentToolPreInvokeHook? CaptureToolPreInvokeHook()
+    internal AgentToolPreInvokeHook? CaptureToolPreInvokeHook(string? workspaceRoot = null)
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled) return null;
-            var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPreInvoke).ToArray();
+            if (!IsContributionsEnabledLock(workspaceRoot)) return null;
+            var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPreInvoke)
+                .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
+                .ToArray();
             if (hooks.Length == 0) return null;
 
             return async (notification, cancellationToken) =>

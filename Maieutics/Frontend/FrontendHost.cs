@@ -89,14 +89,14 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         PluginHostManager pluginHosts,
         ChatGptAuthService chatGptAuth,
         ProviderConfigurationService providerConfig,
-        ObjectStore? objectStore = null)
+        AgentObjectStoreSlot objectStore)
         : this(
             options,
             service,
             turnQueue,
             logger,
             elicitationPresenter,
-            objectStore,
+            objectStore.Store,
             commRouter,
             pluginSurface,
             skillCatalog: null,
@@ -513,7 +513,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginEnabledRequest);
                 if (request is null) return;
                 await GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.SetPluginsEnabled(request.Enabled),
+                    Results.Json(management.SetPluginsEnabled(request.Enabled, request.WorkspaceRoot),
                         FrontendPluginJsonContext.Default.FrontendPluginStatusArray)));
             }));
             frontend.MapDelete("/v1/plugins/{pluginId}/approval", async (HttpContext context, string pluginId) =>
@@ -900,8 +900,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// (ADR 0041): every prompt of every live server generation, with the server's
     /// connection state and the referencability marking (both segments' charset). A
     /// host without MCP servers answers an empty list.</summary>
-    private IResult HandlePrompts()
+    private IResult HandlePrompts(HttpContext context)
     {
+        var workspaceRoot = ResolveQueryWorkspaceRoot(context);
         var prompts = (_promptServersAccessor?.Invoke() ?? [])
             .SelectMany(static server => server.Catalog.Prompts.Select(prompt => (server, prompt)))
             .Select(static entry =>
@@ -923,7 +924,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     McpPromptReferenceGrammar.IsValidPromptName(prompt.Name));
             })
             .ToArray();
-        var templates = (_pluginHosts?.SnapshotPromptTemplates() ?? [])
+        var templates = (_pluginHosts?.SnapshotPromptTemplates(workspaceRoot) ?? [])
             .Select(static template => new FrontendPromptTemplateInfo(
                 template.Name,
                 template.Description,
@@ -935,6 +936,20 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         return Results.Json(
             new FrontendPromptList(prompts, templates.Length == 0 ? null : templates),
             FrontendCoreJsonContext.Default.FrontendPromptList);
+    }
+
+    private string? ResolveQueryWorkspaceRoot(HttpContext context)
+    {
+        if (_workspaces is null) return _service.WorkspaceRoot;
+        var workspaceParam = context.Request.Query["workspaceRoot"].ToString();
+        if (!string.IsNullOrWhiteSpace(workspaceParam) &&
+            _workspaces.Registry.TryGetByPath(workspaceParam) is { } explicitWorkspace)
+            return explicitWorkspace.RootPath;
+        var sessionParam = context.Request.Query["sessionId"].ToString();
+        if (!string.IsNullOrWhiteSpace(sessionParam) &&
+            AgentSessionId.TryParse(sessionParam, out var sessionId))
+            return _workspaces.TryGetWorkspaceRoot(sessionId);
+        return null;
     }
 
     private IResult HandleCapabilities()

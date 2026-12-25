@@ -50,17 +50,17 @@ internal sealed class WorkspaceEditFunctions
         IWorkspaceIoBridge bridge,
         WorkspaceCheckpointStore checkpoints,
         InstructionSurfaceRegistry instructionSurfaces)
+        : this(
+            workspaces,
+            acquirer,
+            DefaultMaximumWriteBytes,
+            DefaultMaximumEditedFileBytes,
+            DefaultMaximumDiffBytes,
+            DefaultMaximumDiffLines,
+            bridge,
+            checkpoints,
+            instructionSurfaces)
     {
-        _workspaces = workspaces;
-        _acquirer = acquirer;
-        _bridge = bridge;
-        Changes = new WorkspaceChangeJournal(checkpoints);
-        _instructionSurfaces = instructionSurfaces;
-        _maximumWriteBytes = DefaultMaximumWriteBytes;
-        _maximumEditedFileBytes = DefaultMaximumEditedFileBytes;
-        _maximumDiffBytes = DefaultMaximumDiffBytes;
-        _maximumDiffLines = DefaultMaximumDiffLines;
-        Functions = BuildFunctions();
     }
 
     internal WorkspaceEditFunctions(
@@ -73,16 +73,39 @@ internal sealed class WorkspaceEditFunctions
         IWorkspaceIoBridge? bridge = null,
         WorkspaceCheckpointStore? checkpoints = null,
         InstructionSurfaceRegistry? instructionSurfaces = null)
+        : this(
+            SessionWorkspaceRouter.Fixed(workspace),
+            acquirer,
+            maximumWriteBytes,
+            maximumEditedFileBytes,
+            maximumDiffBytes,
+            maximumDiffLines,
+            bridge,
+            checkpoints,
+            instructionSurfaces ?? InstructionSurfaceRegistry.Core)
     {
-        Changes = new WorkspaceChangeJournal(checkpoints);
-        _workspaces = SessionWorkspaceRouter.Fixed(workspace);
-        _acquirer = acquirer;
-        _bridge = bridge;
-        _instructionSurfaces = instructionSurfaces ?? InstructionSurfaceRegistry.Core;
+    }
+
+    private WorkspaceEditFunctions(
+        SessionWorkspaceRouter workspaces,
+        PermissionPolicyAcquirer? acquirer,
+        int maximumWriteBytes,
+        int maximumEditedFileBytes,
+        int maximumDiffBytes,
+        int maximumDiffLines,
+        IWorkspaceIoBridge? bridge,
+        WorkspaceCheckpointStore? checkpoints,
+        InstructionSurfaceRegistry instructionSurfaces)
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumWriteBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumEditedFileBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumDiffBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumDiffLines);
+        Changes = new WorkspaceChangeJournal(checkpoints);
+        _workspaces = workspaces;
+        _acquirer = acquirer;
+        _bridge = bridge;
+        _instructionSurfaces = instructionSurfaces;
         _maximumWriteBytes = maximumWriteBytes;
         _maximumEditedFileBytes = maximumEditedFileBytes;
         _maximumDiffBytes = maximumDiffBytes;

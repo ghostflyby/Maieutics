@@ -1,3 +1,5 @@
+using Maieutics.Agent;
+
 namespace Maieutics.Mcp;
 
 internal interface IMaieuticsMcpController
@@ -9,16 +11,22 @@ internal interface IMaieuticsMcpController
     Task<bool> ReloadMcpServersAsync(CancellationToken cancellationToken);
 }
 
-/// <summary>Supplies registered workspace root paths to MCP servers that were granted the
-/// roots capability (ADR 0029), read live on every server query.</summary>
+/// <summary>Supplies the active caller's workspace root path to MCP servers that were granted
+/// the roots capability (ADR 0029), validated per invocation so a shared server never leaks
+/// another workspace's root.</summary>
 internal interface IMcpWorkspaceRootsSource
 {
-    /// <summary>Gets the primary workspace root path, or null when no workspace is open.</summary>
+    /// <summary>Gets the fixed single-workspace root path, or null in multi-workspace hosts.</summary>
     string? GetRootPath();
 
-    /// <summary>Gets all known workspace root paths.</summary>
-    IReadOnlyList<string> GetRootPaths() =>
-        GetRootPath() is { Length: > 0 } single ? [single] : [];
+    /// <summary>Gets the workspace root currently bound to <paramref name="sessionId" />, or null
+    /// when unbound.</summary>
+    string? GetRootPath(AgentSessionId sessionId) => GetRootPath();
+
+    /// <summary>Resolves and validates the workspace root for an MCP call attributed to
+    /// <paramref name="sessionId" />. Throws <see cref="InvalidOperationException" /> when the
+    /// session's bound workspace is unavailable.</summary>
+    string? ResolveRequiredRootPath(AgentSessionId sessionId) => GetRootPath(sessionId);
 }
 
 internal sealed record MaieuticsMcpServerInfo(

@@ -48,10 +48,10 @@ internal sealed class SkillsContributionDelivery(
         SkillsContributionKind.Instance.Metadata.MaxComputedEntries
         ?? throw new InvalidOperationException("The skills metadata must declare the computed-entries bound.");
 
-    private readonly PluginHostManager _host = host ?? throw new ArgumentNullException(nameof(host));
-    private readonly ContributionSlotTable _table = table ?? throw new ArgumentNullException(nameof(table));
-    private readonly ContributionCoordinator _engine = engine ?? throw new ArgumentNullException(nameof(engine));
-    private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly PluginHostManager _host = host;
+    private readonly ContributionSlotTable _table = table;
+    private readonly ContributionCoordinator _engine = engine;
+    private readonly ILogger _logger = logger;
 
     public string KindName { get; } = kindName;
 
@@ -117,7 +117,7 @@ internal sealed class SkillsContributionDelivery(
                     pluginId,
                     exportName,
                     ExtensionPointName,
-                    SkillsInvokeRequest(),
+                    SkillsInvokeRequest(input.Descriptor.WorkspaceRoot),
                     input.InvokeToken).ConfigureAwait(false);
                 if (outcome.IsError)
                 {
@@ -170,7 +170,10 @@ internal sealed class SkillsContributionDelivery(
                 if (input.InvokeToken.IsCancellationRequested || _host.IsApprovalBlockedLock(pluginId)) return;
                 _engine.SetRetryPending(KindName, pluginId, invokeFailed);
                 _table.SetDeclared(pluginId, Wrap(contribution));
-                skillCatalog.UpdatePluginSkillContribution(pluginId, Unwrap(_table.Compose(pluginId)));
+                skillCatalog.UpdatePluginSkillContribution(
+                    pluginId,
+                    Unwrap(_table.Compose(pluginId)),
+                    input.Descriptor.WorkspaceRoot);
                 _table.MarkSlotHeld(pluginId);
             }
         }
@@ -216,7 +219,10 @@ internal sealed class SkillsContributionDelivery(
         lock (_host.Gate)
         {
             _table.SetPublished(pluginId, Wrap(published));
-            skillCatalog.UpdatePluginSkillContribution(pluginId, Unwrap(_table.Compose(pluginId)));
+            skillCatalog.UpdatePluginSkillContribution(
+                pluginId,
+                Unwrap(_table.Compose(pluginId)),
+                _host.GetPluginWorkspaceRootLock(pluginId));
             _table.MarkSlotHeld(pluginId);
         }
 
@@ -459,9 +465,9 @@ internal sealed class SkillsContributionDelivery(
 
     /// <summary>The generator invoke request: the live workspace root (or null) — never
     /// arbitrary environment, per ADR 0039 stage 2b.</summary>
-    private JsonElement? SkillsInvokeRequest()
+    private JsonElement? SkillsInvokeRequest(string? descriptorWorkspaceRoot = null)
     {
-        var workspaceRoot = workspaceRootAccessor?.Invoke();
+        var workspaceRoot = descriptorWorkspaceRoot ?? workspaceRootAccessor?.Invoke();
         return JsonSerializer.SerializeToElement(
             new SkillsInvokePayload(workspaceRoot),
             ReplControlJsonContext.Default.SkillsInvokePayload);

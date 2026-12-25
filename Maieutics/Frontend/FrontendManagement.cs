@@ -35,7 +35,6 @@ internal sealed class FrontendManagement(
 
     internal FrontendWorkspaceInfo CreateOrOpenWorkspace(FrontendWorkspaceCreateRequest request)
     {
-        ArgumentNullException.ThrowIfNull(request);
         try
         {
             Workspace workspace;
@@ -314,7 +313,6 @@ internal sealed class FrontendManagement(
 
     internal FrontendPermissionReport UpdatePermissions(string sessionId, FrontendPermissionUpdateRequest request)
     {
-        ArgumentNullException.ThrowIfNull(request);
         var id = ResolveSession(sessionId);
         ApplyPresetSelection(request);
         if (request.Session is { } sessionUpdate) ApplySessionOverride(id, sessionUpdate);
@@ -500,9 +498,9 @@ internal sealed class FrontendManagement(
         return ToSandbox(sandboxPolicy.GetStatus(addressed));
     }
 
-    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled)
+    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled, string? workspaceRoot = null)
     {
-        plugins.SetEnabled(enabled);
+        plugins.SetEnabled(enabled, workspaceRoot);
         return plugins.GetStatus();
     }
 

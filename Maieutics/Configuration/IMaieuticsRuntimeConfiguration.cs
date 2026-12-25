@@ -65,12 +65,28 @@ internal interface IMaieuticsRuntimeConfiguration : IPromptConfigurationSource
 /// session profile override.</summary>
 internal interface IMaieuticsRunProfileProvider : IAgentRunProfileProvider
 {
+    /// <summary>Acquires a run profile lease scoped to <paramref name="workspaceRoot" /> so
+    /// plugin tools, dynamic MCP leases, and lifecycle hooks reflect that workspace's active
+    /// plugin visibility.</summary>
+    Task<IAgentRunProfileLease> AcquireAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken = default) =>
+        AcquireAsync(cancellationToken);
+
     /// <summary>Acquires a run profile lease for one explicit configured profile id,
     /// bypassing the process selection (the per-session override path). Returns
     /// <see langword="null" /> when the id no longer resolves.</summary>
     Task<IAgentRunProfileLease?> AcquireProfileAsync(
         string profileId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Acquires a run profile lease for one explicit configured profile id scoped to
+    /// <paramref name="workspaceRoot" />.</summary>
+    Task<IAgentRunProfileLease?> AcquireProfileAsync(
+        string profileId,
+        string? workspaceRoot,
+        CancellationToken cancellationToken = default) =>
+        AcquireProfileAsync(profileId, cancellationToken);
 }
 
 /// <summary>The active, validated <c>model.complete</c> limits.</summary>

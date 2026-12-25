@@ -49,16 +49,14 @@ internal sealed class PluginMcpCoordinator(
     ILogger logger,
     McpAdjustmentChain? adjustments = null) : IAsyncDisposable
 {
-    private readonly PluginMcpDiscovery _discovery =
-        discovery ?? throw new ArgumentNullException(nameof(discovery));
+    private readonly PluginMcpDiscovery _discovery = discovery;
 
     private readonly Lock _gate = new();
 
-    private readonly PluginMcpGenerationFactory _generationFactory =
-        generationFactory ?? throw new ArgumentNullException(nameof(generationFactory));
+    private readonly PluginMcpGenerationFactory _generationFactory = generationFactory;
 
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly ILogger _logger = logger;
     private readonly List<Task> _retirementObservers = [];
 
     private readonly Channel<byte> _revisionSignals = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
@@ -208,14 +206,27 @@ internal sealed class PluginMcpCoordinator(
         }
     }
 
-    internal IReadOnlyList<McpServerGeneration.McpServerLease> AcquireLeases()
+    internal IReadOnlyList<McpServerGeneration.McpServerLease> AcquireLeases(Func<string, bool>? isPluginVisible = null)
     {
         McpServerGeneration[] snapshot;
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return [];
 
+            HashSet<string>? visibleServers = null;
+            if (isPluginVisible is not null)
+            {
+                visibleServers = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (registration, definitions) in _contributions)
+                {
+                    if (!isPluginVisible(registration.PluginId)) continue;
+                    foreach (var definition in definitions)
+                        visibleServers.Add(definition.Id);
+                }
+            }
+
             snapshot = _generations.Values
+                .Where(generation => visibleServers is null || visibleServers.Contains(generation.Id))
                 .OrderBy(static generation => generation.Id, StringComparer.Ordinal)
                 .ToArray();
         }

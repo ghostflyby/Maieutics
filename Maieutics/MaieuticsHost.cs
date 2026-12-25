@@ -205,6 +205,12 @@ public static partial class MaieuticsHost
                 services.GetRequiredService<ObjectStore>());
             builder.Services.AddSingleton<IReplDisplayObjectStore, ReplDisplayObjectStore>();
             builder.Services.AddSingleton<AgentObjectFunctions>();
+            builder.Services.AddSingleton(static services =>
+                new AgentObjectStoreSlot(services.GetRequiredService<ObjectStore>()));
+        }
+        else
+        {
+            builder.Services.AddSingleton(new AgentObjectStoreSlot(null));
         }
 
         builder.Services.AddSingleton<WorkspaceCheckpointStore>();
@@ -531,8 +537,8 @@ internal sealed class FrontendPluginManagement(
         }
     }
 
-    public void SetEnabled(bool enabled) =>
-        manager.SetContributionsEnabled(enabled);
+    public void SetEnabled(bool enabled, string? workspaceRoot = null) =>
+        manager.SetContributionsEnabled(enabled, workspaceRoot);
 
     public async Task RevokeAsync(string pluginId, CancellationToken cancellationToken)
     {
@@ -675,11 +681,13 @@ internal sealed class FrontendPluginSurface(
         views.PublishUiFormAsync(pluginId, cancellationToken);
 }
 
-/// <summary>Exposes all known workspace roots to MCP servers granted the roots capability
-/// (ADR 0029 decision 2), read live on every server query.</summary>
-internal sealed class WorkspaceRootsSource(WorkspaceRegistry workspaces) : IMcpWorkspaceRootsSource
+/// <summary>Exposes the active caller's workspace root to MCP servers granted the roots
+/// capability (ADR 0029 decision 2), scoped and validated per invocation.</summary>
+internal sealed class WorkspaceRootsSource(SessionWorkspaceRouter workspaces) : IMcpWorkspaceRootsSource
 {
-    public string? GetRootPath() => workspaces.ListKnownRoots().FirstOrDefault();
+    public string? GetRootPath() => workspaces.Registry.FixedWorkspace?.RootPath;
 
-    public IReadOnlyList<string> GetRootPaths() => workspaces.ListKnownRoots();
+    public string? GetRootPath(AgentSessionId sessionId) => workspaces.TryGetWorkspaceRoot(sessionId);
+
+    public string? ResolveRequiredRootPath(AgentSessionId sessionId) => workspaces.Resolve(sessionId).RootPath;
 }

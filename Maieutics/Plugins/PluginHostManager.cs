@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
+using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
@@ -166,6 +167,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly IPluginSkillSink? _skillCatalog;
     private readonly VariableTable? _manifestVariables;
     private readonly Func<string?>? _workspaceRootAccessor;
+    private readonly Func<AgentSessionId, string?>? _sessionWorkspaceRootResolver;
+    private readonly Dictionary<string, bool> _workspaceContributionsEnabled =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
     private readonly Func<string, JsonElement?>? _settingsResolver;
     private readonly Func<string, bool>? _pluginEnabledResolver;
@@ -189,11 +193,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         TimeProvider timeProvider,
         IMaieuticsRuntimeConfiguration runtimeConfiguration,
         PluginManifestVariables manifestVariables,
-        WorkspaceRegistry workspaces,
+        SessionWorkspaceRouter workspaces,
         IMcpWorkspaceRootsSource workspaceRootsSource,
         IMcpElicitationPresenter elicitationPresenter,
         DenoPermissionBroker broker,
-        IWindowsPipeBootstrap? windowsPipeBootstrap = null)
+        IWindowsPipeBootstrap windowsPipeBootstrap)
         : this(
             options.PluginsRoot,
             applicationPaths.PluginDataRoot,
@@ -208,12 +212,14 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             elicitationPresenter,
             broker,
             options.PluginApprovalsPath,
-            workspaces,
+            workspaces.Registry,
             manifestVariables.Table,
-            () => workspaces.FixedWorkspace?.RootPath,
+            () => workspaces.Registry.FixedWorkspace?.RootPath,
             options.IncludeBuiltInPlugins,
             windowsPipeBootstrap,
-            runtimeConfiguration)
+            runtimeConfiguration,
+            workspaceRootsAccessor: workspaces.Registry.ListKnownRoots,
+            sessionWorkspaceRootResolver: workspaces.TryGetWorkspaceRoot)
     {
     }
 
@@ -239,14 +245,16 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         IMaieuticsRuntimeConfiguration? runtimeConfiguration = null,
         IReadOnlySet<string>? reservedToolNames = null,
         Func<string, JsonElement?>? settingsResolver = null,
-        Func<string, bool>? pluginEnabledResolver = null)
+        Func<string, bool>? pluginEnabledResolver = null,
+        Func<IReadOnlyList<string>>? workspaceRootsAccessor = null,
+        Func<AgentSessionId, string?>? sessionWorkspaceRootResolver = null)
     {
         _logger = logger;
         _loggerFactory = loggerFactory;
         _modules = modules;
         _denoOptions = denoOptions;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
-            manifestVariables, logger);
+            manifestVariables, logger, workspaceRootsAccessor);
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
         _sessionRegistry = sessionRegistry;
         _broker = broker;
@@ -254,6 +262,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _runtimeConfiguration = runtimeConfiguration;
         _settingsResolver = settingsResolver;
         _pluginEnabledResolver = pluginEnabledResolver;
+        _sessionWorkspaceRootResolver = sessionWorkspaceRootResolver;
         _reservedToolNames = reservedToolNames is not null
             ? reservedToolNames.ToHashSet(StringComparer.Ordinal)
             : BuiltInToolClassifications.ReservedToolNames;
@@ -1600,51 +1609,99 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             request, cancellationToken, _lifetime, timeout, cancellableCallId).ConfigureAwait(false);
     }
 
-    /// <summary>The current plugin tool declarations as provider-visible functions. An
-    /// immutable snapshot: a run holds the functions it acquired, while a later registry
-    /// frame may describe replacements for the next run.</summary>
-    public IReadOnlyList<AIFunction> SnapshotPluginTools()
+    /// <summary>The current plugin tool declarations as provider-visible functions for
+    /// <paramref name="workspaceRoot" />. An immutable snapshot: a run holds the functions it
+    /// acquired, while a later registry frame may describe replacements for the next run.</summary>
+    public IReadOnlyList<AIFunction> SnapshotPluginTools(string? workspaceRoot = null)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabled(workspaceRoot)) return [];
         var tools = _toolCoordinator?.SnapshotTools() ?? [];
         return
         [
             .. tools.Where(tool =>
                 !tool.AdditionalProperties.TryGetValue("pluginId", out var pluginId) ||
-                pluginId is not string id || !IsPluginDisabled(id))
+                pluginId is not string id || IsPluginVisibleToWorkspace(id, workspaceRoot))
         ];
     }
 
     /// <summary>Whether plugin contributions reach Agent turns process-wide.</summary>
     internal bool ContributionsEnabled => _contributionsEnabled;
 
-    internal SandboxRoots[] SnapshotSandboxProfiles()
+    /// <summary>Whether plugin contributions reach Agent turns for <paramref name="workspaceRoot" />.</summary>
+    internal bool IsContributionsEnabled(string? workspaceRoot = null)
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
+            return IsContributionsEnabledLock(workspaceRoot);
+        }
+    }
+
+    private bool IsContributionsEnabledLock(string? workspaceRoot)
+    {
+        if (!_contributionsEnabled) return false;
+        if (string.IsNullOrWhiteSpace(workspaceRoot)) return true;
+        var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+        return !_workspaceContributionsEnabled.TryGetValue(normalized, out var enabled) || enabled;
+    }
+
+    internal string? GetPluginWorkspaceRootLock(string pluginId) =>
+        _descriptors.FirstOrDefault(descriptor => descriptor.Id == pluginId)?.WorkspaceRoot;
+
+    private bool IsPluginVisibleToWorkspaceLock(string pluginId, string? workspaceRoot)
+    {
+        if (!IsContributionsEnabledLock(workspaceRoot) || !IsPluginActiveLock(pluginId)) return false;
+        var ownerWorkspaceRoot = GetPluginWorkspaceRootLock(pluginId);
+        if (ownerWorkspaceRoot is null) return true;
+        if (string.IsNullOrWhiteSpace(workspaceRoot)) return false;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(WorkspaceRegistry.NormalizePath(workspaceRoot), ownerWorkspaceRoot, comparison);
+    }
+
+    private bool IsPluginVisibleToWorkspace(string pluginId, string? workspaceRoot)
+    {
+        lock (_gate) return IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot);
+    }
+
+    internal SandboxRoots[] SnapshotSandboxProfiles(string? workspaceRoot = null)
+    {
+        lock (_gate)
+        {
+            if (!IsContributionsEnabledLock(workspaceRoot) || _lifetime.IsCancellationRequested) return [];
             return PublishedDescriptorsLock()
+                .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot))
                 .SelectMany(item => item.Extensions)
                 .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
                 .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
         }
     }
 
-    /// <summary>Enables or disables plugin contributions process-wide. The plugin host keeps
-    /// running while Agent-facing snapshots and hooks are gated consistently.</summary>
-    internal void SetContributionsEnabled(bool enabled)
+    /// <summary>Enables or disables plugin contributions host-wide or for one workspace. The
+    /// plugin host keeps running while all Agent-facing snapshots and hooks are gated consistently.</summary>
+    internal void SetContributionsEnabled(bool enabled, string? workspaceRoot = null)
     {
         lock (_gate)
         {
-            if (_contributionsEnabled == enabled) return;
-            _contributionsEnabled = enabled;
-            _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
-            BumpAllPluginLifecyclesLock();
+            if (!string.IsNullOrWhiteSpace(workspaceRoot))
+            {
+                var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+                if (_workspaceContributionsEnabled.TryGetValue(normalized, out var current) && current == enabled)
+                    return;
+                _workspaceContributionsEnabled[normalized] = enabled;
+            }
+            else
+            {
+                if (_contributionsEnabled == enabled) return;
+                _contributionsEnabled = enabled;
+                _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
+                BumpAllPluginLifecyclesLock();
+            }
         }
         BumpGenerationEpoch();
-        _skillCatalog?.SetPluginContributionsEnabled(enabled);
+        _skillCatalog?.SetPluginContributionsEnabled(enabled, workspaceRoot);
         _logger.LogInformation(
-            "Plugin contributions are {State}.", enabled ? "enabled" : "disabled");
+            "Plugin contributions{Scope} are {State}.",
+            string.IsNullOrWhiteSpace(workspaceRoot) ? string.Empty : $" for '{workspaceRoot}'",
+            enabled ? "enabled" : "disabled");
     }
 
     /// <summary>Republishes the active contribution set after a live configuration
@@ -1702,13 +1759,20 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <summary>Completes after registry-triggered contribution passes have drained.</summary>
     internal Task ContributionsIdle => _contributions.FlightIdle;
 
-    /// <summary>Acquires leases for plugin-discovered MCP servers that are ready.</summary>
+    /// <summary>Acquires leases for plugin-discovered MCP servers that are ready and visible
+    /// to <paramref name="workspaceRoot" />.</summary>
+    public Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
+        CancellationToken cancellationToken) =>
+        AcquireDynamicMcpLeasesAsync(workspaceRoot: null, cancellationToken);
+
     public async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
+        string? workspaceRoot,
         CancellationToken cancellationToken)
     {
-        if (!_contributionsEnabled) return [];
+        if (!IsContributionsEnabled(workspaceRoot)) return [];
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
-        return Volatile.Read(ref _dynamicMcpCoordinator)?.AcquireLeases() ?? [];
+        return Volatile.Read(ref _dynamicMcpCoordinator)?
+            .AcquireLeases(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) ?? [];
     }
 
     /// <summary>Status snapshot of the plugin-discovered MCP servers (ADR 0033): the

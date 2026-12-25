@@ -1,4 +1,5 @@
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 
 namespace Maieutics.Configuration;
@@ -7,7 +8,8 @@ namespace Maieutics.Configuration;
 /// process-local preset override, reading directly from pure configuration.</summary>
 internal sealed class RuntimePermissionLayers(
     IMaieuticsRuntimeConfiguration configuration,
-    PermissionOverrideRegistry overrides) : IPermissionLayerSource
+    PermissionOverrideRegistry overrides,
+    SessionWorkspaceRouter workspaces) : IPermissionLayerSource
 {
     private readonly Lock _gate = new();
     private PermissionPreset? _presetOverride;
@@ -36,6 +38,13 @@ internal sealed class RuntimePermissionLayers(
     PermissionLayer? IPermissionLayerSource.AppDefaults => configuration.AppPermissionsDefaults;
 
     PermissionLayer? IPermissionLayerSource.WorkspaceProfile => configuration.WorkspacePermissionsProfile;
+
+    PermissionLayer? IPermissionLayerSource.GetWorkspaceProfile(AgentSessionId? sessionId)
+    {
+        return workspaces.TryResolve(sessionId) is { } workspace
+            ? workspaces.Registry.GetWorkspacePermissionsProfile(workspace.RootPath)
+            : null;
+    }
 
     PermissionPreset IPermissionLayerSource.Preset
     {

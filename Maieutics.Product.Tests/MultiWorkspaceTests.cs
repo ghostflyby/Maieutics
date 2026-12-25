@@ -1,12 +1,15 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.DenoExecution;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Mcp;
 using Maieutics.Memory;
+using Maieutics.Permissions;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
 using Maieutics.Skills;
@@ -127,7 +130,7 @@ public sealed class MultiWorkspaceTests
         var bearer = discovery.GetProperty("token").GetString() ?? throw new InvalidOperationException("Missing token.");
         using var client = new HttpClient { BaseAddress = new Uri(baseUrl) };
         client.DefaultRequestHeaders.Authorization =
-            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
+            new AuthenticationHeaderValue("Bearer", bearer);
 
         var capabilities = await client.GetFromJsonAsync<JsonElement>("/v1/agent/capabilities", token);
         Assert.Equal(1, capabilities.GetProperty("workspaces").GetProperty("version").GetInt32());
@@ -311,10 +314,11 @@ public sealed class MultiWorkspaceTests
             .ToHashSet(StringComparer.Ordinal);
         Assert.Equal(workspacesBeforeConflict, workspacesAfterConflict);
 
-        // MCP workspace roots source exposes all known workspace roots.
-        var mcpRoots = host.Services.GetRequiredService<IMcpWorkspaceRootsSource>().GetRootPaths();
-        Assert.Contains(rootA, mcpRoots);
-        Assert.Contains(rootB, mcpRoots);
+        // MCP workspace roots source resolves per session and never leaks all workspaces unattributed.
+        var mcpRootsSource = host.Services.GetRequiredService<IMcpWorkspaceRootsSource>();
+        Assert.Null(mcpRootsSource.GetRootPath());
+        Assert.Equal(rootA, mcpRootsSource.GetRootPath(idA));
+        Assert.Equal(rootB, mcpRootsSource.GetRootPath(idB));
 
         // Unmounting a project from workspace A does not affect workspace B.
         using (var unmountA = await client.PostAsJsonAsync(
@@ -688,6 +692,242 @@ public sealed class MultiWorkspaceTests
         Assert.Contains(catalog.Current.Skills, static s => s.Name == "plugin-skill");
         registry.SetPluginContributionsEnabled(false);
         Assert.DoesNotContain(catalog.Current.Skills, static s => s.Name == "plugin-skill");
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PerWorkspacePermissionsAndPluginCapabilitiesEnforceSessionIsolation()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-permissions");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var externalRoot = Directory.CreateDirectory(Path.Combine(area.Path, "external-repo")).FullName;
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+
+        await using var registry = new WorkspaceRegistry(
+            paths,
+            new SkillsOptions { Enabled = false },
+            TimeProvider.System,
+            NullLogger<SkillCatalog>.Instance);
+        using var sessionRegistry = new AgentSessionRegistry(familiesRoot: null, storeFactory: null);
+        var router = new SessionWorkspaceRouter(registry, sessionRegistry);
+        var overrides = new PermissionOverrideRegistry();
+        var layerSource = new ScopedTestPermissionLayers(router, overrides);
+        var acquirer = new PermissionPolicyAcquirer(
+            () => layerSource,
+            new WorkspacePermissionVariableSource(router));
+
+        var sessionA = AgentSessionId.Create();
+        var sessionB = AgentSessionId.Create();
+        var workspaceA = router.CreateAndBindManaged(sessionA, name: "ws-a");
+        var workspaceB = router.BindWorkspaceRoot(sessionB, externalRoot);
+
+        var fileA = Path.Combine(workspaceA.RootPath, "secret.txt");
+        var fileB = Path.Combine(workspaceB.RootPath, "secret.txt");
+        await File.WriteAllTextAsync(fileA, "alpha", token);
+        await File.WriteAllTextAsync(fileB, "beta", token);
+
+        // Managed workspace reads its own .maieutics/permissions.json; external workspace ignores untrusted repo .maieutics/permissions.json.
+        await File.WriteAllTextAsync(
+            registry.GetPermissionsProfilePath(workspaceA.RootPath),
+            """{"default":"main","sets":{"main":{"read":{"deny":["${var.workspace}/secret.txt"]}}}}""",
+            token);
+        Directory.CreateDirectory(Path.Combine(externalRoot, ".maieutics"));
+        await File.WriteAllTextAsync(
+            Path.Combine(externalRoot, ".maieutics", "permissions.json"),
+            """{"default":"main","sets":{"main":{"read":{"deny":["${var.workspace}/secret.txt"]}}}}""",
+            token);
+
+        var capabilities = new PluginWorkspaceCapabilities(router, acquirer);
+        var deniedA = await Assert.ThrowsAsync<PluginCapabilityException>(() => capabilities.ExecuteAsync(
+            "test-plugin",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "readText",
+                uri = "workspace://local/secret.txt",
+                sessionId = sessionA.Value.ToString("N")
+            }),
+            token));
+        Assert.Equal("workspace_read_forbidden", deniedA.Code);
+
+        // External repo's untrusted .maieutics/permissions.json did not apply.
+        var readB = await capabilities.ExecuteAsync(
+            "test-plugin",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "readText",
+                uri = "workspace://local/secret.txt",
+                sessionId = sessionB.Value.ToString("N")
+            }),
+            token);
+        Assert.Equal("beta", readB.GetProperty("text").GetString());
+
+        // Authoritative external permissions.json under .external-state/ IS enforced, as are session overrides.
+        var externalPermsPath = registry.GetPermissionsProfilePath(workspaceB.RootPath);
+        if (Path.GetDirectoryName(externalPermsPath) is { } externalPermsDir)
+            Directory.CreateDirectory(externalPermsDir);
+        await File.WriteAllTextAsync(
+            externalPermsPath,
+            """{"default":"main","sets":{"main":{"read":{"deny":["${var.workspace}/secret.txt"]}}}}""",
+            token);
+        var deniedB = await Assert.ThrowsAsync<PluginCapabilityException>(() => capabilities.ExecuteAsync(
+            "test-plugin",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "readText",
+                uri = "workspace://local/secret.txt",
+                sessionId = sessionB.Value.ToString("N")
+            }),
+            token));
+        Assert.Equal("workspace_read_forbidden", deniedB.Code);
+
+        // Session-level override (using ${var.workspace}) is enforced inside plugin workspace.read.
+        var noteA = Path.Combine(workspaceA.RootPath, "note.txt");
+        await File.WriteAllTextAsync(noteA, "session-note", token);
+        overrides.Set(sessionA, new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Read] = new() { Deny = ["${var.workspace}/note.txt"] }
+            }
+        });
+        var overrideDenied = await Assert.ThrowsAsync<PluginCapabilityException>(() => capabilities.ExecuteAsync(
+            "test-plugin",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "readText",
+                uri = "workspace://local/note.txt",
+                sessionId = sessionA.Value.ToString("N")
+            }),
+            token));
+        Assert.Equal("workspace_read_forbidden", overrideDenied.Code);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task McpRootsAttributionAndWorkspacePluginLayerIsolatePerWorkspace()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-mcp-plugins");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+
+        await using var registry = new WorkspaceRegistry(
+            paths,
+            new SkillsOptions { Enabled = false },
+            TimeProvider.System,
+            NullLogger<SkillCatalog>.Instance);
+        using var sessionRegistry = new AgentSessionRegistry(familiesRoot: null, storeFactory: null);
+        var router = new SessionWorkspaceRouter(registry, sessionRegistry);
+
+        var sessionA = AgentSessionId.Create();
+        var sessionB = AgentSessionId.Create();
+        var workspaceA = router.CreateAndBindManaged(sessionA, name: "alpha");
+        var workspaceB = router.CreateAndBindManaged(sessionB, name: "beta");
+
+        // MCP roots source never leaks all workspaces in unattributed mode, and attributes per in-flight call.
+        var rootsSource = new WorkspaceRootsSource(router);
+        Assert.Null(rootsSource.GetRootPath());
+        Assert.Equal(workspaceA.RootPath, rootsSource.GetRootPath(sessionA));
+        Assert.Equal(workspaceB.RootPath, rootsSource.ResolveRequiredRootPath(sessionB));
+
+        var coordinator = new McpElicitationCoordinator(presenter: null, NullLogger.Instance);
+        var callA = AgentToolCallId.Create();
+        var callB = AgentToolCallId.Create();
+        coordinator.RegisterCall(callA, sessionA, workspaceRoot: workspaceA.RootPath);
+        Assert.True(coordinator.TryAttributeWorkspaceRoot(out var attributed, out var ambiguous));
+        Assert.False(ambiguous);
+        Assert.Equal(workspaceA.RootPath, attributed);
+
+        // Concurrent calls from two different workspaces fail closed (ambiguous = true).
+        coordinator.RegisterCall(callB, sessionB, workspaceRoot: workspaceB.RootPath);
+        Assert.False(coordinator.TryAttributeWorkspaceRoot(out var mixedRoot, out var mixedAmbiguous));
+        Assert.True(mixedAmbiguous);
+        Assert.Null(mixedRoot);
+        coordinator.UnregisterCall(callA);
+        Assert.True(coordinator.TryAttributeWorkspaceRoot(out var onlyB, out var onlyBAmbiguous));
+        Assert.False(onlyBAmbiguous);
+        Assert.Equal(workspaceB.RootPath, onlyB);
+        coordinator.UnregisterCall(callB);
+
+        // Workspace-scoped plugin skills and per-workspace enablement stay isolated between workspaces.
+        var catalogA = registry.GetSkillCatalog(workspaceA.RootPath);
+        var catalogB = registry.GetSkillCatalog(workspaceB.RootPath);
+        var globalSkill = new SkillDescriptor("global-skill", "Global", SkillSource.PluginPublished, "/", null, null, "g");
+        var alphaSkill = new SkillDescriptor("alpha-skill", "Alpha", SkillSource.PluginPublished, workspaceA.RootPath, null, null, "a");
+        registry.UpdatePluginSkillContribution("user:global", [globalSkill], ownerWorkspaceRoot: null);
+        registry.UpdatePluginSkillContribution("workspace:alpha/local", [alphaSkill], ownerWorkspaceRoot: workspaceA.RootPath);
+
+        Assert.Contains(catalogA.Current.Skills, static s => s.Name == "global-skill");
+        Assert.Contains(catalogA.Current.Skills, static s => s.Name == "alpha-skill");
+        Assert.Contains(catalogB.Current.Skills, static s => s.Name == "global-skill");
+        Assert.DoesNotContain(catalogB.Current.Skills, static s => s.Name == "alpha-skill");
+
+        registry.SetPluginContributionsEnabled(false, workspaceA.RootPath);
+        Assert.DoesNotContain(catalogA.Current.Skills, static s => s.Name == "global-skill");
+        Assert.DoesNotContain(catalogA.Current.Skills, static s => s.Name == "alpha-skill");
+        Assert.Contains(catalogB.Current.Skills, static s => s.Name == "global-skill");
+
+        // Workspace-layer plugin discovery loads <workspace>/.maieutics/plugins with Workspace scope.
+        var workspacePluginsDir = Path.Combine(workspaceA.RootPath, WorkspaceHome.StateDirectoryName, "plugins");
+        Directory.CreateDirectory(workspacePluginsDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(workspacePluginsDir, "deno.json"),
+            """{"name":"@test/ws-plugin","version":"0.1.0"}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(workspacePluginsDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+
+        var discovery = new PluginDiscovery(
+            Path.Combine(area.Path, "user-plugins"),
+            "deno",
+            new PluginHostModule(new DenoModuleCache(paths)),
+            includeBuiltInPlugins: false,
+            manifestVariables: null,
+            logger: NullLogger.Instance,
+            workspaceRootsAccessor: registry.ListKnownRoots);
+        var watcher = new PluginWatcherReloadCoordinator(
+            new Lock(),
+            new Lock(),
+            Path.Combine(area.Path, "user-plugins"),
+            manifestVariables: null,
+            TimeProvider.System,
+            NullLogger.Instance,
+            new PluginApprovalCoordinator(
+                new Lock(),
+                new SemaphoreSlim(1, 1),
+                [],
+                Path.Combine(area.Path, "plugin-data"),
+                null,
+                TimeProvider.System,
+                NullLogger.Instance,
+                static () => { },
+                static _ => Task.CompletedTask),
+            [],
+            static () => false,
+            static (_, _, _) => Task.CompletedTask,
+            static () => false,
+            static () => Task.CompletedTask,
+            static () => null);
+        var plan = await discovery.DiscoverPluginsAsync(watcher, token);
+        var discoveredWorkspacePlugin = Assert.Single(
+            plan.Enabled,
+            descriptor => descriptor.Scope == PluginScope.Workspace);
+        Assert.Equal(workspaceA.RootPath, discoveredWorkspacePlugin.WorkspaceRoot);
+        Assert.StartsWith("workspace:", discoveredWorkspacePlugin.Id, StringComparison.Ordinal);
+    }
+
+    private sealed class ScopedTestPermissionLayers(
+        SessionWorkspaceRouter workspaces,
+        PermissionOverrideRegistry overrides) : IPermissionLayerSource
+    {
+        public PermissionLayer? AppDefaults => null;
+        public PermissionLayer? WorkspaceProfile => null;
+        public PermissionLayer? GetWorkspaceProfile(AgentSessionId? sessionId) =>
+            workspaces.TryResolve(sessionId) is { } workspace
+                ? workspaces.Registry.GetWorkspacePermissionsProfile(workspace.RootPath)
+                : null;
+        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => overrides.TryGet(sessionId);
     }
 
     private static async Task<(string Id, string WorkspaceRoot)> CreateSessionAsync(

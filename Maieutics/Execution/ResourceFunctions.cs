@@ -10,7 +10,7 @@ namespace Maieutics.Execution;
 /// read entry stays <c>read_text</c> in <see cref="WorkspaceFunctions"/>; this class
 /// adds discovery. Registered as built-in tools and as script tools, so Deno
 /// children and plugins can enumerate the same catalog the model sees.</summary>
-internal sealed class ResourceFunctions
+internal sealed class ResourceFunctions(ResourceRegistry registry)
 {
     private static readonly JsonSerializerOptions SerializerOptions =
         new(ResourceJsonSerializerContext.Default.Options)
@@ -18,28 +18,23 @@ internal sealed class ResourceFunctions
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         };
 
-    private readonly ResourceRegistry _registry;
+    internal IReadOnlyList<AIFunction> Functions { get; } = BuildFunctions(registry);
 
-    public ResourceFunctions(ResourceRegistry registry)
-    {
-        _registry = registry;
-
-        Functions =
+    private static IReadOnlyList<AIFunction> BuildFunctions(ResourceRegistry registry) =>
         [
             AIFunctionFactory.Create(
-                (Func<AIFunctionArguments, CancellationToken, ValueTask<ResourceCatalogResult>>)ListResourcesAsync,
+                (Func<AIFunctionArguments, CancellationToken, ValueTask<ResourceCatalogResult>>)
+                ((arguments, cancellationToken) => ListResourcesAsync(registry, arguments, cancellationToken)),
                 BuiltInToolClassifications.Options(
                     "list_resources",
                     "Lists virtual resources and resource templates exposed by registered " +
                     "providers, such as MCP servers. File reads use list_directory instead.",
                     SerializerOptions))
         ];
-    }
-
-    internal IReadOnlyList<AIFunction> Functions { get; }
 
     [Description("Lists virtual resources and resource templates from registered providers.")]
-    private async ValueTask<ResourceCatalogResult> ListResourcesAsync(
+    private static async ValueTask<ResourceCatalogResult> ListResourcesAsync(
+        ResourceRegistry registry,
         AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
@@ -49,8 +44,8 @@ internal sealed class ResourceFunctions
                             AgentSessionId.TryParse(text, out var parsed)
                 ? parsed
                 : (AgentSessionId?)null;
-            var resources = await _registry.ListCatalogAsync(cancellationToken, sessionId).ConfigureAwait(false);
-            return new ResourceCatalogResult(resources, _registry.GetConflicts());
+            var resources = await registry.ListCatalogAsync(cancellationToken, sessionId).ConfigureAwait(false);
+            return new ResourceCatalogResult(resources, registry.GetConflicts());
         }
         catch (ResourceException exception)
         {

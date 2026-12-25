@@ -14,7 +14,6 @@ internal sealed partial class PluginHostManager
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         try
         {
@@ -37,7 +36,7 @@ internal sealed partial class PluginHostManager
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!_contributionsEnabled) return new SessionTitleCallResult(false, null);
+        if (!IsContributionsEnabled(context.WorkspaceRoot)) return new SessionTitleCallResult(false, null);
         CancellationToken generation;
         PluginDescriptor? descriptor;
         lock (_lifecycleGate)
@@ -49,7 +48,7 @@ internal sealed partial class PluginHostManager
         {
             descriptor = _contributions.ActiveDescriptors.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id, providerId, StringComparison.Ordinal) &&
-                IsPluginActiveLock(candidate.Id) &&
+                IsPluginVisibleToWorkspaceLock(candidate.Id, context.WorkspaceRoot) &&
                 candidate.Extensions.Any(static entry => entry.Kind == ReplExtensionPointName.SessionTitle));
         }
 

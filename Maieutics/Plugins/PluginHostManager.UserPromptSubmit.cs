@@ -24,13 +24,14 @@ internal sealed partial class PluginHostManager
         UserPromptSubmitEvaluateRequest request,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
         Contributions.ContributionCoordinator.Export[] hooks;
         lock (_gate)
         {
-            if (!_contributionsEnabled) return new UserPromptSubmitEvaluation(true);
-            hooks = _contributions.ExportsFor(ReplExtensionPointName.UserPromptSubmit).ToArray();
+            if (!IsContributionsEnabledLock(request.WorkspaceRoot)) return new UserPromptSubmitEvaluation(true);
+            hooks = _contributions.ExportsFor(ReplExtensionPointName.UserPromptSubmit)
+                .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, request.WorkspaceRoot))
+                .ToArray();
         }
 
         if (hooks.Length == 0) return new UserPromptSubmitEvaluation(true);

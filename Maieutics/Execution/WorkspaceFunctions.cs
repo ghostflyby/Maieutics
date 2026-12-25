@@ -6,9 +6,14 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Maieutics.Agent;
 using Maieutics.Permissions;
+using Maieutics.Persistence;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Execution;
+
+/// <summary>Host-level object-store availability wrapper so DI always provides a non-nullable
+/// contract even in ephemeral hosts where object persistence is disabled.</summary>
+internal sealed record AgentObjectStoreSlot(ObjectStore? Store);
 
 internal sealed class WorkspaceFunctions
 {
@@ -49,18 +54,18 @@ internal sealed class WorkspaceFunctions
         ResourceRegistry resources,
         IWorkspaceIoBridge bridge,
         PermissionPolicyAcquirer acquirer,
-        IAgentObjectStore? imageStore = null)
+        AgentObjectStoreSlot objectStore)
+        : this(
+            workspaces,
+            resources,
+            bridge,
+            acquirer,
+            objectStore.Store,
+            DefaultMaximumFiles,
+            DefaultMaximumDirectoryEntries,
+            DefaultMaximumFileBytes,
+            DefaultMaximumSearchBytes)
     {
-        _workspaces = workspaces;
-        _resources = resources;
-        _bridge = bridge;
-        _acquirer = acquirer;
-        _images = imageStore;
-        _maximumFiles = DefaultMaximumFiles;
-        _maximumDirectoryEntries = DefaultMaximumDirectoryEntries;
-        _maximumFileBytes = DefaultMaximumFileBytes;
-        _maximumSearchBytes = DefaultMaximumSearchBytes;
-        Functions = BuildFunctions();
     }
 
     internal WorkspaceFunctions(
@@ -73,16 +78,39 @@ internal sealed class WorkspaceFunctions
         IWorkspaceIoBridge? bridge = null,
         PermissionPolicyAcquirer? acquirer = null,
         IAgentObjectStore? imageStore = null)
+        : this(
+            SessionWorkspaceRouter.Fixed(workspace),
+            resources,
+            bridge,
+            acquirer,
+            imageStore,
+            maximumFiles,
+            maximumDirectoryEntries,
+            maximumFileBytes,
+            maximumSearchBytes)
     {
-        _workspaces = SessionWorkspaceRouter.Fixed(workspace);
-        _resources = resources;
-        _bridge = bridge;
-        _acquirer = acquirer;
-        _images = imageStore;
+    }
+
+    private WorkspaceFunctions(
+        SessionWorkspaceRouter workspaces,
+        ResourceRegistry? resources,
+        IWorkspaceIoBridge? bridge,
+        PermissionPolicyAcquirer? acquirer,
+        IAgentObjectStore? imageStore,
+        int maximumFiles,
+        int maximumDirectoryEntries,
+        int maximumFileBytes,
+        long maximumSearchBytes)
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumFiles);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumDirectoryEntries);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumFileBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumSearchBytes);
+        _workspaces = workspaces;
+        _resources = resources;
+        _bridge = bridge;
+        _acquirer = acquirer;
+        _images = imageStore;
         _maximumFiles = maximumFiles;
         _maximumDirectoryEntries = maximumDirectoryEntries;
         _maximumFileBytes = maximumFileBytes;

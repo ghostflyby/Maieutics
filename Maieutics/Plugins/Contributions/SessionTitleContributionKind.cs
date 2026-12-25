@@ -8,7 +8,8 @@ internal sealed record SessionTitleContext(
     string InitialRequest,
     string? LatestAnswer,
     string? CurrentTitle,
-    string? Profile = null);
+    string? Profile = null,
+    string? WorkspaceRoot = null);
 
 /// <summary>Whether a provider ran and, when it did, its title result.</summary>
 internal sealed record SessionTitleCallResult(bool Executed, string? Title, bool TimedOut = false);

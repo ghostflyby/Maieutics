@@ -23,7 +23,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
 
     private readonly IMaieuticsRuntimeConfiguration? _configuration;
     private readonly Settings? _fixedSettings;
-    private readonly Func<SandboxRoots[]>? _profiles;
+    private readonly Func<AgentSessionId?, SandboxRoots[]>? _profiles;
 
     private Settings CurrentSettings()
     {
@@ -48,7 +48,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 .ToArray());
     }
 
-    private SandboxRoots[] Profiles() => _profiles?.Invoke() ?? [];
+    private SandboxRoots[] Profiles(AgentSessionId? sessionId) => _profiles?.Invoke(sessionId) ?? [];
 
     private readonly Func<string?> _locateSeatbelt;
     private readonly Func<string> _createTemporaryDirectory;
@@ -72,7 +72,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             ? WorkspacePermissionSurface.MountedProjectRoots(workspace.Capture())
             : [];
         _workspaceRoot = sessionId => workspaces.TryResolve(sessionId)?.Capture().RootPath;
-        _profiles = pluginHosts.SnapshotSandboxProfiles;
+        _profiles = sessionId => pluginHosts.SnapshotSandboxProfiles(workspaces.TryResolve(sessionId)?.RootPath);
     }
 
     internal PolicyProcessSandboxPolicy(
@@ -96,7 +96,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             (static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName);
         _trustedProjectRoots = trustedProjectRoots is null ? null : _ => trustedProjectRoots();
         _workspaceRoot = workspaceRoot is null ? null : _ => workspaceRoot();
-        _profiles = profiles;
+        _profiles = profiles is null ? null : _ => profiles();
         _fixedSettings = new Settings(mode, readMode, locateBubblewrap ?? (() => LocateBubblewrap(bubblewrapPath)), buildCachePaths?
             .Where(static path => !string.IsNullOrWhiteSpace(path))
             .Select(Path.GetFullPath)
@@ -115,7 +115,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         if (OperatingSystem.IsMacOS()) writableRoots.Add("/tmp");
         if (_trustedProjectRoots?.Invoke(sessionId) is { } projects) writableRoots.AddRange(projects);
         writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
-        writableRoots.AddRange(Profiles().SelectMany(item => item.CacheRoots).Where(Directory.Exists));
+        writableRoots.AddRange(Profiles(sessionId).SelectMany(item => item.CacheRoots).Where(Directory.Exists));
         var protectedPaths = _protectedPaths.Concat(_optionalProtectedPaths)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -223,7 +223,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             temporaryDirectory = _createTemporaryDirectory();
             var profile = Classify(policy, executable, arguments, temporaryDirectory, workingDirectory,
                 settings.ReadMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths,
-                _trustedProjectRoots?.Invoke(sessionId), settings.BuildCachePaths, Profiles());
+                _trustedProjectRoots?.Invoke(sessionId), settings.BuildCachePaths, Profiles(sessionId));
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);

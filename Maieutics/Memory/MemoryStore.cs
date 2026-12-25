@@ -62,14 +62,13 @@ internal sealed class MemoryStore
     internal MemoryStore(string path, Func<string?> projectAccessor)
         : this(path, _ => projectAccessor())
     {
-        ArgumentNullException.ThrowIfNull(projectAccessor);
     }
 
     internal MemoryStore(string path, Func<AgentSessionId?, string?> projectAccessor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
-        _projectAccessor = projectAccessor ?? throw new ArgumentNullException(nameof(projectAccessor));
+        _projectAccessor = projectAccessor;
     }
 
     /// <summary>Lists one scope's notes, oldest first.</summary>

@@ -50,7 +50,7 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
     private const int MaximumSlugLength = 32;
     private const int MaximumLabelLength = 200;
 
-    private static readonly StringComparer PathComparer =
+    private static StringComparer PathComparer =>
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private readonly Lock _gate = new();
@@ -134,11 +134,11 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
             return null;
         }
 
+        if (_fixedWorkspace is not null)
+            return PathComparer.Equals(normalized, _managedRoot) ? _fixedWorkspace : null;
+
         lock (_gate)
         {
-            if (_fixedWorkspace is not null)
-                return PathComparer.Equals(normalized, _managedRoot) ? _fixedWorkspace : null;
-
             EnsureDiscoveredLocked();
             if (PathComparer.Equals(normalized, _managedRoot))
             {
@@ -172,11 +172,11 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         var trimmedEditorId = editorWorkspaceId.Trim();
         var effectiveLabel = NormalizeLabel(label, DeriveFallbackLabel(trimmedEditorId));
 
+        if (_fixedWorkspace is not null) return _fixedWorkspace;
+
         Workspace created;
         lock (_gate)
         {
-            if (_fixedWorkspace is not null) return _fixedWorkspace;
-
             EnsureDiscoveredLocked();
             foreach (var (root, metadata) in _metadataByRoot)
             {
@@ -208,11 +208,11 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
     /// strategy.</summary>
     internal Workspace CreateManaged(string? name = null, string? label = null, bool failIfExists = false)
     {
+        if (_fixedWorkspace is not null) return _fixedWorkspace;
+
         Workspace created;
         lock (_gate)
         {
-            if (_fixedWorkspace is not null) return _fixedWorkspace;
-
             EnsureDiscoveredLocked();
             string directoryName;
             string effectiveLabel;
@@ -261,11 +261,11 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         if (pathRoot is not null && PathComparer.Equals(NormalizePath(pathRoot), normalized))
             throw new ArgumentException("A filesystem root cannot be used as a workspace home.", nameof(rootPath));
 
+        if (_fixedWorkspace is not null) return _fixedWorkspace;
+
         Workspace opened;
         lock (_gate)
         {
-            if (_fixedWorkspace is not null) return _fixedWorkspace;
-
             EnsureDiscoveredLocked();
             if (PathComparer.Equals(normalized, _managedRoot))
                 throw new ArgumentException(
@@ -308,9 +308,10 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
         if (string.IsNullOrWhiteSpace(rootPath)) return rootPath;
         if (!Path.IsPathFullyQualified(rootPath)) return rootPath;
         var normalized = NormalizePath(rootPath);
+        if (_fixedWorkspace is not null) return rootPath;
+
         lock (_gate)
         {
-            if (_fixedWorkspace is not null) return rootPath;
             EnsureDiscoveredLocked();
             if (PathComparer.Equals(normalized, _managedRoot))
             {
@@ -327,11 +328,14 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
     /// skipped without removing their persisted bookmarks.</summary>
     internal IReadOnlyList<(WorkspaceInfo Info, Workspace Workspace)> ListWorkspaces()
     {
+        if (_fixedWorkspace is { } fixedWorkspace)
+        {
+            lock (_gate)
+                return [(BuildInfoLocked(_managedRoot), fixedWorkspace)];
+        }
+
         lock (_gate)
         {
-            if (_fixedWorkspace is not null)
-                return [(BuildInfoLocked(_managedRoot), _fixedWorkspace)];
-
             EnsureDiscoveredLocked();
             RefreshManagedDiscoveryLocked();
 
@@ -355,10 +359,10 @@ internal sealed class WorkspaceRegistry(ApplicationPaths paths)
     /// <summary>Returns all currently available workspace root paths for multi-root consumers such as MCP.</summary>
     internal IReadOnlyList<string> ListKnownRoots()
     {
+        if (_fixedWorkspace is { } fixedWorkspace) return [fixedWorkspace.RootPath];
+
         lock (_gate)
         {
-            if (_fixedWorkspace is not null) return [_fixedWorkspace.RootPath];
-
             EnsureDiscoveredLocked();
             RefreshManagedDiscoveryLocked();
             return _metadataByRoot.Keys

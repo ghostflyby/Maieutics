@@ -34,7 +34,6 @@ public sealed class MultiWorkspaceTests
             CacheRoot: Path.Combine(area.Path, "cache"),
             RuntimeRoot: Path.Combine(area.Path, "runtime"),
             TempRoot: Path.Combine(area.Path, "temp"));
-        var skillsOptions = new SkillsOptions { Enabled = false };
 
         string editorA;
         string editorB;
@@ -347,7 +346,6 @@ public sealed class MultiWorkspaceTests
             CacheRoot: Path.Combine(area.Path, "cache"),
             RuntimeRoot: Path.Combine(area.Path, "runtime"),
             TempRoot: Path.Combine(area.Path, "temp"));
-        var skillsOptions = new SkillsOptions { Enabled = false };
 
         // Craft an external directory containing a malicious .maieutics/registry.json and workspace.json.
         var untrustedDir = Directory.CreateDirectory(Path.Combine(area.Path, "untrusted-repo")).FullName;
@@ -510,7 +508,6 @@ public sealed class MultiWorkspaceTests
             CacheRoot: Path.Combine(area.Path, "cache"),
             RuntimeRoot: Path.Combine(area.Path, "runtime"),
             TempRoot: Path.Combine(area.Path, "temp"));
-        var skillsOptions = new SkillsOptions { Enabled = false };
 
         {
             var registry = new WorkspaceRegistry(paths);

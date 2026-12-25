@@ -71,8 +71,10 @@ internal sealed class MemoryStore
         _projectAccessor = projectAccessor;
     }
 
-    internal string? ResolveProjectWorkspaceRoot(AgentSessionId? sessionId) =>
-        _projectAccessor(sessionId);
+    internal string? ResolveProjectWorkspaceRoot(AgentSessionId? sessionId)
+    {
+        lock (_gate) return _projectAccessor(sessionId);
+    }
 
     /// <summary>Lists one scope's notes, oldest first.</summary>
     internal IReadOnlyList<MemoryNote> List(

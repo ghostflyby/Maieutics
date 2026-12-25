@@ -9,7 +9,9 @@ namespace Maieutics.Plugins;
 
 internal sealed partial class PluginHostManager
 {
-    internal AgentLifecycleHook? CaptureAgentHooks(string? workspaceRoot = null)
+    internal AgentLifecycleHook? CaptureAgentHooks() => ForWorkspace(null).CaptureAgentHooks();
+
+    private AgentLifecycleHook? CaptureAgentHooksCore(string? workspaceRoot)
     {
         lock (_gate)
         {
@@ -72,7 +74,9 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    internal AgentTurnStopHook? CaptureTurnStopHook(string? workspaceRoot = null)
+    internal AgentTurnStopHook? CaptureTurnStopHook() => ForWorkspace(null).CaptureTurnStopHook();
+
+    private AgentTurnStopHook? CaptureTurnStopHookCore(string? workspaceRoot)
     {
         lock (_gate)
         {
@@ -170,7 +174,10 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    internal AgentToolPostInvokeTransformHook? CaptureToolPostInvokeTransformHook(string? workspaceRoot = null)
+    internal AgentToolPostInvokeTransformHook? CaptureToolPostInvokeTransformHook() =>
+        ForWorkspace(null).CaptureToolPostInvokeTransformHook();
+
+    private AgentToolPostInvokeTransformHook? CaptureToolPostInvokeTransformHookCore(string? workspaceRoot)
     {
         lock (_gate)
         {
@@ -365,7 +372,10 @@ internal sealed partial class PluginHostManager
         return text[..length] + "…";
     }
 
-    internal AgentToolPreInvokeHook? CaptureToolPreInvokeHook(string? workspaceRoot = null)
+    internal AgentToolPreInvokeHook? CaptureToolPreInvokeHook() =>
+        ForWorkspace(null).CaptureToolPreInvokeHook();
+
+    private AgentToolPreInvokeHook? CaptureToolPreInvokeHookCore(string? workspaceRoot)
     {
         lock (_gate)
         {

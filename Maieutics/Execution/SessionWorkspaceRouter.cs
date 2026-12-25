@@ -1,7 +1,6 @@
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Skills;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Execution;
 
@@ -20,7 +19,7 @@ internal sealed class SessionWorkspaceRouter
     private readonly WorkspaceSkillCatalogRegistry? _skillCatalogs;
     private readonly AgentSessionRegistry? _sessionRegistry;
     private readonly Workspace? _fixedWorkspace;
-    private SkillCatalog? _fixedSkillCatalog;
+    private readonly SkillCatalog? _fixedSkillCatalog;
 
     public SessionWorkspaceRouter(
         WorkspaceRegistry registry,
@@ -130,13 +129,7 @@ internal sealed class SessionWorkspaceRouter
     internal SkillCatalog ResolveSkillCatalog(AgentSessionId? sessionId)
     {
         if (_fixedWorkspace is not null)
-        {
-            lock (_allocationGate)
-            {
-                return _fixedSkillCatalog ??= SkillCatalog.Create(
-                    [], TimeProvider.System, NullLogger<SkillCatalog>.Instance, includeBuiltIns: true);
-            }
-        }
+            return _fixedSkillCatalog ?? SkillCatalog.SharedEmptyBuiltIn;
 
         return TryResolve(sessionId) is { } workspace
             ? SkillCatalogs.GetCatalog(workspace.RootPath)

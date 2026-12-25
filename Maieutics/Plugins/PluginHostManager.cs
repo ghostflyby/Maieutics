@@ -282,7 +282,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _workspaceRootsSource = workspaceRootsSource;
         _elicitationPresenter = elicitationPresenter;
         _skillCatalog = skillCatalog;
-        _skillCatalog?.AttachEnablementSource(IsContributionsEnabled);
+        _skillCatalog?.AttachEnablementSource(IsContributionsEnabledCore);
         _manifestVariables = manifestVariables;
         _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, pluginsRoot, _manifestVariables,
             _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
@@ -843,17 +843,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     /// <summary>Returns a workspace-scoped view binding all plugin snapshots, hooks, surfaces,
     /// and dynamic MCP queries to <paramref name="workspaceRoot" />.</summary>
-    internal PluginWorkspaceView ForWorkspace(string? workspaceRoot) => new(this, workspaceRoot);
+    internal WorkspaceView ForWorkspace(string? workspaceRoot) => new(this, workspaceRoot);
 
-    /// <summary>Returns a host-only view exposing BuiltIn and User plugins while excluding all
-    /// workspace-scoped plugins.</summary>
-    internal PluginWorkspaceView HostOnly() => new(this, workspaceRoot: null);
-
-    /// <summary>Returns whether a plugin's HTTP/SSR/actor/form endpoint may be accessed for
-    /// <paramref name="callerWorkspaceRoot" />. Workspace-scoped plugins always require their
-    /// owning workspace's plugin contributions to be enabled and reject mismatched caller
-    /// workspaces.</summary>
-    internal bool IsPluginEndpointAccessible(string pluginId, string? callerWorkspaceRoot = null)
+    private bool IsPluginEndpointAccessibleCore(string pluginId, string? callerWorkspaceRoot)
     {
         if (string.IsNullOrWhiteSpace(pluginId)) return false;
         PluginDescriptor? descriptor;
@@ -866,22 +858,20 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         if (descriptor.Scope == PluginScope.Workspace)
         {
             if (descriptor.WorkspaceRoot is not { Length: > 0 } ownerRoot) return false;
-            if (!IsContributionsEnabled(ownerRoot)) return false;
+            if (!IsContributionsEnabledCore(ownerRoot)) return false;
             return string.IsNullOrWhiteSpace(callerWorkspaceRoot) ||
                    WorkspacePaths.Equals(ownerRoot, callerWorkspaceRoot);
         }
 
-        return IsContributionsEnabled(callerWorkspaceRoot);
+        return IsContributionsEnabledCore(callerWorkspaceRoot);
     }
 
-    /// <summary>Looks up one plugin's surface entry by id after enforcing workspace ownership
-    /// and enablement checks.</summary>
-    internal PluginSurfaceInfo? TryGetPluginSurface(
+    private PluginSurfaceInfo? TryGetPluginSurfaceCore(
         PluginHttpGatewayPayload? gateway,
         string pluginId,
-        string? callerWorkspaceRoot = null)
+        string? callerWorkspaceRoot)
     {
-        if (!IsPluginEndpointAccessible(pluginId, callerWorkspaceRoot)) return null;
+        if (!IsPluginEndpointAccessibleCore(pluginId, callerWorkspaceRoot)) return null;
         PluginDescriptor? descriptor;
         PluginApprovalState state;
         lock (_gate)
@@ -894,24 +884,22 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return BuildPluginSurface(gateway, descriptor, state);
     }
 
-    internal IReadOnlyList<PluginApprovalInfo> ListPluginApprovals(string? workspaceRoot)
+    private IReadOnlyList<PluginApprovalInfo> ListPluginApprovalsCore(string? workspaceRoot)
     {
         return ListPluginApprovals()
-            .Where(plugin => plugin.Scope != PluginScope.Workspace ||
-                             (workspaceRoot is not null &&
-                              plugin.WorkspaceRoot is not null &&
-                              WorkspacePaths.Equals(plugin.WorkspaceRoot, workspaceRoot)))
+            .Where(plugin => PluginKey.IsScopeVisibleToWorkspace(plugin.Scope, plugin.WorkspaceRoot, workspaceRoot))
             .ToArray();
     }
 
-    /// <summary>Snapshots every discovered plugin's surface entry. Gateway page URLs
-    /// are composed only for approved plugins with a live mount; blocked plugins
-    /// appear (with their state) but carry no usable links.</summary>
-    internal IReadOnlyList<PluginSurfaceInfo> GetPluginSurfaces(
+    /// <summary>Snapshots every discovered host-wide plugin's surface entry.</summary>
+    internal IReadOnlyList<PluginSurfaceInfo> GetPluginSurfaces(PluginHttpGatewayPayload? gateway) =>
+        ForWorkspace(null).GetPluginSurfaces(gateway);
+
+    private IReadOnlyList<PluginSurfaceInfo> GetPluginSurfacesCore(
         PluginHttpGatewayPayload? gateway,
-        string? workspaceRoot = null)
+        string? workspaceRoot)
     {
-        if (!IsContributionsEnabled(workspaceRoot)) return [];
+        if (!IsContributionsEnabledCore(workspaceRoot)) return [];
         PluginDescriptor[] snapshot;
         PluginApprovalState[] surfaceStates;
         lock (_gate)
@@ -963,7 +951,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
     }
 
-    internal PluginHostStatus GetStatus(string? workspaceRoot = null)
+    internal PluginHostStatus GetStatus() => ForWorkspace(null).GetStatus();
+
+    private PluginHostStatus GetStatusCore(string? workspaceRoot)
     {
         Task? startup;
         Task? shutdown;
@@ -1455,18 +1445,15 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         PluginDescriptor owner,
         PluginDescriptor reloaded)
     {
-        if (owner.Scope == PluginScope.Workspace)
+        var key = owner.Key.WithReloadedRawId(reloaded.Id);
+        if (!string.Equals(key.WireId, owner.Id, StringComparison.Ordinal)) return null;
+        return reloaded with
         {
-            if (owner.WorkspaceRoot is not { Length: > 0 } ownerWorkspaceRoot) return null;
-            reloaded = reloaded with
-            {
-                Id = PluginDiscovery.BuildWorkspacePluginId(ownerWorkspaceRoot, reloaded.Id),
-                Scope = PluginScope.Workspace,
-                WorkspaceRoot = ownerWorkspaceRoot
-            };
-        }
-
-        return string.Equals(reloaded.Id, owner.Id, StringComparison.Ordinal) ? reloaded : null;
+            Id = key.WireId,
+            RawId = key.RawId,
+            Scope = key.Scope,
+            WorkspaceRoot = key.WorkspaceRoot
+        };
     }
 
     private async Task ReloadChangedPluginAsync(string changedPath, PluginDescriptor owner, CancellationToken generation)
@@ -1745,12 +1732,13 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             request, cancellationToken, _lifetime, timeout, cancellableCallId).ConfigureAwait(false);
     }
 
-    /// <summary>The current plugin tool declarations as provider-visible functions for
-    /// <paramref name="workspaceRoot" />. An immutable snapshot: a run holds the functions it
-    /// acquired, while a later registry frame may describe replacements for the next run.</summary>
-    public IReadOnlyList<AIFunction> SnapshotPluginTools(string? workspaceRoot = null)
+    /// <summary>The current host-wide plugin tool declarations as provider-visible functions.</summary>
+    public IReadOnlyList<AIFunction> SnapshotPluginTools() =>
+        ForWorkspace(null).SnapshotPluginTools();
+
+    private IReadOnlyList<AIFunction> SnapshotPluginToolsCore(string? workspaceRoot)
     {
-        if (!IsContributionsEnabled(workspaceRoot)) return [];
+        if (!IsContributionsEnabledCore(workspaceRoot)) return [];
         var tools = _toolCoordinator?.SnapshotTools() ?? [];
         return
         [
@@ -1763,8 +1751,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <summary>Whether plugin contributions reach Agent turns process-wide.</summary>
     internal bool ContributionsEnabled => _contributionsEnabled;
 
-    /// <summary>Whether plugin contributions reach Agent turns for <paramref name="workspaceRoot" />.</summary>
-    internal bool IsContributionsEnabled(string? workspaceRoot = null)
+    private bool IsContributionsEnabledCore(string? workspaceRoot)
     {
         if (!_contributionsEnabled) return false;
         if (string.IsNullOrWhiteSpace(workspaceRoot)) return true;
@@ -1773,26 +1760,19 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     }
 
     private bool IsContributionsEnabledLock(string? workspaceRoot) =>
-        IsContributionsEnabled(workspaceRoot);
+        IsContributionsEnabledCore(workspaceRoot);
 
     internal string? GetPluginWorkspaceRootLock(string pluginId) =>
         TryGetDescriptorLock(pluginId)?.WorkspaceRoot;
 
-    private static bool IsDescriptorScopedToWorkspace(PluginDescriptor descriptor, string? workspaceRoot)
-    {
-        if (descriptor.Scope != PluginScope.Workspace) return true;
-        return !string.IsNullOrWhiteSpace(workspaceRoot) &&
-               descriptor.WorkspaceRoot is not null &&
-               WorkspacePaths.Equals(descriptor.WorkspaceRoot, workspaceRoot);
-    }
+    private static bool IsDescriptorScopedToWorkspace(PluginDescriptor descriptor, string? workspaceRoot) =>
+        descriptor.Key.IsVisibleToWorkspace(workspaceRoot);
 
     private bool IsPluginVisibleToWorkspaceLock(string pluginId, string? workspaceRoot)
     {
         if (!IsContributionsEnabledLock(workspaceRoot) || !IsPluginActiveLock(pluginId)) return false;
-        var ownerWorkspaceRoot = GetPluginWorkspaceRootLock(pluginId);
-        if (ownerWorkspaceRoot is null) return true;
-        if (string.IsNullOrWhiteSpace(workspaceRoot)) return false;
-        return WorkspacePaths.Equals(workspaceRoot, ownerWorkspaceRoot);
+        return TryGetDescriptorLock(pluginId) is not { } descriptor ||
+               descriptor.Key.IsVisibleToWorkspace(workspaceRoot);
     }
 
     private bool IsPluginVisibleToWorkspace(string pluginId, string? workspaceRoot)
@@ -1800,7 +1780,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate) return IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot);
     }
 
-    internal SandboxRoots[] SnapshotSandboxProfiles(string? workspaceRoot = null)
+    internal SandboxRoots[] SnapshotSandboxProfiles() =>
+        ForWorkspace(null).SnapshotSandboxProfiles();
+
+    private SandboxRoots[] SnapshotSandboxProfilesCore(string? workspaceRoot)
     {
         lock (_gate)
         {
@@ -1897,13 +1880,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <summary>Completes after registry-triggered contribution passes have drained.</summary>
     internal Task ContributionsIdle => _contributions.FlightIdle;
 
-    /// <summary>Ensures per-workspace connections for visible global <c>RootsEnabled</c> MCP
-    /// servers are established for <paramref name="workspaceRoot" />.</summary>
-    public async Task EnsureDynamicMcpWorkspaceAsync(
+    private async Task EnsureDynamicMcpWorkspaceCoreAsync(
         string? workspaceRoot,
         CancellationToken cancellationToken)
     {
-        if (!IsContributionsEnabled(workspaceRoot) || string.IsNullOrWhiteSpace(workspaceRoot)) return;
+        if (!IsContributionsEnabledCore(workspaceRoot) || string.IsNullOrWhiteSpace(workspaceRoot)) return;
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
         var coordinator = Volatile.Read(ref _dynamicMcpCoordinator);
         if (coordinator is null) return;
@@ -1914,13 +1895,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    /// <summary>Acquires leases for plugin-discovered MCP servers that are ready and visible
-    /// to <paramref name="workspaceRoot" />.</summary>
-    public async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
+    private async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesCoreAsync(
         string? workspaceRoot,
         CancellationToken cancellationToken)
     {
-        if (!IsContributionsEnabled(workspaceRoot)) return [];
+        if (!IsContributionsEnabledCore(workspaceRoot)) return [];
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
         var coordinator = Volatile.Read(ref _dynamicMcpCoordinator);
         if (coordinator is null) return [];
@@ -1931,13 +1910,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    /// <summary>Status snapshot of the plugin-discovered MCP servers (ADR 0033): the
-    /// source behind <c>/mcp list</c> and the status snapshot now that the plugin
-    /// data files are the only MCP configuration form. Servers awaiting reconnection
-    /// still appear (reconnecting state, empty tool list).</summary>
-    public IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfos(string? workspaceRoot = null)
+    public IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfos() =>
+        ForWorkspace(null).GetDynamicMcpServerInfos();
+
+    private IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfosCore(string? workspaceRoot)
     {
-        return IsContributionsEnabled(workspaceRoot)
+        return IsContributionsEnabledCore(workspaceRoot)
             ? Volatile.Read(ref _dynamicMcpCoordinator)?
                 .GetServerInfos(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot), workspaceRoot) ?? []
             : [];
@@ -1957,12 +1935,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    /// <summary>The plugin-discovered MCP server generations for resource access
-    /// (ADR 0026 decision 3). A racy snapshot is safe: a retired generation answers
-    /// reads with the typed unavailable error until the caller releases it.</summary>
-    public IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations(string? workspaceRoot = null)
+    public IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations() =>
+        ForWorkspace(null).SnapshotDynamicMcpGenerations();
+
+    private IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerationsCore(string? workspaceRoot)
     {
-        return IsContributionsEnabled(workspaceRoot)
+        return IsContributionsEnabledCore(workspaceRoot)
             ? Volatile.Read(ref _dynamicMcpCoordinator)?
                 .SnapshotGenerations(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot), workspaceRoot) ?? []
             : [];

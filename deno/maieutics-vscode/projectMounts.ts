@@ -160,8 +160,6 @@ export class ProjectMounts {
   private targets = new Map<string, FolderTarget>();
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
-  private home: string | undefined;
-  private usesWorkspaceApi = false;
 
   constructor(
     private readonly client:
@@ -178,7 +176,7 @@ export class ProjectMounts {
 
   /** Resolved kernel workspace root for this editor window, once discovered or created. */
   get workspaceRoot(): string | undefined {
-    return this.home ?? this.workspaceResolver.current;
+    return this.workspaceResolver.current;
   }
 
   sync(paths: readonly string[]): Promise<void> {
@@ -198,13 +196,14 @@ export class ProjectMounts {
     });
     this.targets = new Map(targets.map((target) => [target.key, target]));
     this.statusesByKey.clear();
+    const currentHome = this.workspaceResolver.current;
     for (const target of targets) {
       this.statusesByKey.set(target.key, {
         name: target.name,
         uri: target.uri,
         scheme: target.scheme,
         state: target.scheme !== "file" ? "unsupported" : target.path !== undefined &&
-            (this.opened.has(target.path) || target.path === this.home)
+            (this.opened.has(target.path) || target.path === currentHome)
           ? "registered"
           : "pending",
       });
@@ -214,7 +213,7 @@ export class ProjectMounts {
     for (const target of targets) {
       const path = target.path;
       if (target.scheme !== "file" || path === undefined) continue;
-      if (path === this.home || this.opened.has(path)) continue;
+      if (path === currentHome || this.opened.has(path)) continue;
       let task = this.inflight.get(target.key);
       if (task === undefined) {
         deadline ??= AbortSignal.timeout(this.registrationTimeoutMs);
@@ -268,31 +267,27 @@ export class ProjectMounts {
     const path = target.path;
     if (target.scheme !== "file" || path === undefined) return;
     if (!this.targets.has(target.key)) return;
-    if (path === this.home || this.opened.has(path)) {
+    if (path === this.workspaceResolver.current || this.opened.has(path)) {
       this.setStatus(target, "registered");
       return;
     }
     const signal = AbortSignal.any([this.lifetime.signal, deadline]);
     try {
       signal.throwIfAborted();
-      if (this.home === undefined) {
-        const resolved = await this.workspaceResolver.resolve(signal);
-        this.home = resolved.rootPath;
-        this.usesWorkspaceApi = resolved.usesWorkspaceApi;
-      }
+      const resolved = await this.workspaceResolver.resolve(signal);
       signal.throwIfAborted();
       if (!this.targets.has(target.key)) return;
-      if (path === this.home || this.opened.has(path)) {
+      if (path === resolved.rootPath || this.opened.has(path)) {
         this.setStatus(target, "registered");
         return;
       }
       if (
-        this.usesWorkspaceApi &&
-        this.home !== undefined &&
+        resolved.usesWorkspaceApi &&
+        resolved.rootPath !== undefined &&
         this.client.mountWorkspaceProject !== undefined
       ) {
         await waitForAbort(
-          this.client.mountWorkspaceProject(this.home, path, undefined, signal),
+          this.client.mountWorkspaceProject(resolved.rootPath, path, undefined, signal),
           signal,
         );
       } else {

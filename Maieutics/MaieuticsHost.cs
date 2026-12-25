@@ -354,6 +354,7 @@ public static partial class MaieuticsHost
         var builder = CreateApplicationBuilder(args);
         configure?.Invoke(builder);
         var application = builder.Build();
+        application.Services.GetRequiredService<WorkspaceRegistry>().Initialize();
         var controlHost = application.Services.GetRequiredService<ReplControlHost>();
         var evalHost = application.Services.GetRequiredService<ReplEvalWebSocketHost>();
         var outputHost = application.Services.GetRequiredService<ReplOutputWebSocketHost>();

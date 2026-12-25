@@ -47,9 +47,16 @@ internal sealed record PluginDescriptor(
     /// <summary>The discovery layer that produced this plugin.</summary>
     internal PluginScope Scope { get; init; } = PluginScope.User;
 
+    /// <summary>Unscoped plugin id declared in the manifest before workspace prefixing.</summary>
+    internal string RawId { get; init; } = Id;
+
     /// <summary>Canonical workspace root for workspace-scoped plugins, or null for built-in
     /// and user-layer plugins.</summary>
     internal string? WorkspaceRoot { get; init; }
+
+    /// <summary>Structured identity separating discovery scope, raw manifest id, and owning
+    /// workspace root.</summary>
+    internal PluginKey Key => new(Scope, RawId, WorkspaceRoot);
 
     internal bool InspectionsUserInputRead { get; init; }
 

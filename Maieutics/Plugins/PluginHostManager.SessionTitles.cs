@@ -36,7 +36,7 @@ internal sealed partial class PluginHostManager
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsContributionsEnabled(context.WorkspaceRoot)) return new SessionTitleCallResult(false, null);
+        if (!IsContributionsEnabledCore(context.WorkspaceRoot)) return new SessionTitleCallResult(false, null);
         CancellationToken generation;
         PluginDescriptor? descriptor;
         lock (_lifecycleGate)

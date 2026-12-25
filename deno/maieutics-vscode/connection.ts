@@ -233,7 +233,7 @@ function ownConnection(
       return !disposed && exitReason === undefined;
     },
     get agentHome() {
-      return workspaceResolver.current ?? projects.workspaceRoot ?? agentHome;
+      return workspaceResolver.current ?? agentHome;
     },
     verify: async (signal) => {
       if (disposed || exitReason !== undefined) return false;

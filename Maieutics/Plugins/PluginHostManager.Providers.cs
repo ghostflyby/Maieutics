@@ -60,7 +60,9 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    internal IReadOnlyList<Provider> Providers(string point, string? workspaceRoot = null)
+    internal IReadOnlyList<Provider> Providers(string point) => ForWorkspace(null).Providers(point);
+
+    private IReadOnlyList<Provider> ProvidersCore(string point, string? workspaceRoot)
     {
         lock (_gate)
         {
@@ -100,12 +102,14 @@ internal sealed partial class PluginHostManager
         return candidates.Values.OfType<Provider>().OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
     }
 
-    internal Provider? FindCommand(string text, string? workspaceRoot = null)
+    internal Provider? FindCommand(string text) => ForWorkspace(null).FindCommand(text);
+
+    private Provider? FindCommandCore(string text, string? workspaceRoot)
     {
         var code = text.TrimStart();
         if (!code.StartsWith('/')) return null;
         var name = code[1..].Split(null, 2)[0];
-        return Providers(ReplExtensionPointName.Command, workspaceRoot).FirstOrDefault(item =>
+        return ProvidersCore(ReplExtensionPointName.Command, workspaceRoot).FirstOrDefault(item =>
             item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -129,7 +133,7 @@ internal sealed partial class PluginHostManager
                 : null);
         var registration = provider.Owner.Registration;
         bool Current() => provider.Name == request.Name &&
-            Providers(registration.ExtensionPoint, effectiveWorkspaceRoot).Any(item => item.Name == request.Name &&
+            ProvidersCore(registration.ExtensionPoint, effectiveWorkspaceRoot).Any(item => item.Name == request.Name &&
                 ReferenceEquals(item.Owner, provider.Owner));
         cancellationToken.ThrowIfCancellationRequested();
         if (!Current()) return null;

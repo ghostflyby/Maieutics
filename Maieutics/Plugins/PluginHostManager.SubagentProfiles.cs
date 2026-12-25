@@ -12,9 +12,12 @@ internal sealed partial class PluginHostManager
 {
     /// <summary>The currently active approved declarative subagent profiles, ordered by
     /// plugin id and manifest order.</summary>
-    internal IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfiles(string? workspaceRoot = null)
+    internal IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfiles() =>
+        ForWorkspace(null).SnapshotSubagentProfiles();
+
+    private IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfilesCore(string? workspaceRoot)
     {
-        if (!IsContributionsEnabled(workspaceRoot)) return [];
+        if (!IsContributionsEnabledCore(workspaceRoot)) return [];
         lock (_lifecycleGate)
             if (_externallyStopped || _stopping is not null) return [];
         lock (_gate)

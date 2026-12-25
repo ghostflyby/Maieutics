@@ -1071,6 +1071,9 @@ public sealed class MultiWorkspaceTests
         Assert.Equal(discoveredWorkspacePlugin.Id, normalizedReloaded.Id);
         Assert.Equal(PluginScope.Workspace, normalizedReloaded.Scope);
         Assert.Equal(workspaceA.RootPath, normalizedReloaded.WorkspaceRoot);
+        Assert.Equal(discoveredWorkspacePlugin.Key, normalizedReloaded.Key);
+        Assert.Equal(discoveredWorkspacePlugin.RawId, normalizedReloaded.RawId);
+        Assert.Equal(discoveredWorkspacePlugin.Id, normalizedReloaded.Key.WireId);
         Assert.Null(PluginHostManager.NormalizeReloadedDescriptor(
             discoveredWorkspacePlugin,
             rawReloaded with { Id = "@test/renamed-plugin" }));
@@ -1189,13 +1192,28 @@ public sealed class MultiWorkspaceTests
         Assert.Null(fresh.TryGetInfo(Path.Combine(managedRoot, "nonexistent")));
         Assert.False(Directory.Exists(managedRoot));
 
+        // Invalid OpenOrCreateAtPath on a fresh registry must fail before creating ManagedRoot.
+        var invalidFile = Path.Combine(area.Path, "not-a-dir.txt");
+        await File.WriteAllTextAsync(invalidFile, "x", token);
+        Assert.Throws<ArgumentException>(() => fresh.OpenOrCreateAtPath(invalidFile));
+        Assert.False(Directory.Exists(managedRoot));
+
         // External workspace must not create an empty .maieutics/ shell inside the user directory.
         var externalDir = Directory.CreateDirectory(Path.Combine(area.Path, "external-clean")).FullName;
         var projectTarget = Directory.CreateDirectory(Path.Combine(area.Path, "mounted-project")).FullName;
+        var replacedTarget = Directory.CreateDirectory(Path.Combine(area.Path, "replaced-project")).FullName;
         var managed = fresh.CreateManaged(name: "managed-one", label: "Managed One");
         var external = fresh.OpenOrCreateAtPath(externalDir, label: "External Clean");
         external.OpenLink(projectTarget, alias: "proj");
+        external.OpenLink(replacedTarget, alias: "replaced");
+        var replacedRecord = Assert.Single(
+            external.Capture().Links?.Records ?? [],
+            record => WorkspacePaths.Equals(record.Target, replacedTarget));
         Assert.False(Directory.Exists(Path.Combine(externalDir, WorkspaceHome.StateDirectoryName)));
+
+        // Replace replacedTarget with a brand-new directory so its file identity changes.
+        Directory.Delete(replacedTarget);
+        Directory.CreateDirectory(replacedTarget);
 
         // Remove workspace.json and projects/ inside the managed directory; read-only ListWorkspaces
         // on a restarted registry must still list it without recreating files or subdirectories.
@@ -1209,10 +1227,51 @@ public sealed class MultiWorkspaceTests
         Assert.Contains(listed, item => WorkspacePaths.Equals(item.Info.RootPath, managed.RootPath));
         var listedExternal = Assert.Single(listed, item => WorkspacePaths.Equals(item.Info.RootPath, externalDir));
         Assert.Contains(listedExternal.Links.Records, record => WorkspacePaths.Equals(record.Target, projectTarget));
+        if (replacedRecord.Identity is not null)
+        {
+            Assert.Equal(
+                WorkspaceLinkState.IdentityChanged,
+                listedExternal.Links.HealthByName[replacedRecord.Name].State);
+        }
         Assert.False(File.Exists(metadataFile));
         Assert.False(Directory.Exists(projectsDir));
         Assert.False(Directory.Exists(Path.Combine(externalDir, WorkspaceHome.StateDirectoryName)));
         Assert.False(token.IsCancellationRequested);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task HostStartupInitializesLegacyWorkspaceBeforeFirstListOrPluginDiscovery()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("multi-workspace-startup-legacy");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var legacyRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "workspaces")).FullName;
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "projects"));
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "scratch"));
+        var legacyPluginsDir = Directory.CreateDirectory(
+            Path.Combine(legacyRoot, WorkspaceHome.StateDirectoryName, "plugins")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(legacyRoot, "legacy.txt"), "hello", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(legacyPluginsDir, "maieutics.json"),
+            """{"id":"@legacy/plugin","name":"Legacy Plugin","entrypoints":{}}""",
+            token);
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configPath, """{"Maieutics":{}}""", token);
+
+        await using var app = MaieuticsHost.CreateApplication([
+            "--config", configPath,
+            "--Maieutics:DataRoot", dataRoot
+        ]);
+        var registry = app.Services.GetRequiredService<WorkspaceRegistry>();
+        var expectedLegacyRoot = Path.Combine(legacyRoot, WorkspaceRegistry.LegacyWorkspaceDirectoryName);
+
+        // Immediately after startup, read-only ListWorkspaces and plugin root enumeration see legacy/.
+        var listed = registry.ListWorkspaces();
+        Assert.Contains(listed, item => WorkspacePaths.Equals(item.Info.RootPath, expectedLegacyRoot));
+        var pluginRoots = registry.ListWorkspacePluginRoots();
+        Assert.Contains(pluginRoots, entry =>
+            WorkspacePaths.Equals(entry.WorkspaceRoot, expectedLegacyRoot) &&
+            Directory.Exists(entry.PluginsRoot));
     }
 
     private sealed class ScopedTestPermissionLayers(

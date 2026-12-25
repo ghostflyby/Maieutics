@@ -328,40 +328,67 @@ internal sealed class WorkspaceHome
     /// object at the registered path) — the two cases the path-only model confused.</summary>
     private void RemountRecord(WorkspaceLinkRecord record)
     {
-        if (!WorkspaceLinkRegistry.IsValidLinkName(record.Name))
+        var health = EvaluateRecord(HomePath, record, out var relocated);
+        switch (health.State)
         {
-            SetHealth(record.Name, new WorkspaceLinkHealth(
-                WorkspaceLinkState.Failed,
-                "invalid workspace link name"));
-            return;
+            case WorkspaceLinkState.Verified:
+                EnsurePhysicalLink(record);
+                SetHealth(record.Name, WorkspaceLinkHealth.Verified);
+                return;
+            case WorkspaceLinkState.Relocated when relocated is not null:
+                _registry.UpdateTarget(record.Name, relocated);
+                EnsurePhysicalLink(record with { Target = relocated });
+                SetHealth(record.Name, health);
+                return;
+            case WorkspaceLinkState.IdentityChanged:
+                // The registered path validates against the record, so a physical link left
+                // from an earlier session would let tools silently read the wrong project.
+                // The link is withheld; the entry and its name stay reserved.
+                WithholdLink(record, health.Detail ?? "the registered path now holds a different directory");
+                return;
+            default:
+                SetHealth(record.Name, health);
+                return;
         }
+    }
 
-        var fullLinkPath = Path.GetFullPath(LinkPath(record.Name));
+    /// <summary>Evaluates one registry entry's health against the file system without creating,
+    /// deleting, or rewriting any physical links or registry files.</summary>
+    internal static WorkspaceLinkHealth EvaluateRecordReadOnly(string homePath, WorkspaceLinkRecord record) =>
+        EvaluateRecord(homePath, record, out _);
+
+    private static WorkspaceLinkHealth EvaluateRecord(
+        string homePath,
+        WorkspaceLinkRecord record,
+        out string? relocatedTarget)
+    {
+        relocatedTarget = null;
+        if (!WorkspaceLinkRegistry.IsValidLinkName(record.Name))
+            return new WorkspaceLinkHealth(WorkspaceLinkState.Failed, "invalid workspace link name");
+
+        var projectsRoot = Path.Combine(homePath, ProjectsDirectoryName);
+        var fullLinkPath = Path.GetFullPath(Path.Combine(projectsRoot, record.Name));
         var parentDir = Path.GetDirectoryName(fullLinkPath);
         if (parentDir is null ||
             !string.Equals(
                 Path.TrimEndingDirectorySeparator(parentDir),
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(ProjectsRoot)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectsRoot)),
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
-            SetHealth(record.Name, new WorkspaceLinkHealth(
+            return new WorkspaceLinkHealth(
                 WorkspaceLinkState.Failed,
-                "workspace link name escapes the projects directory"));
-            return;
+                "workspace link name escapes the projects directory");
         }
 
         try
         {
             var candidate = Path.GetFullPath(record.Target);
             RejectUnsupportedTargetRoot(candidate);
-            RejectUnsupportedTargetCycle(CanonicalizeTarget(Path.TrimEndingDirectorySeparator(candidate)));
+            RejectUnsupportedTargetCycle(homePath, CanonicalizeTarget(Path.TrimEndingDirectorySeparator(candidate)));
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            SetHealth(record.Name, new WorkspaceLinkHealth(
-                WorkspaceLinkState.Failed,
-                exception.Message));
-            return;
+            return new WorkspaceLinkHealth(WorkspaceLinkState.Failed, exception.Message);
         }
 
         var targetExists = Directory.Exists(record.Target);
@@ -371,32 +398,22 @@ internal sealed class WorkspaceHome
 
         if (targetExists &&
             (record.Identity is null || identityHere is null || record.Identity.Matches(identityHere)))
-        {
-            EnsurePhysicalLink(record);
-            SetHealth(record.Name, WorkspaceLinkHealth.Verified);
-            return;
-        }
+            return WorkspaceLinkHealth.Verified;
 
-        if (record.Identity is not null && TryRelocate(record) is { } relocated)
+        if (record.Identity is not null && TryRelocate(homePath, record) is { } relocated)
         {
-            _registry.UpdateTarget(record.Name, relocated);
-            EnsurePhysicalLink(record with { Target = relocated });
-            SetHealth(record.Name, new WorkspaceLinkHealth(
+            relocatedTarget = relocated;
+            return new WorkspaceLinkHealth(
                 WorkspaceLinkState.Relocated,
-                $"relocated from {record.Target} to {relocated}"));
-            return;
+                $"relocated from {record.Target} to {relocated}");
         }
 
         if (targetExists)
-        {
-            // The registered path validates against the record, so a physical link left
-            // from an earlier session would let tools silently read the wrong project.
-            // The link is withheld; the entry and its name stay reserved.
-            WithholdLink(record, "the registered path now holds a different directory");
-            return;
-        }
+            return new WorkspaceLinkHealth(
+                WorkspaceLinkState.IdentityChanged,
+                "the registered path now holds a different directory");
 
-        SetHealth(record.Name, new WorkspaceLinkHealth(WorkspaceLinkState.TargetMissing));
+        return new WorkspaceLinkHealth(WorkspaceLinkState.TargetMissing);
     }
 
     /// <summary>Searches the registered target's former parent directory for the recorded
@@ -404,7 +421,7 @@ internal sealed class WorkspaceHome
     /// without ever scanning a whole volume. Returns the candidate's path in the record's
     /// own path form, or null when the object is not found or its new location is not an
     /// allowed target.</summary>
-    private string? TryRelocate(WorkspaceLinkRecord record)
+    private static string? TryRelocate(string homePath, WorkspaceLinkRecord record)
     {
         var registered = record.Identity;
         var formerParent = Path.GetDirectoryName(record.Target);
@@ -427,7 +444,7 @@ internal sealed class WorkspaceHome
             try
             {
                 RejectUnsupportedTargetRoot(candidate);
-                RejectUnsupportedTargetCycle(CanonicalizeTarget(candidate));
+                RejectUnsupportedTargetCycle(homePath, CanonicalizeTarget(candidate));
             }
             catch (ArgumentException)
             {
@@ -509,7 +526,7 @@ internal sealed class WorkspaceHome
     /// <summary>Rejects a target whose volume root junctions cannot express (UNC on
     /// Windows). No file system access, so it fires before existence checks and any
     /// nonexistent network path still fails with the typed error.</summary>
-    private void RejectUnsupportedTargetRoot(string target)
+    private static void RejectUnsupportedTargetRoot(string target)
     {
         if (!OperatingSystem.IsWindows()) return;
 
@@ -520,12 +537,15 @@ internal sealed class WorkspaceHome
                 "junctions support local paths only.");
     }
 
-    private void RejectUnsupportedTargetCycle(string target)
+    private void RejectUnsupportedTargetCycle(string target) =>
+        RejectUnsupportedTargetCycle(HomePath, target);
+
+    private static void RejectUnsupportedTargetCycle(string homePath, string target)
     {
         // The caller passes the resolved target, so the home must be resolved the same way:
         // comparing a resolved path against an unresolved one fails whenever the home sits under
         // a platform alias (macOS /var -> /private/var), which would disable this guard entirely.
-        var home = CanonicalizeTarget(HomePath);
+        var home = CanonicalizeTarget(homePath);
         if (Contains(target, home) || Contains(home, target) || PathsEqual(target, home))
             throw new ArgumentException(
                 "A workspace link target must not contain, or be contained by, the workspace home.",

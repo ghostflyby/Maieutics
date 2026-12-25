@@ -32,7 +32,10 @@ internal sealed record PromptTemplateCandidate(
 
 internal sealed partial class PluginHostManager
 {
-    internal IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplates(string? workspaceRoot = null)
+    internal IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplates() =>
+        ForWorkspace(null).SnapshotPromptTemplates();
+
+    private IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplatesCore(string? workspaceRoot)
     {
         return SelectPromptTemplateCandidates(workspaceRoot)
             .Select(static candidate => new PluginPromptTemplateInfo(

@@ -172,7 +172,7 @@ internal sealed class MaieuticsRunProfileProvider(
         MaieuticsOptions options,
         int? maxBuiltinToolCalls,
         AgentToolApprovalOptions? toolApproval,
-        PluginWorkspaceView scopedPlugins)
+        PluginHostManager.WorkspaceView scopedPlugins)
     {
         return new AgentSessionOptions
         {

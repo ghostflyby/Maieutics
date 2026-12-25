@@ -87,6 +87,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly ISystemPromptSource? _systemPrompts;
     private readonly SessionWorkspaceRouter? _workspaces;
     private readonly Lock _gate = new();
+    private readonly Lock _assignWorkspaceGate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
     internal const int FamilyConnectionCapacity = AgentSessionRegistry.FamilyConnectionCapacity;
     internal int OpenFamilyConnections => _sessionRegistry.OpenFamilyConnections;
@@ -523,56 +524,61 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         SessionWorkspaceAssociation workspace,
         string? workspaceRoot = null)
     {
-        var previousRoot = _workspaces?.TryGetWorkspaceRoot(sessionId);
-        if (PersistenceEnabled)
-        {
-            var family = ResolveFamily(sessionId) ?? sessionId;
-            var store = RequiredStore(family);
-            if (store.FindSession(sessionId) is { WorkspaceId: { Length: > 0 } })
-                return false;
+        string? previousRoot;
+        string? boundRoot;
 
-            Workspace? targetWorkspace = null;
-            if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
+        lock (_assignWorkspaceGate)
+        {
+            previousRoot = _workspaces?.TryGetWorkspaceRoot(sessionId);
+            if (PersistenceEnabled)
             {
-                targetWorkspace = _workspaces.Registry.TryGetByPath(workspaceRoot)
-                                  ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
+                var family = ResolveFamily(sessionId) ?? sessionId;
+                var store = RequiredStore(family);
+                if (store.FindSession(sessionId) is { WorkspaceId: { Length: > 0 } })
+                    return false;
+
+                Workspace? targetWorkspace = null;
+                if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
+                {
+                    targetWorkspace = _workspaces.Registry.TryGetByPath(workspaceRoot)
+                                      ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
+                }
+
+                if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, targetWorkspace?.RootPath))
+                    return false;
+
+                boundRoot = targetWorkspace?.RootPath;
+                if (boundRoot is not null && _workspaces is not null)
+                    _workspaces.RecordWorkspaceRootInMemory(sessionId, boundRoot);
             }
-
-            if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label, targetWorkspace?.RootPath))
-                return false;
-
-            if (targetWorkspace is not null && _workspaces is not null)
+            else
             {
-                _workspaces.RecordWorkspaceRootInMemory(sessionId, targetWorkspace.RootPath);
-                CleanupReplacedAutoWorkspace(sessionId, previousRoot, targetWorkspace.RootPath);
+                lock (_gate)
+                {
+                    if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
+                }
+
+                Workspace? volatileTarget = null;
+                if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
+                {
+                    volatileTarget = _workspaces.Registry.TryGetByPath(workspaceRoot)
+                                     ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
+                }
+
+                lock (_gate)
+                {
+                    if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
+                    _volatileWorkspaces[sessionId] = workspace;
+                }
+
+                boundRoot = volatileTarget?.RootPath;
+                if (boundRoot is not null && _workspaces is not null)
+                    _workspaces.RecordWorkspaceRootInMemory(sessionId, boundRoot);
             }
-
-            return true;
         }
 
-        lock (_gate)
-        {
-            if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
-        }
-
-        Workspace? volatileTarget = null;
-        if (!string.IsNullOrWhiteSpace(workspaceRoot) && _workspaces is not null)
-        {
-            volatileTarget = _workspaces.Registry.TryGetByPath(workspaceRoot)
-                             ?? _workspaces.Registry.OpenOrCreateAtPath(workspaceRoot, workspace.Label);
-        }
-
-        lock (_gate)
-        {
-            if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
-            _volatileWorkspaces[sessionId] = workspace;
-        }
-
-        if (volatileTarget is not null && _workspaces is not null)
-        {
-            _workspaces.RecordWorkspaceRootInMemory(sessionId, volatileTarget.RootPath);
-            CleanupReplacedAutoWorkspace(sessionId, previousRoot, volatileTarget.RootPath);
-        }
+        if (boundRoot is not null)
+            CleanupReplacedAutoWorkspace(sessionId, previousRoot, boundRoot);
 
         return true;
     }
@@ -584,11 +590,25 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         if (_workspaces is null ||
             string.IsNullOrWhiteSpace(previousRoot) ||
-            WorkspacePaths.Equals(previousRoot, currentRoot) ||
-            _workspaces.HasAnySessionReferencingWorkspace(previousRoot, excludeSessionId: sessionId))
+            WorkspacePaths.Equals(previousRoot, currentRoot))
             return;
 
-        _workspaces.Registry.TryDeleteEmptyManaged(previousRoot);
+        try
+        {
+            if (!_workspaces.Registry.IsEmptyManagedCandidate(previousRoot))
+                return;
+            if (_workspaces.HasAnySessionReferencingWorkspace(previousRoot, excludeSessionId: sessionId))
+                return;
+
+            _workspaces.Registry.TryDeleteEmptyManaged(previousRoot);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Could not clean up replaced auto-allocated workspace '{WorkspaceRoot}'.",
+                previousRoot);
+        }
     }
 
     /// <summary>Forks a stored session: creates a new head in the source's root family database

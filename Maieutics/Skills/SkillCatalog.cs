@@ -166,6 +166,12 @@ internal sealed class SkillCatalog : IAsyncDisposable, IPluginSkillSink
         _onProgressiveCommit = onProgressiveCommit;
     }
 
+    private static readonly Lazy<SkillCatalog> SharedEmptyBuiltInCatalog = new(static () =>
+        Create([], TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<SkillCatalog>.Instance, includeBuiltIns: true));
+
+    /// <summary>Shared read-only catalog holding built-in skills with no watched directories.</summary>
+    internal static SkillCatalog SharedEmptyBuiltIn => SharedEmptyBuiltInCatalog.Value;
+
     /// <summary>The composition-root factory: creates the root directories, runs the initial
     /// scan, and starts the watcher pumps. Constructors stay side-effect free.
     /// <paramref name="onProgressiveCommit" /> observes each per-directory commit of the

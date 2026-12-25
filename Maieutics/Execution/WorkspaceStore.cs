@@ -147,11 +147,7 @@ internal sealed class WorkspaceStore(WorkspaceLayout layout)
 
         var health = new Dictionary<string, WorkspaceLinkHealth>(records.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var record in records)
-        {
-            health[record.Name] = Directory.Exists(record.Target)
-                ? WorkspaceLinkHealth.Verified
-                : new WorkspaceLinkHealth(WorkspaceLinkState.TargetMissing);
-        }
+            health[record.Name] = WorkspaceHome.EvaluateRecordReadOnly(workspaceRoot, record);
 
         return WorkspaceLinks.FromRecords(records, health);
     }

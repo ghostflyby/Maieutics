@@ -263,13 +263,14 @@ internal sealed class PluginDiscovery(
 
                 if (PluginHostManager.RequiresProcessIsolation(descriptor)) continue;
 
-                var scopedId = BuildWorkspacePluginId(workspaceRoot, descriptor.Id);
-                if (!seen.Add(scopedId)) continue;
+                var key = PluginKey.ForWorkspace(workspaceRoot, descriptor.Id);
+                if (!seen.Add(key.WireId)) continue;
                 var scoped = descriptor with
                 {
-                    Id = scopedId,
-                    Scope = PluginScope.Workspace,
-                    WorkspaceRoot = workspaceRoot
+                    Id = key.WireId,
+                    RawId = key.RawId,
+                    Scope = key.Scope,
+                    WorkspaceRoot = key.WorkspaceRoot
                 };
                 result.Add(scoped);
                 logger.LogInformation(
@@ -283,11 +284,8 @@ internal sealed class PluginDiscovery(
         return result;
     }
 
-    internal static string BuildWorkspacePluginId(string workspaceRoot, string rawPluginId)
-    {
-        var rootKey = WorkspacePaths.HashKey(workspaceRoot)[..8];
-        return $"workspace:{rootKey}/{rawPluginId}";
-    }
+    internal static string BuildWorkspacePluginId(string workspaceRoot, string rawPluginId) =>
+        PluginKey.ForWorkspace(workspaceRoot, rawPluginId).WireId;
 
     /// <summary>Normalizes and filters workspace plugin roots, rejecting missing directories
     /// and reparse points on either the plugins directory or its immediate parent.</summary>

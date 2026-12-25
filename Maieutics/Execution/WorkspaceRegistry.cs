@@ -47,6 +47,17 @@ internal sealed class WorkspaceRegistry
 
     internal string ManagedRoot => _layout.ManagedRoot;
 
+    /// <summary>Performs idempotent startup initialization: creates <see cref="ManagedRoot" />
+    /// when absent, migrates any legacy single-workspace layout into <c>legacy/</c>, and loads
+    /// workspace discovery metadata.</summary>
+    internal void Initialize()
+    {
+        lock (_gate)
+        {
+            EnsureInitializedLocked();
+        }
+    }
+
     /// <summary>Raised outside the registry lock when a workspace is created, opened, or removed.</summary>
     internal event Action? WorkspacesChanged;
 
@@ -161,29 +172,32 @@ internal sealed class WorkspaceRegistry
         if (pathRoot is not null && PathComparer.Equals(NormalizePath(pathRoot), normalized))
             throw new ArgumentException("A filesystem root cannot be used as a workspace home.", nameof(rootPath));
 
+        if (PathComparer.Equals(normalized, _layout.ManagedRoot))
+            throw new ArgumentException(
+                "The managed workspaces prefix directory cannot be opened directly as a single workspace.",
+                nameof(rootPath));
+
+        if (WorkspacePaths.IsStrictlyInside(_layout.ManagedRoot, normalized))
+            throw new ArgumentException(
+                $"The workspace path '{normalized}' encloses the managed workspaces root '{_layout.ManagedRoot}'.",
+                nameof(rootPath));
+
+        if (_layout.IsInternalStateDirectory(normalized))
+            throw new ArgumentException(
+                $"The path '{normalized}' is reserved for internal workspace state.",
+                nameof(rootPath));
+
+        if (File.Exists(normalized))
+            throw new ArgumentException($"The path '{normalized}' is a file, not a directory.", nameof(rootPath));
+        if (Directory.Exists(normalized) && IsReparsePoint(normalized))
+            throw new ArgumentException("The workspace home cannot be a symbolic link.", nameof(rootPath));
+
         Workspace opened;
         lock (_gate)
         {
+            RefreshReadOnlyDiscoveryLocked();
+            EnsureNoWorkspaceNestingLocked(normalized);
             EnsureInitializedLocked();
-            if (PathComparer.Equals(normalized, _layout.ManagedRoot))
-                throw new ArgumentException(
-                    "The managed workspaces prefix directory cannot be opened directly as a single workspace.",
-                    nameof(rootPath));
-
-            if (WorkspacePaths.IsStrictlyInside(_layout.ManagedRoot, normalized))
-                throw new ArgumentException(
-                    $"The workspace path '{normalized}' encloses the managed workspaces root '{_layout.ManagedRoot}'.",
-                    nameof(rootPath));
-
-            if (_layout.IsInternalStateDirectory(normalized))
-                throw new ArgumentException(
-                    $"The path '{normalized}' is reserved for internal workspace state.",
-                    nameof(rootPath));
-
-            if (File.Exists(normalized))
-                throw new ArgumentException($"The path '{normalized}' is a file, not a directory.", nameof(rootPath));
-            if (Directory.Exists(normalized) && IsReparsePoint(normalized))
-                throw new ArgumentException("The workspace home cannot be a symbolic link.", nameof(rootPath));
 
             var fallbackLabel = Path.GetFileName(normalized) is { Length: > 0 } leaf ? leaf : "Workspace";
             var effectiveLabel = string.IsNullOrWhiteSpace(label) ? null : WorkspaceLayout.NormalizeLabel(label, fallbackLabel);
@@ -274,6 +288,18 @@ internal sealed class WorkspaceRegistry
     internal static string NormalizePath(string path) => WorkspacePaths.Normalize(path);
 
     internal static bool PathsEqual(string left, string right) => WorkspacePaths.Equals(left, right);
+
+    /// <summary>Fast local check for whether <paramref name="rootPath" /> is an existing,
+    /// non-symlink managed workspace with no user files, scratch files, or mounted projects.</summary>
+    internal bool IsEmptyManagedCandidate(string rootPath)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath)) return false;
+        var normalized = NormalizePath(rootPath);
+        if (!IsManagedPath(normalized)) return false;
+        return Directory.Exists(normalized) &&
+               !IsReparsePoint(normalized) &&
+               WorkspaceLayout.IsEmptyManagedWorkspace(normalized);
+    }
 
     /// <summary>Removes an auto-allocated managed workspace directory only when it holds no
     /// user files, scratch files, or mounted projects.</summary>

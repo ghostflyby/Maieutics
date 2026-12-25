@@ -899,7 +899,7 @@ export class ConversationPanel {
       );
     }
     if (request.method === "pluginViews") {
-      const { plugins } = await client.plugins(signal);
+      const { plugins } = await client.plugins(signal, { sessionId: this.sessionId });
       const selected = this.requestedPlugin;
       this.requestedPlugin = undefined;
       return {
@@ -913,7 +913,8 @@ export class ConversationPanel {
         throw new Error("invalid_plugin");
       }
       if (request.method === "pluginPage") {
-        const selected = (await client.plugins(signal)).plugins.find((item) => item.id === id);
+        const selected = (await client.plugins(signal, { sessionId: this.sessionId })).plugins
+          .find((item) => item.id === id);
         const path = pluginPagePath(selected?.pageUrl, id);
         if (!path || !pluginApprovalActive(selected?.approvalState)) {
           throw new Error("unavailable_plugin_page");

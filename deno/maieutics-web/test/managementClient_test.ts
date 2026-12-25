@@ -23,14 +23,14 @@ Deno.test("management client routes reviewed mutations to the addressed session"
   await client.approvals();
   await client.revokeApproval("approval-id");
   await client.sandbox();
+  await client.plugins();
   await client.revokePlugin("plugin-1");
   await client.setPluginsEnabled(false);
+  await client.setPluginsEnabled(false, "/tmp/ws-a");
   await client.workspaces();
   await client.createOrOpenWorkspace({ rootPath: "/tmp/ws-a", label: "WS A" });
   await client.mountWorkspaceProject("/tmp/ws-a", "/tmp/project", "alias");
   await client.unmountWorkspaceProject("/tmp/ws-a", "alias");
-  await client.mountProject("/tmp/project", "alias");
-  await client.unmountProject("project name");
   await client.reloadMcp();
   await client.forkCheckpoint({
     id: "checkpoint-id",
@@ -57,8 +57,14 @@ Deno.test("management client routes reviewed mutations to the addressed session"
       body: undefined,
     },
     { path: "/v1/sandbox/status?sessionId=session-1", method: "GET", body: undefined },
+    { path: "/v1/plugins?sessionId=session-1", method: "GET", body: undefined },
     { path: "/v1/plugins/plugin-1/approval", method: "DELETE", body: undefined },
     { path: "/v1/plugins/enabled", method: "PUT", body: { enabled: false } },
+    {
+      path: "/v1/plugins/enabled",
+      method: "PUT",
+      body: { enabled: false, workspaceRoot: "/tmp/ws-a" },
+    },
     { path: "/v1/workspaces", method: "GET", body: undefined },
     {
       path: "/v1/workspaces",
@@ -74,16 +80,6 @@ Deno.test("management client routes reviewed mutations to the addressed session"
       path: "/v1/workspaces/projects/unmount",
       method: "POST",
       body: { workspaceRoot: "/tmp/ws-a", name: "alias" },
-    },
-    {
-      path: "/v1/agent/sessions/session-1/projects/mount",
-      method: "POST",
-      body: { path: "/tmp/project", alias: "alias" },
-    },
-    {
-      path: "/v1/agent/sessions/session-1/projects/project%20name/unmount",
-      method: "POST",
-      body: undefined,
     },
     { path: "/v1/agent/sessions/session-1/mcp/reload", method: "POST", body: undefined },
     {

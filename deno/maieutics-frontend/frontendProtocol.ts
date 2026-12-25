@@ -132,7 +132,6 @@ export interface WorkspaceInfo {
   rootPath: string;
   label: string;
   managed: boolean;
-  editorWorkspaceId?: string;
   createdAt: string;
   projects: WorkspaceProject[];
 }
@@ -146,7 +145,6 @@ export interface WorkspaceCreateRequest {
   rootPath?: string;
   name?: string;
   label?: string;
-  editorWorkspaceId?: string;
 }
 
 export interface StoredSession {

@@ -20,7 +20,8 @@ export async function applyWorkspaceTrustPolicy(
       try {
         const session = await handle.client.session(owner.signal);
         const management = handle.client.management(session.id, owner.signal);
-        await management.setPluginsEnabled(true);
+        const workspaceRoot = handle.agentHome ?? session.workspaceRoot;
+        await management.setPluginsEnabled(true, workspaceRoot);
         await management.updatePermissions(trustedPermissionUpdate());
       } catch {
         // A trusted workspace keeps its restrictive posture when the management
@@ -30,7 +31,8 @@ export async function applyWorkspaceTrustPolicy(
     }
     const session = await handle.client.session(owner.signal);
     const management = handle.client.management(session.id, owner.signal);
-    await management.setPluginsEnabled(false);
+    const workspaceRoot = handle.agentHome ?? session.workspaceRoot;
+    await management.setPluginsEnabled(false, workspaceRoot);
     await management.updatePermissions(untrustedPermissionUpdate());
   } finally {
     owner.abort();

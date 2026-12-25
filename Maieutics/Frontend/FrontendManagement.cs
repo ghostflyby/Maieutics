@@ -42,13 +42,6 @@ internal sealed class FrontendManagement(
             {
                 workspace = workspaces.Registry.OpenOrCreateAtPath(
                     request.RootPath,
-                    request.Label,
-                    request.EditorWorkspaceId);
-            }
-            else if (!string.IsNullOrWhiteSpace(request.EditorWorkspaceId))
-            {
-                workspace = workspaces.Registry.GetOrCreateForEditor(
-                    request.EditorWorkspaceId,
                     request.Label);
             }
             else
@@ -64,7 +57,6 @@ internal sealed class FrontendManagement(
                            workspace.RootPath,
                            Path.GetFileName(workspace.RootPath),
                            workspaces.Registry.IsManagedPath(workspace.RootPath),
-                           request.EditorWorkspaceId,
                            DateTimeOffset.UtcNow);
             return ToWorkspaceInfo(info, workspace);
         }
@@ -104,7 +96,6 @@ internal sealed class FrontendManagement(
                        workspace.RootPath,
                        Path.GetFileName(workspace.RootPath),
                        workspaces.Registry.IsManagedPath(workspace.RootPath),
-                       null,
                        DateTimeOffset.UtcNow);
         return ToWorkspaceInfo(info, workspace);
     }
@@ -133,7 +124,6 @@ internal sealed class FrontendManagement(
                        workspace.RootPath,
                        Path.GetFileName(workspace.RootPath),
                        workspaces.Registry.IsManagedPath(workspace.RootPath),
-                       null,
                        DateTimeOffset.UtcNow);
         return ToWorkspaceInfo(info, workspace);
     }
@@ -146,7 +136,6 @@ internal sealed class FrontendManagement(
             info.RootPath,
             info.Label,
             info.Managed,
-            info.EditorWorkspaceId,
             info.CreatedUtc,
             projects?.Records.Take(256).Select(project => new FrontendProject(
                 project.Name,
@@ -223,54 +212,6 @@ internal sealed class FrontendManagement(
                         entry.Reason,
                         entry.Characters,
                         entry.Truncated))]));
-    }
-
-    /// <summary>Mounts one external directory as a managed project link and answers the
-    /// refreshed management snapshot.</summary>
-    /// <exception cref="FrontendFailureException">The session id is unknown
-    /// (<c>not_found</c>) or the target is invalid, missing, or already bound to a
-    /// different project (<c>invalid_request</c>).</exception>
-    internal FrontendManagementSnapshot MountProject(string sessionId, string path, string? alias)
-    {
-        var id = ResolveSession(sessionId);
-        try
-        {
-            workspaces.Resolve(id).OpenLink(path, alias);
-        }
-        catch (Exception exception) when (
-            exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
-        {
-            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
-        }
-
-        return Capture(sessionId);
-    }
-
-    /// <summary>Removes one managed project link by name and answers the refreshed
-    /// management snapshot.</summary>
-    /// <exception cref="FrontendFailureException">The session id or project name is unknown
-    /// (<c>not_found</c>) or the link cannot be removed (<c>workspace_write_forbidden</c>).</exception>
-    internal FrontendManagementSnapshot UnmountProject(string sessionId, string name)
-    {
-        var id = ResolveSession(sessionId);
-        try
-        {
-            workspaces.Resolve(id).CloseLink(name);
-        }
-        catch (ArgumentException exception)
-        {
-            throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
-        }
-
-        return Capture(sessionId);
     }
 
     /// <summary>Re-runs plugin MCP discovery and reconnects every server, then answers the
@@ -490,18 +431,44 @@ internal sealed class FrontendManagement(
                approvalMemory.Revoke(id, allowance.Tool, allowance.Classification, allowance.Scope);
     }
 
-    internal FrontendSandboxStatus SandboxStatus(string? sessionId = null)
+    internal FrontendSandboxStatus SandboxStatus(string? sessionId = null, string? workspaceRoot = null)
     {
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var resolved = workspaces.Registry.TryGetByPath(workspaceRoot)
+                           ?? throw new FrontendFailureException(
+                               FrontendErrors.NotFound,
+                               $"No registered workspace matches '{workspaceRoot}'.");
+            return ToSandbox(sandboxPolicy.GetStatus(sessionId: null, workspaceRoot: resolved.RootPath));
+        }
+
         AgentSessionId? addressed = null;
         if (!string.IsNullOrWhiteSpace(sessionId))
             addressed = ResolveSession(sessionId);
-        return ToSandbox(sandboxPolicy.GetStatus(addressed));
+        try
+        {
+            return ToSandbox(sandboxPolicy.GetStatus(addressed));
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new FrontendFailureException("workspace_unavailable", exception.Message);
+        }
     }
 
     internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled, string? workspaceRoot = null)
     {
-        plugins.SetEnabled(enabled, workspaceRoot);
-        return plugins.GetStatus(workspaceRoot);
+        string? canonicalRoot = null;
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var resolved = workspaces.Registry.TryGetByPath(workspaceRoot)
+                           ?? throw new FrontendFailureException(
+                               FrontendErrors.NotFound,
+                               $"No registered workspace matches '{workspaceRoot}'.");
+            canonicalRoot = resolved.RootPath;
+        }
+
+        plugins.SetEnabled(enabled, canonicalRoot);
+        return plugins.GetStatus(canonicalRoot);
     }
 
     internal async Task<FrontendPluginDeclaration> RevokePluginAsync(

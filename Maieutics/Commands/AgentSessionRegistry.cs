@@ -98,12 +98,17 @@ internal sealed class AgentSessionRegistry : IDisposable
         }
     }
 
-    internal void RecordWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    internal void RecordWorkspaceRootInMemory(AgentSessionId sessionId, string workspaceRoot)
     {
         lock (_gate)
         {
             _sessionWorkspaceRoots[sessionId] = workspaceRoot;
         }
+    }
+
+    internal void RecordWorkspaceRoot(AgentSessionId sessionId, string workspaceRoot)
+    {
+        RecordWorkspaceRootInMemory(sessionId, workspaceRoot);
 
         if (_storeFactory is not null && TryResolveKnownFamily(sessionId) is { } family)
             RequiredStore(family).TryUpdateWorkspaceRoot(sessionId, workspaceRoot);
@@ -148,12 +153,26 @@ internal sealed class AgentSessionRegistry : IDisposable
         }
     }
 
-    private string? TryGetRecordedWorkspaceRoot(AgentSessionId sessionId)
+    internal string? TryGetRecordedWorkspaceRoot(AgentSessionId sessionId)
     {
         lock (_gate)
         {
             return _sessionWorkspaceRoots.GetValueOrDefault(sessionId);
         }
+    }
+
+    internal bool HasRecordedWorkspaceRoot(string workspaceRoot, AgentSessionId? excludeSessionId = null)
+    {
+        lock (_gate)
+        {
+            foreach (var (sessionId, boundRoot) in _sessionWorkspaceRoots)
+            {
+                if (excludeSessionId is { } excluded && sessionId == excluded) continue;
+                if (WorkspacePaths.Equals(boundRoot, workspaceRoot)) return true;
+            }
+        }
+
+        return false;
     }
 
     internal SqliteTranscriptStore? OpenStore(AgentSessionId familyId)

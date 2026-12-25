@@ -40,6 +40,18 @@ internal sealed class VariableTable
         _sessionId = sessionId;
     }
 
+    /// <summary>Returns a derived table whose <c>${var.workspace}</c> expands to
+    /// <paramref name="workspaceRoot" /> while preserving all other fixed variables.</summary>
+    internal VariableTable WithWorkspace(string workspaceRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var updated = new Dictionary<string, string>(_fixedVariables, StringComparer.Ordinal)
+        {
+            ["workspace"] = WorkspacePaths.Normalize(workspaceRoot)
+        };
+        return new VariableTable(_source, updated, _getEnvironmentVariable, _passthrough, _sessionId);
+    }
+
     /// <summary>Expands every <c>${...}</c> token in <paramref name="pattern"/>. Patterns without
     /// tokens are returned unchanged. A malformed token or an unresolvable variable throws
     /// <see cref="PermissionException"/> with a <c>permission_variable_*</c> code.</summary>

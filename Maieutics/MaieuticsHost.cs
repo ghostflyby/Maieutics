@@ -501,10 +501,10 @@ internal sealed class FrontendPluginManagement(
 {
     public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null) => manager.IsContributionsEnabled(workspaceRoot)
         ? manager.ListPluginApprovals()
-            .Where(plugin => workspaceRoot is null ||
-                             plugin.Scope != PluginScope.Workspace ||
-                             (plugin.WorkspaceRoot is not null &&
-                              WorkspaceRegistry.PathsEqual(plugin.WorkspaceRoot, workspaceRoot)))
+            .Where(plugin => plugin.Scope != PluginScope.Workspace ||
+                             (workspaceRoot is not null &&
+                              plugin.WorkspaceRoot is not null &&
+                              WorkspacePaths.Equals(plugin.WorkspaceRoot, workspaceRoot)))
             .Take(256)
             .Select(plugin =>
             {
@@ -597,37 +597,48 @@ internal sealed class FrontendPluginSurface(
     {
         var gateway = manager.GetHttpGateway();
         var surfaces = manager.GetPluginSurfaces(gateway, workspaceRoot);
-        return
-        [
-            .. surfaces.Select(surface => new FrontendPluginSurfaceEntry(
-                surface.Id,
-                surface.Name,
-                surface.ApprovalState.ToString(),
-                surface.Form is null
-                    ? null
-                    : new FrontendUiFormState(
-                        surface.Form.Title,
-                        [
-                            .. surface.Form.Fields
-                                .Select(field => new FrontendUiFormField(
-                                    field.Name,
-                                    field.Label,
-                                    field.Type,
-                                    field.Choices
-                                        ?.Select(choice => new FrontendUiFormChoice(choice.Value, choice.Label))
-                                        .ToArray(),
-                                    field.Required,
-                                    field.Placeholder)),
-                        ],
-                        surface.Form.SubmitLabel,
-                        surface.Form.CancelLabel),
-                surface.Form?.Error,
-                surface.PageUrl,
-                surface.Form?.Scope,
-                surface.Form?.Slots,
-                surface.Form?.SubmitTool is { Length: > 0 })),
-        ];
+        return [.. surfaces.Select(ToSurfaceEntry)];
     }
+
+    public FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot = null)
+    {
+        var gateway = manager.GetHttpGateway();
+        return manager.TryGetPluginSurface(gateway, pluginId, workspaceRoot) is { } surface
+            ? ToSurfaceEntry(surface)
+            : null;
+    }
+
+    public bool IsPluginEndpointAccessible(string pluginId, string? workspaceRoot = null) =>
+        manager.IsPluginEndpointAccessible(pluginId, workspaceRoot);
+
+    private static FrontendPluginSurfaceEntry ToSurfaceEntry(PluginHostManager.PluginSurfaceInfo surface) =>
+        new(
+            surface.Id,
+            surface.Name,
+            surface.ApprovalState.ToString(),
+            surface.Form is null
+                ? null
+                : new FrontendUiFormState(
+                    surface.Form.Title,
+                    [
+                        .. surface.Form.Fields
+                            .Select(field => new FrontendUiFormField(
+                                field.Name,
+                                field.Label,
+                                field.Type,
+                                field.Choices
+                                    ?.Select(choice => new FrontendUiFormChoice(choice.Value, choice.Label))
+                                    .ToArray(),
+                                field.Required,
+                                field.Placeholder)),
+                    ],
+                    surface.Form.SubmitLabel,
+                    surface.Form.CancelLabel),
+            surface.Form?.Error,
+            surface.PageUrl,
+            surface.Form?.Scope,
+            surface.Form?.Slots,
+            surface.Form?.SubmitTool is { Length: > 0 });
 
     public async Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
         string pluginId,
@@ -700,14 +711,10 @@ internal sealed class FrontendPluginSurface(
         views.PublishUiFormAsync(pluginId, cancellationToken);
 }
 
-/// <summary>Exposes the active caller's workspace root to MCP servers granted the roots
-/// capability (ADR 0029 decision 2), scoped and validated per invocation.</summary>
+/// <summary>Exposes the fixed single-workspace root to MCP servers granted the roots
+/// capability (ADR 0029 decision 2); multi-workspace hosts bind one dedicated
+/// <see cref="FixedMcpWorkspaceRootsSource" /> per workspace connection instead.</summary>
 internal sealed class WorkspaceRootsSource(SessionWorkspaceRouter workspaces) : IMcpWorkspaceRootsSource
 {
     public string? GetRootPath() => workspaces.Registry.FixedWorkspace?.RootPath;
-
-    public string? GetRootPath(AgentSessionId sessionId) => workspaces.TryGetWorkspaceRoot(sessionId);
-
-    public string? ResolveRequiredRootPath(AgentSessionId sessionId) =>
-        workspaces.TryResolveValidatedWorkspaceRoot(sessionId);
 }

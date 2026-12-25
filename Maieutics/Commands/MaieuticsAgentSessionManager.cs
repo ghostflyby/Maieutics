@@ -460,16 +460,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         Workspace? boundWorkspace = null;
         if (_workspaces is not null)
         {
-            if (!string.IsNullOrWhiteSpace(workspaceRoot))
-                boundWorkspace = _workspaces.BindWorkspaceRoot(
-                    sessionId,
-                    workspaceRoot,
-                    label: workspace?.Label,
-                    editorWorkspaceId: workspace?.Id);
-            else if (workspace is not null)
-                boundWorkspace = _workspaces.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label);
-            else
-                boundWorkspace = _workspaces.CreateAndBindManaged(sessionId);
+            boundWorkspace = !string.IsNullOrWhiteSpace(workspaceRoot)
+                ? _workspaces.BindWorkspaceRoot(sessionId, workspaceRoot, label: workspace?.Label)
+                : _workspaces.CreateAndBindManaged(sessionId, label: workspace?.Label);
         }
 
         if (workspace is not null)
@@ -524,8 +517,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     /// <summary>Associates an unassociated session with an editor workspace without claiming
     /// sessions that already carry an association.</summary>
-    internal bool AssignWorkspace(AgentSessionId sessionId, SessionWorkspaceAssociation workspace)
+    internal bool AssignWorkspace(
+        AgentSessionId sessionId,
+        SessionWorkspaceAssociation workspace,
+        string? workspaceRoot = null)
     {
+        var previousRoot = _workspaces?.TryGetWorkspaceRoot(sessionId);
         if (PersistenceEnabled)
         {
             var family = ResolveFamily(sessionId) ?? sessionId;
@@ -533,8 +530,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label))
                 return false;
 
-            if (_workspaces?.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label) is { } bound)
+            if (!string.IsNullOrWhiteSpace(workspaceRoot) &&
+                _workspaces?.BindWorkspaceRoot(sessionId, workspaceRoot, workspace.Label) is { } bound)
+            {
                 store.TryUpdateWorkspaceRoot(sessionId, bound.RootPath, overwrite: true);
+                CleanupReplacedAutoWorkspace(sessionId, previousRoot, bound.RootPath);
+            }
             return true;
         }
 
@@ -544,8 +545,24 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             _volatileWorkspaces[sessionId] = workspace;
         }
 
-        _ = _workspaces?.BindEditorWorkspace(sessionId, workspace.Id, workspace.Label);
+        if (!string.IsNullOrWhiteSpace(workspaceRoot) &&
+            _workspaces?.BindWorkspaceRoot(sessionId, workspaceRoot, workspace.Label) is { } volatileBound)
+            CleanupReplacedAutoWorkspace(sessionId, previousRoot, volatileBound.RootPath);
         return true;
+    }
+
+    private void CleanupReplacedAutoWorkspace(
+        AgentSessionId sessionId,
+        string? previousRoot,
+        string currentRoot)
+    {
+        if (_workspaces is null ||
+            string.IsNullOrWhiteSpace(previousRoot) ||
+            WorkspacePaths.Equals(previousRoot, currentRoot) ||
+            _workspaces.HasLiveBindingToWorkspace(previousRoot, excludeSessionId: sessionId))
+            return;
+
+        _workspaces.Registry.TryDeleteEmptyManaged(previousRoot);
     }
 
     /// <summary>Forks a stored session: creates a new head in the source's root family database
@@ -1227,14 +1244,10 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             var availableInteractionTools = interactionTools is null
                 ? null : interactionTools with { HumanRequests = settings.HumanRequests };
             var resolvedWorkspaceRoot = workspaceRootAccessor?.Invoke();
-            var lease = inner switch
-            {
-                MaieuticsSessionProfileProvider sessionProvider =>
-                    await sessionProvider.AcquireAsync(resolvedWorkspaceRoot, cancellationToken).ConfigureAwait(false),
-                IMaieuticsRunProfileProvider runProvider =>
-                    await runProvider.AcquireAsync(resolvedWorkspaceRoot, cancellationToken).ConfigureAwait(false),
-                _ => await inner.AcquireAsync(cancellationToken).ConfigureAwait(false)
-            } ?? throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
+            var lease = (inner is IWorkspaceScopedRunProfileProvider scoped
+                            ? await scoped.AcquireAsync(resolvedWorkspaceRoot, cancellationToken).ConfigureAwait(false)
+                            : await inner.AcquireAsync(cancellationToken).ConfigureAwait(false))
+                        ?? throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
             var profile = lease.Profile;
             var innerOptions = profile.Options;
             var adjusted = new AgentRunProfile(

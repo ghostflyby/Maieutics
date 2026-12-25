@@ -254,13 +254,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
     /// <summary>Renders the status snapshot as markdown.</summary>
     /// <exception cref="FrontendFailureException">The status provider is unavailable.</exception>
-    public string CaptureStatusMarkdown()
+    public string CaptureStatusMarkdown(string? sessionId = null)
     {
         if (_statusProvider is null)
             throw new FrontendFailureException(
                 FrontendErrors.CommandError, "Status is not available in this host.");
 
-        return MaieuticsStatusRenderer.Render(_statusProvider.Capture());
+        AgentSessionId? addressed = null;
+        if (!string.IsNullOrWhiteSpace(sessionId))
+            addressed = ResolveSession(sessionId).Id;
+        return MaieuticsStatusRenderer.Render(_statusProvider.Capture(addressed));
     }
 
     internal bool IsCommand(string text, AgentSessionId? sessionId = null) => _commandExecutor.IsCommand(text, sessionId);
@@ -481,10 +484,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                         FrontendErrors.InvalidRequest, "Memory scope must be 'user' or 'project'.");
         try
         {
-            var note = RequireMemory().Write(scope, request.Id, request.Text, session.Id);
+            var workspaceRoot = scope == MemoryScope.Project && _workspaces is not null
+                ? _workspaces.Resolve(session.Id).RootPath
+                : null;
+            var note = RequireMemory().Write(scope, request.Id, request.Text, session.Id, workspaceRoot);
             return new FrontendMemoryWriteResponse(ToMemoryNote(scope, note));
         }
-        catch (ArgumentException exception)
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
         }
@@ -760,11 +766,21 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var workspace = ParseWorkspace(request, allowAbsent: false) ??
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest, "workspaceId and workspaceLabel are required.");
+        var workspaceRoot = request?.WorkspaceRoot?.Trim();
+        if (workspaceRoot is { Length: 0 }) workspaceRoot = null;
         var id = ResolveSession(sessionId).Id;
-        if (!_sessionManager.AssignWorkspace(id, workspace))
-            throw new FrontendFailureException(
-                "workspace_already_assigned",
-                "The session already belongs to an editor workspace.");
+        try
+        {
+            if (!_sessionManager.AssignWorkspace(id, workspace, workspaceRoot))
+                throw new FrontendFailureException(
+                    "workspace_already_assigned",
+                    "The session already belongs to an editor workspace.");
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
         return DescribeSession(id.Value.ToString("N"));
     }
 

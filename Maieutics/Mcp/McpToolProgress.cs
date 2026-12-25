@@ -19,9 +19,7 @@ internal sealed class ProgressReportingAIFunction(
     McpClientTool tool,
     string serverId,
     ILogger logger,
-    McpElicitationCoordinator? attribution = null,
-    IMcpWorkspaceRootsSource? rootsSource = null,
-    Func<string?, CancellationToken, ValueTask>? notifyRootsChanged = null)
+    McpElicitationCoordinator? attribution = null)
     : DelegatingAIFunction(tool)
 {
     protected override async ValueTask<object?> InvokeCoreAsync(
@@ -32,21 +30,9 @@ internal sealed class ProgressReportingAIFunction(
             value is not AgentToolContext toolContext)
             return await tool.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false);
 
-        string? workspaceRoot;
+        attribution?.RegisterCall(toolContext.CallId, toolContext.SessionId, toolContext);
         try
         {
-            workspaceRoot = rootsSource?.ResolveRequiredRootPath(toolContext.SessionId);
-        }
-        catch (InvalidOperationException exception)
-        {
-            throw new AgentToolException("workspace_unavailable", exception.Message);
-        }
-
-        attribution?.RegisterCall(toolContext.CallId, toolContext.SessionId, toolContext, workspaceRoot);
-        try
-        {
-            if (notifyRootsChanged is not null)
-                await notifyRootsChanged(workspaceRoot, cancellationToken).ConfigureAwait(false);
 
             // WithProgress copies the tool with one progress sink attached; a per-invocation copy
             // binds the sink to this call's context (the discovered tool instance is shared across

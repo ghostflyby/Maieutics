@@ -17,9 +17,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FrontendClient } from "./client.ts";
 import type { ConnectionMode, ProjectFolderStatus } from "./connectionDiagnostics.ts";
-import { type ProjectFolder, ProjectMounts } from "./projectMounts.ts";
+import { type ProjectFolder, ProjectMounts, type WorkspaceRootStorage } from "./projectMounts.ts";
 import type { Capabilities } from "./protocol.ts";
-import type { WorkspaceAssociation } from "./workspaceIdentity.ts";
 
 const LaunchTimeoutMs = 20_000;
 const PollIntervalMs = 50;
@@ -33,8 +32,10 @@ export interface ConnectionOptions {
   executablePath: string;
   /** Attach to an externally launched executable through this discovery file. */
   discoveryFile?: string;
-  /** Current editor workspace association for per-workspace project mounting. */
-  workspace?: () => WorkspaceAssociation | undefined;
+  /** Extension storage binding this editor window to its kernel workspace root. */
+  workspaceRootStorage?: WorkspaceRootStorage;
+  /** Display label for this editor workspace when creating a new managed workspace. */
+  workspaceLabel?: () => string | undefined;
   signal?: AbortSignal;
 }
 
@@ -63,7 +64,12 @@ export interface Connection {
 
 export async function connect(options: ConnectionOptions): Promise<Connection> {
   if (options.discoveryFile) {
-    return await attach(options.discoveryFile, options.signal, options.workspace);
+    return await attach(
+      options.discoveryFile,
+      options.signal,
+      options.workspaceRootStorage,
+      options.workspaceLabel,
+    );
   }
 
   const discoveryPath = join(tmpdir(), `maieutics-vscode-discovery-${randomUUID()}.json`);
@@ -90,7 +96,8 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
       () => disposeOwned(child, discoveryPath),
       (notify) => watchChildExit(child, notify),
       undefined,
-      options.workspace,
+      options.workspaceRootStorage,
+      options.workspaceLabel,
     );
   } catch (error) {
     await stopChild(child);
@@ -101,7 +108,8 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
 async function attach(
   discoveryPath: string,
   signal?: AbortSignal,
-  workspace?: () => WorkspaceAssociation | undefined,
+  workspaceRootStorage?: WorkspaceRootStorage,
+  workspaceLabel?: () => string | undefined,
 ): Promise<Connection> {
   const discovery = await readDiscovery(discoveryPath, signal);
   const identity = discoveryIdentity(discovery);
@@ -130,7 +138,8 @@ async function attach(
         return false;
       }
     },
-    workspace,
+    workspaceRootStorage,
+    workspaceLabel,
   );
 }
 
@@ -151,7 +160,8 @@ function ownConnection(
   disposeTransport: () => Promise<void>,
   watchExit?: (notify: (reason: string) => void) => () => void,
   verifyIdentity?: (signal?: AbortSignal) => Promise<boolean>,
-  workspace?: () => WorkspaceAssociation | undefined,
+  workspaceRootStorage?: WorkspaceRootStorage,
+  workspaceLabel?: () => string | undefined,
 ): Connection {
   let capabilities: Promise<Capabilities> | undefined;
   let agentHome: string | undefined;
@@ -186,7 +196,8 @@ function ownConnection(
         client.mountWorkspaceProject(workspaceRoot, path, alias, signal),
     },
     undefined,
-    workspace,
+    workspaceRootStorage,
+    workspaceLabel,
   );
   let disposal: Promise<void> | undefined;
   return {

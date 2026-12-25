@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;
@@ -268,9 +266,10 @@ internal sealed class PluginDiscovery(
                 IsReparsePoint(workspacePluginsRoot))
                 continue;
 
+            var workspaceVariables = manifestVariables?.WithWorkspace(workspaceRoot);
             foreach (var candidateDir in EnumerateWorkspacePluginDirectories(workspacePluginsRoot))
             {
-                if (!PluginManifest.TryLoad(candidateDir, manifestVariables, out var descriptor, out var error))
+                if (!PluginManifest.TryLoad(candidateDir, workspaceVariables, out var descriptor, out var error))
                 {
                     if (File.Exists(Path.Combine(candidateDir, "maieutics.json")) ||
                         File.Exists(Path.Combine(candidateDir, "mcp.json")))
@@ -305,10 +304,7 @@ internal sealed class PluginDiscovery(
 
     internal static string BuildWorkspacePluginId(string workspaceRoot, string rawPluginId)
     {
-        var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
-        var rootKey = Convert.ToHexStringLower(
-            SHA256.HashData(Encoding.UTF8.GetBytes(
-                OperatingSystem.IsWindows() ? normalized.ToUpperInvariant() : normalized)))[..8];
+        var rootKey = WorkspacePaths.HashKey(workspaceRoot)[..8];
         return $"workspace:{rootKey}/{rawPluginId}";
     }
 
@@ -319,24 +315,12 @@ internal sealed class PluginDiscovery(
         {
             var packageDirectory = Path.GetDirectoryName(importTarget);
             if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
-            var normalized = WorkspaceRegistry.NormalizePath(packageDirectory);
-            if (!IsInsideDirectory(normalized, workspacePluginsRoot) || IsReparsePoint(normalized)) continue;
+            var normalized = WorkspacePaths.Normalize(packageDirectory);
+            if (!WorkspacePaths.IsSameOrInside(normalized, workspacePluginsRoot) || WorkspacePaths.IsReparsePoint(normalized))
+                continue;
             yield return normalized;
         }
     }
 
-    private static bool IsInsideDirectory(string candidate, string root)
-    {
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (string.Equals(candidate, root, comparison)) return true;
-        var relative = Path.GetRelativePath(root, candidate);
-        return relative.Length > 0 &&
-               !Path.IsPathRooted(relative) &&
-               relative != ".." &&
-               !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
-               !relative.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal);
-    }
-
-    private static bool IsReparsePoint(string path) =>
-        (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    private static bool IsReparsePoint(string path) => WorkspacePaths.IsReparsePoint(path);
 }

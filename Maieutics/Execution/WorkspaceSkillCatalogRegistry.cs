@@ -13,8 +13,7 @@ internal sealed class WorkspaceSkillCatalogRegistry(
     TimeProvider timeProvider,
     ILogger<SkillCatalog> logger) : IAsyncDisposable, IPluginSkillSink
 {
-    private static readonly StringComparer PathComparer =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static StringComparer PathComparer => WorkspacePaths.PathComparer;
 
     private readonly Lock _gate = new();
     private readonly SkillsOptions _skillsOptions = skillsOptions;
@@ -25,12 +24,13 @@ internal sealed class WorkspaceSkillCatalogRegistry(
     private readonly Dictionary<string, SkillCatalog> _catalogs = new(PathComparer);
     private readonly Dictionary<string, (IReadOnlyList<SkillDescriptor> Descriptors, string? OwnerWorkspaceRoot)> _pluginSkills =
         new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> _workspacePluginContributionsEnabled = new(PathComparer);
+    private readonly Dictionary<string, bool> _fallbackWorkspaceEnablement = new(PathComparer);
     private readonly TaskCompletionSource _disposalCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private Func<string?, bool>? _enablementSource;
     private SkillCatalog? _sharedCatalog;
-    private bool _pluginContributionsEnabled = true;
+    private bool _fallbackContributionsEnabled = true;
     private int _disposeState;
 
     private WorkspaceSkillCatalogRegistry(string fixedRoot, SkillCatalog? fixedCatalog)
@@ -138,30 +138,69 @@ internal sealed class WorkspaceSkillCatalogRegistry(
         }
     }
 
-    /// <summary>Controls plugin skill contribution visibility host-wide or for one workspace.</summary>
+    public void AttachEnablementSource(Func<string?, bool> isEnabled)
+    {
+        ArgumentNullException.ThrowIfNull(isEnabled);
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposeState) != 0) return;
+            _enablementSource = isEnabled;
+            RefreshPluginEnablementLocked(workspaceRoot: null);
+        }
+    }
+
+    public void RefreshPluginEnablement(string? workspaceRoot = null)
+    {
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposeState) != 0) return;
+            RefreshPluginEnablementLocked(workspaceRoot);
+        }
+    }
+
+    /// <summary>Controls plugin skill contribution visibility host-wide or for one workspace
+    /// when no external <see cref="PluginHostManager" /> enablement source is attached.</summary>
     public void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null)
     {
         lock (_gate)
         {
             if (Volatile.Read(ref _disposeState) != 0) return;
+            if (_enablementSource is not null)
+            {
+                RefreshPluginEnablementLocked(workspaceRoot);
+                return;
+            }
             if (!string.IsNullOrWhiteSpace(workspaceRoot))
             {
                 var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
-                _workspacePluginContributionsEnabled[normalized] = enabled;
-                if (_catalogs.TryGetValue(normalized, out var scopedCatalog))
-                    scopedCatalog.SetPluginContributionsEnabled(_pluginContributionsEnabled && enabled);
-                if (_fixedCatalog is not null && _fixedRoot is not null && PathComparer.Equals(_fixedRoot, normalized))
-                    _fixedCatalog.SetPluginContributionsEnabled(_pluginContributionsEnabled && enabled);
+                _fallbackWorkspaceEnablement[normalized] = enabled;
+                RefreshPluginEnablementLocked(normalized);
                 return;
             }
 
-            _pluginContributionsEnabled = enabled;
-            foreach (var (root, catalog) in _catalogs)
-                catalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(root));
-            _sharedCatalog?.SetPluginContributionsEnabled(enabled);
-            if (_fixedCatalog is not null)
-                _fixedCatalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(_fixedRoot));
+            _fallbackContributionsEnabled = enabled;
+            RefreshPluginEnablementLocked(workspaceRoot: null);
         }
+    }
+
+    private void RefreshPluginEnablementLocked(string? workspaceRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+            var enabled = IsPluginEnabledForWorkspaceLocked(normalized);
+            if (_catalogs.TryGetValue(normalized, out var scopedCatalog))
+                scopedCatalog.SetPluginContributionsEnabled(enabled);
+            if (_fixedCatalog is not null && _fixedRoot is not null && PathComparer.Equals(_fixedRoot, normalized))
+                _fixedCatalog.SetPluginContributionsEnabled(enabled);
+            return;
+        }
+
+        foreach (var (root, catalog) in _catalogs)
+            catalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(root));
+        _sharedCatalog?.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(workspaceRoot: null));
+        if (_fixedCatalog is not null)
+            _fixedCatalog.SetPluginContributionsEnabled(IsPluginEnabledForWorkspaceLocked(_fixedRoot));
     }
 
     public async ValueTask DisposeAsync()
@@ -230,9 +269,10 @@ internal sealed class WorkspaceSkillCatalogRegistry(
 
     private bool IsPluginEnabledForWorkspaceLocked(string? workspaceRoot)
     {
-        if (!_pluginContributionsEnabled) return false;
+        if (_enablementSource is { } source) return source(workspaceRoot);
+        if (!_fallbackContributionsEnabled) return false;
         if (workspaceRoot is null) return true;
-        return !_workspacePluginContributionsEnabled.TryGetValue(workspaceRoot, out var enabled) || enabled;
+        return !_fallbackWorkspaceEnablement.TryGetValue(workspaceRoot, out var enabled) || enabled;
     }
 
     private SkillCatalog[] SnapshotCatalogsLocked()

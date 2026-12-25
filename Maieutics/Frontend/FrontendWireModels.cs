@@ -53,7 +53,6 @@ internal sealed record FrontendWorkspaceInfo(
     [property: JsonPropertyName("rootPath")] string RootPath,
     [property: JsonPropertyName("label")] string Label,
     [property: JsonPropertyName("managed")] bool Managed,
-    [property: JsonPropertyName("editorWorkspaceId")] string? EditorWorkspaceId,
     [property: JsonPropertyName("createdAt")] DateTimeOffset CreatedAt,
     [property: JsonPropertyName("projects")] FrontendProject[] Projects);
 
@@ -66,8 +65,7 @@ internal sealed record FrontendWorkspaceList(
 internal sealed record FrontendWorkspaceCreateRequest(
     [property: JsonPropertyName("rootPath")] string? RootPath = null,
     [property: JsonPropertyName("name")] string? Name = null,
-    [property: JsonPropertyName("label")] string? Label = null,
-    [property: JsonPropertyName("editorWorkspaceId")] string? EditorWorkspaceId = null);
+    [property: JsonPropertyName("label")] string? Label = null);
 
 /// <summary>Mounts one external directory into an explicitly addressed workspace.</summary>
 internal sealed record FrontendWorkspaceProjectMountRequest(
@@ -579,11 +577,6 @@ internal sealed record FrontendSessionWorkspaceRequest(
     [property: JsonPropertyName("workspaceId")] string? WorkspaceId = null,
     [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null,
     [property: JsonPropertyName("workspaceRoot")] string? WorkspaceRoot = null);
-
-/// <summary>Mounts one external directory as a managed project link.</summary>
-internal sealed record FrontendProjectMountRequest(
-    [property: JsonRequired] string Path,
-    [property: JsonPropertyName("alias")] string? Alias = null);
 
 /// <summary>An archive flag change.</summary>
 internal sealed record FrontendSessionArchiveRequest(

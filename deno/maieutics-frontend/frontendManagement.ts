@@ -240,17 +240,6 @@ export function managementClient(
   const change = (id: string) => `${session}/changes/${encodeURIComponent(id)}`;
   return {
     status: () => request<ManagementSnapshot>(`${session}/management`, signal),
-    mountProject: (path: string, alias?: string) =>
-      request<ManagementSnapshot>(`${session}/projects/mount`, signal, "POST", {
-        path,
-        ...(alias ? { alias } : {}),
-      }),
-    unmountProject: (name: string) =>
-      request<ManagementSnapshot>(
-        `${session}/projects/${encodeURIComponent(name)}/unmount`,
-        signal,
-        "POST",
-      ),
     reloadMcp: () => request<ManagementSnapshot>(`${session}/mcp/reload`, signal, "POST"),
     declaration: (id: string) => request<PluginDeclaration>(`${plugin(id)}/declaration`, signal),
     approve: (review: PluginDeclaration) =>
@@ -259,7 +248,11 @@ export function managementClient(
       }),
     revokePlugin: (id: string) =>
       request<PluginDeclaration>(`${plugin(id)}/approval`, signal, "DELETE"),
-    plugins: () => request<PluginsResponse>("/v1/plugins", signal),
+    plugins: () =>
+      request<PluginsResponse>(
+        `/v1/plugins?sessionId=${encodeURIComponent(sessionId)}`,
+        signal,
+      ),
     permissions: () => request<PermissionReport>(`${session}/permissions`, signal),
     updatePermissions: (update: PermissionUpdate) =>
       request<PermissionReport>(`${session}/permissions`, signal, "PUT", update),

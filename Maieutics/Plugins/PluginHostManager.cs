@@ -170,8 +170,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly WorkspaceRegistry? _workspaceRegistry;
     private readonly VariableTable? _manifestVariables;
     private readonly Func<AgentSessionId, string?>? _sessionWorkspaceRootResolver;
-    private readonly Dictionary<string, bool> _workspaceContributionsEnabled =
-        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _workspaceContributionsEnabled =
+        new(WorkspacePaths.PathComparer);
     private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
     private readonly Func<string, JsonElement?>? _settingsResolver;
     private readonly Func<string, bool>? _pluginEnabledResolver;
@@ -282,6 +282,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _workspaceRootsSource = workspaceRootsSource;
         _elicitationPresenter = elicitationPresenter;
         _skillCatalog = skillCatalog;
+        _skillCatalog?.AttachEnablementSource(IsContributionsEnabled);
         _manifestVariables = manifestVariables;
         _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, pluginsRoot, _manifestVariables,
             _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
@@ -291,7 +292,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             _workspaceRegistry.WorkspacesChanged += OnWorkspacesChanged;
     }
 
-    private void OnWorkspacesChanged() => _watcher.RequestWorkspacePluginRefresh();
+    private void OnWorkspacesChanged()
+    {
+        _watcher.RequestWorkspacePluginRefresh();
+        if (_workspaceRegistry is not null)
+            Volatile.Read(ref _dynamicMcpCoordinator)?.PruneMissingWorkspaces(_workspaceRegistry.ListKnownRoots());
+    }
 
     internal ChannelReader<PluginCapabilityInvocation> CapabilityInvocations => _capabilityQueue.Reader;
 
@@ -510,7 +516,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// Discovery always precedes generation creation for a definition, so the entry exists by
     /// launch time; a definition without one launches unrestricted, the same default the run
     /// gate applies everywhere.</summary>
-    private readonly ConcurrentDictionary<string, EffectivePolicy> _mcpServerPolicies = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<McpGenerationKey, EffectivePolicy> _mcpServerPolicies = new();
 
     private PluginMcpCoordinator? _dynamicMcpCoordinator;
     private McpAdjustmentChain? _adjustmentChain;
@@ -831,6 +837,57 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return outcome;
     }
 
+    /// <summary>Returns a workspace-scoped view binding all plugin snapshots, hooks, surfaces,
+    /// and dynamic MCP queries to <paramref name="workspaceRoot" />.</summary>
+    internal PluginWorkspaceView ForWorkspace(string? workspaceRoot) => new(this, workspaceRoot);
+
+    /// <summary>Returns whether a plugin's HTTP/SSR/actor/form endpoint may be accessed for
+    /// <paramref name="callerWorkspaceRoot" />. Workspace-scoped plugins always require their
+    /// owning workspace's plugin contributions to be enabled and reject mismatched caller
+    /// workspaces.</summary>
+    internal bool IsPluginEndpointAccessible(string pluginId, string? callerWorkspaceRoot = null)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId)) return false;
+        PluginDescriptor? descriptor;
+        lock (_gate)
+        {
+            descriptor = _descriptors.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, pluginId, StringComparison.Ordinal));
+        }
+
+        if (descriptor is null) return false;
+        if (descriptor.Scope == PluginScope.Workspace)
+        {
+            if (descriptor.WorkspaceRoot is not { Length: > 0 } ownerRoot) return false;
+            if (!IsContributionsEnabled(ownerRoot)) return false;
+            return string.IsNullOrWhiteSpace(callerWorkspaceRoot) ||
+                   WorkspacePaths.Equals(ownerRoot, callerWorkspaceRoot);
+        }
+
+        return IsContributionsEnabled(callerWorkspaceRoot);
+    }
+
+    /// <summary>Looks up one plugin's surface entry by id after enforcing workspace ownership
+    /// and enablement checks.</summary>
+    internal PluginSurfaceInfo? TryGetPluginSurface(
+        PluginHttpGatewayPayload? gateway,
+        string pluginId,
+        string? callerWorkspaceRoot = null)
+    {
+        if (!IsPluginEndpointAccessible(pluginId, callerWorkspaceRoot)) return null;
+        PluginDescriptor? descriptor;
+        PluginApprovalState state;
+        lock (_gate)
+        {
+            descriptor = _descriptors.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, pluginId, StringComparison.Ordinal));
+            if (descriptor is null) return null;
+            state = _approvals.StateLock(descriptor.Id);
+        }
+
+        return BuildPluginSurface(gateway, descriptor, state);
+    }
+
     /// <summary>Snapshots every discovered plugin's surface entry. Gateway page URLs
     /// are composed only for approved plugins with a live mount; blocked plugins
     /// appear (with their state) but carry no usable links.</summary>
@@ -843,40 +900,40 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         PluginApprovalState[] surfaceStates;
         lock (_gate)
         {
-            snapshot = workspaceRoot is null
-                ? [.. _descriptors]
-                : _descriptors
-                    .Where(descriptor => descriptor.Scope != PluginScope.Workspace ||
-                                         (descriptor.WorkspaceRoot is not null &&
-                                          WorkspaceRegistry.PathsEqual(descriptor.WorkspaceRoot, workspaceRoot)))
-                    .ToArray();
+            snapshot = _descriptors
+                .Where(descriptor => IsDescriptorScopedToWorkspace(descriptor, workspaceRoot))
+                .ToArray();
             surfaceStates = snapshot.Select(descriptor =>
                 _approvals.StateLock(descriptor.Id)).ToArray();
         }
 
         var surfaces = new List<PluginSurfaceInfo>(snapshot.Length);
         for (var index = 0; index < snapshot.Length; index++)
-        {
-            var descriptor = snapshot[index];
-            var state = surfaceStates[index];
-            var mount = gateway?.Mounts.FirstOrDefault(candidate => candidate.PluginId == descriptor.Id && candidate.Live);
-            string? pageUrl = null;
-            if (state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn &&
-                gateway is not null && mount?.AccessToken is { Length: > 0 } accessToken &&
-                descriptor.UiForm?.Error is null)
-            {
-                pageUrl = $"http://{gateway.Hostname}:{gateway.Port}/{accessToken}/plugins/{Uri.EscapeDataString(descriptor.Id)}/";
-            }
-
-            surfaces.Add(new PluginSurfaceInfo(
-                descriptor.Id,
-                descriptor.Name,
-                state,
-                descriptor.UiForm,
-                pageUrl));
-        }
+            surfaces.Add(BuildPluginSurface(gateway, snapshot[index], surfaceStates[index]));
 
         return surfaces;
+    }
+
+    private static PluginSurfaceInfo BuildPluginSurface(
+        PluginHttpGatewayPayload? gateway,
+        PluginDescriptor descriptor,
+        PluginApprovalState state)
+    {
+        var mount = gateway?.Mounts.FirstOrDefault(candidate => candidate.PluginId == descriptor.Id && candidate.Live);
+        string? pageUrl = null;
+        if (state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn &&
+            gateway is not null && mount?.AccessToken is { Length: > 0 } accessToken &&
+            descriptor.UiForm?.Error is null)
+        {
+            pageUrl = $"http://{gateway.Hostname}:{gateway.Port}/{accessToken}/plugins/{Uri.EscapeDataString(descriptor.Id)}/";
+        }
+
+        return new PluginSurfaceInfo(
+            descriptor.Id,
+            descriptor.Name,
+            state,
+            descriptor.UiForm,
+            pageUrl);
     }
 
     /// <summary>The live gateway descriptor (address, entrance token, mounts), or null
@@ -908,13 +965,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         int pendingApprovals;
         lock (_gate)
         {
-            if (workspaceRoot is null)
-            {
-                pluginCount = _descriptors.Count;
-                registrationCount = _contributions.Registrations.Count;
-                pendingApprovals = _approvals.BlockedCountLock;
-            }
-            else if (!IsContributionsEnabledLock(workspaceRoot))
+            if (!IsContributionsEnabledLock(workspaceRoot))
             {
                 pluginCount = 0;
                 registrationCount = 0;
@@ -923,9 +974,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             else
             {
                 var visibleIds = _descriptors
-                    .Where(descriptor => descriptor.Scope != PluginScope.Workspace ||
-                                         (descriptor.WorkspaceRoot is not null &&
-                                          WorkspaceRegistry.PathsEqual(descriptor.WorkspaceRoot, workspaceRoot)))
+                    .Where(descriptor => IsDescriptorScopedToWorkspace(descriptor, workspaceRoot))
                     .Select(static descriptor => descriptor.Id)
                     .ToHashSet(StringComparer.Ordinal);
                 pluginCount = visibleIds.Count;
@@ -1317,7 +1366,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             DiscoverDynamicMcpAsync,
             CreateDynamicMcpGenerationAsync,
             _logger,
-            _adjustmentChain);
+            _adjustmentChain,
+            getPluginWorkspaceRoot: GetPluginWorkspaceRoot,
+            perWorkspaceRoots: _workspaceRegistry is { IsFixedSingleWorkspace: false });
         coordinator.Start();
         lock (_gate) _dynamicMcpCoordinator = coordinator;
     }
@@ -1413,7 +1464,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         // and must degrade visibly, not silently.
         PluginHostConfigPlugin? replacement = null;
         var shipOwnerReload = true;
-        if (PluginManifest.TryLoad(owner.RootDirectory, _manifestVariables, out var rawReloaded, out var loadFailure))
+        var effectiveVariables = owner.Scope == PluginScope.Workspace &&
+                                 owner.WorkspaceRoot is { Length: > 0 } ownerWorkspaceRoot
+            ? _manifestVariables?.WithWorkspace(ownerWorkspaceRoot)
+            : _manifestVariables;
+        if (PluginManifest.TryLoad(owner.RootDirectory, effectiveVariables, out var rawReloaded, out var loadFailure))
         {
             if (NormalizeReloadedDescriptor(owner, rawReloaded) is not { } reloaded)
             {
@@ -1692,22 +1747,25 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <summary>Whether plugin contributions reach Agent turns for <paramref name="workspaceRoot" />.</summary>
     internal bool IsContributionsEnabled(string? workspaceRoot = null)
     {
-        lock (_gate)
-        {
-            return IsContributionsEnabledLock(workspaceRoot);
-        }
-    }
-
-    private bool IsContributionsEnabledLock(string? workspaceRoot)
-    {
         if (!_contributionsEnabled) return false;
         if (string.IsNullOrWhiteSpace(workspaceRoot)) return true;
-        var normalized = WorkspaceRegistry.NormalizePath(workspaceRoot);
+        var normalized = WorkspacePaths.Normalize(workspaceRoot);
         return !_workspaceContributionsEnabled.TryGetValue(normalized, out var enabled) || enabled;
     }
 
+    private bool IsContributionsEnabledLock(string? workspaceRoot) =>
+        IsContributionsEnabled(workspaceRoot);
+
     internal string? GetPluginWorkspaceRootLock(string pluginId) =>
         _descriptors.FirstOrDefault(descriptor => descriptor.Id == pluginId)?.WorkspaceRoot;
+
+    private static bool IsDescriptorScopedToWorkspace(PluginDescriptor descriptor, string? workspaceRoot)
+    {
+        if (descriptor.Scope != PluginScope.Workspace) return true;
+        return !string.IsNullOrWhiteSpace(workspaceRoot) &&
+               descriptor.WorkspaceRoot is not null &&
+               WorkspacePaths.Equals(descriptor.WorkspaceRoot, workspaceRoot);
+    }
 
     private bool IsPluginVisibleToWorkspaceLock(string pluginId, string? workspaceRoot)
     {
@@ -1715,8 +1773,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         var ownerWorkspaceRoot = GetPluginWorkspaceRootLock(pluginId);
         if (ownerWorkspaceRoot is null) return true;
         if (string.IsNullOrWhiteSpace(workspaceRoot)) return false;
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return string.Equals(WorkspaceRegistry.NormalizePath(workspaceRoot), ownerWorkspaceRoot, comparison);
+        return WorkspacePaths.Equals(workspaceRoot, ownerWorkspaceRoot);
     }
 
     private bool IsPluginVisibleToWorkspace(string pluginId, string? workspaceRoot)
@@ -1759,7 +1816,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             }
         }
         BumpGenerationEpoch();
-        _skillCatalog?.SetPluginContributionsEnabled(enabled, workspaceRoot);
+        if (_skillCatalog is { } sink)
+        {
+            sink.RefreshPluginEnablement(workspaceRoot);
+            sink.SetPluginContributionsEnabled(enabled, workspaceRoot);
+        }
         _logger.LogInformation(
             "Plugin contributions{Scope} are {State}.",
             string.IsNullOrWhiteSpace(workspaceRoot) ? string.Empty : $" for '{workspaceRoot}'",
@@ -1821,6 +1882,23 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// <summary>Completes after registry-triggered contribution passes have drained.</summary>
     internal Task ContributionsIdle => _contributions.FlightIdle;
 
+    /// <summary>Ensures per-workspace connections for visible global <c>RootsEnabled</c> MCP
+    /// servers are established for <paramref name="workspaceRoot" />.</summary>
+    public async Task EnsureDynamicMcpWorkspaceAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken)
+    {
+        if (!IsContributionsEnabled(workspaceRoot) || string.IsNullOrWhiteSpace(workspaceRoot)) return;
+        await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+        var coordinator = Volatile.Read(ref _dynamicMcpCoordinator);
+        if (coordinator is null) return;
+        await coordinator.EnsureWorkspaceGenerationsAsync(
+                workspaceRoot,
+                pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot),
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>Acquires leases for plugin-discovered MCP servers that are ready and visible
     /// to <paramref name="workspaceRoot" />.</summary>
     public async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
@@ -1829,8 +1907,13 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         if (!IsContributionsEnabled(workspaceRoot)) return [];
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
-        return Volatile.Read(ref _dynamicMcpCoordinator)?
-            .AcquireLeases(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) ?? [];
+        var coordinator = Volatile.Read(ref _dynamicMcpCoordinator);
+        if (coordinator is null) return [];
+        return await coordinator.AcquireLeasesAsync(
+                workspaceRoot,
+                pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot),
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Status snapshot of the plugin-discovered MCP servers (ADR 0033): the
@@ -1841,7 +1924,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         return IsContributionsEnabled(workspaceRoot)
             ? Volatile.Read(ref _dynamicMcpCoordinator)?
-                .GetServerInfos(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) ?? []
+                .GetServerInfos(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot), workspaceRoot) ?? []
             : [];
     }
 
@@ -1866,7 +1949,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         return IsContributionsEnabled(workspaceRoot)
             ? Volatile.Read(ref _dynamicMcpCoordinator)?
-                .SnapshotGenerations(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) ?? []
+                .SnapshotGenerations(pluginId => IsPluginVisibleToWorkspace(pluginId, workspaceRoot), workspaceRoot) ?? []
             : [];
     }
 
@@ -2681,13 +2764,16 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return RunGrant.Allows(launchPolicy, stdio.Command);
     }
 
-    private void RecordServerPolicies(IReadOnlyList<McpServerDefinition> definitions, EffectivePolicy? scopePolicy)
+    private void RecordServerPolicies(
+        IReadOnlyList<McpServerDefinition> definitions,
+        EffectivePolicy? scopePolicy,
+        string? ownerWorkspaceRoot)
     {
         if (scopePolicy is null) return;
         foreach (var definition in definitions)
         {
             if (definition.Transport is not StdioMcpTransportDefinition) continue;
-            _mcpServerPolicies[definition.Id] = scopePolicy;
+            _mcpServerPolicies[new McpGenerationKey(definition.Id, ownerWorkspaceRoot)] = scopePolicy;
         }
     }
 
@@ -2731,13 +2817,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         if (outcome.Value is not { ValueKind: JsonValueKind.Array } array)
             return PluginMcpDiscoveryResult.Failed("invalid_discovery_result");
 
+        var ownerWorkspaceRoot = GetPluginWorkspaceRoot(registration.PluginId);
+        var effectiveVariables = ownerWorkspaceRoot is not null
+            ? _manifestVariables?.WithWorkspace(ownerWorkspaceRoot)
+            : _manifestVariables;
         var definitions = new List<McpServerDefinition>();
         foreach (var item in array.EnumerateArray())
         {
             if (!McpDiscoverContributionKind.TryToDefinition(
                     registration.PluginId,
                     item,
-                    _manifestVariables,
+                    effectiveVariables,
                     out var definition))
                 return PluginMcpDiscoveryResult.Failed("invalid_server_definition");
 
@@ -2747,7 +2837,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             definitions.Add(definition);
         }
 
-        RecordServerPolicies(definitions, scopePolicy);
+        RecordServerPolicies(definitions, scopePolicy, ownerWorkspaceRoot);
         return PluginMcpDiscoveryResult.Success(definitions);
     }
 
@@ -2781,6 +2871,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             scopePolicy = PluginScopePolicy(registration.PluginId);
         }
 
+        var ownerWorkspaceRoot = GetPluginWorkspaceRoot(registration.PluginId);
+        var effectiveVariables = ownerWorkspaceRoot is not null
+            ? _manifestVariables?.WithWorkspace(ownerWorkspaceRoot)
+            : _manifestVariables;
         var definitions = new List<McpServerDefinition>();
         foreach (var entry in entries)
         {
@@ -2788,7 +2882,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             if (!McpDiscoverContributionKind.TryToDefinition(
                     registration.PluginId,
                     entry.Data,
-                    _manifestVariables,
+                    effectiveVariables,
                     out var definition))
                 return PluginMcpDiscoveryResult.Failed("invalid_server_definition");
 
@@ -2816,24 +2910,26 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             definitions.Add(fileServer);
         }
 
-        RecordServerPolicies(definitions, scopePolicy);
+        RecordServerPolicies(definitions, scopePolicy, ownerWorkspaceRoot);
         return PluginMcpDiscoveryResult.Success(definitions);
     }
 
     private Task<McpServerGeneration> CreateDynamicMcpGenerationAsync(
         McpServerDefinition definition,
+        string? workspaceRoot,
         CancellationToken cancellationToken)
     {
         var reservedNames = _reservedToolNames;
 
-        // The same capability wiring the kernel-level servers used (ADR 0029): roots are
-        // answered with the live workspace root when the definition opted in, and
-        // elicitation flows through the frontend presenter. Capability follows handler
-        // presence, so a null source simply means the server is never asked. The stdio
-        // child's policy is the owning plugin's launch scope, captured at discovery (the
-        // default transport factory renders it — run gate and child environment — before
-        // the child is spawned).
-        _mcpServerPolicies.TryGetValue(definition.Id, out var scopePolicy);
+        // Each workspace-bound or roots-enabled connection gets a constant single-root source
+        // for its owning workspace so roots/list is consistent from handshake through runtime.
+        IMcpWorkspaceRootsSource? rootsSource = definition.RootsEnabled
+            ? (workspaceRoot is { Length: > 0 }
+                ? new FixedMcpWorkspaceRootsSource(workspaceRoot)
+                : _workspaceRootsSource)
+            : null;
+        if (!_mcpServerPolicies.TryGetValue(new McpGenerationKey(definition.Id, workspaceRoot), out var scopePolicy))
+            _mcpServerPolicies.TryGetValue(new McpGenerationKey(definition.Id, null), out scopePolicy);
         return McpServerGeneration.CreateAsync(
             definition,
             _loggerFactory,
@@ -2841,7 +2937,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             cancellationToken,
             null,
             reservedNames,
-            _workspaceRootsSource,
+            rootsSource,
             _elicitationPresenter,
             _adjustmentChain,
             policy: scopePolicy);

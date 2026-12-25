@@ -61,9 +61,9 @@ internal interface IMaieuticsRuntimeConfiguration : IPromptConfigurationSource
     string GetSessionTitleProviderId();
 }
 
-/// <summary>Assembles immutable agent run profiles for the default selection or an explicit
-/// session profile override.</summary>
-internal interface IMaieuticsRunProfileProvider : IAgentRunProfileProvider
+/// <summary>An agent run profile provider that scopes plugin tools, dynamic MCP leases, and
+/// lifecycle hooks to one workspace root.</summary>
+internal interface IWorkspaceScopedRunProfileProvider : IAgentRunProfileProvider
 {
     /// <summary>Acquires a run profile lease scoped to <paramref name="workspaceRoot" /> so
     /// plugin tools, dynamic MCP leases, and lifecycle hooks reflect that workspace's active
@@ -72,7 +72,12 @@ internal interface IMaieuticsRunProfileProvider : IAgentRunProfileProvider
         string? workspaceRoot,
         CancellationToken cancellationToken = default) =>
         AcquireAsync(cancellationToken);
+}
 
+/// <summary>Assembles immutable agent run profiles for the default selection or an explicit
+/// session profile override.</summary>
+internal interface IMaieuticsRunProfileProvider : IWorkspaceScopedRunProfileProvider
+{
     /// <summary>Acquires a run profile lease for one explicit configured profile id,
     /// bypassing the process selection (the per-session override path). Returns
     /// <see langword="null" /> when the id no longer resolves.</summary>

@@ -475,20 +475,6 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     Results.Json(management.UpdatePermissions(sessionId, request),
                         FrontendWorkspaceJsonContext.Default.FrontendPermissionReport)));
             });
-            frontend.MapPost("/v1/agent/sessions/{sessionId}/projects/mount",
-                async (HttpContext context, string sessionId) =>
-                {
-                    var request = await ReadJsonAsync(context,
-                        FrontendWorkspaceJsonContext.Default.FrontendProjectMountRequest);
-                    if (request is null) return;
-                    await GuardAsync(context, () => Task.FromResult(Results.Json(
-                        management.MountProject(sessionId, request.Path, request.Alias),
-                        FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot)));
-                });
-            frontend.MapPost("/v1/agent/sessions/{sessionId}/projects/{name}/unmount",
-                (HttpContext context, string sessionId, string name) => GuardAsync(context, () =>
-                    Task.FromResult(Results.Json(management.UnmountProject(sessionId, name),
-                        FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot))));
             frontend.MapPost("/v1/agent/sessions/{sessionId}/mcp/reload",
                 (HttpContext context, string sessionId) => GuardAsync(context, async () =>
                     Results.Json(await management.ReloadMcpAsync(sessionId, context.RequestAborted),
@@ -506,7 +492,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 }));
             frontend.MapGet("/v1/sandbox/status",
                 (Delegate)((HttpContext context) => GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.SandboxStatus(context.Request.Query["sessionId"].ToString()),
+                    Results.Json(management.SandboxStatus(
+                            context.Request.Query["sessionId"].ToString(),
+                            context.Request.Query["workspaceRoot"].ToString()),
                         FrontendWorkspaceJsonContext.Default.FrontendSandboxStatus)))));
             frontend.MapPut("/v1/plugins/enabled", (Func<HttpContext, Task>)(async context =>
             {
@@ -684,20 +672,23 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             if (_pluginSurface is null) throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var session = _service.ResolveSessionId(sessionId).Value.ToString("N");
-            var result = await _pluginSurface.ChangeViewAsync(pluginId, session, _service.GetSessionWorkspaceRoot(sessionId),
+            var workspaceRoot = _service.GetSessionWorkspaceRoot(sessionId);
+            if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+                throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
+            var result = await _pluginSurface.ChangeViewAsync(pluginId, session, workspaceRoot,
                 request, context.RequestAborted).ConfigureAwait(false);
             return Results.Json(result, FrontendPluginJsonContext.Default.FrontendPluginViewResponse);
         }).ConfigureAwait(false);
     }
 
     /// <summary>Approved page links carry only a short-lived grant for their own mount.</summary>
-    private IResult HandlePlugins(HttpContext context)
+    private Task HandlePlugins(HttpContext context) => GuardAsync(context, () =>
     {
         if (_pluginSurface is null)
         {
-            return Results.Json(
+            return Task.FromResult(Results.Json(
                 new FrontendPluginsResponse([]),
-                FrontendPluginJsonContext.Default.FrontendPluginsResponse);
+                FrontendPluginJsonContext.Default.FrontendPluginsResponse));
         }
 
         var surfaces = _pluginSurface.GetPluginSurfaces(ResolveQueryWorkspaceRoot(context));
@@ -715,21 +706,24 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             surface.FormError,
             PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
             surface.Scope, surface.Slots, surface.HasSubmitTool)).ToArray();
-        return Results.Json(
+        return Task.FromResult(Results.Json(
             new FrontendPluginsResponse(plugins),
-            FrontendPluginJsonContext.Default.FrontendPluginsResponse);
-    }
+            FrontendPluginJsonContext.Default.FrontendPluginsResponse));
+    });
 
-    private async Task<IResult> HandlePluginSsrFragment(
+    private Task HandlePluginSsrFragment(
         HttpContext context,
         string pluginId,
         string fragmentName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => GuardAsync(context, async () =>
     {
         if (_pluginSurface is null || fragmentName.Length is 0 or > 64 ||
             !char.IsAsciiLetterLower(fragmentName[0]) ||
             fragmentName.Any(character =>
                 !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
+            return Results.NotFound();
+        var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
             return Results.NotFound();
         var fragment = await _pluginSurface.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken)
             .ConfigureAwait(false);
@@ -737,7 +731,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers.CacheControl = "no-store";
         return Results.Text(fragment.Source, "text/plain; charset=utf-8");
-    }
+    });
 
     private async Task HandlePluginActorCall(HttpContext context, string pluginId)
     {
@@ -759,6 +753,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         await GuardAsync(context, async () =>
         {
             if (_pluginSurface is null)
+                throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
+            var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+            if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
                 throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var grant = context.Request.Headers[PluginFragmentRenderer.ActorGrantHeader].ToString();
             if (grant.Length is 0 or > 256)
@@ -814,6 +811,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 fragmentName.Any(character =>
                     !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
                 throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
+            var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+            if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+                throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
             var renderer = _outputRenderer ?? throw new FrontendFailureException(
                 "render_unavailable", "This server does not expose component rendering.");
             var output = await new PluginFragmentRenderer(_pluginSurface, renderer).RenderAsync(
@@ -828,12 +828,24 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// <summary>Publishes one plugin's declarative form into the live session's comm
     /// plane (ADR 0038 stage 4): the on-demand trigger for the data-form lane.
     /// Approval is enforced inside the manager's sink path; failures are typed.</summary>
-    private async Task<IResult> HandlePublishPluginForm(string pluginId, CancellationToken cancellationToken)
+    private Task HandlePublishPluginForm(
+        HttpContext context,
+        string pluginId,
+        CancellationToken cancellationToken) => GuardAsync(context, async () =>
     {
         if (_pluginSurface is null)
         {
             return Results.Json(
                 new FrontendError("plugins_unavailable", "The plugin host is not available."),
+                FrontendCoreJsonContext.Default.FrontendError,
+                statusCode: 404);
+        }
+
+        var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        if (!_pluginSurface.IsPluginEndpointAccessible(pluginId, workspaceRoot))
+        {
+            return Results.Json(
+                new FrontendError("plugin_form_unavailable", "The plugin is not enabled for this workspace."),
                 FrontendCoreJsonContext.Default.FrontendError,
                 statusCode: 404);
         }
@@ -852,13 +864,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 FrontendCoreJsonContext.Default.FrontendError,
                 statusCode: 409);
         }
-    }
+    });
 
     /// <summary>Serves the live skill catalog for frontend completion and pickers: active
     /// skills only (name, description, source), mirroring what the prompt section carries.
     /// A null catalog (no skills host) answers an empty list rather than an error, so a
     /// frontend built for skills degrades to "no skills offered" on hosts without them.</summary>
-    private IResult HandleSkills(HttpContext context)
+    private Task HandleSkills(HttpContext context) => GuardAsync(context, () =>
     {
         SkillCatalogSnapshot snapshot;
         if (_workspaces is not null)
@@ -879,18 +891,21 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 skill.Description,
                 skill.Source.ToString()))
             .ToArray();
-        return Results.Json(
+        return Task.FromResult(Results.Json(
             new FrontendSkillList(skills, snapshot.Diagnostics.Length),
-            FrontendCoreJsonContext.Default.FrontendSkillList);
-    }
+            FrontendCoreJsonContext.Default.FrontendSkillList));
+    });
 
     /// <summary>Serves the live MCP prompt catalog for frontend completion and pickers
     /// (ADR 0041): every prompt of every live server generation, with the server's
     /// connection state and the referencability marking (both segments' charset). A
     /// host without MCP servers answers an empty list.</summary>
-    private IResult HandlePrompts(HttpContext context)
+    private Task HandlePrompts(HttpContext context) => GuardAsync(context, async () =>
     {
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        if (_pluginHosts is not null && workspaceRoot is not null)
+            await _pluginHosts.EnsureDynamicMcpWorkspaceAsync(workspaceRoot, context.RequestAborted)
+                .ConfigureAwait(false);
         var prompts = (_promptServersAccessor?.Invoke(workspaceRoot) ?? [])
             .SelectMany(static server => server.Catalog.Prompts.Select(prompt => (server, prompt)))
             .Select(static entry =>
@@ -924,19 +939,36 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         return Results.Json(
             new FrontendPromptList(prompts, templates.Length == 0 ? null : templates),
             FrontendCoreJsonContext.Default.FrontendPromptList);
-    }
+    });
 
     private string? ResolveQueryWorkspaceRoot(HttpContext context)
     {
         if (_workspaces is null) return _service.WorkspaceRoot;
         var workspaceParam = context.Request.Query["workspaceRoot"].ToString();
-        if (!string.IsNullOrWhiteSpace(workspaceParam) &&
-            _workspaces.Registry.TryGetByPath(workspaceParam) is { } explicitWorkspace)
+        if (!string.IsNullOrWhiteSpace(workspaceParam))
+        {
+            var explicitWorkspace = _workspaces.Registry.TryGetByPath(workspaceParam)
+                                    ?? throw new FrontendFailureException(
+                                        FrontendErrors.NotFound,
+                                        $"No registered workspace matches '{workspaceParam}'.");
             return explicitWorkspace.RootPath;
+        }
+
         var sessionParam = context.Request.Query["sessionId"].ToString();
-        if (!string.IsNullOrWhiteSpace(sessionParam) &&
-            AgentSessionId.TryParse(sessionParam, out var sessionId))
-            return _workspaces.TryGetWorkspaceRoot(sessionId);
+        if (!string.IsNullOrWhiteSpace(sessionParam))
+        {
+            if (!AgentSessionId.TryParse(sessionParam, out var sessionId))
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid session id.");
+            try
+            {
+                return _workspaces.TryResolveValidatedWorkspaceRoot(sessionId);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException("workspace_unavailable", exception.Message);
+            }
+        }
+
         return null;
     }
 
@@ -2577,8 +2609,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleStatus(HttpContext context)
     {
+        var sessionId = context.Request.Query["sessionId"].ToString();
         await GuardAsync(context, () => Task.FromResult(
-            Results.Json(new FrontendStatusResponse(_service.CaptureStatusMarkdown()),
+            Results.Json(new FrontendStatusResponse(_service.CaptureStatusMarkdown(
+                    string.IsNullOrWhiteSpace(sessionId) ? null : sessionId)),
                 FrontendCoreJsonContext.Default.FrontendStatusResponse)));
     }
 

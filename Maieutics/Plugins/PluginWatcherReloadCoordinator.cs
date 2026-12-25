@@ -1,3 +1,4 @@
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;
 
@@ -29,9 +30,9 @@ internal sealed class PluginWatcherReloadCoordinator(
     private FileSystemWatcher? _pluginWatcher;
     private FileSystemWatcher? _approvalWatcher;
     private readonly Dictionary<string, FileSystemWatcher> _workspacePluginWatchers =
-        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        new(WorkspacePaths.PathComparer);
     private readonly Dictionary<string, FileSystemWatcher> _workspacePluginsParentWatchers =
-        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        new(WorkspacePaths.PathComparer);
     private bool _workspaceRefreshRunning;
     private bool _workspaceRefreshPending;
     private CancellationTokenSource? _approvalWatcherDebounce;
@@ -382,18 +383,22 @@ internal sealed class PluginWatcherReloadCoordinator(
         var roots = new HashSet<string>(comparer);
         processIsolatedRoots = new HashSet<string>(comparer);
         workers = false;
-        ScanPluginTree(pluginsRoot, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: false);
+        ScanPluginTree(pluginsRoot, manifestVariables, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: false);
 
         if (workspacePluginRootsAccessor is not null)
         {
-            foreach (var (_, rawPluginsDir) in workspacePluginRootsAccessor())
+            foreach (var (rawWorkspaceRoot, rawPluginsDir) in workspacePluginRootsAccessor())
             {
-                if (string.IsNullOrWhiteSpace(rawPluginsDir) || !Directory.Exists(rawPluginsDir)) continue;
+                if (string.IsNullOrWhiteSpace(rawWorkspaceRoot) ||
+                    string.IsNullOrWhiteSpace(rawPluginsDir) ||
+                    !Directory.Exists(rawPluginsDir))
+                    continue;
                 var parentDir = Path.GetDirectoryName(rawPluginsDir);
                 if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && IsReparsePoint(parentDir)) ||
                     IsReparsePoint(rawPluginsDir))
                     continue;
-                ScanPluginTree(rawPluginsDir, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: true);
+                var workspaceVariables = manifestVariables?.WithWorkspace(rawWorkspaceRoot);
+                ScanPluginTree(rawPluginsDir, workspaceVariables, roots, processIsolatedRoots, ref workers, comparison, rejectReparsePoints: true);
             }
         }
 
@@ -402,6 +407,7 @@ internal sealed class PluginWatcherReloadCoordinator(
 
     private void ScanPluginTree(
         string treeRoot,
+        VariableTable? effectiveVariables,
         HashSet<string> roots,
         HashSet<string> processIsolatedRoots,
         ref bool workers,
@@ -409,7 +415,7 @@ internal sealed class PluginWatcherReloadCoordinator(
         bool rejectReparsePoints)
     {
         var normalizedTreeRoot = NormalizeRoot(treeRoot);
-        if (PluginManifest.TryLoad(normalizedTreeRoot, manifestVariables, out var project, out _))
+        if (PluginManifest.TryLoad(normalizedTreeRoot, effectiveVariables, out var project, out _))
         {
             roots.Add(normalizedTreeRoot);
             workers |= project.Workers.Count > 0;
@@ -429,15 +435,14 @@ internal sealed class PluginWatcherReloadCoordinator(
                 continue;
             }
 
-            if (!PluginManifest.TryLoad(normalized, manifestVariables, out var package, out _)) continue;
+            if (!PluginManifest.TryLoad(normalized, effectiveVariables, out var package, out _)) continue;
             workers |= package.Workers.Count > 0;
             roots.Add(normalized);
             if (PluginHostManager.RequiresProcessIsolation(package)) processIsolatedRoots.Add(normalized);
         }
     }
 
-    private static bool IsReparsePoint(string path) =>
-        (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    private static bool IsReparsePoint(string path) => WorkspacePaths.IsReparsePoint(path);
 
     private void SyncWorkspacePluginWatchers()
     {

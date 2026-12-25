@@ -835,7 +835,7 @@ public sealed class ProcessSandboxTests : IDisposable
             ProcessLaunchPlan.Launch([Path.Combine(temporary, "missing-launcher")],
                 new Dictionary<string, string?>(), sandboxed: true, temporary);
 
-        public ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null) =>
+        public ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null, string? workspaceRoot = null) =>
             new("Prefer", LauncherAvailable: false, Launcher: null, "No launcher.");
     }
 

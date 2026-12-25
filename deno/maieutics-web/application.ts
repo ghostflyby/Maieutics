@@ -423,8 +423,14 @@ export class BrowserApplication {
   private async refreshPendingPlugins(): Promise<void> {
     if (!this.connection || this.capabilities?.management?.version !== 1) return;
     try {
+      const activeSessionId = this.current()?.state.info.id;
+      const query = activeSessionId
+        ? `?sessionId=${encodeURIComponent(activeSessionId)}`
+        : this.selectedWorkspaceRoot
+        ? `?workspaceRoot=${encodeURIComponent(this.selectedWorkspaceRoot)}`
+        : "";
       const response = await this.connection.request<PluginsResponse>(
-        "/v1/plugins",
+        `/v1/plugins${query}`,
         this.owner.signal,
       );
       this.pendingPlugins = (response.plugins ?? [])
@@ -1608,7 +1614,10 @@ export class BrowserApplication {
           actions: {
             pluginViews: {
               list: (signal) =>
-                this.connection?.request<PluginsResponse>("/v1/plugins", signal) ??
+                this.connection?.request<PluginsResponse>(
+                  `/v1/plugins?sessionId=${encodeURIComponent(current.state.info.id)}`,
+                  signal,
+                ) ??
                   Promise.reject(new Error("disconnected")),
               change: (plugin, body, signal) =>
                 this.connection?.request<PluginViewResponse>(
@@ -1621,7 +1630,7 @@ export class BrowserApplication {
                 ) ?? Promise.reject(new Error("disconnected")),
               open: async (plugin, signal) => {
                 const result = await this.connection?.request<PluginsResponse>(
-                  "/v1/plugins",
+                  `/v1/plugins?sessionId=${encodeURIComponent(current.state.info.id)}`,
                   signal,
                 );
                 const selected = result?.plugins?.find((item) => item.id === plugin);

@@ -58,6 +58,9 @@ internal sealed class McpResourceServerAccess(
 /// the runtime configuration, keeping the provider independent of reload mechanics.</summary>
 internal interface IMcpResourceCatalogSource
 {
+    ValueTask EnsureWorkspaceAsync(AgentSessionId? sessionId, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
     IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId = null);
 }
 

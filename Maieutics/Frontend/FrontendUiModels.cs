@@ -302,6 +302,16 @@ internal interface IFrontendPluginSurface
     /// <summary>Every discovered plugin's surface entry, approval state included.</summary>
     IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null);
 
+    /// <summary>Looks up one plugin's surface entry by id after enforcing workspace ownership
+    /// and enablement checks.</summary>
+    FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot = null) =>
+        GetPluginSurfaces(workspaceRoot).FirstOrDefault(entry =>
+            string.Equals(entry.Id, pluginId, StringComparison.Ordinal));
+
+    /// <summary>Returns whether a plugin's HTTP/SSR/actor/form endpoint is accessible under
+    /// <paramref name="workspaceRoot" />.</summary>
+    bool IsPluginEndpointAccessible(string pluginId, string? workspaceRoot = null) => true;
+
     /// <summary>Reads one declared SSR module for an approved, enabled plugin.</summary>
     Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
         string pluginId,

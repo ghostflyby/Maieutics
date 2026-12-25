@@ -49,54 +49,19 @@ internal sealed class McpElicitationCoordinator(
     private const int MaximumSchemaBytes = 16 * 1024;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<AgentToolCallId, (AgentSessionId Session, string? WorkspaceRoot, AgentToolContext? Context)> _inFlightCalls = [];
+    private readonly Dictionary<AgentToolCallId, (AgentSessionId Session, AgentToolContext? Context)> _inFlightCalls = [];
     private readonly TimeSpan _waitTimeout = waitTimeout ?? TimeSpan.FromSeconds(120);
     private int _inFlightElicitations;
     private bool _refused;
 
     internal bool IsEnabled => presenter is not null;
 
-    /// <summary>Records one in-flight tool or resource call so concurrent elicitations and
-    /// roots queries can be attributed to the calling session and workspace.</summary>
-    public void RegisterCall(
-        AgentToolCallId callId,
-        AgentSessionId sessionId,
-        AgentToolContext? context = null,
-        string? workspaceRoot = null)
+    /// <summary>Records one in-flight tool call so a concurrent elicitation can be attributed.</summary>
+    public void RegisterCall(AgentToolCallId callId, AgentSessionId sessionId, AgentToolContext? context = null)
     {
         lock (_gate)
         {
-            _inFlightCalls[callId] = (sessionId, workspaceRoot, context);
-        }
-    }
-
-    /// <summary>Attributes a <c>roots/list</c> query to the workspace of the in-flight call(s).
-    /// Returns false with <paramref name="ambiguous" /> set when concurrent calls span different
-    /// workspaces so the server fails closed instead of leaking cross-workspace roots.</summary>
-    internal bool TryAttributeWorkspaceRoot(out string? workspaceRoot, out bool ambiguous)
-    {
-        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        workspaceRoot = null;
-        ambiguous = false;
-        lock (_gate)
-        {
-            if (_inFlightCalls.Count == 0) return false;
-            foreach (var entry in _inFlightCalls.Values)
-            {
-                if (string.IsNullOrWhiteSpace(entry.WorkspaceRoot)) continue;
-                if (workspaceRoot is null)
-                {
-                    workspaceRoot = entry.WorkspaceRoot;
-                }
-                else if (!comparer.Equals(workspaceRoot, entry.WorkspaceRoot))
-                {
-                    workspaceRoot = null;
-                    ambiguous = true;
-                    return false;
-                }
-            }
-
-            return workspaceRoot is not null;
+            _inFlightCalls[callId] = (sessionId, context);
         }
     }
 
@@ -234,9 +199,7 @@ internal sealed class McpElicitationCoordinator(
         lock (_gate)
         {
             matches = _inFlightCalls.Count;
-            attributed = matches == 1
-                ? (_inFlightCalls.Values.First().Session, _inFlightCalls.Values.First().Context)
-                : null;
+            attributed = matches == 1 ? _inFlightCalls.Values.First() : null;
         }
 
         if (attributed is null)

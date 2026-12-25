@@ -104,5 +104,5 @@ internal interface IProcessSandboxPolicy
 
     /// <summary>The launcher availability and mode this policy enforces; a management surface
     /// reports it instead of leaving a launch failure opaque.</summary>
-    ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null);
+    ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null, string? workspaceRoot = null);
 }

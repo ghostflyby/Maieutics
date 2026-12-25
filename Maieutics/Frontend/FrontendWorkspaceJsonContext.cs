@@ -13,7 +13,6 @@ namespace Maieutics.Frontend;
 [JsonSerializable(typeof(FrontendWorkspaceCreateRequest))]
 [JsonSerializable(typeof(FrontendWorkspaceProjectMountRequest))]
 [JsonSerializable(typeof(FrontendWorkspaceProjectUnmountRequest))]
-[JsonSerializable(typeof(FrontendProjectMountRequest))]
 [JsonSerializable(typeof(FrontendPermissionReport))]
 [JsonSerializable(typeof(FrontendPermissionUpdateRequest))]
 [JsonSerializable(typeof(FrontendApprovalList))]

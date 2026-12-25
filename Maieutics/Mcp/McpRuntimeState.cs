@@ -19,6 +19,28 @@ internal sealed class McpResourceCatalogSource(
     PluginHostManager pluginHosts,
     SessionWorkspaceRouter workspaces) : IMcpResourceCatalogSource
 {
+    public async ValueTask EnsureWorkspaceAsync(AgentSessionId? sessionId, CancellationToken cancellationToken)
+    {
+        string? workspaceRoot;
+        if (sessionId is { } addressed)
+        {
+            try
+            {
+                workspaceRoot = workspaces.TryResolveValidatedWorkspaceRoot(addressed);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new ResourceException("workspace_unavailable", exception.Message);
+            }
+        }
+        else
+        {
+            workspaceRoot = workspaces.Registry.FixedWorkspace?.RootPath;
+        }
+
+        await pluginHosts.EnsureDynamicMcpWorkspaceAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
+    }
+
     public IReadOnlyList<McpResourceServerAccess> GetResourceServers(AgentSessionId? sessionId = null)
     {
         var workspaceRoot = sessionId is { } addressed

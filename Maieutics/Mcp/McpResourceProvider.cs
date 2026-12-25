@@ -56,6 +56,7 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(uri);
         cancellationToken.ThrowIfCancellationRequested();
+        await Source.EnsureWorkspaceAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
 
         var (server, resourceUri) = uri.StartsWith(EscapeHatchPrefix, StringComparison.OrdinalIgnoreCase)
             ? ResolveEscapeHatch(uri, request.SessionId)
@@ -71,11 +72,12 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
         CancellationToken cancellationToken) =>
         ListAsync(cancellationToken, sessionId: null);
 
-    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
+    public async ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
         CancellationToken cancellationToken,
         AgentSessionId? sessionId)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await Source.EnsureWorkspaceAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var entries = ImmutableArray.CreateBuilder<ResourceCatalogEntry>();
         foreach (var server in Source.GetResourceServers(sessionId))
         {
@@ -100,7 +102,7 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
                     template.UriTemplate));
         }
 
-        return ValueTask.FromResult(entries.ToImmutable());
+        return entries.ToImmutable();
     }
 
     /// <summary>Reads <c>mcp://&lt;serverId&gt;/&lt;encoded resource uri&gt;</c> from one
@@ -162,7 +164,7 @@ internal sealed class McpResourceProvider(IMcpResourceCatalogSource source) : IR
 
         try
         {
-            var contents = await server.Generation.ReadResourceAsync(resourceUri, request.SessionId, cancellationToken)
+            var contents = await server.Generation.ReadResourceAsync(resourceUri, cancellationToken)
                 .ConfigureAwait(false);
             if (contents.Length == 0)
                 throw new ResourceException(

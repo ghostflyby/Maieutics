@@ -347,11 +347,18 @@ Deno.test("waitForPending does not retry a settled project failure", async () =>
   }
 });
 
-Deno.test("multi-workspace servers ensure the editor workspace and mount via HTTP", async () => {
-  const created: Array<{ editorWorkspaceId?: string; label?: string }> = [];
+Deno.test("multi-workspace servers persist the workspace root in extension storage and mount via HTTP", async () => {
+  const created: Array<{ rootPath?: string; label?: string }> = [];
   const mounted: Array<{ workspaceRoot: string; path: string }> = [];
   const commands: string[] = [];
+  let storedRoot: string | undefined;
   const editorHome = join(tmpdir(), "managed-workspaces", "demo-12345678");
+  const storage = {
+    get: () => storedRoot,
+    set: (rootPath: string) => {
+      storedRoot = rootPath;
+    },
+  };
   const mounts = new ProjectMounts(
     {
       capabilities: () =>
@@ -367,12 +374,11 @@ Deno.test("multi-workspace servers ensure the editor workspace and mount via HTT
         return Promise.resolve("");
       },
       createOrOpenWorkspace: (request) => {
-        created.push({ editorWorkspaceId: request.editorWorkspaceId, label: request.label });
+        created.push({ rootPath: request.rootPath, label: request.label });
         return Promise.resolve({
-          rootPath: editorHome,
+          rootPath: request.rootPath ?? editorHome,
           label: request.label ?? "demo",
           managed: true,
-          editorWorkspaceId: request.editorWorkspaceId,
           createdAt: "2026-01-01T00:00:00Z",
           projects: [],
         });
@@ -391,12 +397,14 @@ Deno.test("multi-workspace servers ensure the editor workspace and mount via HTT
       & Pick<FrontendClient, "capabilities" | "executeCommand">
       & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
     undefined,
-    () => ({ id: "folder:/repo/demo", label: "demo" }),
+    storage,
+    () => "demo",
   );
   try {
     await mounts.sync([first, second]);
     assertEquals(commands, []);
-    assertEquals(created, [{ editorWorkspaceId: "folder:/repo/demo", label: "demo" }]);
+    assertEquals(created, [{ rootPath: undefined, label: "demo" }]);
+    assertEquals(storedRoot, editorHome);
     assertEquals(mounted, [
       { workspaceRoot: editorHome, path: first },
       { workspaceRoot: editorHome, path: second },
@@ -404,5 +412,52 @@ Deno.test("multi-workspace servers ensure the editor workspace and mount via HTT
     assertEquals(mounts.workspaceRoot, editorHome);
   } finally {
     await mounts.dispose();
+  }
+
+  // Reopening with extension storage populated reuses the stored workspaceRoot directly.
+  const reopened = new ProjectMounts(
+    {
+      capabilities: () =>
+        Promise.resolve({
+          protocolVersion: 1,
+          serverVersion: "test",
+          session: { id: "s2", turns: 0, persistenceEnabled: true },
+          workspaces: { version: 1 },
+          workspacesRoot: join(tmpdir(), "managed-workspaces"),
+        }),
+      executeCommand: () => Promise.resolve(""),
+      createOrOpenWorkspace: (request) => {
+        created.push({ rootPath: request.rootPath, label: request.label });
+        return Promise.resolve({
+          rootPath: request.rootPath ?? editorHome,
+          label: request.label ?? "demo",
+          managed: true,
+          createdAt: "2026-01-01T00:00:00Z",
+          projects: [],
+        });
+      },
+      mountWorkspaceProject: (workspaceRoot, path) => {
+        mounted.push({ workspaceRoot, path });
+        return Promise.resolve({
+          rootPath: workspaceRoot,
+          label: "demo",
+          managed: true,
+          createdAt: "2026-01-01T00:00:00Z",
+          projects: [],
+        });
+      },
+    } as
+      & Pick<FrontendClient, "capabilities" | "executeCommand">
+      & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
+    undefined,
+    storage,
+    () => "demo",
+  );
+  try {
+    await reopened.sync([first]);
+    assertEquals(created[1], { rootPath: editorHome, label: "demo" });
+    assertEquals(reopened.workspaceRoot, editorHome);
+  } finally {
+    await reopened.dispose();
   }
 });

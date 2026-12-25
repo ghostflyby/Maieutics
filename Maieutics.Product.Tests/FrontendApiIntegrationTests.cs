@@ -1542,13 +1542,17 @@ public sealed class FrontendApiIntegrationTests
         var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
         await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
         var sessionId = await harness.GetSessionIdAsync(token);
+        var initialManagement = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}/management", token);
+        var workspaceRoot = initialManagement.GetProperty("workspaceRoot").GetString()
+                            ?? throw new InvalidOperationException("Missing workspaceRoot.");
         var projectRoot = Path.Combine(Path.GetTempPath(), $"maieutics-mounted-{Guid.NewGuid():N}");
         Directory.CreateDirectory(projectRoot);
         try
         {
             using var mount = await harness.Client.PostAsJsonAsync(
-                $"/v1/agent/sessions/{sessionId}/projects/mount",
-                new { path = projectRoot, alias = "mounted" },
+                "/v1/workspaces/projects/mount",
+                new { workspaceRoot, path = projectRoot, alias = "mounted" },
                 token);
             Assert.Equal(HttpStatusCode.OK, mount.StatusCode);
             var mounted = await mount.Content.ReadFromJsonAsync<JsonElement>(token);
@@ -1560,29 +1564,33 @@ public sealed class FrontendApiIntegrationTests
                 $"/v1/agent/sessions/{sessionId}/management", token);
             Assert.Single(refreshed.GetProperty("projects").EnumerateArray());
 
-            using var unmount = await harness.Client.PostAsync(
-                $"/v1/agent/sessions/{sessionId}/projects/mounted/unmount", content: null, token);
+            using var unmount = await harness.Client.PostAsJsonAsync(
+                "/v1/workspaces/projects/unmount",
+                new { workspaceRoot, name = "mounted" },
+                token);
             Assert.Equal(HttpStatusCode.OK, unmount.StatusCode);
             var removed = await unmount.Content.ReadFromJsonAsync<JsonElement>(token);
             Assert.Empty(removed.GetProperty("projects").EnumerateArray());
 
-            using var missing = await harness.Client.PostAsync(
-                $"/v1/agent/sessions/{sessionId}/projects/absent/unmount", content: null, token);
+            using var missing = await harness.Client.PostAsJsonAsync(
+                "/v1/workspaces/projects/unmount",
+                new { workspaceRoot, name = "absent" },
+                token);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
 
             using var invalid = await harness.Client.PostAsJsonAsync(
-                $"/v1/agent/sessions/{sessionId}/projects/mount",
-                new { path = Path.Combine(projectRoot, "missing") },
+                "/v1/workspaces/projects/mount",
+                new { workspaceRoot, path = Path.Combine(projectRoot, "missing") },
                 token);
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
             Assert.Equal("invalid_request",
                 (await invalid.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
 
-            using var unknownSession = await harness.Client.PostAsJsonAsync(
-                $"/v1/agent/sessions/{Guid.NewGuid():N}/projects/mount",
-                new { path = projectRoot },
+            using var unknownWorkspace = await harness.Client.PostAsJsonAsync(
+                "/v1/workspaces/projects/mount",
+                new { workspaceRoot = Path.Combine(Path.GetTempPath(), $"missing-ws-{Guid.NewGuid():N}"), path = projectRoot },
                 token);
-            Assert.Equal(HttpStatusCode.NotFound, unknownSession.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, unknownWorkspace.StatusCode);
         }
         finally
         {

@@ -51,24 +51,32 @@ internal sealed class MemoryStore
     private readonly Lock _gate = new();
     private readonly string _path;
     private readonly Func<AgentSessionId?, string?> _projectAccessor;
+    private readonly bool _requireProjectWorkspace;
     private readonly Dictionary<string, List<MemoryNote>> _scopes = new(StringComparer.Ordinal);
     private bool _loaded;
 
     public MemoryStore(ApplicationPaths paths, SessionWorkspaceRouter workspaces)
-        : this(paths.AgentMemoryPath, sessionId => workspaces.TryResolve(sessionId)?.RootPath)
+        : this(
+            paths.AgentMemoryPath,
+            sessionId => workspaces.TryResolve(sessionId)?.RootPath,
+            requireProjectWorkspace: true)
     {
     }
 
     internal MemoryStore(string path, Func<string?> projectAccessor)
-        : this(path, _ => projectAccessor())
+        : this(path, _ => projectAccessor(), requireProjectWorkspace: false)
     {
     }
 
-    internal MemoryStore(string path, Func<AgentSessionId?, string?> projectAccessor)
+    internal MemoryStore(
+        string path,
+        Func<AgentSessionId?, string?> projectAccessor,
+        bool requireProjectWorkspace = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
         _projectAccessor = projectAccessor;
+        _requireProjectWorkspace = requireProjectWorkspace;
     }
 
     internal string? ResolveProjectWorkspaceRoot(AgentSessionId? sessionId)
@@ -85,15 +93,20 @@ internal sealed class MemoryStore
         lock (_gate)
         {
             EnsureLoaded();
-            var key = Key(scope, sessionId, workspaceRoot);
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key) return [];
             return _scopes.TryGetValue(key, out var notes) ? [.. notes] : [];
         }
     }
 
     /// <summary>Creates or replaces one note, returning the stored value.</summary>
-    internal MemoryNote Write(MemoryScope scope, string? id, string text, AgentSessionId? sessionId = null)
+    internal MemoryNote Write(
+        MemoryScope scope,
+        string? id,
+        string text,
+        AgentSessionId? sessionId = null,
+        string? workspaceRoot = null)
     {
-        var outcome = TryWrite(scope, id, text, sessionId);
+        var outcome = TryWrite(scope, id, text, sessionId, workspaceRoot);
         return outcome.Status switch
         {
             MemoryWriteStatus.Stored => outcome.Note ??
@@ -119,7 +132,10 @@ internal sealed class MemoryStore
         lock (_gate)
         {
             EnsureLoaded();
-            var key = Key(scope, sessionId, workspaceRoot);
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key)
+                throw new ArgumentException(
+                    "Project memory requires a session bound to an active workspace.",
+                    nameof(scope));
             if (!_scopes.TryGetValue(key, out var notes))
                 _scopes[key] = notes = [];
 
@@ -156,7 +172,9 @@ internal sealed class MemoryStore
         lock (_gate)
         {
             EnsureLoaded();
-            if (!_scopes.TryGetValue(Key(scope, sessionId, workspaceRoot), out var notes)) return false;
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key ||
+                !_scopes.TryGetValue(key, out var notes))
+                return false;
             var removed = notes.RemoveAll(note => string.Equals(note.Id, id, StringComparison.Ordinal)) > 0;
             if (removed) Persist();
             return removed;
@@ -173,7 +191,8 @@ internal sealed class MemoryStore
         lock (_gate)
         {
             EnsureLoaded();
-            return _scopes.TryGetValue(Key(scope, sessionId, workspaceRoot), out var notes)
+            if (TryKey(scope, sessionId, workspaceRoot) is not { } key) return null;
+            return _scopes.TryGetValue(key, out var notes)
                 ? notes.FirstOrDefault(note => string.Equals(note.Id, id, StringComparison.Ordinal))
                 : null;
         }
@@ -199,7 +218,10 @@ internal sealed class MemoryStore
 
     private bool AppendScope(StringBuilder builder, MemoryScope scope, AgentSessionId? sessionId)
     {
-        if (!_scopes.TryGetValue(Key(scope, sessionId), out var notes) || notes.Count == 0) return false;
+        if (TryKey(scope, sessionId) is not { } key ||
+            !_scopes.TryGetValue(key, out var notes) ||
+            notes.Count == 0)
+            return false;
         foreach (var note in notes)
         {
             var line = $"- [{ScopeName(scope)}:{note.Id}] {note.Text}";
@@ -215,11 +237,15 @@ internal sealed class MemoryStore
         return true;
     }
 
-    private string Key(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot = null)
+    private string? TryKey(MemoryScope scope, AgentSessionId? sessionId, string? workspaceRoot = null)
     {
         if (scope == MemoryScope.User) return "user";
-        var project = workspaceRoot ?? _projectAccessor(sessionId);
-        return project is null ? "project:" : "project:" + project;
+        var project = !string.IsNullOrWhiteSpace(workspaceRoot)
+            ? WorkspacePaths.Normalize(workspaceRoot)
+            : _projectAccessor(sessionId);
+        if (string.IsNullOrWhiteSpace(project))
+            return _requireProjectWorkspace ? null : "project:";
+        return "project:" + project;
     }
 
     private void EnsureLoaded()

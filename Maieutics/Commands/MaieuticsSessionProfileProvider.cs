@@ -11,7 +11,8 @@ namespace Maieutics.Commands;
 ///     Without a runtime configuration (persistence-less hosts, tests) the provider is
 ///     absent and sessions share the manager's process provider.
 /// </summary>
-internal sealed class MaieuticsSessionProfileProvider(IMaieuticsRunProfileProvider runProfiles) : IAgentRunProfileProvider
+internal sealed class MaieuticsSessionProfileProvider(IMaieuticsRunProfileProvider runProfiles)
+    : IWorkspaceScopedRunProfileProvider
 {
     private readonly Lock _gate = new();
     private string? _overrideProfileId;

@@ -35,23 +35,21 @@ public sealed class MultiWorkspaceTests
             RuntimeRoot: Path.Combine(area.Path, "runtime"),
             TempRoot: Path.Combine(area.Path, "temp"));
 
-        string editorA;
-        string editorB;
+        string managedA;
+        string managedB;
         string namedRoot;
         string manualRoot;
 
         var registry = new WorkspaceRegistry(paths);
         {
-            var firstEditor = registry.GetOrCreateForEditor("folder:/repos/alpha", "Alpha");
-            var firstEditorAgain = registry.GetOrCreateForEditor("folder:/repos/alpha", "Alpha");
-            var secondEditor = registry.GetOrCreateForEditor("folder:/repos/beta", "Beta");
-            Assert.Equal(firstEditor.RootPath, firstEditorAgain.RootPath);
-            Assert.NotEqual(firstEditor.RootPath, secondEditor.RootPath);
-            Assert.True(registry.IsManagedPath(firstEditor.RootPath));
-            Assert.True(registry.IsManagedPath(secondEditor.RootPath));
-            Assert.True(Directory.Exists(Path.Combine(firstEditor.RootPath, "projects")));
-            Assert.True(Directory.Exists(Path.Combine(firstEditor.RootPath, "scratch")));
-            Assert.True(File.Exists(Path.Combine(firstEditor.RootPath, ".maieutics", WorkspaceRegistry.MetadataFileName)));
+            var firstManaged = registry.CreateManaged(label: "Alpha");
+            var secondManaged = registry.CreateManaged(label: "Beta");
+            Assert.NotEqual(firstManaged.RootPath, secondManaged.RootPath);
+            Assert.True(registry.IsManagedPath(firstManaged.RootPath));
+            Assert.True(registry.IsManagedPath(secondManaged.RootPath));
+            Assert.True(Directory.Exists(Path.Combine(firstManaged.RootPath, "projects")));
+            Assert.True(Directory.Exists(Path.Combine(firstManaged.RootPath, "scratch")));
+            Assert.True(File.Exists(Path.Combine(firstManaged.RootPath, ".maieutics", WorkspaceRegistry.MetadataFileName)));
 
             var named = registry.CreateManaged(name: "research", label: "Research");
             Assert.Equal(Path.Combine(registry.ManagedRoot, "research"), named.RootPath);
@@ -75,8 +73,8 @@ public sealed class MultiWorkspaceTests
                 Assert.ThrowsAny<ArgumentException>(() => registry.OpenOrCreateAtPath(linkPath));
             }
 
-            editorA = firstEditor.RootPath;
-            editorB = secondEditor.RootPath;
+            managedA = firstManaged.RootPath;
+            managedB = secondManaged.RootPath;
             namedRoot = named.RootPath;
             manualRoot = manual.RootPath;
         }
@@ -84,14 +82,14 @@ public sealed class MultiWorkspaceTests
         var reloaded = new WorkspaceRegistry(paths);
         var listed = reloaded.ListWorkspaces();
         var roots = listed.Select(static item => item.Info.RootPath).ToHashSet(StringComparer.Ordinal);
-        Assert.Contains(editorA, roots);
-        Assert.Contains(editorB, roots);
+        Assert.Contains(managedA, roots);
+        Assert.Contains(managedB, roots);
         Assert.Contains(namedRoot, roots);
         Assert.Contains(manualRoot, roots);
         var reloadedManual = Assert.Single(listed, item => item.Info.RootPath == manualRoot).Info;
         Assert.False(reloadedManual.Managed);
         Assert.Equal("Custom Manual", reloadedManual.Label);
-        Assert.Equal(editorA, reloaded.GetOrCreateForEditor("folder:/repos/alpha", "Alpha").RootPath);
+        Assert.Equal(managedA, reloaded.TryGetByPath(managedA)?.RootPath);
         Assert.NotNull(reloaded.TryGetByPath(manualRoot));
         Assert.False(token.IsCancellationRequested);
     }
@@ -311,11 +309,60 @@ public sealed class MultiWorkspaceTests
             .ToHashSet(StringComparer.Ordinal);
         Assert.Equal(workspacesBeforeConflict, workspacesAfterConflict);
 
-        // MCP workspace roots source resolves per session and never leaks all workspaces unattributed.
+        // Unassigned session reassigned with an explicit workspaceRoot cleans up its empty auto-allocated home.
+        var tempUnassigned = await CreateSessionAsync(client, new { }, token);
+        Assert.True(Directory.Exists(tempUnassigned.WorkspaceRoot));
+        using (var claim = await client.PostAsJsonAsync(
+                   $"/v1/agent/sessions/{tempUnassigned.Id}/workspace",
+                   new { workspaceId = "folder:/repos/claimed", workspaceLabel = "Claimed", workspaceRoot = rootA },
+                   token))
+        {
+            Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
+            var claimedInfo = await claim.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal(rootA, claimedInfo.GetProperty("workspaceRoot").GetString());
+        }
+
+        Assert.False(Directory.Exists(tempUnassigned.WorkspaceRoot));
+
+        // /v1/sandbox/status also supports ?workspaceRoot= and rejects unknown roots with 404.
+        var sandboxByRootA = await client.GetFromJsonAsync<JsonElement>(
+            $"/v1/sandbox/status?workspaceRoot={Uri.EscapeDataString(rootA)}", token);
+        var writableByRootA = sandboxByRootA.GetProperty("writableRoots").EnumerateArray()
+            .Select(static e => e.GetString()).ToArray();
+        Assert.Contains(rootA, writableByRootA);
+        Assert.DoesNotContain(rootB, writableByRootA);
+
+        // Unknown workspaceRoot query/body fails closed with 404 rather than falling back to unscoped state.
+        var bogusRoot = Path.Combine(area.Path, "does-not-exist-workspace");
+        using (var badSandbox = await client.GetAsync($"/v1/sandbox/status?workspaceRoot={Uri.EscapeDataString(bogusRoot)}", token))
+            Assert.Equal(HttpStatusCode.NotFound, badSandbox.StatusCode);
+        using (var badPlugins = await client.GetAsync($"/v1/plugins?workspaceRoot={Uri.EscapeDataString(bogusRoot)}", token))
+            Assert.Equal(HttpStatusCode.NotFound, badPlugins.StatusCode);
+        using (var badSkills = await client.GetAsync($"/v1/skills?workspaceRoot={Uri.EscapeDataString(bogusRoot)}", token))
+            Assert.Equal(HttpStatusCode.NotFound, badSkills.StatusCode);
+        using (var badPrompts = await client.GetAsync($"/v1/prompts?workspaceRoot={Uri.EscapeDataString(bogusRoot)}", token))
+            Assert.Equal(HttpStatusCode.NotFound, badPrompts.StatusCode);
+        using (var badToggle = await client.PutAsJsonAsync(
+                   "/v1/plugins/enabled", new { enabled = false, workspaceRoot = bogusRoot }, token))
+            Assert.Equal(HttpStatusCode.NotFound, badToggle.StatusCode);
+
+        // /v1/status accepts optional sessionId to scope status rendering.
+        using (var statusA = await client.GetAsync($"/v1/status?sessionId={sessionA.Id}", token))
+        {
+            Assert.Equal(HttpStatusCode.OK, statusA.StatusCode);
+            var statusJson = await statusA.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.False(string.IsNullOrWhiteSpace(statusJson.GetProperty("markdown").GetString()));
+        }
+
+        // Fixed single-workspace roots source returns null in multi-workspace mode (connections bind FixedMcpWorkspaceRootsSource per workspace).
         var mcpRootsSource = host.Services.GetRequiredService<IMcpWorkspaceRootsSource>();
         Assert.Null(mcpRootsSource.GetRootPath());
-        Assert.Equal(rootA, mcpRootsSource.GetRootPath(idA));
-        Assert.Equal(rootB, mcpRootsSource.GetRootPath(idB));
+
+        // Project memory in multi-workspace mode never falls back to a shared unnamed bucket for unbound sessions.
+        var unboundMemorySession = AgentSessionId.Create();
+        Assert.Empty(memory.List(MemoryScope.Project, unboundMemorySession));
+        Assert.Throws<ArgumentException>(() =>
+            memory.TryWrite(MemoryScope.Project, id: null, "orphan", unboundMemorySession));
 
         // Unmounting a project from workspace A does not affect workspace B.
         using (var unmountA = await client.PostAsJsonAsync(
@@ -382,7 +429,6 @@ public sealed class MultiWorkspaceTests
         var info = registry.TryGetInfo(untrustedDir);
         Assert.NotNull(info);
         Assert.Equal("Repo", info.Label);
-        Assert.Null(info.EditorWorkspaceId);
 
         // Direct WorkspaceLinkRegistry.LoadFromFile also drops invalid names and root targets.
         var direct = WorkspaceLinkRegistry.LoadFromFile(Path.Combine(untrustedState, "registry.json"));
@@ -537,7 +583,6 @@ public sealed class MultiWorkspaceTests
             Assert.NotNull(registry.TryGetByPath(externalDir));
             var recovered = Assert.Single(registry.ListWorkspaces(), item => item.Info.RootPath == externalDir).Info;
             Assert.Equal("Trusted External", recovered.Label);
-            Assert.Null(recovered.EditorWorkspaceId);
         }
 
         // Restarting also reads trusted metadata from .external-state and ignores the spoofed file.
@@ -546,7 +591,6 @@ public sealed class MultiWorkspaceTests
             var info = restarted.TryGetInfo(externalDir);
             Assert.NotNull(info);
             Assert.Equal("Trusted External", info.Label);
-            Assert.Null(info.EditorWorkspaceId);
 
             // Reserved subdirectories (.maieutics, projects, scratch) must reject symbolic links.
             if (!OperatingSystem.IsWindows())
@@ -646,10 +690,10 @@ public sealed class MultiWorkspaceTests
         Assert.Equal(expectedLegacyRoot, persistedAfterResolve.WorkspaceRoot);
 
         // A session with BOTH an external WorkspaceRoot and WorkspaceId must NOT silently switch to a new
-        // managed editor workspace when the external directory is temporarily unavailable.
+        // managed workspace when the external directory is temporarily unavailable.
         var extDir = Directory.CreateDirectory(Path.Combine(area.Path, "ext-with-editor")).FullName;
         var extMovedAside = Path.Combine(area.Path, "ext-with-editor-offline");
-        var extWorkspace = registry.OpenOrCreateAtPath(extDir, label: "External Editor", editorWorkspaceId: "folder:/ext-editor");
+        var extWorkspace = registry.OpenOrCreateAtPath(extDir, label: "External Editor");
         var extSessionId = AgentSessionId.Create();
         using (var extStore = new SqliteTranscriptStore(
                    SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, extSessionId)))
@@ -661,6 +705,8 @@ public sealed class MultiWorkspaceTests
         var workspacesBeforeOffline = registry.ListWorkspaces().Select(static w => w.Info.RootPath).ToHashSet(StringComparer.Ordinal);
         Assert.Null(router.TryResolve(extSessionId));
         Assert.Throws<InvalidOperationException>(() => router.Resolve(extSessionId));
+        var offlineVarSource = new WorkspacePermissionVariableSource(router);
+        Assert.Throws<InvalidOperationException>(() => offlineVarSource.GetVariable("workspace", extSessionId));
         Assert.Equal(workspacesBeforeOffline, registry.ListWorkspaces().Select(static w => w.Info.RootPath).ToHashSet(StringComparer.Ordinal));
         var storedWhileOffline = sessionRegistry.FindSessionDescriptor(extSessionId);
         Assert.NotNull(storedWhileOffline);
@@ -893,36 +939,16 @@ public sealed class MultiWorkspaceTests
         var workspaceA = router.CreateAndBindManaged(sessionA, name: "alpha");
         var workspaceB = router.CreateAndBindManaged(sessionB, name: "beta");
 
-        // MCP roots source never leaks all workspaces in unattributed mode, never mutates on unbound calls,
-        // and attributes per in-flight call.
+        // Host-level roots source returns null in multi-workspace mode; per-workspace MCP connections bind FixedMcpWorkspaceRootsSource.
         var rootsSource = new WorkspaceRootsSource(router);
         Assert.Null(rootsSource.GetRootPath());
-        Assert.Equal(workspaceA.RootPath, rootsSource.GetRootPath(sessionA));
-        Assert.Equal(workspaceB.RootPath, rootsSource.ResolveRequiredRootPath(sessionB));
+        Assert.Equal(workspaceA.RootPath, new FixedMcpWorkspaceRootsSource(workspaceA.RootPath).GetRootPath());
+        Assert.Equal(workspaceB.RootPath, new FixedMcpWorkspaceRootsSource(workspaceB.RootPath).GetRootPath());
 
         var unboundSession = AgentSessionId.Create();
         var rootsBeforeUnbound = registry.ListKnownRoots().Count;
-        Assert.Null(rootsSource.ResolveRequiredRootPath(unboundSession));
+        Assert.Null(router.TryResolveValidatedWorkspaceRoot(unboundSession));
         Assert.Equal(rootsBeforeUnbound, registry.ListKnownRoots().Count);
-
-        var coordinator = new McpElicitationCoordinator(presenter: null, NullLogger.Instance);
-        var callA = AgentToolCallId.Create();
-        var callB = AgentToolCallId.Create();
-        coordinator.RegisterCall(callA, sessionA, workspaceRoot: workspaceA.RootPath);
-        Assert.True(coordinator.TryAttributeWorkspaceRoot(out var attributed, out var ambiguous));
-        Assert.False(ambiguous);
-        Assert.Equal(workspaceA.RootPath, attributed);
-
-        // Concurrent calls from two different workspaces fail closed (ambiguous = true).
-        coordinator.RegisterCall(callB, sessionB, workspaceRoot: workspaceB.RootPath);
-        Assert.False(coordinator.TryAttributeWorkspaceRoot(out var mixedRoot, out var mixedAmbiguous));
-        Assert.True(mixedAmbiguous);
-        Assert.Null(mixedRoot);
-        coordinator.UnregisterCall(callA);
-        Assert.True(coordinator.TryAttributeWorkspaceRoot(out var onlyB, out var onlyBAmbiguous));
-        Assert.False(onlyBAmbiguous);
-        Assert.Equal(workspaceB.RootPath, onlyB);
-        coordinator.UnregisterCall(callB);
 
         // Workspace-scoped plugin skills and per-workspace enablement stay isolated between workspaces.
         var catalogA = skillCatalogs.GetCatalog(workspaceA.RootPath);
@@ -968,22 +994,29 @@ public sealed class MultiWorkspaceTests
             token);
         await File.WriteAllTextAsync(
             Path.Combine(workspacePluginsDir, "maieutics.json"),
-            """{"isolation":"auto","entrypoints":{}}""",
+            """{"isolation":"auto","entrypoints":{},"triggers":[{"name":"on-readme","kind":"watch","action":"event","paths":["${var.workspace}/README.md"]}]}""",
             token);
 
+        var manifestVariables = new VariableTable(
+            new WorkspacePermissionVariableSource(router),
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["dataDir"] = paths.DataRoot,
+                ["pluginsDir"] = Path.Combine(area.Path, "user-plugins")
+            });
         var discovery = new PluginDiscovery(
             Path.Combine(area.Path, "user-plugins"),
             "deno",
             new PluginHostModule(new DenoModuleCache(paths)),
             includeBuiltInPlugins: false,
-            manifestVariables: null,
+            manifestVariables: manifestVariables,
             logger: NullLogger.Instance,
             workspacePluginRootsAccessor: registry.ListWorkspacePluginRoots);
         var watcher = new PluginWatcherReloadCoordinator(
             new Lock(),
             new Lock(),
             Path.Combine(area.Path, "user-plugins"),
-            manifestVariables: null,
+            manifestVariables: manifestVariables,
             TimeProvider.System,
             NullLogger.Instance,
             new PluginApprovalCoordinator(
@@ -1009,10 +1042,18 @@ public sealed class MultiWorkspaceTests
             descriptor => descriptor.Scope == PluginScope.Workspace);
         Assert.Equal(workspaceA.RootPath, discoveredWorkspacePlugin.WorkspaceRoot);
         Assert.StartsWith("workspace:", discoveredWorkspacePlugin.Id, StringComparison.Ordinal);
+        var trigger = Assert.Single(discoveredWorkspacePlugin.Triggers);
+        Assert.Contains(
+            Path.Combine(workspaceA.RootPath, "README.md"),
+            trigger.WatchPaths);
 
         // Hot-reloading a workspace plugin preserves its workspace id, scope, and workspaceRoot
         // instead of downgrading to User scope; changing its raw manifest id requires a full restart.
-        Assert.True(PluginManifest.TryLoad(discoveredWorkspacePlugin.RootDirectory, null, out var rawReloaded, out _));
+        Assert.True(PluginManifest.TryLoad(
+            discoveredWorkspacePlugin.RootDirectory,
+            manifestVariables.WithWorkspace(workspaceA.RootPath),
+            out var rawReloaded,
+            out _));
         Assert.Equal(PluginScope.User, rawReloaded.Scope);
         Assert.Null(rawReloaded.WorkspaceRoot);
         var normalizedReloaded = PluginHostManager.NormalizeReloadedDescriptor(discoveredWorkspacePlugin, rawReloaded);

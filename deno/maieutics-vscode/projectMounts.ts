@@ -6,7 +6,12 @@ import {
   type ProjectRegistrationState,
   sanitizeDiagnostic,
 } from "./connectionDiagnostics.ts";
-import type { WorkspaceAssociation } from "./workspaceIdentity.ts";
+
+/** Extension-managed persistence binding one editor workspace to its kernel workspaceRoot. */
+export interface WorkspaceRootStorage {
+  get(): string | undefined;
+  set(rootPath: string): Promise<void> | void;
+}
 
 /** Minimal workspace-folder shape accepted by project registration. */
 export interface ProjectFolder {
@@ -83,7 +88,8 @@ export class ProjectMounts {
       & Pick<FrontendClient, "capabilities" | "executeCommand">
       & Partial<Pick<FrontendClient, "createOrOpenWorkspace" | "mountWorkspaceProject">>,
     private readonly registrationTimeoutMs = 20_000,
-    private readonly workspaceAssociation?: () => WorkspaceAssociation | undefined,
+    private readonly workspaceRootStorage?: WorkspaceRootStorage,
+    private readonly workspaceLabel?: () => string | undefined,
   ) {}
 
   /** Resolved kernel workspace root for this editor window, once discovered or created. */
@@ -187,20 +193,30 @@ export class ProjectMounts {
       signal.throwIfAborted();
       if (this.home === undefined) {
         const capabilities = await waitForAbort(this.client.capabilities(signal), signal);
-        const editorWorkspace = this.workspaceAssociation?.();
         if (
           capabilities.workspaces?.version === 1 &&
-          editorWorkspace !== undefined &&
           this.client.createOrOpenWorkspace !== undefined &&
           this.client.mountWorkspaceProject !== undefined
         ) {
-          const ensured = await waitForAbort(
-            this.client.createOrOpenWorkspace(
-              { editorWorkspaceId: editorWorkspace.id, label: editorWorkspace.label },
-              signal,
-            ),
+          const label = this.workspaceLabel?.();
+          const savedRoot = this.workspaceRootStorage?.get()?.trim();
+          let ensured;
+          if (savedRoot) {
+            try {
+              ensured = await waitForAbort(
+                this.client.createOrOpenWorkspace({ rootPath: savedRoot, label }, signal),
+                signal,
+              );
+            } catch (error) {
+              if (signal.aborted) throw error;
+              ensured = undefined;
+            }
+          }
+          ensured ??= await waitForAbort(
+            this.client.createOrOpenWorkspace({ label }, signal),
             signal,
           );
+          await this.workspaceRootStorage?.set(ensured.rootPath);
           this.home = ensured.rootPath;
           this.usesWorkspaceApi = true;
         } else {

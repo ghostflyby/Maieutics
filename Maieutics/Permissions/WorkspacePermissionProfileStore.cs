@@ -13,8 +13,7 @@ internal sealed class WorkspacePermissionProfileStore(
     WorkspaceRegistry workspaces,
     ILogger<WorkspacePermissionProfileStore> logger)
 {
-    private static readonly StringComparer PathComparer =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static StringComparer PathComparer => WorkspacePaths.PathComparer;
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, CachedProfile> _cache = new(PathComparer);

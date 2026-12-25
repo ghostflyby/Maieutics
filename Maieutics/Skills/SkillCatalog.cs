@@ -14,6 +14,10 @@ internal interface IPluginSkillSink
 
     void RemovePluginSkillContribution(string pluginId);
 
+    void AttachEnablementSource(Func<string?, bool> isEnabled) { }
+
+    void RefreshPluginEnablement(string? workspaceRoot = null) { }
+
     void SetPluginContributionsEnabled(bool enabled, string? workspaceRoot = null);
 }
 

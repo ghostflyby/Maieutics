@@ -85,7 +85,7 @@ internal sealed partial class FrontendHost
             "frame-ancestors 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
             "img-src 'self' data:; connect-src 'self'; form-action 'none'; worker-src 'none'";
         var target = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
-        var surface = _pluginSurface?.GetPluginSurfaces().FirstOrDefault(item => item.Id == pluginId);
+        var surface = _pluginSurface?.TryGetPluginSurface(pluginId);
         var resource = context.GetEndpoint()?.Metadata.GetMetadata<PluginUiRoute>() is not null;
         Uri? destination = null;
         if (surface is not null && target is { Length: <= 8192 } && !request.Headers.ContainsKey("Service-Worker"))

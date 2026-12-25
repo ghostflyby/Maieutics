@@ -367,10 +367,15 @@ export class FrontendClient {
     sessionId: string,
     workspace: WorkspaceAssociation,
     signal?: AbortSignal,
+    workspaceRoot?: string,
   ): Promise<SessionInfo> {
     return await this.post(
       `/v1/agent/sessions/${sessionId}/workspace`,
-      { workspaceId: workspace.id, workspaceLabel: workspace.label },
+      {
+        workspaceId: workspace.id,
+        workspaceLabel: workspace.label,
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      },
       signal,
     );
   }
@@ -440,10 +445,18 @@ export class FrontendClient {
    * catalog identities (status optional), and unknown kinds are tolerated —
    * list first, decide per entry. Children vanish from the plane when their
    * parent run joins them, so entries disappear between reads. */
-  /** The plugins surface (ADR 0038 stage 4): every discovered plugin with its
-   * approval state, declarative form template, and approved gateway page URL. */
-  async plugins(signal?: AbortSignal): Promise<PluginsResponse> {
-    return await this.get("/v1/plugins", signal);
+  /** The plugins surface (ADR 0038 stage 4): every discovered plugin visible to the
+   * addressed session or workspace, with its approval state, declarative form template,
+   * and approved gateway page URL. */
+  async plugins(
+    signal?: AbortSignal,
+    scope?: { sessionId?: string; workspaceRoot?: string },
+  ): Promise<PluginsResponse> {
+    const params = new URLSearchParams();
+    if (scope?.sessionId) params.set("sessionId", scope.sessionId);
+    if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
+    const query = params.toString();
+    return await this.get(query ? `/v1/plugins?${query}` : "/v1/plugins", signal);
   }
 
   async changePluginView(

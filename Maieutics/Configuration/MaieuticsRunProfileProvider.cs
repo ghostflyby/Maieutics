@@ -80,11 +80,12 @@ internal sealed class MaieuticsRunProfileProvider(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var scopedPlugins = pluginHosts.ForWorkspace(workspaceRoot);
         var mcpLeases = new List<McpServerGeneration.McpServerLease>();
         try
         {
-            var dynamicLeases = await pluginHosts
-                .AcquireDynamicMcpLeasesAsync(workspaceRoot, cancellationToken)
+            var dynamicLeases = await scopedPlugins
+                .AcquireDynamicMcpLeasesAsync(cancellationToken)
                 .ConfigureAwait(false);
             mcpLeases.AddRange(dynamicLeases);
         }
@@ -128,7 +129,7 @@ internal sealed class MaieuticsRunProfileProvider(
                     lease.ServerId);
         }
 
-        foreach (var function in pluginHosts.SnapshotPluginTools(workspaceRoot))
+        foreach (var function in scopedPlugins.SnapshotPluginTools())
         {
             if (!exposedToolNames.Add(function.Name))
             {
@@ -158,7 +159,7 @@ internal sealed class MaieuticsRunProfileProvider(
             mcpLeases,
             new AgentRunProfile(
                 modelLease.ChatClient,
-                CreateAgentOptions(modelLease.Options, modelLease.MaxBuiltinToolCalls, approvalOptions, workspaceRoot),
+                CreateAgentOptions(modelLease.Options, modelLease.MaxBuiltinToolCalls, approvalOptions, scopedPlugins),
                 modelLease.Identity,
                 modelLease.Capabilities,
                 modelLease.HostedCapabilities,
@@ -167,18 +168,18 @@ internal sealed class MaieuticsRunProfileProvider(
                 modelLease.ContextWindow));
     }
 
-    private AgentSessionOptions CreateAgentOptions(
+    private static AgentSessionOptions CreateAgentOptions(
         MaieuticsOptions options,
         int? maxBuiltinToolCalls,
         AgentToolApprovalOptions? toolApproval,
-        string? workspaceRoot)
+        PluginWorkspaceView scopedPlugins)
     {
         return new AgentSessionOptions
         {
-            Lifecycle = pluginHosts.CaptureAgentHooks(workspaceRoot),
-            ToolPreInvoke = pluginHosts.CaptureToolPreInvokeHook(workspaceRoot),
-            TurnStop = pluginHosts.CaptureTurnStopHook(workspaceRoot),
-            ToolPostInvokeTransform = pluginHosts.CaptureToolPostInvokeTransformHook(workspaceRoot),
+            Lifecycle = scopedPlugins.CaptureAgentHooks(),
+            ToolPreInvoke = scopedPlugins.CaptureToolPreInvokeHook(),
+            TurnStop = scopedPlugins.CaptureTurnStopHook(),
+            ToolPostInvokeTransform = scopedPlugins.CaptureToolPostInvokeTransformHook(),
             SystemPrompt = options.SystemPrompt,
             MaxRetainedTurns = options.Agent.MaxRetainedTurns,
             MaxHistoryBytes = options.Agent.MaxHistoryBytes,

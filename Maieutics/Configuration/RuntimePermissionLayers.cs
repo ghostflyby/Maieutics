@@ -42,8 +42,11 @@ internal sealed class RuntimePermissionLayers(
 
     PermissionLayer? IPermissionLayerSource.GetWorkspaceProfile(AgentSessionId? sessionId)
     {
-        return workspaces.TryResolve(sessionId) is { } workspace
-            ? workspaceProfiles.GetProfile(workspace.RootPath)
+        var workspaceRoot = sessionId is { } addressed
+            ? workspaces.TryResolveValidatedWorkspaceRoot(addressed)
+            : workspaces.TryResolve(null)?.RootPath;
+        return workspaceRoot is not null
+            ? workspaceProfiles.GetProfile(workspaceRoot)
             : null;
     }
 

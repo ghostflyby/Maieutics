@@ -31,7 +31,8 @@ restoration. A final non-persisted `pagehide` unmounts the application and dispo
 Wheel, touch and keyboard input leave live following only when the viewport actually scrolls away.
 Attempting to scroll down at the live end keeps the latest-output button hidden and continues to
 follow new output. Elastic overscroll beyond a native scroll boundary does not count as movement
-into history.
+into history. While following is active, measured size changes keep the live end visible. In
+history mode, earlier row height changes keep the visible message and its viewport offset stable.
 
 ## Host integration
 

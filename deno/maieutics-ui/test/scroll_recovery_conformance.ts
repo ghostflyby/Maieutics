@@ -127,6 +127,162 @@ export async function checkBottomFollowing(artifact: {
   }
 }
 
+/** Earlier row height changes keep the visible history anchor and following bottom state separate. */
+export async function checkAnchoredReading(artifact: {
+  mountConversationHistory: typeof mountConversationHistory;
+}): Promise<string[]> {
+  const fixture = new FixtureConversation("anchored-reading", 3);
+  const overrides = new Map<string, { revision: string; text: string }>();
+  const baseReadContent = fixture.readContent.bind(fixture);
+  const runtime = new ConversationRuntime(fixture.sessionId, {
+    readPage: (query, signal) => fixture.readPage(query, signal),
+    readContent(id, revision, signal) {
+      const override = overrides.get(id);
+      if (override && override.revision === revision) {
+        return Promise.resolve({ entryId: id, revision, text: override.text });
+      }
+      return baseReadContent(id, revision, signal);
+    },
+  });
+  await runtime.loadPage();
+  const view = runtime.attachView("anchored-reader");
+  const root = document.createElement("div");
+  root.style.cssText = "height:600px;width:640px";
+  document.body.append(root);
+  let restored = Promise.withResolvers<void>();
+  const handle = artifact.mountConversationHistory(root, {
+    view,
+    host: { writeText: () => Promise.resolve() },
+    onAnchorRestored(anchor) {
+      if (anchor.reason === "gesture") restored.resolve();
+    },
+  });
+  const updateEntry = (entryId: string, text: string): void => {
+    const entry = runtime.projection.find(entryId);
+    assert(entry, `missing entry ${entryId}`);
+    const revision = String(BigInt(runtime.projection.revision) + 1n);
+    overrides.set(entryId, { revision, text });
+    runtime.apply({
+      epoch: fixture.epoch,
+      baseRevision: runtime.projection.revision,
+      revision,
+      total: runtime.projection.total,
+      operations: [{
+        type: "upsert",
+        entry: { ...entry, contentRevision: revision, preview: "expanded earlier row" },
+      }],
+    });
+  };
+  try {
+    await waitFor(
+      () => !!root.querySelector('[data-entry-id="entry-29"] .mui-text') && geometryApplied(root),
+      "anchored-reading fixture did not finish measuring",
+    );
+    const viewport = root.querySelector<HTMLElement>(".mui-viewport");
+    assert(viewport, "anchored-reading viewport missing");
+    assert(
+      viewport.scrollHeight > viewport.clientHeight * 2,
+      "anchored-reading fixture does not overflow",
+    );
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+    viewport.scrollTop = Math.max(
+      0,
+      Math.floor((viewport.scrollHeight - viewport.clientHeight) * 0.35),
+    );
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    viewport.dispatchEvent(new Event("scrollend"));
+    await guarded(restored.promise, "scrolling into history did not settle its anchor");
+    await waitFor(() => geometryApplied(root), "history did not settle measured geometry");
+    await nextTick();
+    const viewportBounds = viewport.getBoundingClientRect();
+    const mounted = [...root.querySelectorAll<HTMLElement>(".mui-row[data-entry-id]")].sort(
+      (left, right) => Number(left.dataset.ordinal) - Number(right.dataset.ordinal),
+    );
+    const visible = mounted.filter((row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewportBounds.top + 1 && bounds.top < viewportBounds.bottom - 1;
+    });
+    const anchor = visible.find((row) =>
+      mounted.some((other) => Number(other.dataset.ordinal) < Number(row.dataset.ordinal))
+    );
+    assert(anchor, "history view did not expose an anchored message with an earlier row");
+    const anchorId = anchor.dataset.entryId;
+    const anchorOrdinal = Number(anchor.dataset.ordinal);
+    assert(anchorId, "anchored row has no identity");
+    const earlier = mounted.filter((row) =>
+      Number(row.dataset.ordinal) < anchorOrdinal &&
+      row.dataset.entryId !== undefined
+    ).at(-1);
+    assert(earlier?.dataset.entryId, "anchored row has no mounted earlier row");
+    const earlierId = earlier.dataset.entryId;
+    const earlierHeight = earlier.getBoundingClientRect().height;
+    const anchorTop = anchor.getBoundingClientRect().top - viewportBounds.top;
+    updateEntry(earlierId, "Earlier expansion line\n".repeat(30));
+    await waitFor(
+      () =>
+        root.querySelector(`[data-entry-id="${earlierId}"] .mui-text`)?.textContent?.includes(
+            "Earlier expansion",
+          ) === true && geometryApplied(root),
+      "earlier row expansion did not finish measuring",
+    );
+    await nextTick();
+    assert(
+      root.querySelector<HTMLElement>(`[data-entry-id="${earlierId}"]`)!.getBoundingClientRect()
+        .height > earlierHeight,
+      "earlier row did not grow",
+    );
+    const current = root.querySelector<HTMLElement>(`[data-entry-id="${anchorId}"]`);
+    assert(current, "history anchor row was replaced");
+    const currentTop = current.getBoundingClientRect().top - viewportBounds.top;
+    assert(
+      Math.abs(currentTop - anchorTop) <= 2,
+      `earlier row growth moved the visible anchor from ${anchorTop} to ${currentTop}`,
+    );
+    assert(root.querySelector(".mui-latest"), "history reading unexpectedly resumed following");
+    viewport.scrollTop = viewport.scrollHeight;
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    await waitFor(
+      () =>
+        !root.querySelector(".mui-latest") &&
+        viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2 &&
+        geometryApplied(root),
+      "returning to latest did not restore following",
+    );
+    const followingRows = [...root.querySelectorAll<HTMLElement>(".mui-row[data-entry-id]")]
+      .filter((row) => row.dataset.entryId && row.querySelector(".mui-text"))
+      .sort((left, right) => Number(left.dataset.ordinal) - Number(right.dataset.ordinal));
+    const growRow = followingRows.find((row) =>
+      Number(row.dataset.ordinal) < Number(followingRows.at(-1)?.dataset.ordinal)
+    );
+    assert(growRow?.dataset.entryId, "following fixture has no earlier mounted row to expand");
+    const growId = growRow.dataset.entryId;
+    updateEntry(growId, "Following expansion line\n".repeat(30));
+    await waitFor(
+      () =>
+        root.querySelector(`[data-entry-id="${growId}"] .mui-text`)?.textContent?.includes(
+            "Following expansion",
+          ) === true && geometryApplied(root),
+      "following row expansion did not finish measuring",
+    );
+    await nextTick();
+    assert(
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2,
+      "following expansion left the live end below the viewport",
+    );
+    assert(!root.querySelector(".mui-latest"), "following expansion left history mode active");
+    return [
+      "earlier row height changes keep the visible history anchor and viewport offset",
+      "following mode keeps the measured live end visible when an earlier row grows",
+    ];
+  } finally {
+    handle.unmount();
+    await runtime.dispose();
+    root.remove();
+  }
+}
+
 /** A measured block can be much taller than the estimate for the entire conversation. */
 export async function checkShortScroll(artifact: {
   mountConversationHistory: typeof mountConversationHistory;

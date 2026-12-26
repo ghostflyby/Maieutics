@@ -415,6 +415,55 @@ export async function runBrowserConformance(): Promise<string[]> {
     passed.push(
       "live forms restore and submit over the addressed comm plane and release on MIME replacement",
     );
+    const streamingIntro = "Intro paragraph\n\nHeader | Value\n| ---";
+    await show(streamingIntro, "markdown", undefined, true);
+    await waitFor(
+      () =>
+        find(root, ".maieutics-output p")?.textContent?.includes("Intro paragraph") === true &&
+        !!find(root, '[data-render-engine="ssr"]'),
+      "streaming intro did not commit its enhanced output",
+    );
+    const outputRoot = find(root, ".maieutics-output p")?.getRootNode();
+    assert(outputRoot instanceof ShadowRoot, "streaming output lost its shadow boundary");
+    const streamingLink = find(root, 'link[rel="stylesheet"]');
+    const introParagraph = find(root, ".maieutics-output p");
+    await show(streamingIntro + " | ---\n| A |", "markdown", undefined, true);
+    await waitFor(
+      () =>
+        !!find(root, ".maieutics-output table") &&
+        !!find(root, '[data-render-engine="ssr"]'),
+      "streaming table did not commit",
+    );
+    equal(
+      find(root, ".maieutics-output p"),
+      introParagraph,
+      "streaming table reinterpretation replaced completed content",
+    );
+    const streamingTable = find(root, ".maieutics-output table");
+    await show(streamingIntro + " | ---\n| A | longer |", "markdown", undefined, true);
+    await waitFor(
+      () => find(root, ".maieutics-output table")?.textContent?.includes("longer") === true,
+      "streaming table growth did not commit",
+    );
+    equal(
+      find(root, ".maieutics-output table"),
+      streamingTable,
+      "streaming table growth replaced its stable table node",
+    );
+    equal(
+      find(root, ".maieutics-output p")?.getRootNode(),
+      outputRoot,
+      "streaming table growth changed the render root",
+    );
+    equal(
+      find(root, 'link[rel="stylesheet"]'),
+      streamingLink,
+      "streaming table growth replaced the persistent stylesheet",
+    );
+    await show("Back to plain Markdown", "markdown");
+    passed.push(
+      "the browser presentation keeps render roots, tables and theme styles stable across streamed Markdown",
+    );
   } finally {
     lifetime.abort();
     surface.dispose();

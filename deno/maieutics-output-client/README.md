@@ -61,11 +61,15 @@ checks are unchanged from the [frontend protocol](../../docs/web-frontend-protoc
 The default Markdown renderer disables HTML and executable links, including command URLs. Hosts can
 inject `renderMarkdown(text, element, context)` for native rendering. A trusted host can supply
 `stylesheetUrl` for its packaged CSS; the default Markdown shadow root loads it, and SSR roots load
-it after backend styles. Preload that sheet in the host document to avoid a cold first-render style
-change. A custom `renderMarkdown` adapter owns its own styles. CSS inherits optional VS Code theme
-variables with browser defaults; hosts can set those variables or `.dark` without installing any
-editor integration. `renderTurn` and `renderSubagents` are pure timeline markup helpers; their
-default Markdown fallback is escaped source. They do not grant trust to arbitrary HTML callbacks.
+it after backend styles. The stylesheet stays attached to its render root across content updates
+when the URL is unchanged, and a changed URL reloads it in place in cascade order. Preload that sheet
+in the host document to avoid a cold first-render style change. A custom `renderMarkdown` adapter
+owns its own styles. Content commits reconcile Markdown and SSR DOM in place so unchanged blocks keep
+selection, table scroll offsets, code-tab choices and expanded details while changed trailing blocks
+still reflow. CSS inherits optional VS Code theme variables with browser defaults; hosts can set
+those variables or `.dark` without installing any editor integration. `renderTurn` and
+`renderSubagents` are pure timeline markup helpers; their default Markdown fallback is escaped
+source. They do not grant trust to arbitrary HTML callbacks.
 
 Both output and form renderers accept `localize(message, ...args)` for renderer-owned labels,
 diagnostics, and default form actions. English message sources and the Simplified Chinese catalog

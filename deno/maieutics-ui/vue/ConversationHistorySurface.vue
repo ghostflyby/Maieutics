@@ -149,7 +149,7 @@ const close = () => {
   if (scanFrame !== undefined) cancelAnimationFrame(scanFrame);
   rangeRequest?.controller.abort();
   frozenLayout.value = undefined;
-  virtual.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+  virtual.value.shouldAdjustScrollPositionOnItemSizeChange = () => false;
 };
 signal.addEventListener("abort", close, { once: true });
 
@@ -743,6 +743,17 @@ const virtual = useVirtualizer<HTMLElement, HTMLElement>(computed(() => {
   };
 }));
 
+const adjustItemSize = (
+  item: { start: number; end: number },
+  _delta: number,
+  instance: { scrollOffset: number | null },
+): boolean => {
+  if (frozenLayout.value || following.value || signal.aborted) return false;
+  const offset = instance.scrollOffset ?? viewport.value?.scrollTop ?? 0;
+  return item.start < offset && item.end <= offset;
+};
+virtual.value.shouldAdjustScrollPositionOnItemSizeChange = adjustItemSize;
+
 const items = computed(() => virtual.value.getVirtualItems());
 const size = computed(() => frozenLayout.value?.extent ?? virtual.value.getTotalSize());
 
@@ -831,7 +842,7 @@ watch(reveal, (pending, _prior, cleanup) => {
     following.value = false;
     if (frozenLayout.value) {
       frozenLayout.value = undefined;
-      virtual.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+      virtual.value.shouldAdjustScrollPositionOnItemSizeChange = () => false;
       virtual.value.measure();
     }
     focused.value = ordinal;
@@ -849,6 +860,8 @@ watch(reveal, (pending, _prior, cleanup) => {
     }
   })().catch((error) => {
     if (!caller.aborted) status.value = messages[historyErrorMessageKey(error)];
+  }).finally(() => {
+    if (!signal.aborted) virtual.value.shouldAdjustScrollPositionOnItemSizeChange = adjustItemSize;
   });
 }, { immediate: true });
 
@@ -907,8 +920,8 @@ const finishScrollGesture = (): void => {
   rows.value.forEach((current, index) => {
     virtual.value.resizeItem(index, liveSizes.get(current.key) ?? layout.height(current));
   });
-  virtual.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
   following.value = atEnd;
+  virtual.value.shouldAdjustScrollPositionOnItemSizeChange = adjustItemSize;
   if (anchor && !atEnd) {
     nextTick().then(() => {
       if (

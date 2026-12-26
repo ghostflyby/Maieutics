@@ -386,6 +386,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly string? _windowsPipeName;
     private readonly List<PluginDescriptor> _descriptors = [];
     private readonly Dictionary<string, PluginDescriptor> _descriptorsById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _overlaidUserRoots = new(StringComparer.Ordinal);
 
     private PluginDescriptor? TryGetDescriptorLock(string pluginId) =>
         _descriptorsById.GetValueOrDefault(pluginId);
@@ -398,6 +399,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private CancellationTokenSource _lifetime = new();
 
     private TaskCompletionSource _readiness =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private TaskCompletionSource _initialRegistryApplied =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly PluginWatcherReloadCoordinator _watcher;
@@ -611,9 +615,37 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         await ObserveInFlightRestartAsync(inFlightRestart, inFlightStartup).ConfigureAwait(false);
     }
 
+    internal bool IsReady
+    {
+        get
+        {
+            lock (_lifecycleGate) return _readiness.Task.IsCompletedSuccessfully;
+        }
+    }
+
     internal Task WaitUntilReadyAsync(CancellationToken cancellationToken)
     {
-        return _readiness.Task.WaitAsync(cancellationToken);
+        Task readiness;
+        lock (_lifecycleGate) readiness = _readiness.Task;
+        return readiness.WaitAsync(cancellationToken);
+    }
+
+    internal Task WaitForInitialRegistryAsync(CancellationToken cancellationToken)
+    {
+        Task wait;
+        lock (_lifecycleGate)
+        {
+            if (_starting is null) return Task.CompletedTask;
+            wait = _initialRegistryApplied.Task;
+        }
+        return wait.WaitAsync(cancellationToken);
+    }
+
+    private void CompleteInitialRegistryApplied()
+    {
+        TaskCompletionSource initialRegistry;
+        lock (_lifecycleGate) initialRegistry = _initialRegistryApplied;
+        initialRegistry.TrySetResult();
     }
 
     /// <summary>The export name serving <c>UiEvent</c> for a plugin (ADR 0038 stage 3):
@@ -1117,12 +1149,14 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _readiness.TrySetCanceled(cancellationToken);
+            _initialRegistryApplied.TrySetResult();
             await CleanupFailedStartupAsync().ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
             _readiness.TrySetException(exception);
+            _initialRegistryApplied.TrySetResult();
             await CleanupFailedStartupAsync().ConfigureAwait(false);
             throw;
         }
@@ -1342,6 +1376,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             _descriptorsById.Clear();
             foreach (var item in _descriptors)
                 _descriptorsById[item.Id] = item;
+            _overlaidUserRoots.Clear();
+            foreach (var (pluginId, userRoot) in plan.OverlaidUserRoots)
+                _overlaidUserRoots[pluginId] = userRoot;
             _approvals.RecomputeApprovalStatesLock();
             BumpAllPluginLifecyclesLock();
             _lastPluginReloadEpochs.Clear();
@@ -1397,6 +1434,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 lease);
             _sessionRegistry.RegisterPluginHost(_process.ProcessId, HostId);
             _processExitObservation = ObserveExitAsync(_process, _configPath);
+        }
+        else
+        {
+            _initialRegistryApplied.TrySetResult();
         }
         StartDynamicMcpCoordinator();
         _watcher.Start(_lifetime.Token);
@@ -1488,6 +1529,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _starting = null;
         _stopping = null;
         _readiness = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _initialRegistryApplied = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _lifetime = new CancellationTokenSource();
         RegistryChanges = Channel.CreateBounded<PluginRegistration[]>(
             new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
@@ -1549,17 +1591,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 return;
             }
 
-            if (_overlayWorkspaceRoot is not null &&
-                _overlayWorkspacePluginsRoot is not null &&
+            string? baseUserRoot;
+            lock (_gate) _overlaidUserRoots.TryGetValue(reloaded.Id, out baseUserRoot);
+            if (baseUserRoot is not null &&
                 reloaded.Scope == PluginScope.Workspace &&
-                WorkspacePaths.Equals(reloaded.RootDirectory, _overlayWorkspacePluginsRoot) &&
-                PluginManifest.TryLoad(_pluginsRoot, _manifestVariables, out var baseRootDescriptor, out _) &&
-                string.Equals(baseRootDescriptor.Id, reloaded.Id, StringComparison.Ordinal))
+                PluginManifest.TryLoad(baseUserRoot, _manifestVariables, out var baseUserDescriptor, out _) &&
+                string.Equals(baseUserDescriptor.Id, reloaded.Id, StringComparison.Ordinal))
             {
                 reloaded = reloaded with
                 {
                     Imports = PluginDiscovery.MergeOverlayImports(
-                        baseRootDescriptor.RootDirectory, baseRootDescriptor.Imports,
+                        baseUserDescriptor.RootDirectory, baseUserDescriptor.Imports,
                         reloaded.RootDirectory, reloaded.Imports)
                 };
             }
@@ -1884,7 +1926,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// plugin host keeps running while all Agent-facing snapshots and hooks are gated consistently.</summary>
     internal void SetContributionsEnabled(bool enabled, string? workspaceRoot = null)
     {
-        ContributionFrameInput? rootFrame = null;
         lock (_gate)
         {
             if (!string.IsNullOrWhiteSpace(workspaceRoot))
@@ -1898,17 +1939,15 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             {
                 if (_contributionsEnabled == enabled) return;
                 _contributionsEnabled = enabled;
-                rootFrame = _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
+                _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
                 BumpAllPluginLifecyclesLock();
             }
         }
-        if (rootFrame is not null)
-            _contributions.OnRegistryFrame(rootFrame);
         if (!string.IsNullOrWhiteSpace(workspaceRoot))
         {
             var overlay = TryGetActiveOverlay(workspaceRoot);
             if (!ReferenceEquals(overlay, this))
-                overlay.RefreshPluginEnablement();
+                overlay.RefreshEnablementGate();
             else
                 BumpGenerationEpoch();
         }
@@ -1916,13 +1955,26 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         {
             BumpGenerationEpoch();
             foreach (var overlay in SnapshotOverlayHosts())
-                overlay.RefreshPluginEnablement();
+            {
+                if (overlay.IsReady)
+                    overlay.RefreshEnablementGate();
+            }
         }
         _skillCatalog?.RefreshPluginEnablement(workspaceRoot);
         _logger.LogInformation(
             "Plugin contributions{Scope} are {State}.",
             string.IsNullOrWhiteSpace(workspaceRoot) ? string.Empty : $" for '{workspaceRoot}'",
             enabled ? "enabled" : "disabled");
+    }
+
+    private void RefreshEnablementGate()
+    {
+        lock (_gate)
+        {
+            _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
+            BumpAllPluginLifecyclesLock();
+        }
+        BumpGenerationEpoch();
     }
 
     /// <summary>Republishes the active contribution set after a live configuration
@@ -2109,6 +2161,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         await Task.Yield();
         using var shutdownBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
         _readiness.TrySetCanceled();
+        CompleteInitialRegistryApplied();
         await _lifetime.CancelAsync().ConfigureAwait(false);
         _connection.FailPending("The plugin host is stopping.");
         await _watcher.StopAsync(shutdownBudget.Token).ConfigureAwait(false);
@@ -2192,6 +2245,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         }
         finally
         {
+            CompleteInitialRegistryApplied();
             _sessionRegistry.UnregisterPluginHost(pluginProcess.ProcessId);
             try
             {
@@ -2801,6 +2855,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             frame.Registrations.Count, payload.Plugins.Count);
         RegistryChanges.Writer.TryWrite(frame.Registrations.ToArray());
         _contributions.OnRegistryFrame(frame);
+        CompleteInitialRegistryApplied();
         BumpGenerationEpoch();
 
         ModelProvidersChanged?.Invoke();

@@ -29,6 +29,7 @@ internal sealed partial class PluginHostManager
         internal async Task EnsureSkillsReadyAsync(CancellationToken cancellationToken)
         {
             var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
+            await host.WaitForInitialRegistryAsync(cancellationToken).ConfigureAwait(false);
             await host.ContributionsIdle.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 

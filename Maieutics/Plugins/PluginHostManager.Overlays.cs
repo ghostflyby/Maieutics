@@ -71,9 +71,9 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    /// <summary>Pure O(1) lookup returning the already-active overlay host for
-    /// <paramref name="workspaceRoot" />, or <c>this</c> when none is active. Performs no
-    /// filesystem I/O and triggers no lifecycle mutations.</summary>
+    /// <summary>Pure O(1) lookup returning the already-ready overlay host for
+    /// <paramref name="workspaceRoot" />, or <c>this</c> when none is active and ready.
+    /// Performs no filesystem I/O and triggers no lifecycle mutations.</summary>
     internal PluginHostManager TryGetActiveOverlay(string? workspaceRoot)
     {
         if (_overlayWorkspaceRoot is not null || string.IsNullOrWhiteSpace(workspaceRoot))
@@ -84,7 +84,9 @@ internal sealed partial class PluginHostManager
 
         lock (_overlayGate)
         {
-            return _overlayHosts.TryGetValue(normalized, out var existing) ? existing : this;
+            return _overlayHosts.TryGetValue(normalized, out var existing) && existing.IsReady
+                ? existing
+                : this;
         }
     }
 
@@ -283,6 +285,13 @@ internal sealed partial class PluginHostManager
 
     private void RetireEmptyOverlay(string normalizedWorkspaceRoot, PluginHostManager emptyOverlay)
     {
+        lock (_overlayGate)
+        {
+            if (!_overlayHosts.TryGetValue(normalizedWorkspaceRoot, out var current) ||
+                !ReferenceEquals(current, emptyOverlay))
+                return;
+        }
+
         var pluginsRoot = _workspaceRegistry?.GetPluginsRootPath(normalizedWorkspaceRoot);
         var stamp = pluginsRoot is not null
             ? PluginDiscovery.TryComputeWorkspacePluginsStamp(pluginsRoot)

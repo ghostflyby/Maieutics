@@ -23,7 +23,8 @@ internal sealed class PluginDiscovery(
         PluginImportMergeResult ImportMerge,
         HashSet<string> LocalRoots,
         HashSet<string> LocalProcessIsolatedRoots,
-        bool LocalWorkers);
+        bool LocalWorkers,
+        IReadOnlyDictionary<string, string> OverlaidUserRoots);
 
     /// <summary>Resolves the plugin set from the plugins root. Waits on child processes for up
     /// to a minute per registry entry, and touches none of the gated state, so callers must run
@@ -38,7 +39,8 @@ internal sealed class PluginDiscovery(
         var builtIn = ScanBuiltInPlugins();
         var user = await ScanPluginsAsync(cancellationToken).ConfigureAwait(false);
         var workspace = await ScanOverlayWorkspacePluginsAsync(cancellationToken).ConfigureAwait(false);
-        var overlaid = OverlayDescriptors(builtIn, user, workspace, logger);
+        var overlaidUserRoots = new Dictionary<string, string>(StringComparer.Ordinal);
+        var overlaid = OverlayDescriptors(builtIn, user, workspace, logger, overlaidUserRoots);
         var graph = PluginDependencyGraph.Validate(overlaid);
         foreach (var exclusion in graph.Exclusions)
         {
@@ -72,7 +74,8 @@ internal sealed class PluginDiscovery(
             importMerge,
             localRoots,
             localProcessIsolatedRoots,
-            localWorkers);
+            localWorkers,
+            overlaidUserRoots);
     }
 
     /// <summary>Creates the plugins root on first start as an empty deno project skeleton:
@@ -252,7 +255,8 @@ internal sealed class PluginDiscovery(
         IReadOnlyList<PluginDescriptor> builtIn,
         IReadOnlyList<PluginDescriptor> user,
         IReadOnlyList<PluginDescriptor> workspace,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        IDictionary<string, string>? overlaidUserRoots = null)
     {
         var order = new List<string>(builtIn.Count + user.Count + workspace.Count);
         var byId = new Dictionary<string, PluginDescriptor>(StringComparer.Ordinal);
@@ -345,6 +349,8 @@ internal sealed class PluginDiscovery(
                 if (existing.Scope == PluginScope.User &&
                     string.Equals(existing.Id, descriptor.Id, StringComparison.Ordinal))
                 {
+                    if (overlaidUserRoots is not null)
+                        overlaidUserRoots[effective.Id] = existing.RootDirectory;
                     var mergedImports = MergeOverlayImports(
                         existing.RootDirectory, existing.Imports,
                         effective.RootDirectory, effective.Imports);

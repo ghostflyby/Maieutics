@@ -721,6 +721,7 @@ export type EventFrameType =
   | "tool.progress"
   | "tool.finished"
   | "turn.truncated"
+  | "turn.continuation"
   | "session.updated"
   | "session.profile_changed"
   | "history.compacted"
@@ -743,6 +744,14 @@ export interface EventFrame {
   runId?: string;
   /** Whether the top-level run was active when this start frame entered the subscription. */
   runActive?: boolean;
+  /** One-based TurnStop continuation attempt carried by `turn.continuation` frames. */
+  continuationAttempt?: number;
+  /** Configured TurnStop continuation ceiling carried by `turn.continuation` frames. */
+  maxContinuations?: number;
+  /** Bounded verification feedback driving a `turn.continuation` frame. */
+  feedback?: string;
+  /** Sanitized post-invoke transform diagnostic metadata on `tool.finished` frames. */
+  note?: string;
   sequence?: number;
   messageId?: string;
   text?: string;

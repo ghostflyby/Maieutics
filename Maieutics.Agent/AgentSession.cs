@@ -1651,6 +1651,7 @@ public sealed class AgentSession : IAgentSession
             var images = successResult ? context.Images : [];
             if (images.Count > 0) envelope = AgentMedia.AddReferences(envelope, images);
 
+            string? transformNote = null;
             if (options.ToolPostInvokeTransform is { } transform)
             {
                 AgentToolPostInvokeTransformDecision transformDecision;
@@ -1692,9 +1693,15 @@ public sealed class AgentSession : IAgentSession
                 }
 
                 if (!string.IsNullOrWhiteSpace(transformDecision.Note))
-                    System.Diagnostics.Trace.TraceInformation(
-                        "Agent tool post-invoke transform note: {0}",
-                        BoundText(transformDecision.Note, 1_024));
+                {
+                    var boundedNote = BoundText(SanitizeTransformNote(transformDecision.Note), 1_024);
+                    if (boundedNote.Length > 0)
+                    {
+                        transformNote = boundedNote;
+                        System.Diagnostics.Trace.TraceInformation(
+                            "Agent tool post-invoke transform note: {0}", boundedNote);
+                    }
+                }
             }
 
             var envelopeStatus = AgentToolPostInvokeValidation.StatusOf(envelope);
@@ -1758,11 +1765,15 @@ public sealed class AgentSession : IAgentSession
                     ToolEvent("tool.after", envelopeStatusLabel, envelope),
                     CancellationToken.None).ConfigureAwait(false);
 
-            return await PublishResultAsync(record, envelope, cancellationToken).ConfigureAwait(false);
+            return await PublishResultAsync(record, envelope, cancellationToken, transformNote)
+                .ConfigureAwait(false);
         }
 
         private async ValueTask<JsonElement> PublishResultAsync(
-            ToolInvocationRecord record, JsonElement envelope, CancellationToken cancellationToken)
+            ToolInvocationRecord record,
+            JsonElement envelope,
+            CancellationToken cancellationToken,
+            string? note = null)
         {
             _intermediateMessages.Add(new ChatMessage(
                 ChatRole.Tool,
@@ -1770,11 +1781,20 @@ public sealed class AgentSession : IAgentSession
             await run.WriteEventAsync(
                 sequence => new AgentToolFinished(run.Id, sequence, record.CallId, envelope)
                 {
-                    SupportsImageDelivery = run.OutputMedia.HasFlag(AgentOutputMedia.Image)
+                    SupportsImageDelivery = run.OutputMedia.HasFlag(AgentOutputMedia.Image),
+                    Note = note
                 },
                 cancellationToken).ConfigureAwait(false);
 
             return envelope;
+        }
+
+        private static string SanitizeTransformNote(string note)
+        {
+            var builder = new StringBuilder(note.Length);
+            foreach (var character in note)
+                builder.Append(char.IsControl(character) ? ' ' : character);
+            return builder.ToString().Trim();
         }
 
         /// <summary>Runs the approval gate for one call. The gate's own failures never escape as

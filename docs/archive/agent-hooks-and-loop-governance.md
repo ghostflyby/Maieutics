@@ -1,6 +1,6 @@
 # Agent Hooks, User Submission Plane, and Loop Governance
 
-This document records the architecture for the Agent lifecycle hook plane, user-submission plane, bounded completion verification gate, and unified plugin configuration schemas. It builds on [Prompt Orchestration](prompt-orchestration.md) and [Plugin Companion Capabilities and Agent Extension Surfaces](plugin-capabilities-and-agent-extensions.md). Deferred UI, protocol, and test follow-ups are tracked in [Agent Hooks & Loop Governance Follow-Ups](../agent-hooks-and-loop-governance-follow-ups.md).
+This document records the architecture for the Agent lifecycle hook plane, user-submission plane, bounded completion verification gate, and unified plugin configuration schemas. It builds on [Prompt Orchestration](prompt-orchestration.md) and [Plugin Companion Capabilities and Agent Extension Surfaces](plugin-capabilities-and-agent-extensions.md). Deferred UI, protocol, and test follow-ups are tracked in [Agent Hooks & Loop Governance Follow-Ups](agent-hooks-and-loop-governance-follow-ups.md).
 
 **Recommended implementation order**: **1 of 3** (foundational). Both [External Agent Plugin and Declarative Asset Compatibility](../external-agent-plugin-compatibility.md) and [Inline Tool Presenters and Assistant Artifact Rendering](../inline-tool-and-artifact-rendering.md) build on the `PromptTemplate`, `UserPromptSubmit`, `TurnStop`, lifecycle events, and `settingsSchema` contracts introduced here.
 

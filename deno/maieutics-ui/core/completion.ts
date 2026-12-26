@@ -4,10 +4,12 @@ import type {
   PromptChoice,
   SkillChoice,
 } from "../../maieutics-frontend/frontendInput.ts";
+import type { PromptTemplateInfo } from "../../maieutics-frontend/frontendProtocol.ts";
 
 export interface ComposerContextCatalog {
   readonly skills: readonly SkillChoice[];
   readonly prompts: readonly PromptChoice[];
+  readonly templates?: readonly PromptTemplateInfo[];
 }
 
 export type CompletionTrigger =
@@ -62,6 +64,15 @@ export type ComposerSuggestion =
     readonly serverId: string;
     readonly description: string;
     readonly prompt: PromptChoice;
+    readonly tokenStart: number;
+    readonly tokenEnd: number;
+  }
+  | {
+    readonly kind: "template";
+    readonly key: string;
+    readonly label: string;
+    readonly description: string;
+    readonly template: PromptTemplateInfo;
     readonly tokenStart: number;
     readonly tokenEnd: number;
   };
@@ -189,6 +200,61 @@ export function matchContextSuggestions(
 
   scored.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
   return scored.slice(0, maxContextMatches).map((entry) => entry.item);
+}
+
+/** Match active `/<templateName>` prompt templates without invoking server commands. */
+export function matchTemplateSuggestions(
+  catalog: ComposerContextCatalog,
+  query: string,
+  tokenStart: number,
+  tokenEnd: number,
+): ComposerSuggestion[] {
+  const needle = query.trim().toLowerCase();
+  const scored: { score: number; item: ComposerSuggestion }[] = [];
+  for (const template of catalog.templates ?? []) {
+    const name = template.name.toLowerCase();
+    const description = template.description.toLowerCase();
+    let score = -1;
+    if (!needle) score = 0;
+    else if (name.startsWith(needle)) score = 0;
+    else if (name.includes(needle)) score = 1;
+    else if (description.includes(needle)) score = 2;
+    if (score < 0) continue;
+    scored.push({
+      score,
+      item: {
+        kind: "template",
+        key: `template:${template.name}`,
+        label: `/${template.name}`,
+        description: template.description,
+        template,
+        tokenStart,
+        tokenEnd,
+      },
+    });
+  }
+  scored.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
+  return scored.slice(0, maxContextMatches).map((entry) => entry.item);
+}
+
+/** Quote one positional/keyed prompt template argument value for the slash grammar. */
+export function formatPromptTemplateArgumentValue(value: string): string {
+  if (value.length > 0 && !/[\s"'\\]/.test(value)) return value;
+  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+/** Build the raw slash template invocation inserted by the composer picker. */
+export function formatPromptTemplateInvocation(
+  template: PromptTemplateInfo,
+  arguments_: Readonly<Record<string, string>>,
+): string {
+  const parts = [`/${template.name}`];
+  for (const argument of template.arguments) {
+    const value = arguments_[argument.name];
+    if (value === undefined || value.length === 0) continue;
+    parts.push(`${argument.name}=${formatPromptTemplateArgumentValue(value)}`);
+  }
+  return parts.join(" ");
 }
 
 /** Combine validated server command matches with optional skill/prompt suggestions. */

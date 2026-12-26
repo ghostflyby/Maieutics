@@ -3,6 +3,7 @@
   "arguments": "Arguments",
   "progress": "Progress",
   "result": "Result",
+  "toolNote": "Transform note",
   "toolTruncated": "Tool details exceed the display limit. Only the first 20,000 characters are shown.",
   "reasoningTruncated": "Only the first 20,000 characters of reasoning summaries are shown.",
   "childTruncated": "Subagent output was truncated.",

@@ -255,6 +255,13 @@ export function managementClient(
         `/v1/plugins?${sessionQuery}`,
         signal,
       ),
+    updatePluginSettings: (pluginId: string, settings: Record<string, unknown>) =>
+      request<{ schema?: Record<string, unknown>; settings?: Record<string, unknown> }>(
+        `${plugin(pluginId)}/settings?${sessionQuery}`,
+        signal,
+        "PUT",
+        { settings },
+      ),
     permissions: () => request<PermissionReport>(`${session}/permissions`, signal),
     updatePermissions: (update: PermissionUpdate) =>
       request<PermissionReport>(`${session}/permissions`, signal, "PUT", update),

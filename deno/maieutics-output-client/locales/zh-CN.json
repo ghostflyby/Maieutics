@@ -3,6 +3,7 @@
   "arguments": "参数",
   "progress": "进度",
   "result": "结果",
+  "toolNote": "转换备注",
   "toolTruncated": "工具详情超过显示上限，仅保留前 20,000 个字符。",
   "reasoningTruncated": "思考摘要仅显示前 20,000 个字符。",
   "childTruncated": "子代理输出被截断。",

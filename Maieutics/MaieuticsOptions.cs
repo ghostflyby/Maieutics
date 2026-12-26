@@ -260,6 +260,9 @@ public sealed class MaieuticsPromptContributorOptions
 
     internal JsonElement? RawSourceOptions { get; set; }
 
+    /// <summary>Flattened environment/CLI leaves under the legacy <c>Options</c> section.</summary>
+    internal Dictionary<string, string> OverrideOptions { get; set; } = new(StringComparer.Ordinal);
+
     internal void Validate(string id)
     {
         if (Phase is { } phase &&

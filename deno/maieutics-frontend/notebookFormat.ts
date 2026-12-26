@@ -70,6 +70,7 @@ export interface ToolSnapshot {
   result?: unknown;
   progress?: string;
   detailsTruncated?: boolean;
+  note?: string;
   /** Bounded unified diff captured from a structured edit-tool result;
    * optional so older snapshots keep loading. */
   diff?: ToolDiffSnapshot;
@@ -333,6 +334,7 @@ function parseTool(tool: Record<string, unknown>): ToolSnapshot {
     ...(tool.result === undefined ? {} : { result: tool.result }),
     ...(typeof tool.progress === "string" ? { progress: tool.progress } : {}),
     ...(tool.detailsTruncated === true ? { detailsTruncated: true } : {}),
+    ...(typeof tool.note === "string" && tool.note.length > 0 ? { note: tool.note } : {}),
     ...(isRecord(diff) && typeof diff.unified === "string" &&
         typeof diff.additions === "number" && typeof diff.deletions === "number"
       ? {

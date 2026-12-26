@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Maieutics.Agent;
+using Maieutics.Plugins;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
 using Maieutics.Providers.ChatGpt;
@@ -549,6 +550,68 @@ internal sealed class ProviderConfigurationService(
         finally
         {
             _writeGate.Release();
+        }
+    }
+
+    internal async Task<JsonElement> UpdatePluginSettingsAsync(
+        string pluginId,
+        JsonElement submitted,
+        PluginSettingsSchema schema,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+        if (submitted.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Plugin settings must be a JSON object.");
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ExecuteWithFileLockAsync(async () =>
+            {
+                var (configPath, originalBytes, fileExisted, originalUnixMode, root) = ReadWritableDocument();
+                var maieutics = GetOrCreateObject(root, MaieuticsOptions.SectionName);
+                var plugins = GetOrCreateObject(maieutics, "Plugins");
+                var settings = GetOrCreateObject(plugins, "Settings");
+                var existingKey = FindPropertyName(settings, pluginId);
+                var merged = existingKey is not null && settings[existingKey] is JsonObject existing
+                    ? existing.DeepClone().AsObject()
+                    : new JsonObject();
+                MergeSubmittedSettings(merged, submitted);
+                var diagnostics = new List<string>();
+                var validated = schema.Resolve(PluginSettingsSchema.ToElement(merged), null, diagnostics);
+                if (diagnostics.Count > 0)
+                    throw new ArgumentException(string.Join(" ", diagnostics.Distinct(StringComparer.Ordinal)));
+                if (existingKey is not null && !string.Equals(existingKey, pluginId, StringComparison.Ordinal))
+                    settings.Remove(existingKey);
+                settings[pluginId] = JsonNode.Parse(validated.GetRawText());
+                await WriteAndReloadAsync(
+                        configPath,
+                        root,
+                        originalBytes,
+                        fileExisted,
+                        originalUnixMode,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return schema.Mask(validated);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private static void MergeSubmittedSettings(JsonObject target, JsonElement submitted)
+    {
+        foreach (var property in submitted.EnumerateObject())
+        {
+            if (property.Value.ValueKind == JsonValueKind.Object &&
+                target[property.Name] is JsonObject nested)
+            {
+                MergeSubmittedSettings(nested, property.Value);
+                continue;
+            }
+
+            target[property.Name] = JsonNode.Parse(property.Value.GetRawText());
         }
     }
 

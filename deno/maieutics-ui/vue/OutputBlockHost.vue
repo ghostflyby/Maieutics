@@ -21,6 +21,7 @@ const labels: Record<ConversationEntry["kind"], string> = {
   "reasoning-summary": messages.reasoning,
   display: messages.display,
   "child-run": messages.childRun,
+  continuation: messages.continuation,
   diagnostic: messages.diagnostic,
   unavailable: messages.unavailable,
 };

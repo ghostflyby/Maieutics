@@ -24,6 +24,7 @@ export default {
       await builder.build(builder.environments.client);
       await buildModule(directory, "webview/sessions.ts", "sessions", "dist/webview");
       await buildModule(directory, "webview/providers.ts", "providers", "dist/webview");
+      await buildModule(directory, "webview/pluginSettings.ts", "pluginSettings", "dist/webview");
       await buildModule(
         directory,
         "../maieutics-output-client/componentWorker.ts",

@@ -2,7 +2,9 @@ import { assertEquals } from "@std/assert";
 import {
   type ComposerContextCatalog,
   detectCompletionTrigger,
+  formatPromptTemplateInvocation,
   matchContextSuggestions,
+  matchTemplateSuggestions,
   mergeCompletionSuggestions,
   stripTriggerToken,
 } from "./completion.ts";
@@ -234,6 +236,38 @@ Deno.test("mergeCompletionSuggestions preserves command matches before context s
 Deno.test("stripTriggerToken removes the inline token cleanly without doubling whitespace", () => {
   assertEquals(stripTriggerToken("run $rev now", 4, 8), { text: "run now", caret: 4 });
   assertEquals(stripTriggerToken("/rev", 0, 4), { text: "", caret: 0 });
+});
+
+Deno.test("prompt template suggestions stay separate from command matches and quote arguments", () => {
+  const templates = [
+    {
+      name: "review",
+      description: "Review a branch",
+      arguments: [{ name: "base", required: false, default: "main" }],
+    },
+    {
+      name: "summarize",
+      description: "Summarize a topic",
+      arguments: [{ name: "topic", required: true }],
+    },
+  ];
+  const matches = matchTemplateSuggestions(
+    { ...catalog, templates },
+    "rev",
+    0,
+    4,
+  );
+  assertEquals(matches.map((item) => item.label), ["/review"]);
+  assertEquals(matches[0].kind, "template");
+  assertEquals(
+    formatPromptTemplateInvocation(templates[0], { base: "release branch" }),
+    '/review base="release branch"',
+  );
+  assertEquals(
+    formatPromptTemplateInvocation(templates[1], { topic: 'quoted "value"' }),
+    '/summarize topic="quoted \\"value\\""',
+  );
+  assertEquals(formatPromptTemplateInvocation(templates[0], {}), "/review");
 });
 
 Deno.test("plugin references keep the inline selection range and coexist with prompts", () => {

@@ -49,6 +49,8 @@ export interface ToolEntry {
   arguments?: unknown;
   result?: unknown;
   detailsTruncated?: boolean;
+  /** Sanitized post-invoke transform diagnostic metadata. */
+  note?: string;
 }
 
 /** A bounded unified diff carried by a structured edit-tool result. */
@@ -581,6 +583,7 @@ export class TurnView {
           entry.result = detail.value;
           entry.detailsTruncated ||= detail.truncated;
           entry.status = failed ? "error" : "ok";
+          if (typeof frame.note === "string" && frame.note.length > 0) entry.note = frame.note;
           if (!failed) entry.diff = readEditDiff(frame.result);
           if (entry.startedAt !== undefined) entry.durationMs = Date.now() - entry.startedAt;
         }
@@ -770,6 +773,7 @@ function toolSnapshotViews(entries: readonly (ToolEntry | undefined)[]): ToolSna
       ...(entry.result === undefined ? {} : { result: structuredClone(entry.result) }),
       ...(entry.progressDetail === undefined ? {} : { progress: entry.progressDetail }),
       ...(entry.detailsTruncated ? { detailsTruncated: true } : {}),
+      ...(entry.note === undefined ? {} : { note: entry.note }),
     }));
 }
 
@@ -831,6 +835,7 @@ export interface ToolSnapshotView {
   result?: unknown;
   progress?: string;
   detailsTruncated?: boolean;
+  note?: string;
 }
 
 const MaximumToolDetailCharacters = 20_000;

@@ -80,6 +80,22 @@ Deno.test("tool nodes expose structured original arguments, progress, results an
   assert(html.includes('class="diffline add"') && html.includes('class="diffline del"'), html);
 });
 
+Deno.test("tool transform notes render escaped and separate from result JSON", () => {
+  const html = render({
+    tools: [{
+      tool: "read_file",
+      status: "ok",
+      result: { status: "ok", value: "safe" },
+      note: "<b>redacted</b> personal data",
+    }],
+  });
+  assert(html.includes('class="note"'), html);
+  assert(html.includes("&lt;b&gt;redacted&lt;/b&gt;"), html);
+  assert(!html.includes("<b>redacted</b>"), html);
+  assert(html.includes("&quot;value&quot;: &quot;safe&quot;"), html);
+  assert(!html.includes("redacted" + "</b>"), html);
+});
+
 Deno.test("diff and tool-detail limits remain explicit in expanded nodes", () => {
   const html = render({
     tools: [{

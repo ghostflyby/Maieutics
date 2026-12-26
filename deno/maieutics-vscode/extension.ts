@@ -46,6 +46,7 @@ import {
 import { TerminalViews } from "./terminalView.ts";
 import { showChatGptAuthStatus, signInChatGpt, signOutChatGpt } from "./chatGptAuth.ts";
 import { ProvidersPanel } from "./providersPanel.ts";
+import { PluginSettingsPanel } from "./pluginSettingsPanel.ts";
 import { manageModelProbes } from "./modelProbes.ts";
 import type { ConversationViewCommand } from "./actorProtocol.ts";
 import messages from "./locales/en.json" with { type: "json" };
@@ -74,6 +75,7 @@ let reconnectAttempt: Promise<boolean> | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let terminalViews: TerminalViews | undefined;
 let providersPanel: ProvidersPanel | undefined;
+let pluginSettingsPanel: PluginSettingsPanel | undefined;
 let sessionSynchronizer: SessionSynchronizer | undefined;
 let refreshSessionsView: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
@@ -160,7 +162,10 @@ export function activate(context: vscode.ExtensionContext): void {
   providersPanel = new ProvidersPanel(context.extensionUri, clientOf, () => {
     treeProvider.refreshFromCache();
   });
-  context.subscriptions.push(terminalViews, providersPanel);
+  pluginSettingsPanel = new PluginSettingsPanel(context.extensionUri, clientOf, () => {
+    treeProvider.refreshFromCache();
+  });
+  context.subscriptions.push(terminalViews, providersPanel, pluginSettingsPanel);
   conversations = new ConversationPanels(
     context.extensionUri,
     clientOf,
@@ -676,6 +681,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.manageProviders", () => {
       providersPanel?.show("chatgpt");
+    }),
+    vscode.commands.registerCommand("maieutics.managePluginSettings", () => {
+      pluginSettingsPanel?.show();
     }),
     vscode.commands.registerCommand("maieutics.signInChatGpt", async () => {
       await signInChatGpt(await clientOf(), quickInputs, output);

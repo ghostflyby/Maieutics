@@ -49,7 +49,8 @@ internal static class AgentEventFrameMapper
                 RunId: finished.RunId.Value.ToString("N"),
                 Sequence: finished.Sequence,
                 CallId: finished.CallId.Value.ToString("N"),
-                Result: finished.Result)
+                Result: finished.Result,
+                Note: finished.Note)
             { SupportsImageDelivery = finished.SupportsImageDelivery },
             AgentToolApprovalRequested approvalRequested => new FrontendEventFrame(
                 "tool.approval_requested",
@@ -77,10 +78,12 @@ internal static class AgentEventFrameMapper
                 Sequence: providerNotice.Sequence,
                 Message: providerNotice.Message),
             AgentTurnContinuationRequested continuation => new FrontendEventFrame(
-                "provider.notice",
+                "turn.continuation",
                 RunId: continuation.RunId.Value.ToString("N"),
                 Sequence: continuation.Sequence,
-                Message: continuation.Feedback,
+                ContinuationAttempt: continuation.ContinuationAttempt,
+                MaxContinuations: continuation.MaxContinuations,
+                Feedback: continuation.Feedback,
                 Reason: continuation.Reason),
             _ => null
         };

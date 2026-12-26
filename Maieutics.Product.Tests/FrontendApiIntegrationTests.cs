@@ -13,6 +13,7 @@ using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Maieutics.Persistence;
+using Maieutics.Plugins;
 using Maieutics.Processes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -3861,6 +3862,8 @@ public sealed class FrontendApiIntegrationTests
         internal WorkspaceSkillCatalogRegistry SkillCatalogs => _host.Services.GetRequiredService<WorkspaceSkillCatalogRegistry>();
         internal PermissionOverrideRegistry PermissionOverrides => _host.Services.GetRequiredService<PermissionOverrideRegistry>();
         internal string FamiliesRoot => _host.Services.GetRequiredService<ApplicationPaths>().AgentFamiliesRoot;
+
+        internal PluginHostManager PluginHosts => _host.Services.GetRequiredService<PluginHostManager>();
 
         internal AgentRequestRegistry InputRequests => _host.Services.GetRequiredService<AgentRequestRegistry>();
 

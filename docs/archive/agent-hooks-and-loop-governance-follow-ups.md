@@ -1,6 +1,6 @@
 # Agent Hooks & Loop Governance Follow-Ups
 
-This short note tracks the items intentionally deferred from [Agent Hooks, User Submission Plane, and Loop Governance](archive/agent-hooks-and-loop-governance.md)—both the cross-cutting permission consumers reserved by the original design for subsequent waves and the frontend, protocol, and test follow-ups deferred from the initial kernel and SDK landing.
+This short note tracks the items intentionally deferred from [Agent Hooks, User Submission Plane, and Loop Governance](agent-hooks-and-loop-governance.md)—both the cross-cutting permission consumers reserved by the original design for subsequent waves and the frontend, protocol, and test follow-ups deferred from the initial kernel and SDK landing.
 
 ## 1. Frontend Composer & Management UI Surfaces (Web and VS Code)
 
@@ -26,8 +26,8 @@ This short note tracks the items intentionally deferred from [Agent Hooks, User 
 
 - **Current state**: `inspections.contentReadAll`, `inspections.userInputRead`, `inspections.assistantOutputRead`, and `inspections.toolResultTransform` enter `PluginDeclarationFingerprint`, `%plugin review`, and `%plugin list`, and are enforced across `AgentToolPreInvoke`, `AgentToolPostInvoke`, `UserPromptSubmit`, and `TurnStop`.
 - **Deferred work (tracked in subsequent design docs)**:
-  - Reuse the exact `inspections` matrix for external agent hook adapters in [External Agent Plugin and Declarative Asset Compatibility](external-agent-plugin-compatibility.md).
-  - Reuse `contentReadAll` (external `ToolPresenter`) and `assistantOutputRead` (`ArtifactPresenter`) in [Inline Tool Presenters and Assistant Artifact Rendering](inline-tool-and-artifact-rendering.md).
+  - Reuse the exact `inspections` matrix for external agent hook adapters in [External Agent Plugin and Declarative Asset Compatibility](../external-agent-plugin-compatibility.md).
+  - Reuse `contentReadAll` (external `ToolPresenter`) and `assistantOutputRead` (`ArtifactPresenter`) in [Inline Tool Presenters and Assistant Artifact Rendering](../inline-tool-and-artifact-rendering.md).
 
 ## 5. Expanded Runtime, Multi-Plugin, and Real-Host Test Parity
 

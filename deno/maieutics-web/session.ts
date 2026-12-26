@@ -329,6 +329,14 @@ export class BrowserSession {
         }
       } else if (frame.type === "provider.notice" && frame.message) {
         this.state.notice = { key: "providerNotice", args: [frame.message] };
+      } else if (frame.type === "turn.continuation") {
+        this.state.notice = {
+          key: "turnContinuation",
+          args: [
+            frame.continuationAttempt ?? 1,
+            frame.maxContinuations ?? frame.continuationAttempt ?? 1,
+          ],
+        };
       } else if (frame.type === "queue.updated" && frame.queue) {
         try {
           await this.refreshQueue();

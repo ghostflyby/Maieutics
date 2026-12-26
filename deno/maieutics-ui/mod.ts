@@ -4,6 +4,7 @@ export { default as ConversationView } from "./vue/ConversationView.vue";
 export { default as ConversationHistory } from "./vue/ConversationHistory.vue";
 export { default as ConversationPlan } from "./vue/ConversationPlan.vue";
 export { default as ConversationComposer } from "./vue/ConversationComposer.vue";
+export { default as PluginSettingsForm } from "./vue/PluginSettingsForm.vue";
 export { default as ConversationContextPicker } from "./vue/ConversationContextPicker.vue";
 export { default as ConversationOptionPicker } from "./vue/ConversationOptionPicker.vue";
 export { default as ConversationDock } from "./vue/ConversationDock.vue";
@@ -53,6 +54,13 @@ export { ConversationRuntime, ConversationViewState } from "./core/runtime.ts";
 export { ConversationDraft, QueueDraftRecovery, snapshotFromInput } from "./core/draft.ts";
 export type { DraftItem, DraftSnapshot } from "./core/draft.ts";
 export type { ComposerContextCatalog } from "./core/completion.ts";
+export type {
+  PluginSettingsDraft,
+  PluginSettingsSchema,
+  PluginSettingsValidationError,
+  PluginSettingsValues,
+} from "./core/pluginSettings.ts";
+export { pluginSettingsDraft, preparePluginSettingsPayload } from "./core/pluginSettings.ts";
 export type { AnchoredPickerEntry } from "./core/optionPicker.ts";
 export { placeAnchoredPicker } from "./core/optionPicker.ts";
 export type {

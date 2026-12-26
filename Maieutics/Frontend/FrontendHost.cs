@@ -927,10 +927,11 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         var scopedPlugins = _pluginHosts?.ForWorkspace(workspaceRoot);
         if (scopedPlugins is { } activePlugins)
         {
-            await activePlugins.EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
             if (workspaceRoot is not null)
                 await activePlugins.EnsureDynamicMcpWorkspaceAsync(context.RequestAborted)
                     .ConfigureAwait(false);
+            else
+                await activePlugins.EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
         }
         var prompts = (_promptServersAccessor?.Invoke(workspaceRoot) ?? [])
             .SelectMany(static server => server.Catalog.Prompts.Select(prompt => (server, prompt)))
@@ -1085,8 +1086,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 FrontendSessionJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
             if (request is null) return;
         }
-        await GuardAsync(context, () => Task.FromResult(Results.Json(
-            _service.StartNew(request), FrontendSessionJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
+        await GuardAsync(context, async () =>
+        {
+            var session = _service.StartNew(request);
+            if (_pluginHosts is not null && session.WorkspaceRoot is { Length: > 0 } root)
+                await _pluginHosts.ForWorkspace(root).EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
+            return Results.Json(session, FrontendSessionJsonContext.Default.FrontendSessionInfo);
+        }).ConfigureAwait(false);
     }
 
     private async Task HandleAssignSessionWorkspace(HttpContext context, string sessionId)
@@ -1095,9 +1101,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             context,
             FrontendSessionJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
         if (request is null) return;
-        await GuardAsync(context, () => Task.FromResult(Results.Json(
-            _service.AssignWorkspace(sessionId, request),
-            FrontendSessionJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
+        await GuardAsync(context, async () =>
+        {
+            var session = _service.AssignWorkspace(sessionId, request);
+            if (_pluginHosts is not null && session.WorkspaceRoot is { Length: > 0 } root)
+                await _pluginHosts.ForWorkspace(root).EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
+            return Results.Json(session, FrontendSessionJsonContext.Default.FrontendSessionInfo);
+        }).ConfigureAwait(false);
     }
 
     private IResult HandleListSessions(HttpContext context)
@@ -1110,8 +1120,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleResumeSession(HttpContext context, string sessionId)
     {
-        await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.Resume(sessionId), FrontendSessionJsonContext.Default.FrontendSessionInfo)));
+        await GuardAsync(context, async () =>
+        {
+            var session = _service.Resume(sessionId);
+            if (_pluginHosts is not null && session.WorkspaceRoot is { Length: > 0 } root)
+                await _pluginHosts.ForWorkspace(root).EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
+            return Results.Json(session, FrontendSessionJsonContext.Default.FrontendSessionInfo);
+        }).ConfigureAwait(false);
     }
 
     private async Task HandleRenameSession(HttpContext context, string sessionId)

@@ -19,20 +19,31 @@ internal sealed record PluginHostOverlayConfig(
     string? WorkspacePluginDataRoot,
     ChannelWriter<PluginCapabilityInvocation> CapabilityWriter,
     Func<string?, bool> ParentEnablementCheck,
-    Action<string?, IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>> ParentApprovalChanged);
+    Action<string?, IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>> ParentApprovalChanged,
+    long ParentGlobalGeneration = 0);
 
 internal sealed partial class PluginHostManager
 {
+    private readonly record struct WorkspaceProbeCacheEntry(
+        long GlobalGeneration,
+        long ParentDirWriteTicks,
+        long PluginsDirWriteTicks,
+        bool PluginsDirExists,
+        string? FullStamp,
+        bool HasPlugins);
+
     private readonly Lock _overlayGate = new();
     private readonly Dictionary<string, PluginHostManager> _overlayHosts = new(WorkspacePaths.PathComparer);
-    private readonly Dictionary<string, string> _emptyOverlayStamps = new(WorkspacePaths.PathComparer);
+    private readonly Dictionary<string, WorkspaceProbeCacheEntry> _workspaceProbeCache = new(WorkspacePaths.PathComparer);
     private readonly ConcurrentDictionary<string, PluginHostManager> _hostsByHostId = new(StringComparer.Ordinal);
     private readonly List<Task> _retiringOverlays = [];
+    private long _globalGeneration;
     private bool _overlaysStopped;
 
     private readonly string? _overlayWorkspaceRoot;
     private readonly string? _overlayWorkspacePluginsRoot;
     private readonly string? _workspacePluginDataRoot;
+    private readonly long _overlayGlobalGeneration;
     private readonly string _pluginsRoot;
     private readonly string? _pluginApprovalsPath;
     private readonly bool _includeBuiltInPlugins;
@@ -75,10 +86,9 @@ internal sealed partial class PluginHostManager
     }
 
     /// <summary>Lazily materializes or retires the overlay host for <paramref name="workspaceRoot" />
-    /// and awaits startup readiness on whichever host serves that workspace. Already-active
-    /// overlays resolve in O(1) without touching the filesystem; workspaces whose plugin files
-    /// fail to yield any loadable workspace plugins are negatively cached by file stamp so
-    /// repeated requests do not thrash create/retire cycles.</summary>
+    /// and awaits startup readiness on whichever host serves that workspace. Active overlays
+    /// resolve in O(1); workspaces without plugins or with unchanged empty-overlay manifests
+    /// short-circuit via directory metadata and global-generation caching.</summary>
     internal async Task<PluginHostManager> EnsureWorkspaceHostReadyAsync(
         string? workspaceRoot,
         CancellationToken cancellationToken)
@@ -119,17 +129,42 @@ internal sealed partial class PluginHostManager
 
         // O(1) hot path: an already-active overlay host owns its own watcher and does not
         // re-scan the plugin tree on every request.
+        var currentGlobalGen = Volatile.Read(ref _globalGeneration);
+        WorkspaceProbeCacheEntry cached = default;
+        var hasCached = false;
         lock (_overlayGate)
         {
             if (_overlayHosts.TryGetValue(canonical, out var existing))
                 return existing;
+            hasCached = _workspaceProbeCache.TryGetValue(canonical, out cached);
         }
 
         var pluginsRoot = _workspaceRegistry.GetPluginsRootPath(canonical);
+        var (pluginsDirExists, parentTicks, pluginsDirTicks) = ReadQuickDirState(pluginsRoot);
+        if (hasCached &&
+            !cached.HasPlugins &&
+            cached.PluginsDirExists == pluginsDirExists &&
+            cached.ParentDirWriteTicks == parentTicks &&
+            cached.PluginsDirWriteTicks == pluginsDirTicks)
+        {
+            return this;
+        }
+
         var stamp = PluginDiscovery.TryComputeWorkspacePluginsStamp(pluginsRoot);
         if (stamp is null)
         {
-            lock (_overlayGate) _emptyOverlayStamps.Remove(canonical);
+            // Only cache the "no plugins" fast path when no root deno.json exists (creating
+            // deno.json, maieutics.json, mcp.json, or the plugins directory itself updates the
+            // directory mtime we check above).
+            var canCacheAbsent = !pluginsDirExists || !File.Exists(Path.Combine(pluginsRoot, "deno.json"));
+            lock (_overlayGate)
+            {
+                if (canCacheAbsent)
+                    _workspaceProbeCache[canonical] = new WorkspaceProbeCacheEntry(
+                        currentGlobalGen, parentTicks, pluginsDirTicks, pluginsDirExists, null, HasPlugins: false);
+                else
+                    _workspaceProbeCache.Remove(canonical);
+            }
             return this;
         }
 
@@ -137,15 +172,20 @@ internal sealed partial class PluginHostManager
         {
             if (_overlayHosts.TryGetValue(canonical, out var existing))
                 return existing;
-            if (_emptyOverlayStamps.TryGetValue(canonical, out var cachedStamp) &&
-                string.Equals(cachedStamp, stamp, StringComparison.Ordinal))
+            if (_workspaceProbeCache.TryGetValue(canonical, out var emptyEntry) &&
+                emptyEntry.HasPlugins &&
+                emptyEntry.GlobalGeneration == currentGlobalGen &&
+                string.Equals(emptyEntry.FullStamp, stamp, StringComparison.Ordinal))
                 return this;
         }
 
-        return GetOrCreateOverlayHost(canonical, pluginsRoot);
+        return GetOrCreateOverlayHost(canonical, pluginsRoot, currentGlobalGen);
     }
 
-    private PluginHostManager GetOrCreateOverlayHost(string normalizedWorkspaceRoot, string workspacePluginsRoot)
+    private PluginHostManager GetOrCreateOverlayHost(
+        string normalizedWorkspaceRoot,
+        string workspacePluginsRoot,
+        long parentGlobalGeneration)
     {
         PluginHostManager created;
         lock (_overlayGate)
@@ -160,10 +200,11 @@ internal sealed partial class PluginHostManager
                 _workspaceRegistry?.GetPluginDataRoot(normalizedWorkspaceRoot),
                 _capabilityQueue.Writer,
                 IsContributionsEnabledCore,
-                ForwardOverlayApprovalSnapshot);
+                ForwardOverlayApprovalSnapshot,
+                parentGlobalGeneration);
             created = CreateOverlayHost(overlayConfig);
             _overlayHosts[normalizedWorkspaceRoot] = created;
-            _emptyOverlayStamps.Remove(normalizedWorkspaceRoot);
+            _workspaceProbeCache.Remove(normalizedWorkspaceRoot);
             _hostsByHostId[created.HostId] = created;
         }
 
@@ -239,6 +280,9 @@ internal sealed partial class PluginHostManager
     private void RetireEmptyOverlay(string normalizedWorkspaceRoot, PluginHostManager emptyOverlay)
     {
         var pluginsRoot = _workspaceRegistry?.GetPluginsRootPath(normalizedWorkspaceRoot);
+        var (pluginsDirExists, parentTicks, pluginsDirTicks) = pluginsRoot is not null
+            ? ReadQuickDirState(pluginsRoot)
+            : (false, 0L, 0L);
         var stamp = pluginsRoot is not null
             ? PluginDiscovery.TryComputeWorkspacePluginsStamp(pluginsRoot)
             : null;
@@ -253,9 +297,19 @@ internal sealed partial class PluginHostManager
                 retired = true;
 
                 if (stamp is not null)
-                    _emptyOverlayStamps[normalizedWorkspaceRoot] = stamp;
+                {
+                    _workspaceProbeCache[normalizedWorkspaceRoot] = new WorkspaceProbeCacheEntry(
+                        emptyOverlay._overlayGlobalGeneration,
+                        parentTicks,
+                        pluginsDirTicks,
+                        pluginsDirExists,
+                        stamp,
+                        HasPlugins: true);
+                }
                 else
-                    _emptyOverlayStamps.Remove(normalizedWorkspaceRoot);
+                {
+                    _workspaceProbeCache.Remove(normalizedWorkspaceRoot);
+                }
             }
         }
 
@@ -263,15 +317,22 @@ internal sealed partial class PluginHostManager
             TrackRetiringOverlay(emptyOverlay);
     }
 
-    /// <summary>Invalidates all negatively-cached empty overlay stamps so changes in the global
-    /// user plugins root (adding a missing dependency or resolving an import conflict) allow
-    /// previously excluded workspace overlays to materialize on the next request.</summary>
-    internal void ClearEmptyOverlayStamps()
+    private static (bool PluginsDirExists, long ParentDirWriteTicks, long PluginsDirWriteTicks) ReadQuickDirState(
+        string workspacePluginsRoot)
     {
-        if (_overlayWorkspaceRoot is not null) return;
-        lock (_overlayGate)
+        try
         {
-            _emptyOverlayStamps.Clear();
+            if (Directory.Exists(workspacePluginsRoot))
+                return (true, 0L, Directory.GetLastWriteTimeUtc(workspacePluginsRoot).Ticks);
+            var parent = Path.GetDirectoryName(workspacePluginsRoot);
+            var parentTicks = !string.IsNullOrEmpty(parent) && Directory.Exists(parent)
+                ? Directory.GetLastWriteTimeUtc(parent).Ticks
+                : 0L;
+            return (false, parentTicks, 0L);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return (false, 0L, 0L);
         }
     }
 
@@ -306,10 +367,10 @@ internal sealed partial class PluginHostManager
         List<PluginHostManager>? stale = null;
         lock (_overlayGate)
         {
-            foreach (var cachedRoot in _emptyOverlayStamps.Keys.ToArray())
+            foreach (var cachedRoot in _workspaceProbeCache.Keys.ToArray())
             {
                 if (!activeRoots.Contains(cachedRoot))
-                    _emptyOverlayStamps.Remove(cachedRoot);
+                    _workspaceProbeCache.Remove(cachedRoot);
             }
 
             foreach (var (root, overlay) in _overlayHosts.ToArray())
@@ -362,7 +423,7 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    private async Task StopAllOverlayHostsAsync(CancellationToken shutdownBudget)
+    private async Task StopAllOverlayHostsAsync(CancellationToken shutdownBudget, bool permanent)
     {
         if (_overlayWorkspaceRoot is not null) return;
 
@@ -370,10 +431,10 @@ internal sealed partial class PluginHostManager
         Task[] retiring;
         lock (_overlayGate)
         {
-            _overlaysStopped = true;
+            if (permanent) _overlaysStopped = true;
             overlays = [.. _overlayHosts.Values];
             _overlayHosts.Clear();
-            _emptyOverlayStamps.Clear();
+            _workspaceProbeCache.Clear();
             _hostsByHostId.Clear();
             retiring = [.. _retiringOverlays];
             _retiringOverlays.Clear();

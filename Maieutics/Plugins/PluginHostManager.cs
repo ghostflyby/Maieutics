@@ -264,6 +264,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             : null;
         _overlayWorkspacePluginsRoot = overlay?.WorkspacePluginsRoot;
         _workspacePluginDataRoot = overlay?.WorkspacePluginDataRoot;
+        _overlayGlobalGeneration = overlay?.ParentGlobalGeneration ?? 0;
         _capabilityWriter = overlay?.CapabilityWriter ?? _capabilityQueue.Writer;
         _parentEnablementCheck = overlay?.ParentEnablementCheck;
         _parentApprovalChanged = overlay?.ParentApprovalChanged;
@@ -1347,10 +1348,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             ReconcileDescriptorsLock();
         }
 
-        // Global plugin discovery/restarts can satisfy previously missing dependencies or clear
-        // import conflicts for workspace overlays that were negatively cached.
-        ClearEmptyOverlayStamps();
-
         // Outside the gate: Reset cancels any describe pass still awaiting the previous
         // host, and cancellation callbacks must not run while the manager gate is held.
         // Tool descriptors come from the workers this generation spawns, so a previous
@@ -1509,7 +1506,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             "Watched change at '{Path}' reloads plugin '{PluginId}'.",
             changedPath,
             owner.Id);
-        ClearEmptyOverlayStamps();
         _approvals.EnsureApprovalStoreLoaded();
 
         // Re-resolve the descriptor from disk so manifest, permission, and mcp.json
@@ -2064,7 +2060,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         await _lifetime.CancelAsync().ConfigureAwait(false);
         _connection.FailPending("The plugin host is stopping.");
         await _watcher.StopAsync(shutdownBudget.Token).ConfigureAwait(false);
-        await StopAllOverlayHostsAsync(shutdownBudget.Token).ConfigureAwait(false);
+        await StopAllOverlayHostsAsync(shutdownBudget.Token, permanent: _externallyStopped).ConfigureAwait(false);
         if (_externallyStopped && _overlayWorkspaceRoot is null)
             _capabilityQueue.Writer.TryComplete();
 
@@ -2221,9 +2217,13 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private IEnumerable<PluginDescriptor> DescriptorsForPublicationLock() =>
         _contributionsEnabled ? _descriptors.Where(IsPluginActiveLock) : [];
 
-    private void ReconcileDescriptorsLock() =>
+    private void ReconcileDescriptorsLock()
+    {
+        if (_overlayWorkspaceRoot is null)
+            Interlocked.Increment(ref _globalGeneration);
         _contributions.ReconcileDescriptorsLock(_descriptors.Where(item => !IsApprovalBlockedLock(item.Id)),
             id => _contributionsEnabled && IsPluginActiveLock(id));
+    }
 
     private void EnsureContributionEngine()
     {

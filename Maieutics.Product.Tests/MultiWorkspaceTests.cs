@@ -1968,20 +1968,29 @@ public sealed class MultiWorkspaceTests
         Assert.Same(pluginHosts, await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token));
         Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
 
-        // Adding the missing global dependency in the user plugins root + clearing cross-root
-        // empty-overlay stamps lets the workspace materialize without modifying workspace files.
+        // Adding the missing global dependency in the user plugins root triggers the real global
+        // plugin watcher restart (incrementing the global generation inside ReconcileDescriptorsLock)
+        // and invalidates the negative cache without modifying any workspace file.
+        var restarted = pluginHosts.RegistryChangesReplaced;
         var lateGlobalDir = Directory.CreateDirectory(Path.Combine(pluginsRoot, "late-global-base")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "deno.json"), """{"name":"@test/late-global-base"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "mod.ts"), "export {};\n", token);
         await File.WriteAllTextAsync(
             Path.Combine(pluginsRoot, "deno.json"),
             """{"name":"@maieutics/plugins","version":"0.1.0","imports":{"@maieutics/plugin-sdk":"jsr:@maieutics/plugin-sdk@^0.3","@test/late-global-base":"./late-global-base/mod.ts"}}""",
             token);
-        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "deno.json"), """{"name":"@test/late-global-base"}""", token);
-        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
-        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "mod.ts"), "export {};\n", token);
 
-        pluginHosts.ClearEmptyOverlayStamps();
+        await restarted.WaitAsync(token);
+        await pluginHosts.WaitUntilReadyAsync(token);
+
         var materialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token);
         Assert.NotSame(pluginHosts, materialized);
+        Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
+
+        // Existing workspaces cleanly re-materialize against the restarted global plugin set.
+        var rematerialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
+        Assert.NotSame(pluginHosts, rematerialized);
         Assert.Equal(2, pluginHosts.ActiveOverlayHostCount);
     }
 

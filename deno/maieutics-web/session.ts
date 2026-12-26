@@ -355,6 +355,11 @@ export class BrowserSession {
         if (this.terminal.size > 32) {
           this.terminal.delete(this.terminal.values().next().value ?? "");
         }
+        if (
+          typeof this.state.notice === "object" && this.state.notice?.key === "turnContinuation"
+        ) {
+          this.state.notice = undefined;
+        }
         this.state.run = {
           ...this.state.run,
           state: frame.type === "run.failed"

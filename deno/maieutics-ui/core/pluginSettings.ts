@@ -209,10 +209,10 @@ function convertNode(
   errors: PluginSettingsValidationError[],
 ): { present: boolean; value?: unknown } {
   if (schemaWriteOnly(node)) {
-    if (draft === undefined || draft === "" || draft === null) return { present: false };
     if (schemaType(node) === "array") {
-      const items = Array.isArray(draft) ? draft : [];
-      if (items.length === 0) return { present: false };
+      if (!Array.isArray(draft)) return { present: false };
+    } else if (draft === undefined || draft === "" || draft === null) {
+      return { present: false };
     }
   }
   const type = schemaType(node);
@@ -266,7 +266,7 @@ function convertNode(
         errors.push({ path, key: "pluginSettingRequired" });
         return { present: false };
       }
-      return { present: schemaWriteOnly(node) ? false : true, value: [] };
+      return { present: true, value: [] };
     }
     const output: unknown[] = [];
     for (let index = 0; index < values.length; index++) {

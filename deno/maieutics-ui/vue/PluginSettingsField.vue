@@ -8,6 +8,7 @@ import {
   schemaDescription,
   schemaEnum,
   schemaProperties,
+  schemaRequired,
   schemaTitle,
   schemaType,
   schemaWriteOnly,
@@ -20,11 +21,13 @@ const props = withDefaults(
     schema: Record<string, unknown>;
     modelValue: unknown;
     required?: boolean;
+    secret?: boolean;
     path?: string;
     localize: ConversationLocalizer;
   }>(),
   {
     required: false,
+    secret: false,
     path: "",
   },
 );
@@ -38,7 +41,7 @@ const title = computed(() => schemaTitle(props.schema, props.name));
 const description = computed(() => schemaDescription(props.schema));
 const enumValues = computed(() => schemaEnum(props.schema));
 const properties = computed(() => schemaProperties(props.schema));
-const isSecret = computed(() => schemaWriteOnly(props.schema));
+const isSecret = computed(() => props.secret || schemaWriteOnly(props.schema));
 const itemSchema = computed(() => {
   const items = props.schema.items;
   return items && typeof items === "object" && !Array.isArray(items)
@@ -56,11 +59,13 @@ const items = computed<readonly unknown[]>(() =>
   Array.isArray(props.modelValue) ? props.modelValue : []
 );
 const inputValue = computed(() => formatSchemaValue(props.schema, props.modelValue));
-const objectJson = computed(() =>
-  typeof props.modelValue === "string"
-    ? props.modelValue
-    : JSON.stringify(props.modelValue ?? {}, null, 2)
-);
+const objectJson = computed(() => {
+  if (typeof props.modelValue === "string") return props.modelValue;
+  if (props.modelValue === undefined || props.modelValue === null) {
+    return isSecret.value ? "" : "{}";
+  }
+  return JSON.stringify(props.modelValue, null, 2);
+});
 const inputType = computed(() =>
   type.value === "integer" || type.value === "number" ? "number" : "text"
 );
@@ -123,6 +128,8 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
       :name="childName"
       :schema="childSchema"
       :model-value="childValue(childName)"
+      :required="schemaRequired(props.schema, childName)"
+      :secret="isSecret"
       :path="childPath(childName)"
       :localize="localize"
       @update:model-value="setChild(childName, $event)"
@@ -140,6 +147,7 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
           :name="`${title} ${index + 1}`"
           :schema="itemSchema"
           :model-value="item"
+          :secret="isSecret"
           :path="`${path || name}[${index}]`"
           :localize="localize"
           @update:model-value="setItem(index, $event)"
@@ -147,7 +155,10 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
         <input
           v-else
           class="mui-settings-input"
+          :type="isSecret ? 'password' : 'text'"
+          :autocomplete="isSecret ? 'new-password' : undefined"
           :value="String(item ?? '')"
+          :placeholder="isSecret ? localize(messages.pluginSettingSecretPlaceholder) : undefined"
           @input="setItem(index, ($event.target as HTMLInputElement).value)"
         >
         <button
@@ -167,7 +178,7 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
     </span>
     <small v-if="description" class="mui-settings-description">{{ description }}</small>
     <select
-      v-if="enumValues.length"
+      v-if="enumValues.length && !isSecret"
       class="mui-settings-input"
       :value="typeof modelValue === 'string' ? modelValue : encodeEnumValue(modelValue)"
       @change="updateSelect"
@@ -188,13 +199,16 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
     <template v-else-if="type === 'object'">
       <textarea
         class="mui-settings-input mui-settings-json"
+        :class="{ 'mui-settings-secret': isSecret }"
         :value="objectJson"
         :placeholder="isSecret ? localize(messages.pluginSettingSecretPlaceholder) : ''"
+        autocomplete="off"
+        spellcheck="false"
         @input="updateObjectJson"
       />
     </template>
     <input
-      v-else-if="isSecret && type === 'string'"
+      v-else-if="isSecret"
       class="mui-settings-input"
       type="password"
       autocomplete="new-password"

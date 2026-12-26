@@ -251,7 +251,11 @@ export function formatPromptTemplateInvocation(
   const parts = [`/${template.name}`];
   for (const argument of template.arguments) {
     const value = arguments_[argument.name];
-    if (value === undefined || value.length === 0) continue;
+    if (value === undefined) continue;
+    if (value.length === 0) {
+      if (argument.default) parts.push(`${argument.name}=""`);
+      continue;
+    }
     parts.push(`${argument.name}=${formatPromptTemplateArgumentValue(value)}`);
   }
   return parts.join(" ");

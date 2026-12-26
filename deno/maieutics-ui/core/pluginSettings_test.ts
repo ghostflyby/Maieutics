@@ -96,6 +96,18 @@ Deno.test("plugin settings validation reports required, numeric, and enum errors
   assertEquals(missing.errors[0].key, "pluginSettingRequired");
 });
 
+Deno.test("clearing a write-only array explicitly sends an empty array", () => {
+  const draft = pluginSettingsDraft(schema, { secrets: ["stored"] });
+  assertEquals(draft.secrets, undefined);
+  draft.secrets = [];
+  const { payload, errors } = preparePluginSettingsPayload(
+    schema as Record<string, unknown>,
+    draft as Record<string, unknown>,
+  );
+  assertEquals(errors, []);
+  assertEquals(payload.secrets, []);
+});
+
 Deno.test("plugin settings write-only secrets stay optional until entered", () => {
   const schemaWithSecret = {
     type: "object",

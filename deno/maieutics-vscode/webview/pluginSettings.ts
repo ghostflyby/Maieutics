@@ -71,7 +71,7 @@ globalThis.addEventListener("message", (event: MessageEvent<unknown>) => {
   if (!waiter) return;
   pending.delete(response.id);
   if (response.ok) waiter.resolve(response.result);
-  else waiter.reject(new Error(response.error || messages.pluginSettingSaveFailed));
+  else waiter.reject(new Error(response.error || localize(messages.pluginSettingSaveFailed)));
 });
 
 const appRoot = document.getElementById("plugin-settings-app");
@@ -91,7 +91,7 @@ if (appRoot) {
         try {
           const response = await call<{ plugins: PluginStatus[] }>("loadPlugins", undefined, owner.signal);
           const available = (response.plugins ?? []).filter((plugin) =>
-            plugin.state === "Approved" && plugin.settingsSchema
+            (plugin.state === "Approved" || plugin.state === "BuiltIn") && plugin.settingsSchema
           );
           if (config.pluginId) {
             available.sort((left, right) =>
@@ -100,7 +100,9 @@ if (appRoot) {
           }
           plugins.value = available;
         } catch (failure) {
-          error.value = failure instanceof Error ? failure.message : messages.pluginSettingsLoadFailed;
+          error.value = failure instanceof Error && failure.message
+            ? failure.message
+            : localize(messages.pluginSettingsLoadFailed);
         } finally {
           loading.value = false;
         }

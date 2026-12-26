@@ -224,8 +224,10 @@ export const verify = defineExtensionPoint("TurnStop", ({ toolsInvoked }) =>
 Declare a bounded JSON Schema in `settingsSchema` and configure values under
 `Maieutics:Plugins:Settings:<pluginId>` or the Web/VS Code plugin settings management views.
 Schema defaults, enums, numeric bounds, array items, `additionalProperties`, and `writeOnly`
-masking are supported; `writeOnly` secret fields are rendered as dedicated empty secret-entry
-controls and are never displayed from stored values.
+masking are supported; `writeOnly` fields (including objects, enums, arrays, and nested children)
+are rendered as empty secret-entry controls and are never displayed from stored values. Clearing
+an ordinary optional field removes it on save, while leaving a `writeOnly` field empty preserves the
+stored secret.
 Legacy `Prompts.Contributors.<pluginId>.Options` values merge over plugin
 settings before validation. Resolved `options` reach system, compaction, and
 title contributors, prompt templates, submission and stop hooks, tool hooks,

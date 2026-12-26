@@ -9,6 +9,7 @@
   "display": "数据",
   "childRun": "子任务",
   "continuation": "验证续跑",
+  "continuationProgress": "{0} {1}/{2}",
   "diagnostic": "状态",
   "unavailable": "不可用",
   "selectionCapacity": "选区过大，请缩小选区或导出内容。",

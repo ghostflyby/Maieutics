@@ -422,6 +422,10 @@ internal sealed record FrontendViewPresentation(int Version, string Kind, JsonEl
 internal sealed record FrontendViewTool(string CallId, string Tool, string Status, JsonElement? Arguments = null,
     JsonElement? Result = null, string? Progress = null, string? Note = null);
 
+/// <summary>Structured live and replayed verification-continuation metadata for localized display.</summary>
+internal sealed record FrontendContinuationPresentation(int Attempt, int MaxContinuations,
+    string? Feedback = null, string? Reason = null);
+
 /// <summary>One operation in an ordered projection transaction: a full metadata replacement,
 /// a contiguous text append to an open block, or a removal.</summary>
 internal sealed record FrontendViewOperation(
@@ -913,12 +917,22 @@ internal sealed record FrontendMessagePart(
     [property: JsonPropertyName("text")] string? Text = null,
     [property: JsonPropertyName("callId")] string? CallId = null,
     [property: JsonPropertyName("name")] string? Name = null,
-    [property: JsonPropertyName("value")] JsonElement? Value = null);
+    [property: JsonPropertyName("value")] JsonElement? Value = null,
+    [property: JsonPropertyName("note")] string? Note = null);
 
 /// <summary>One provider-neutral transcript message.</summary>
 internal sealed record FrontendMessage(
     [property: JsonPropertyName("role")] string Role,
-    [property: JsonPropertyName("parts")] IReadOnlyList<FrontendMessagePart> Parts);
+    [property: JsonPropertyName("parts")] IReadOnlyList<FrontendMessagePart> Parts,
+    [property: JsonPropertyName("continuationAttempt")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    int? ContinuationAttempt = null,
+    [property: JsonPropertyName("continuationMax")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    int? ContinuationMax = null,
+    [property: JsonPropertyName("continuationReason")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ContinuationReason = null);
 
 /// <summary>The model identity that produced a transcript turn.</summary>
 internal sealed record FrontendModelIdentity(

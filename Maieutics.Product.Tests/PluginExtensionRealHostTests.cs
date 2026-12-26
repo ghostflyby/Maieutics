@@ -64,7 +64,9 @@ public sealed class PluginExtensionRealHostTests
                     "additionalProperties":false,
                     "properties":{
                       "prefix":{"type":"string","default":"P"},
-                      "loop":{"type":"boolean","default":false}
+                      "loop":{"type":"boolean","default":false},
+                      "mode":{"type":"string","enum":["fast","full"],"default":"full"},
+                      "secret":{"type":"string","writeOnly":true}
                     }
                   }
                 }
@@ -95,7 +97,9 @@ public sealed class PluginExtensionRealHostTests
                 export const template = defineExtensionPoint("PromptTemplate", (context) => ({
                   text: `${prefix(context.options)}:${context.name}:${
                     context.arguments.topic ?? "none"
-                  }:${context.options.loop === true}`,
+                  }:${context.options.loop === true}:${context.options.mode ?? "none"}:${
+                    context.options.secret === "hunter2" ? "secret-ok" : "secret-missing"
+                  }`,
                 }));
                 """, token);
             approvalsPath = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
@@ -121,7 +125,8 @@ public sealed class PluginExtensionRealHostTests
                             [pluginId] = new JsonObject
                             {
                                 ["prefix"] = "P",
-                                ["loop"] = false
+                                ["mode"] = "fast",
+                                ["secret"] = "hunter2"
                             }
                         }
                     };
@@ -145,7 +150,14 @@ public sealed class PluginExtensionRealHostTests
                 "/dynamic-real topic=cli", sessionId, null, deadline.Token);
             Assert.True(initialExpansion.Found);
             Assert.True(initialExpansion.Success, initialExpansion.Error);
-            Assert.Equal("P:dynamic-real:cli:false", initialExpansion.Text);
+            Assert.Equal("P:dynamic-real:cli:false:fast:secret-ok", initialExpansion.Text);
+            var (settingsSchema, effectiveSettings) = manager.ForWorkspace(null).DescribePluginSettings(pluginId);
+            Assert.NotNull(settingsSchema);
+            Assert.NotNull(effectiveSettings);
+            Assert.Equal("P", effectiveSettings.Value.GetProperty("prefix").GetString());
+            Assert.False(effectiveSettings.Value.GetProperty("loop").GetBoolean());
+            Assert.Equal("fast", effectiveSettings.Value.GetProperty("mode").GetString());
+            Assert.False(effectiveSettings.Value.TryGetProperty("secret", out _));
             var turnStop = manager.CaptureTurnStopHook();
             Assert.NotNull(turnStop);
             var initialStop = await turnStop(
@@ -163,16 +175,14 @@ public sealed class PluginExtensionRealHostTests
                                  throw new InvalidOperationException("Missing plugin settings.");
             pluginSettings["prefix"] = "Q";
             pluginSettings["loop"] = true;
+            pluginSettings["mode"] = "invalid-mode";
+            var beforeVersion = harness.RuntimeConfiguration.Version;
             await File.WriteAllTextAsync(
                 harness.ConfigurationFile,
                 configuration.ToJsonString(),
                 deadline.Token);
-            var reload = await harness.ConfigurationReloader.ReloadNowAsync(deadline.Token);
-            Assert.Contains(reload.Outcome, new[]
-            {
-                Maieutics.Configuration.MaieuticsConfigurationReloadOutcome.Applied,
-                Maieutics.Configuration.MaieuticsConfigurationReloadOutcome.Unchanged
-            });
+            await harness.ConfigurationReloader.WaitForVersionAsync(beforeVersion + 1, deadline.Token);
+            Assert.True(harness.RuntimeConfiguration.Version > beforeVersion);
 
             var liveEvaluation = await manager.EvaluateUserPromptSubmitAsync(
                 new UserPromptSubmitEvaluateRequest("sub-2", sessionId, "hello", null, 0, null),
@@ -183,7 +193,7 @@ public sealed class PluginExtensionRealHostTests
                 "/dynamic-real topic=cli", sessionId, null, deadline.Token);
             Assert.True(liveExpansion.Found);
             Assert.True(liveExpansion.Success, liveExpansion.Error);
-            Assert.Equal("Q:dynamic-real:cli:true", liveExpansion.Text);
+            Assert.Equal("Q:dynamic-real:cli:true:full:secret-ok", liveExpansion.Text);
             var liveStop = await turnStop(
                 new AgentTurnStopRequest(
                     AgentSessionId.Create(), AgentRunId.Create(), AgentRunKind.Root,

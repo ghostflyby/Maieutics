@@ -41,12 +41,27 @@ public sealed class PluginSettingsManagementTests
                 {
                   "settingsSchema":{
                     "type":"object",
+                    "required":["base","secret"],
                     "additionalProperties":false,
                     "properties":{
                       "base":{"type":"string","default":"main"},
+                      "optional":{"type":"string"},
                       "tags":{"type":"array","items":{"type":"string"},"default":[]},
                       "count":{"type":"integer","minimum":0,"maximum":5,"default":1},
-                      "secret":{"type":"string","writeOnly":true}
+                      "secret":{"type":"string","writeOnly":true},
+                      "accounts":{
+                        "type":"array",
+                        "items":{
+                          "type":"object",
+                          "required":["name","token"],
+                          "additionalProperties":false,
+                          "properties":{
+                            "name":{"type":"string"},
+                            "token":{"type":"string","writeOnly":true}
+                          }
+                        },
+                        "default":[]
+                      }
                     }
                   }
                 }
@@ -71,9 +86,13 @@ public sealed class PluginSettingsManagementTests
                         [pluginId] = new JsonObject
                         {
                             ["base"] = "develop",
+                            ["optional"] = "remove-me",
                             ["tags"] = new JsonArray("initial"),
                             ["count"] = 2,
-                            ["secret"] = "hunter2"
+                            ["secret"] = "hunter2",
+                            ["accounts"] = new JsonArray(
+                                new JsonObject { ["name"] = "a", ["token"] = "t1" },
+                                new JsonObject { ["name"] = "b", ["token"] = "t2" })
                         }
                     }
                 };
@@ -84,7 +103,17 @@ public sealed class PluginSettingsManagementTests
             var updatePath = $"/v1/plugins/{pluginId}/settings?sessionId={sessionId}";
             using (var omittedSecret = await harness.Client.PutAsJsonAsync(updatePath, new
             {
-                settings = new { @base = "feature", tags = new[] { "a", "b" }, count = 3 }
+                settings = new
+                {
+                    @base = "feature",
+                    tags = new[] { "a", "b" },
+                    count = 3,
+                    accounts = new[]
+                    {
+                        new { name = "a2" },
+                        new { name = "b2" }
+                    }
+                }
             }, token))
             {
                 Assert.Equal(HttpStatusCode.OK, omittedSecret.StatusCode);
@@ -92,29 +121,92 @@ public sealed class PluginSettingsManagementTests
                 var settings = body.GetProperty("settings");
                 Assert.Equal("feature", settings.GetProperty("base").GetString());
                 Assert.Equal(3, settings.GetProperty("count").GetInt32());
+                Assert.False(settings.TryGetProperty("optional", out _));
                 Assert.Equal(["a", "b"], settings.GetProperty("tags").EnumerateArray()
                     .Select(static item => item.GetString()).ToArray());
                 Assert.False(settings.TryGetProperty("secret", out _));
+                var accounts = settings.GetProperty("accounts").EnumerateArray().ToArray();
+                Assert.Equal(["a2", "b2"], accounts.Select(item => item.GetProperty("name").GetString()).ToArray());
+                Assert.All(accounts, item => Assert.False(item.TryGetProperty("token", out _)));
                 Assert.Equal(JsonValueKind.Object, body.GetProperty("schema").ValueKind);
             }
 
             var fileAfterOmitted = await ReadSettingsFromFileAsync(harness.ConfigurationFile, pluginId, token);
             Assert.Equal("feature", fileAfterOmitted.GetProperty("base").GetString());
+            Assert.False(fileAfterOmitted.TryGetProperty("optional", out _));
             Assert.Equal("hunter2", fileAfterOmitted.GetProperty("secret").GetString());
+            var fileAccounts = fileAfterOmitted.GetProperty("accounts").EnumerateArray().ToArray();
+            Assert.Equal(["a2", "b2"], fileAccounts.Select(item => item.GetProperty("name").GetString()).ToArray());
+            Assert.Equal(["t1", "t2"], fileAccounts.Select(item => item.GetProperty("token").GetString()).ToArray());
 
             using (var replacedSecret = await harness.Client.PutAsJsonAsync(updatePath, new
             {
-                settings = new { @base = "feature", count = 3, secret = "rotated-secret" }
+                settings = new
+                {
+                    @base = "feature",
+                    count = 3,
+                    secret = "rotated-secret",
+                    accounts = new object[]
+                    {
+                        new { name = "a2", token = "rotated-a" },
+                        new { name = "b2" }
+                    }
+                }
             }, token))
             {
                 Assert.Equal(HttpStatusCode.OK, replacedSecret.StatusCode);
                 var body = await replacedSecret.Content.ReadFromJsonAsync<JsonElement>(token);
                 Assert.False(body.GetProperty("settings").TryGetProperty("secret", out _));
+                Assert.All(body.GetProperty("settings").GetProperty("accounts").EnumerateArray(),
+                    item => Assert.False(item.TryGetProperty("token", out _)));
             }
 
             var fileAfterReplacement = await ReadSettingsFromFileAsync(
                 harness.ConfigurationFile, pluginId, token);
             Assert.Equal("rotated-secret", fileAfterReplacement.GetProperty("secret").GetString());
+            var replacedAccounts = fileAfterReplacement.GetProperty("accounts").EnumerateArray().ToArray();
+            Assert.Equal("rotated-a", replacedAccounts[0].GetProperty("token").GetString());
+            Assert.Equal("t2", replacedAccounts[1].GetProperty("token").GetString());
+
+            using (var removedAccount = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new
+                {
+                    @base = "feature",
+                    count = 3,
+                    accounts = new[]
+                    {
+                        new { name = "b2" }
+                    }
+                }
+            }, token))
+            {
+                Assert.Equal(HttpStatusCode.OK, removedAccount.StatusCode);
+            }
+
+            var fileAfterRemoval = await ReadSettingsFromFileAsync(
+                harness.ConfigurationFile, pluginId, token);
+            var remainingAccounts = fileAfterRemoval.GetProperty("accounts").EnumerateArray().ToArray();
+            var remaining = Assert.Single(remainingAccounts);
+            Assert.Equal("b2", remaining.GetProperty("name").GetString());
+            Assert.Equal("t2", remaining.GetProperty("token").GetString());
+
+            using (var missingNewSecret = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new
+                {
+                    @base = "feature",
+                    count = 3,
+                    accounts = new[]
+                    {
+                        new { name = "b2" },
+                        new { name = "new-account" }
+                    }
+                }
+            }, token))
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, missingNewSecret.StatusCode);
+            }
 
             using (var invalid = await harness.Client.PutAsJsonAsync(updatePath, new
             {

@@ -51,13 +51,41 @@ public sealed class FrontendConversationViewTests
             new FrontendTranscriptTurn("run", false, null,
             [
                 new FrontendMessage("user", [new FrontendMessagePart("text", "question")]),
-                new FrontendMessage("system", [new FrontendMessagePart("text", "Please verify.")]),
+                new FrontendMessage("continuation", [new FrontendMessagePart("text", "Please verify.")],
+                    ContinuationAttempt: 2, ContinuationMax: 3, ContinuationReason: "missing coverage"),
                 new FrontendMessage("assistant", [new FrontendMessagePart("text", "answer")])
             ])
         ]));
         var page = view.Page(null, 80, null);
         var continuation = Assert.Single(page.Entries, entry => entry.Kind == "continuation");
-        Assert.Equal("Please verify.", view.Content(continuation.Id, continuation.ContentRevision, page.Epoch).Text);
+        var content = view.Content(continuation.Id, continuation.ContentRevision, page.Epoch);
+        Assert.Contains("2/3", content.Text);
+        Assert.Contains("Please verify.", content.Text);
+        Assert.Contains("missing coverage", content.Text);
+        var presentation = Assert.IsType<FrontendContinuationPresentation>(
+            content.Presentation?.Value?.Deserialize(
+                FrontendViewJsonContext.Default.FrontendContinuationPresentation));
+        Assert.Equal(2, presentation.Attempt);
+        Assert.Equal(3, presentation.MaxContinuations);
+        Assert.Equal("Please verify.", presentation.Feedback);
+        Assert.Equal("missing coverage", presentation.Reason);
+    }
+
+    [Fact]
+    public void SeededSystemMessagesStayOrdinaryMessages()
+    {
+        var view = new FrontendConversationView("session");
+        view.Seed(new FrontendTranscript("session", 1,
+        [
+            new FrontendTranscriptTurn("run", false, null,
+            [
+                new FrontendMessage("user", [new FrontendMessagePart("text", "question")]),
+                new FrontendMessage("system", [new FrontendMessagePart("text", "System note.")])
+            ])
+        ]));
+        var page = view.Page(null, 80, null);
+        Assert.DoesNotContain(page.Entries, entry => entry.Kind == "continuation");
+        Assert.Contains(page.Entries, entry => entry.Kind == "message" && entry.Preview == "System note.");
     }
 
     [Fact]
@@ -78,6 +106,34 @@ public sealed class FrontendConversationViewTests
         Assert.Equal("Removed personal data.", tool.Note);
         Assert.Equal("redacted", tool.Result?.GetProperty("value").GetString());
         Assert.DoesNotContain("Removed personal data.", tool.Result?.GetRawText() ?? "");
+    }
+
+    [Fact]
+    public void SeededToolResultNoteSurvivesTranscriptReplay()
+    {
+        var view = new FrontendConversationView("session");
+        view.Seed(new FrontendTranscript("session", 1,
+        [
+            new FrontendTranscriptTurn("run", false, null,
+            [
+                new FrontendMessage("user", [new FrontendMessagePart("text", "question")]),
+                new FrontendMessage("assistant", [
+                    new FrontendMessagePart("tool_call", CallId: "provider-call", Name: "read")
+                ]),
+                new FrontendMessage("tool", [
+                    new FrontendMessagePart("tool_result", CallId: "provider-call",
+                        Value: JsonSerializer.SerializeToElement(new { status = "ok", value = "redacted" }),
+                        Note: "Removed personal data.")
+                ])
+            ])
+        ]));
+        var page = view.Page(null, 80, null);
+        var row = Assert.Single(page.Entries, entry => entry.Kind == "tool");
+        var content = view.Content(row.Id, row.ContentRevision, page.Epoch);
+        Assert.Contains("Removed personal data.", content.Text);
+        var tool = Assert.IsType<FrontendViewTool>(
+            content.Presentation?.Value?.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool));
+        Assert.Equal("Removed personal data.", tool.Note);
     }
 
     [Fact]

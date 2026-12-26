@@ -218,8 +218,20 @@ function parseRecorded(value: unknown): CellSnapshot["recorded"] {
         ...(typeof part.name === "string" ? { name: part.name } : {}),
         ...(typeof part.callId === "string" ? { callId: part.callId } : {}),
         ...("value" in part ? { value: part.value } : {}),
+        ...(typeof part.note === "string" && part.note.length > 0 ? { note: part.note } : {}),
       }))
       : [],
+    ...(typeof message.continuationAttempt === "number" &&
+        Number.isInteger(message.continuationAttempt) && message.continuationAttempt > 0
+      ? { continuationAttempt: message.continuationAttempt }
+      : {}),
+    ...(typeof message.continuationMax === "number" &&
+        Number.isInteger(message.continuationMax) && message.continuationMax > 0
+      ? { continuationMax: message.continuationMax }
+      : {}),
+    ...(typeof message.continuationReason === "string" && message.continuationReason.length > 0
+      ? { continuationReason: message.continuationReason }
+      : {}),
   }));
   let authoredInput: StructuredInput | undefined;
   if (value.authoredInput) {

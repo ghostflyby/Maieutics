@@ -119,7 +119,24 @@ internal sealed partial class PluginHostManager
             selected.Add(candidate.Name, candidate);
         }
 
-        return selected.Values.OrderBy(static candidate => candidate.Name, StringComparer.Ordinal).ToArray();
+        var commandNames = ProvidersCore(ReplExtensionPointName.Command, workspaceRoot)
+            .Select(static provider => provider.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var visible = new List<PromptTemplateCandidate>(selected.Count);
+        foreach (var candidate in selected.Values)
+        {
+            if (commandNames.Contains(candidate.Name))
+            {
+                _logger.LogWarning(
+                    "Prompt template '{Name}' from plugin '{PluginId}' is shadowed by a plugin command with the same name.",
+                    candidate.Name, candidate.Descriptor.Id);
+                continue;
+            }
+
+            visible.Add(candidate);
+        }
+
+        return visible.OrderBy(static candidate => candidate.Name, StringComparer.Ordinal).ToArray();
     }
 
     private PluginDescriptor[] ActiveTemplateDescriptors(string? workspaceRoot)

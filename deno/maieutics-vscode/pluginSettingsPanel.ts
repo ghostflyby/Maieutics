@@ -23,23 +23,34 @@ export class PluginSettingsPanel implements vscode.Disposable {
 
   show(pluginId?: string): void {
     if (this.panel) {
-      this.panel.reveal(vscode.ViewColumn.Active);
+      const panel = this.panel;
+      panel.reveal(vscode.ViewColumn.Active);
+      if (pluginId) {
+        this.detach();
+        this.attach(panel, pluginId);
+      }
       return;
     }
+    this.attach(
+      vscode.window.createWebviewPanel(
+        "maieutics.pluginSettings",
+        "Maieutics: Plugin Settings",
+        vscode.ViewColumn.Active,
+        {
+          enableScripts: true,
+          retainContextWhenHidden: true,
+          localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist", "webview")],
+        },
+      ),
+      pluginId,
+    );
+  }
+
+  private attach(panel: vscode.WebviewPanel, pluginId?: string): void {
     const generation = randomUUID();
     this.generation = generation;
     const owner = new AbortController();
     this.owner = owner;
-    const panel = vscode.window.createWebviewPanel(
-      "maieutics.pluginSettings",
-      "Maieutics: Plugin Settings",
-      vscode.ViewColumn.Active,
-      {
-        enableScripts: true,
-        retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist", "webview")],
-      },
-    );
     this.panel = panel;
     this.listeners.push(
       panel.webview.onDidReceiveMessage((value: unknown) => {

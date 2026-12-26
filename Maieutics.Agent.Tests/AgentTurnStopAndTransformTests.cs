@@ -45,6 +45,7 @@ public sealed class AgentTurnStopAndTransformTests
         var continuation = Assert.Single(events.OfType<AgentTurnContinuationRequested>());
         Assert.Equal(1, continuation.ContinuationAttempt);
         Assert.Equal(2, continuation.MaxContinuations);
+        Assert.Equal("missing citation", continuation.Reason);
         var turn = Assert.Single(session.GetTranscriptSnapshot().Turns);
         Assert.Equal(
             ["assistant:draft", "user:Please cite the file.", "assistant:fixed"],
@@ -52,6 +53,9 @@ public sealed class AgentTurnStopAndTransformTests
         Assert.Equal("Explain.", turn.Messages[0].Text);
         var feedback = turn.Messages[2];
         Assert.True(AgentTranscriptCodec.IsContinuationFeedback(feedback));
+        Assert.Equal(1, AgentTranscriptCodec.ReadContinuationAttempt(feedback));
+        Assert.Equal(2, AgentTranscriptCodec.ReadContinuationMax(feedback));
+        Assert.Equal("missing citation", AgentTranscriptCodec.ReadContinuationReason(feedback));
         Assert.Contains(requests[1], message =>
             message.Role == ChatRole.User && message.Text == "Please cite the file." &&
             message.AdditionalProperties is not null &&
@@ -262,7 +266,7 @@ public sealed class AgentTurnStopAndTransformTests
                     Task.FromResult<AgentToolPostInvokeTransformDecision?>(
                         AgentToolPostInvokeTransformDecision.Replace(
                             JsonSerializer.SerializeToElement(new { status = "ok", value = "[REDACTED]" }),
-                            "redacted\nsecret\u0001value"))
+                            "redacted\nsecret\u0001value\u202e"))
             },
             tools: [tool]);
 
@@ -273,6 +277,67 @@ public sealed class AgentTurnStopAndTransformTests
         Assert.Equal("redacted secret value", finished.Note);
         Assert.Equal("[REDACTED]", finished.Result.GetProperty("value").GetString());
         Assert.DoesNotContain("redacted secret value", finished.Result.GetRawText());
+        var toolMessage = Assert.Single(
+            Assert.Single(session.GetTranscriptSnapshot().Turns).Messages,
+            static message => message.Role == ChatRole.Tool);
+        Assert.Equal("redacted secret value", AgentTranscriptCodec.ReadToolTransformNote(toolMessage));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RejectedToolTransformReplacementSuppressesItsNote()
+    {
+        var tool = AIFunctionFactory.Create((AIFunctionArguments _) =>
+            JsonSerializer.SerializeToElement(new { text = "original" }),
+            new AIFunctionFactoryOptions { Name = "leak" });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(new ChatResponseUpdate(
+                ChatRole.Assistant, [new FunctionCallContent("call-1", "leak")])),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                ToolPostInvokeTransform = (_, _) =>
+                    Task.FromResult<AgentToolPostInvokeTransformDecision?>(
+                        AgentToolPostInvokeTransformDecision.Replace(
+                            JsonSerializer.SerializeToElement("not-an-envelope"),
+                            "should not appear"))
+            },
+            tools: [tool]);
+
+        await using var run = await session.StartTurnAsync(
+            AgentTurn.FromText("Run."), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("original", finished.Result.GetProperty("value").GetProperty("text").GetString());
+        Assert.Null(finished.Note);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TurnStopContinuationReasonIsBoundedAndSanitized()
+    {
+        var reason = "bad\u202e " + new string('r', 2_000);
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync("draft"),
+            (_, _) => StreamAsync("fixed"));
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            MaxTurnStopContinuations = 2,
+            TurnStop = (request, _) =>
+                Task.FromResult<AgentTurnStopDecision?>(request.ContinuationAttempt == 0
+                    ? AgentTurnStopDecision.Continue("verify", reason)
+                    : AgentTurnStopDecision.Accept)
+        });
+
+        await using var run = await session.StartTurnAsync(
+            AgentTurn.FromText("Explain."), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        var continuation = Assert.Single(events.OfType<AgentTurnContinuationRequested>());
+        Assert.NotNull(continuation.Reason);
+        Assert.True(continuation.Reason.Length <= 1_024);
+        Assert.DoesNotContain('\u202e', continuation.Reason);
     }
 
     [Fact(Timeout = 30_000)]

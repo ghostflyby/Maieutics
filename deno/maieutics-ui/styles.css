@@ -2065,6 +2065,10 @@
     inline-size: 16px;
     block-size: 16px;
   }
+  .mui-settings-secret {
+    -webkit-text-security: disc;
+    text-security: disc;
+  }
   .mui-settings-json {
     min-block-size: 80px;
     font-family: var(--mui-font-family-mono);

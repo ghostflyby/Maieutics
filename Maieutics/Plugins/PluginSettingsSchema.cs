@@ -508,6 +508,15 @@ internal sealed class PluginSettingsSchema
         var canonical = new List<string>(path.Length);
         foreach (var segment in path)
         {
+            if (node.Type == "array" && node.Items is { } items &&
+                int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
+                index >= 0)
+            {
+                canonical.Add(index.ToString(CultureInfo.InvariantCulture));
+                node = items;
+                continue;
+            }
+
             if (node.Type != "object" || node.Properties is null ||
                 !TryGetProperty(node.Properties, segment, out var name, out var child) || child is null)
                 return false;

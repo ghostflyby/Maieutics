@@ -211,6 +211,12 @@ public sealed class PluginSettingsAndHookContractTests
         Assert.Equal("review-pr", expanded.TemplateName);
         Assert.Equal("Review changes against release.", expanded.Text);
 
+        var cleared = await harness.Manager.ExpandPromptTemplateInvocationAsync(
+            "/review-pr base=\"\"", Guid.NewGuid().ToString("N"), "/workspace", budget.Token);
+        Assert.True(cleared.Found);
+        Assert.True(cleared.Success, cleared.Error);
+        Assert.Equal("Review changes against .", cleared.Text);
+
         var invalid = await harness.Manager.ExpandPromptTemplateInvocationAsync(
             "/review-pr other=value", Guid.NewGuid().ToString("N"), "/workspace", budget.Token);
         Assert.True(invalid.Found);
@@ -467,9 +473,14 @@ public sealed class PluginSettingsAndHookContractTests
             budget.Token);
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, budget.Token);
         var pluginId = Path.GetFileName(root.Path);
+        Assert.Contains(harness.Manager.ListPluginApprovals(),
+            plugin => plugin.PluginId == pluginId && plugin.State == PluginApprovalState.PendingApproval);
         var (schema, settings) = harness.Manager.ForWorkspace(null).DescribePluginSettings(pluginId);
         Assert.Null(schema);
         Assert.Null(settings);
+        await harness.Manager.ApproveAsync(pluginId, budget.Token);
+        var (approvedSchema, _) = harness.Manager.ForWorkspace(null).DescribePluginSettings(pluginId);
+        Assert.NotNull(approvedSchema);
     }
 
     [Theory(Timeout = 60_000)]
@@ -516,6 +527,8 @@ public sealed class PluginSettingsAndHookContractTests
             """{"value":{"action":"replace","result":{"status":"ok","value":"[REDACTED]"},"note":"redacted"}}""");
         var second = await ReadInvokeAsync(harness, "AgentToolPostInvoke", budget.Token);
         Assert.Equal("b-rejector", second.Payload?.GetProperty("pluginId").GetString());
+        Assert.Equal("[REDACTED]",
+            second.Payload?.GetProperty("request").GetProperty("result").GetProperty("value").GetString());
         Reply(harness.Manager, second,
             """{"value":{"action":"replace","result":"not-an-object"}}""");
         var decision = await pending;
@@ -526,12 +539,31 @@ public sealed class PluginSettingsAndHookContractTests
         if (failClosed)
         {
             Assert.Contains("Tool output withheld", result.GetProperty("value").GetString());
+            Assert.Null(decision.Note);
         }
         else
         {
             Assert.Equal("[REDACTED]", result.GetProperty("value").GetString());
             Assert.Equal("redacted", decision.Note);
         }
+
+        using var nextEnvelope = JsonDocument.Parse("""{"status":"ok","value":"SECRET-2"}""");
+        var nextPending = hook(new AgentToolPostInvokeTransformRequest(
+            AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(), "provider-call-2",
+            "tool", JsonDocument.Parse("""{"x":2}""").RootElement, "succeeded", nextEnvelope.RootElement.Clone()),
+            budget.Token);
+        var nextFirst = await ReadInvokeAsync(harness, "AgentToolPostInvoke", budget.Token);
+        Reply(harness.Manager, nextFirst,
+            """{"value":{"action":"replace","result":{"status":"ok","value":"[FIRST]"},"note":"first note"}}""");
+        var nextSecond = await ReadInvokeAsync(harness, "AgentToolPostInvoke", budget.Token);
+        Assert.Equal("[FIRST]",
+            nextSecond.Payload?.GetProperty("request").GetProperty("result").GetProperty("value").GetString());
+        Reply(harness.Manager, nextSecond,
+            """{"value":{"action":"replace","result":{"status":"ok","value":"[SECOND]"}}}""");
+        var nextDecision = await nextPending;
+        Assert.NotNull(nextDecision);
+        Assert.Equal("[SECOND]", nextDecision.Result?.GetProperty("value").GetString());
+        Assert.Null(nextDecision.Note);
     }
 
     private static async Task WriteChainedTransformPluginsAsync(

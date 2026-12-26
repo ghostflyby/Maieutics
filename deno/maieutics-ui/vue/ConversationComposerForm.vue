@@ -55,9 +55,11 @@ const pendingPrompts = ref(0);
 const notice = ref("");
 const templatePicker = ref<{
   template: PromptTemplateInfo;
-  before: string;
-  after: string;
+  tokenStart: number;
+  tokenEnd: number;
+  originalDraft: string;
 }>();
+const templatePickerHost = ref<HTMLElement>();
 const templateArguments = ref<Record<string, string>>({});
 const closed = ref(props.view.signal.aborted);
 const composerFocused = ref(false);
@@ -95,11 +97,16 @@ const templateMissingRequired = computed(() =>
   )
 );
 
-const confirmTemplate = () => {
-  const picker = templatePicker.value;
-  if (!picker || closed.value || templateMissingRequired.value) return;
-  const invocation = formatPromptTemplateInvocation(picker.template, templateArguments.value);
-  const value = `${picker.before}${invocation} ${picker.after}`;
+const insertTemplateInvocation = (
+  template: PromptTemplateInfo,
+  tokenStart: number,
+  tokenEnd: number,
+  originalDraft: string,
+  arguments_: Readonly<Record<string, string>>,
+) => {
+  const before = originalDraft.slice(0, tokenStart);
+  const invocation = formatPromptTemplateInvocation(template, arguments_);
+  const value = `${before}${invocation} `;
   try {
     props.view.setDraft(value);
     notice.value = "";
@@ -108,7 +115,8 @@ const confirmTemplate = () => {
     return;
   }
   templatePicker.value = undefined;
-  const nextCaret = picker.before.length + invocation.length + 1;
+  templateArguments.value = {};
+  const nextCaret = before.length + invocation.length + 1;
   const settledRevision = props.view.input.revision;
   void nextTick(() => {
     const element = editor.value;
@@ -119,9 +127,27 @@ const confirmTemplate = () => {
   });
 };
 
+const confirmTemplate = () => {
+  const picker = templatePicker.value;
+  if (!picker || closed.value || templateMissingRequired.value) return;
+  insertTemplateInvocation(
+    picker.template,
+    picker.tokenStart,
+    picker.tokenEnd,
+    picker.originalDraft,
+    templateArguments.value,
+  );
+};
+
 const cancelTemplate = () => {
   templatePicker.value = undefined;
+  templateArguments.value = {};
   void nextTick(() => editor.value?.focus());
+};
+
+const closeTemplatePicker = () => {
+  templatePicker.value = undefined;
+  templateArguments.value = {};
 };
 
 const onFocusIn = () => {
@@ -224,13 +250,20 @@ const complete = () => {
         currentDraft.slice(caret),
       )
       : [];
+    const trailing = currentDraft.slice(trigger.tokenEnd);
+    const templateEnd = caret +
+      (/^[A-Za-z0-9_:-]*/.exec(currentDraft.slice(caret))?.[0].length ?? 0);
+    const commandMatches = commandAnswer?.matches ?? [];
     const templateMatches = catalog && trigger.kind === "command" && trigger.leader === "/" &&
-        !/\s/.test(trigger.query)
+        !/\s/.test(trigger.query) && trailing.trim().length === 0
       ? matchTemplateSuggestions(
         catalog,
         trigger.query,
         trigger.tokenStart,
-        trigger.tokenEnd,
+        templateEnd,
+      ).filter((item) =>
+        item.kind !== "template" ||
+        !commandMatches.some((text) => text.toLowerCase() === item.label.toLowerCase())
       )
       : [];
     const merged = mergeCompletionSuggestions(
@@ -278,40 +311,25 @@ const chooseCompletion = (item: ComposerSuggestion) => {
   }
 
   if (item.kind === "template") {
-    const before = props.view.draft.slice(0, item.tokenStart);
-    const after = props.view.draft.slice(item.tokenEnd);
+    const draft = props.view.draft;
     const template = item.template;
     if (template.arguments.length > 0) {
-      templatePicker.value = { template, before, after };
+      templatePicker.value = {
+        template,
+        tokenStart: item.tokenStart,
+        tokenEnd: item.tokenEnd,
+        originalDraft: draft,
+      };
       templateArguments.value = Object.fromEntries(
         template.arguments.map((argument) => [argument.name, argument.default ?? ""]),
       );
-      try {
-        props.view.setDraft(`${before}/${template.name} ${after}`);
-        notice.value = "";
-      } catch (error) {
-        showError(error);
-        templatePicker.value = undefined;
-      }
-      return;
-    }
-    const invocation = formatPromptTemplateInvocation(template, {});
-    try {
-      props.view.setDraft(`${before}${invocation} ${after}`);
       notice.value = "";
-      templatePicker.value = undefined;
-    } catch (error) {
-      showError(error);
+      void nextTick(() => {
+        templatePickerHost.value?.querySelector<HTMLInputElement>("input")?.focus();
+      });
       return;
     }
-    const nextCaret = before.length + invocation.length + 1;
-    const settledRevision = props.view.input.revision;
-    void nextTick(() => {
-      element.focus();
-      if (props.view.input.revision === settledRevision) {
-        element.setSelectionRange(nextCaret, nextCaret);
-      }
-    });
+    insertTemplateInvocation(template, item.tokenStart, item.tokenEnd, draft, {});
     return;
   }
 
@@ -391,6 +409,9 @@ const stop = closed.value ? () => {} : props.view.subscribe(() => {
   if (observedRevision !== props.view.input.revision) {
     observedRevision = props.view.input.revision;
     invalidate();
+  }
+  if (templatePicker.value && draft.value !== templatePicker.value.originalDraft) {
+    closeTemplatePicker();
   }
 });
 
@@ -526,6 +547,7 @@ const onPreviewKeydown = (event: KeyboardEvent) => {
 
 const submitDisabled = computed(() =>
   composing.value || closed.value || props.disabled || pendingPrompts.value > 0 ||
+  Boolean(templatePicker.value) ||
   (!draft.value.trim() && !items.value.length) ||
   items.value.some((item) => item.state !== "ready")
 );
@@ -556,6 +578,10 @@ watch(
 );
 
 const onSubmit = () => {
+  if (templatePicker.value) {
+    confirmTemplate();
+    return;
+  }
   if (
     composing.value || props.view.signal.aborted || props.disabled || pendingPrompts.value > 0
   ) return;
@@ -616,6 +642,7 @@ const onEditorKeydown = (event: KeyboardEvent) => {
 
 const onEditorInput = (event: Event) => {
   if (!props.view.signal.aborted && event.target instanceof HTMLTextAreaElement) {
+    if (templatePicker.value) closeTemplatePicker();
     props.view.setDraft(event.target.value);
     if (!("isComposing" in event && event.isComposing)) complete();
   }
@@ -707,54 +734,6 @@ const onPickContext = (event?: MouseEvent) => {
         </button>
       </li>
     </ul>
-    <section
-      v-if="templatePicker"
-      class="mui-template-picker"
-      role="dialog"
-      :aria-label="localize(messages.promptTemplateArguments)"
-      @keydown.esc.stop.prevent="cancelTemplate"
-    >
-      <header class="mui-template-picker-header">
-        <strong>/{{ templatePicker.template.name }}</strong>
-        <small v-if="templatePicker.template.description">
-          {{ templatePicker.template.description }}
-        </small>
-      </header>
-      <label
-        v-for="argument in templatePicker.template.arguments"
-        :key="argument.name"
-        class="mui-template-argument"
-      >
-        <span>{{ argument.name }}{{ argument.required ? " *" : "" }}</span>
-        <small v-if="argument.description">{{ argument.description }}</small>
-        <input
-          class="mui-template-argument-input"
-          :value="templateArguments[argument.name] ?? argument.default ?? ''"
-          :required="argument.required"
-          maxlength="4096"
-          @input="templateArguments = {
-            ...templateArguments,
-            [argument.name]: ($event.target as HTMLInputElement).value,
-          }"
-        >
-      </label>
-      <p v-if="templateMissingRequired" role="status" class="mui-template-notice">
-        {{ localize(messages.promptTemplateMissingRequired, templateMissingRequired.name) }}
-      </p>
-      <footer class="mui-template-picker-actions">
-        <button
-          type="button"
-          class="mui-button mui-primary"
-          :disabled="!!templateMissingRequired || closed || disabled"
-          @click="confirmTemplate"
-        >{{ localize(messages.promptTemplateInsert) }}</button>
-        <button
-          type="button"
-          class="mui-button"
-          @click="cancelTemplate"
-        >{{ localize(messages.promptTemplateCancel) }}</button>
-      </footer>
-    </section>
     <ul class="mui-context" :aria-label="localize(messages.selectedContext)">
       <li v-for="item in items" :key="item.id" :data-context-state="item.state">
         <span>{{ item.label }}</span>
@@ -798,6 +777,56 @@ const onPickContext = (event?: MouseEvent) => {
       <div v-if="draft.trim()" ref="previewHost" class="mui-composer-preview-body" />
       <p v-else class="mui-composer-preview-empty">{{ localize(messages.previewEmpty) }}</p>
     </div>
+    <section
+      v-if="templatePicker"
+      ref="templatePickerHost"
+      class="mui-template-picker"
+      role="dialog"
+      :aria-label="localize(messages.promptTemplateArguments)"
+      @keydown.esc.stop.prevent="cancelTemplate"
+    >
+      <header class="mui-template-picker-header">
+        <strong>/{{ templatePicker.template.name }}</strong>
+        <small v-if="templatePicker.template.description">
+          {{ templatePicker.template.description }}
+        </small>
+      </header>
+      <label
+        v-for="argument in templatePicker.template.arguments"
+        :key="argument.name"
+        class="mui-template-argument"
+      >
+        <span>{{ argument.name }}{{ argument.required ? " *" : "" }}</span>
+        <small v-if="argument.description">{{ argument.description }}</small>
+        <input
+          class="mui-template-argument-input"
+          :value="templateArguments[argument.name] ?? argument.default ?? ''"
+          :required="argument.required"
+          maxlength="4096"
+          @keydown.enter.prevent="confirmTemplate"
+          @input="templateArguments = {
+            ...templateArguments,
+            [argument.name]: ($event.target as HTMLInputElement).value,
+          }"
+        >
+      </label>
+      <p v-if="templateMissingRequired" role="status" class="mui-template-notice">
+        {{ localize(messages.promptTemplateMissingRequired, templateMissingRequired.name) }}
+      </p>
+      <footer class="mui-template-picker-actions">
+        <button
+          type="button"
+          class="mui-button mui-primary"
+          :disabled="!!templateMissingRequired || closed || disabled"
+          @click="confirmTemplate"
+        >{{ localize(messages.promptTemplateInsert) }}</button>
+        <button
+          type="button"
+          class="mui-button"
+          @click="cancelTemplate"
+        >{{ localize(messages.promptTemplateCancel) }}</button>
+      </footer>
+    </section>
     <p v-if="notice" role="status" class="mui-composer-notice">{{ notice }}</p>
     <button
       v-if="actions?.pickContext"

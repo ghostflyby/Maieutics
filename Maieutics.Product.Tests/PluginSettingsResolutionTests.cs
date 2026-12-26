@@ -8,7 +8,7 @@ namespace Maieutics.Product.Tests;
 
 public sealed class PluginSettingsResolutionTests
 {
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task ResolvePluginSettingsPreservesUntypedJsonArraysAndLegacySourceTypes()
     {
         await using var area = TempArea.Create("plugin-settings-untyped");
@@ -54,7 +54,7 @@ public sealed class PluginSettingsResolutionTests
         Assert.False(legacy.Value.GetProperty("nested").GetProperty("flag").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task ResolvePluginSettingsAppliesTypedEnvironmentOverridesForRequiredAndEmptyContainers()
     {
         await using var area = TempArea.Create("plugin-settings-typed");
@@ -126,7 +126,7 @@ public sealed class PluginSettingsResolutionTests
         Assert.True(resolved.Value.GetProperty("enabled").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task ResolvePluginSettingsAcceptsBuiltinEnvOnlyKeysWithAndWithoutSchema()
     {
         await using var area = TempArea.Create("plugin-settings-builtin");
@@ -161,7 +161,7 @@ public sealed class PluginSettingsResolutionTests
         Assert.Equal(3, untyped.Value.GetProperty("limit").GetInt32());
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task LegacyPromptOptionTypedOverridesAndFingerprintCoverSourceAndOverrides()
     {
         await using var area = TempArea.Create("plugin-settings-legacy-overrides");
@@ -218,6 +218,183 @@ public sealed class PluginSettingsResolutionTests
         await File.WriteAllTextAsync(file, changedFile, TestContext.Current.CancellationToken);
         var changedRuntime = CreateRuntime(file, new Dictionary<string, string?>());
         Assert.NotEqual(baseFingerprint, changedRuntime.Snapshot.Key.PromptsFingerprint);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task LegacyPromptOptionEnvironmentOverridesSupportContainersArraysAndIndexes()
+    {
+        await using var area = TempArea.Create("plugin-settings-legacy-containers");
+        var file = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(file,
+            """
+            {
+              "Maieutics": {
+                "Prompts": {
+                  "Contributors": {
+                    "legacy-containers": {
+                      "Options": {
+                        "mode": "old",
+                        "filter": { "name": "old" },
+                        "tags": ["seed"],
+                        "items": [{ "name": "a" }, { "name": "b" }]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """, TestContext.Current.CancellationToken);
+        using var schemaDocument = JsonDocument.Parse(
+            """
+            {
+              "type": "object",
+              "required": ["mode", "filter", "tags", "items", "fromEnv"],
+              "properties": {
+                "mode": { "type": "string", "enum": ["fast", "full", "old"], "default": "full" },
+                "fromEnv": { "type": "string" },
+                "filter": {
+                  "type": "object",
+                  "properties": { "name": { "type": "string" } },
+                  "additionalProperties": false,
+                  "default": {}
+                },
+                "tags": { "type": "array", "items": { "type": "string" }, "default": [] },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "additionalProperties": false
+                  },
+                  "default": []
+                }
+              }
+            }
+            """);
+        var schema = PluginSettingsSchema.Parse(schemaDocument.RootElement);
+        var overrides = new Dictionary<string, string?>
+        {
+            ["Maieutics:Prompts:Contributors:legacy-containers:Options:filter"] = """{"name":"new"}""",
+            ["Maieutics:Prompts:Contributors:legacy-containers:Options:tags"] = """["a","b"]""",
+            ["Maieutics:Prompts:Contributors:legacy-containers:Options:items:0:name"] = "changed",
+            ["Maieutics:Prompts:Contributors:legacy-containers:Options:fromEnv"] = "provided"
+        };
+        var runtime = CreateRuntime(file, overrides);
+
+        var resolved = runtime.ResolvePluginSettings("legacy-containers", schema);
+        Assert.NotNull(resolved);
+        Assert.Equal("old", resolved.Value.GetProperty("mode").GetString());
+        Assert.Equal("provided", resolved.Value.GetProperty("fromEnv").GetString());
+        Assert.Equal("new", resolved.Value.GetProperty("filter").GetProperty("name").GetString());
+        Assert.Equal(["a", "b"], resolved.Value.GetProperty("tags").EnumerateArray()
+            .Select(static value => value.GetString()).ToArray());
+        Assert.Equal("changed", resolved.Value.GetProperty("items")[0].GetProperty("name").GetString());
+        Assert.Equal("b", resolved.Value.GetProperty("items")[1].GetProperty("name").GetString());
+
+        var untyped = runtime.ResolvePluginSettings("legacy-containers");
+        Assert.NotNull(untyped);
+        Assert.Equal("new", untyped.Value.GetProperty("filter").GetProperty("name").GetString());
+        Assert.Equal(["a", "b"], untyped.Value.GetProperty("tags").EnumerateArray()
+            .Select(static value => value.GetString()).ToArray());
+        Assert.Equal("changed", untyped.Value.GetProperty("items")[0].GetProperty("name").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task EnvironmentOnlyLegacyPromptOptionsUseSchemaCoercionAndJsonValues()
+    {
+        await using var area = TempArea.Create("plugin-settings-legacy-env-only");
+        var file = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(file, """{"Maieutics":{}}""", TestContext.Current.CancellationToken);
+        using var schemaDocument = JsonDocument.Parse(
+            """
+            {
+              "type": "object",
+              "properties": {
+                "stringNumber": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+            """);
+        var schema = PluginSettingsSchema.Parse(schemaDocument.RootElement);
+        var overrides = new Dictionary<string, string?>
+        {
+            ["Maieutics:Prompts:Contributors:legacy-env:Options:stringNumber"] = "4",
+            ["Maieutics:Prompts:Contributors:legacy-env:Options:tags"] = """["a","b"]"""
+        };
+        var runtime = CreateRuntime(file, overrides);
+        var typed = runtime.ResolvePluginSettings("legacy-env", schema);
+        Assert.NotNull(typed);
+        Assert.Equal("4", typed.Value.GetProperty("stringNumber").GetString());
+        Assert.Equal(["a", "b"], typed.Value.GetProperty("tags").EnumerateArray()
+            .Select(static value => value.GetString()).ToArray());
+
+        var untyped = runtime.ResolvePluginSettings("legacy-env");
+        Assert.NotNull(untyped);
+        Assert.Equal(4, untyped.Value.GetProperty("stringNumber").GetInt32());
+        Assert.Equal(["a", "b"], untyped.Value.GetProperty("tags").EnumerateArray()
+            .Select(static value => value.GetString()).ToArray());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PluginEnvironmentOverrideCanRestoreRawValueOverLegacyOptions()
+    {
+        await using var area = TempArea.Create("plugin-settings-override-restore");
+        var file = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(file,
+            """
+            {
+              "Maieutics": {
+                "Plugins": { "Settings": { "restore-plugin": { "mode": "fast" } } },
+                "Prompts": {
+                  "Contributors": {
+                    "restore-plugin": { "Options": { "mode": "old" } }
+                  }
+                }
+              }
+            }
+            """, TestContext.Current.CancellationToken);
+        using var schemaDocument = JsonDocument.Parse(
+            """
+            {
+              "type": "object",
+              "properties": {
+                "mode": { "type": "string", "enum": ["fast", "full", "old"], "default": "full" }
+              }
+            }
+            """);
+        var schema = PluginSettingsSchema.Parse(schemaDocument.RootElement);
+        var baseRuntime = CreateRuntime(file, new Dictionary<string, string?>());
+        var baseValue = baseRuntime.ResolvePluginSettings("restore-plugin", schema);
+        Assert.Equal("old", baseValue?.GetProperty("mode").GetString());
+
+        var overrideRuntime = CreateRuntime(file, new Dictionary<string, string?>
+        {
+            ["Maieutics:Plugins:Settings:restore-plugin:mode"] = "fast"
+        });
+        var restored = overrideRuntime.ResolvePluginSettings("restore-plugin", schema);
+        Assert.NotNull(restored);
+        Assert.Equal("fast", restored.Value.GetProperty("mode").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task LegacyPromptOptionsFingerprintTracksRawSourceTypeFidelity()
+    {
+        await using var area = TempArea.Create("plugin-settings-legacy-fingerprint");
+        var file = Path.Combine(area.Path, "maieutics.json");
+        const string numbers =
+            """
+            {"Maieutics":{"Prompts":{"Contributors":{"legacy-fingerprint":{"Options":{"tags":[1,2]}}}}}}
+            """;
+        const string strings =
+            """
+            {"Maieutics":{"Prompts":{"Contributors":{"legacy-fingerprint":{"Options":{"tags":["1","2"]}}}}}}
+            """;
+        await File.WriteAllTextAsync(file, numbers, TestContext.Current.CancellationToken);
+        var numericRuntime = CreateRuntime(file, new Dictionary<string, string?>());
+        var numericFingerprint = numericRuntime.Snapshot.Key.PromptsFingerprint;
+        await File.WriteAllTextAsync(file, strings, TestContext.Current.CancellationToken);
+        var stringRuntime = CreateRuntime(file, new Dictionary<string, string?>());
+        Assert.NotEqual(numericFingerprint, stringRuntime.Snapshot.Key.PromptsFingerprint);
     }
 
     private static MaieuticsRuntimeConfiguration CreateRuntime(

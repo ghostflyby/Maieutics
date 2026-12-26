@@ -265,7 +265,7 @@ internal sealed partial class PluginHostManager
                         {
                             envelope = value.Clone();
                             replaced = true;
-                            lastNote = note is null ? lastNote : BoundHookText(note, 256);
+                            lastNote = note is null ? null : BoundHookText(note, 256);
                             continue;
                         }
                     }
@@ -327,7 +327,16 @@ internal sealed partial class PluginHostManager
     {
         var builder = new StringBuilder(reason.Length);
         foreach (var character in reason)
-            builder.Append(char.IsControl(character) ? ' ' : character);
+        {
+            var category = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(character);
+            builder.Append(char.IsControl(character) ||
+                          category is System.Globalization.UnicodeCategory.Format
+                              or System.Globalization.UnicodeCategory.LineSeparator
+                              or System.Globalization.UnicodeCategory.ParagraphSeparator
+                ? ' '
+                : character);
+        }
+
         return builder.ToString().Trim();
     }
 

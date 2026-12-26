@@ -550,7 +550,7 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
               @click="revokePlugin(entry.id, entry.name)"
             >{{ t("revokePluginApproval") }}</button>
             <details
-              v-if="entry.state === 'Approved' && entry.settingsSchema"
+              v-if="(entry.state === 'Approved' || entry.state === 'BuiltIn') && entry.settingsSchema"
               class="mweb-plugin-settings"
             >
               <summary>{{ t("pluginSettings") }}</summary>

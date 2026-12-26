@@ -752,6 +752,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var workspaceRoot = ResolveQueryWorkspaceRoot(context);
             var scoped = _pluginHosts.ForWorkspace(workspaceRoot);
             await scoped.EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
+            if (!scoped.IsContributionsEnabled)
+                throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
             var (schemaElement, _) = scoped.DescribePluginSettings(pluginId);
             if (schemaElement is null)
                 throw new FrontendFailureException(

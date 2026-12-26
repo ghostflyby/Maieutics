@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -945,15 +946,24 @@ public sealed class AgentSession : IAgentSession
                         recordingClient.IterationCount < options.MaxModelIterationsPerTurn)
                     {
                         var feedback = BoundText(decision.Feedback, 6_144);
+                        var nextContinuationAttempt = continuationAttempt + 1;
+                        var reason = decision.Reason is { } rawReason
+                            ? BoundText(SanitizeInlineText(rawReason), 1_024)
+                            : null;
+                        if (string.IsNullOrEmpty(reason)) reason = null;
+                        var feedbackProperties = new AdditionalPropertiesDictionary
+                        {
+                            [AgentTranscriptCodec.ContinuationFeedbackPropertyName] = true,
+                            [AgentTranscriptCodec.ContinuationAttemptPropertyName] = nextContinuationAttempt,
+                            [AgentTranscriptCodec.ContinuationMaxPropertyName] = options.MaxTurnStopContinuations
+                        };
+                        if (reason is not null)
+                            feedbackProperties[AgentTranscriptCodec.ContinuationReasonPropertyName] = reason;
                         var feedbackMessage = new ChatMessage(ChatRole.User, feedback)
                         {
-                            AdditionalProperties = new AdditionalPropertiesDictionary
-                            {
-                                [AgentTranscriptCodec.ContinuationFeedbackPropertyName] = true
-                            }
+                            AdditionalProperties = feedbackProperties
                         };
                         toolState.AppendContinuationFeedback(feedbackMessage);
-                        var nextContinuationAttempt = continuationAttempt + 1;
                         await run.WriteEventAsync(
                             sequence => new AgentTurnContinuationRequested(
                                 run.Id,
@@ -961,7 +971,7 @@ public sealed class AgentSession : IAgentSession
                                 nextContinuationAttempt,
                                 options.MaxTurnStopContinuations,
                                 feedback,
-                                decision.Reason),
+                                reason),
                             cancellationToken).ConfigureAwait(false);
                         continuationAttempt = nextContinuationAttempt;
                         requestMessages = new List<ChatMessage>(
@@ -1008,6 +1018,22 @@ public sealed class AgentSession : IAgentSession
         var length = maximumCharacters - 1;
         if (length > 0 && char.IsHighSurrogate(text[length - 1])) length--;
         return text[..length] + "…";
+    }
+
+    private static string SanitizeInlineText(string text)
+    {
+        var builder = new StringBuilder(text.Length);
+        foreach (var character in text)
+        {
+            var category = CharUnicodeInfo.GetUnicodeCategory(character);
+            builder.Append(char.IsControl(character) ||
+                          category is UnicodeCategory.Format or UnicodeCategory.LineSeparator or
+                              UnicodeCategory.ParagraphSeparator
+                ? ' '
+                : character);
+        }
+
+        return builder.ToString().Trim();
     }
 
     private CommitOutcome CommitTurn(
@@ -1654,6 +1680,7 @@ public sealed class AgentSession : IAgentSession
             string? transformNote = null;
             if (options.ToolPostInvokeTransform is { } transform)
             {
+                var appliedReplacement = false;
                 AgentToolPostInvokeTransformDecision transformDecision;
                 try
                 {
@@ -1686,15 +1713,22 @@ public sealed class AgentSession : IAgentSession
                     transformDecision.Result is { } replacement)
                 {
                     if (AgentToolPostInvokeValidation.IsValidReplacement(envelope, replacement, out var rejection))
+                    {
                         envelope = replacement.Clone();
+                        appliedReplacement = true;
+                    }
                     else
+                    {
                         System.Diagnostics.Trace.TraceWarning(
                             "Agent tool post-invoke replacement rejected: {0}", rejection);
+                    }
                 }
 
-                if (!string.IsNullOrWhiteSpace(transformDecision.Note))
+                if ((transformDecision.Action != AgentToolPostInvokeTransformAction.Replace ||
+                     appliedReplacement) &&
+                    !string.IsNullOrWhiteSpace(transformDecision.Note))
                 {
-                    var boundedNote = BoundText(SanitizeTransformNote(transformDecision.Note), 1_024);
+                    var boundedNote = BoundText(SanitizeInlineText(transformDecision.Note), 1_024);
                     if (boundedNote.Length > 0)
                     {
                         transformNote = boundedNote;
@@ -1775,9 +1809,15 @@ public sealed class AgentSession : IAgentSession
             CancellationToken cancellationToken,
             string? note = null)
         {
-            _intermediateMessages.Add(new ChatMessage(
+            var toolMessage = new ChatMessage(
                 ChatRole.Tool,
-                [new FunctionResultContent(record.ProviderCallId, envelope)]));
+                [new FunctionResultContent(record.ProviderCallId, envelope)]);
+            if (!string.IsNullOrWhiteSpace(note))
+                toolMessage.AdditionalProperties = new AdditionalPropertiesDictionary
+                {
+                    [AgentTranscriptCodec.ToolTransformNotePropertyName] = note
+                };
+            _intermediateMessages.Add(toolMessage);
             await run.WriteEventAsync(
                 sequence => new AgentToolFinished(run.Id, sequence, record.CallId, envelope)
                 {
@@ -1787,14 +1827,6 @@ public sealed class AgentSession : IAgentSession
                 cancellationToken).ConfigureAwait(false);
 
             return envelope;
-        }
-
-        private static string SanitizeTransformNote(string note)
-        {
-            var builder = new StringBuilder(note.Length);
-            foreach (var character in note)
-                builder.Append(char.IsControl(character) ? ' ' : character);
-            return builder.ToString().Trim();
         }
 
         /// <summary>Runs the approval gate for one call. The gate's own failures never escape as

@@ -268,6 +268,10 @@ Deno.test("prompt template suggestions stay separate from command matches and qu
     '/summarize topic="quoted \\"value\\""',
   );
   assertEquals(formatPromptTemplateInvocation(templates[0], {}), "/review");
+  assertEquals(
+    formatPromptTemplateInvocation(templates[0], { base: "" }),
+    '/review base=""',
+  );
 });
 
 Deno.test("plugin references keep the inline selection range and coexist with prompts", () => {

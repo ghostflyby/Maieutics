@@ -1630,8 +1630,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     {
         var text = submission.Text;
         var selected = submission.Input?.Context;
-        if ((selected is null || selected.Count == 0) &&
-            text.AsSpan().TrimStart().StartsWith("/", StringComparison.Ordinal) &&
+        var expandedTemplate = false;
+        string? expandedTemplateName = null;
+        if (text.AsSpan().TrimStart().StartsWith("/", StringComparison.Ordinal) &&
             _commandExecutor.Plugins is { } templatePlugins)
         {
             var expansion = await templatePlugins.ExpandPromptTemplateInvocationAsync(
@@ -1642,11 +1643,18 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                     throw new FrontendFailureException(
                         FrontendErrors.InvalidRequest,
                         expansion.Error ?? "The prompt template could not be expanded.");
-                var expandedTurn = new AgentTurn([new TextContent(expansion.Text ?? string.Empty)])
+                if (selected is null || selected.Count == 0)
                 {
-                    AuthoredInput = new AgentAuthoredInput(text, [])
-                };
-                return new PreparedSubmission(expandedTurn, expansion.TemplateName, 0);
+                    var expandedTurn = new AgentTurn([new TextContent(expansion.Text ?? string.Empty)])
+                    {
+                        AuthoredInput = new AgentAuthoredInput(text, [])
+                    };
+                    return new PreparedSubmission(expandedTurn, expansion.TemplateName, 0);
+                }
+
+                text = expansion.Text ?? string.Empty;
+                expandedTemplate = true;
+                expandedTemplateName = expansion.TemplateName;
             }
         }
 
@@ -1670,11 +1678,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             return new PreparedSubmission(
                 AgentTurn.FromText(text) with
                 {
-                    AuthoredInput = selected is not null || promptSplit.Remainder == text
-                        ? new AgentAuthoredInput(text, [])
+                    AuthoredInput = selected is not null || expandedTemplate || promptSplit.Remainder == text
+                        ? new AgentAuthoredInput(expandedTemplate ? submission.Text : text, [])
                         : null
                 },
-                null,
+                expandedTemplateName,
                 0);
 
         var described = new Dictionary<string, AgentObjectDescriptor>(StringComparer.Ordinal);
@@ -1784,9 +1792,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             {
                 AuthoredInput = selected is null
                     ? null
-                    : new AgentAuthoredInput(text, selected.Select(ToAuthoredContext).ToImmutableArray())
+                    : new AgentAuthoredInput(
+                        expandedTemplate ? submission.Text : text,
+                        selected.Select(ToAuthoredContext).ToImmutableArray())
             },
-            null,
+            expandedTemplateName,
             attachmentSplit.Markers.Count);
     }
 

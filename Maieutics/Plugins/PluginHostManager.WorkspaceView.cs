@@ -204,7 +204,7 @@ internal sealed partial class PluginHostManager
         }
 
         internal (JsonElement? Schema, JsonElement? Settings) DescribePluginSettings(string pluginId) =>
-            ActiveHost.DescribeOwnPluginSettings(pluginId);
+            ActiveHost.DescribeOwnPluginSettings(pluginId, WorkspaceRoot);
 
         internal IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() =>
             ActiveHost.ListPluginApprovalsCore(WorkspaceRoot);

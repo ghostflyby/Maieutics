@@ -26,15 +26,23 @@ internal static class FrontendTranscriptMapper
     {
         ArgumentNullException.ThrowIfNull(message);
         var parts = new List<FrontendMessagePart>(message.Contents.Count);
+        var toolNote = AgentTranscriptCodec.ReadToolTransformNote(message);
         foreach (var content in message.Contents)
         {
             var part = ToPart(content);
-            if (part is not null) parts.Add(part);
+            if (part is null) continue;
+            if (toolNote is not null && part.Kind == "tool_result") part = part with { Note = toolNote };
+            parts.Add(part);
         }
 
-        return new FrontendMessage(
-            AgentTranscriptCodec.IsContinuationFeedback(message) ? "system" : ToRole(message.Role),
-            parts);
+        if (AgentTranscriptCodec.IsContinuationFeedback(message))
+            return new FrontendMessage(
+                "continuation",
+                parts,
+                AgentTranscriptCodec.ReadContinuationAttempt(message),
+                AgentTranscriptCodec.ReadContinuationMax(message),
+                AgentTranscriptCodec.ReadContinuationReason(message));
+        return new FrontendMessage(ToRole(message.Role), parts);
     }
 
     internal static FrontendProgressContent ToProgressContent(AIContent content)

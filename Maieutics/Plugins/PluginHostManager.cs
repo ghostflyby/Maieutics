@@ -1320,8 +1320,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return PluginSettingsSchema.ToElement(merged);
     }
 
-    private (JsonElement? Schema, JsonElement? Settings) DescribeOwnPluginSettings(string pluginId)
+    private (JsonElement? Schema, JsonElement? Settings) DescribeOwnPluginSettings(
+        string pluginId,
+        string? workspaceRoot)
     {
+        if (!IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) return (null, null);
         var descriptor = FindActiveDescriptor(pluginId);
         var schema = descriptor?.SettingsSchema;
         JsonElement? settings;

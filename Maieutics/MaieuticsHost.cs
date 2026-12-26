@@ -722,7 +722,7 @@ internal sealed class FrontendPluginSurface(
             .ConfigureAwait(false);
         return grant is null
             ? null
-            : new FrontendPluginSsrFragmentGrant(grant.Token, grant.Source);
+            : new FrontendPluginSsrFragmentGrant(grant.Token, grant.Source, grant.RenderId);
     }
 
     public ValueTask RevokeSsrFragmentGrantAsync(string token)
@@ -733,6 +733,7 @@ internal sealed class FrontendPluginSurface(
 
     public async Task<FrontendPluginActorResult> InvokePluginActorAsync(
         string grantToken,
+        string renderId,
         string routePluginId,
         string specifier,
         string actor,
@@ -745,6 +746,7 @@ internal sealed class FrontendPluginSurface(
         var outcome = await manager.ForWorkspace(workspaceRoot)
             .InvokeActorAsync(
                 grantToken,
+                renderId,
                 routePluginId,
                 specifier,
                 actor,

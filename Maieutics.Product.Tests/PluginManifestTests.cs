@@ -57,6 +57,55 @@ public sealed class PluginManifestTests
     }
 
     [Fact]
+    public void ActorRequesterSelectsADeclaredWorkerAndJoinsReviewAndFingerprint()
+    {
+        const string deno = """{ "name": "@maieutics/requester", "version": "0.1.0" }""";
+        const string workers = """
+            "entrypoints": { "worker": {
+              "main": ["./main.ts"],
+              "helper": ["./helper.ts"]
+            } }
+            """;
+        var directories = new List<string>();
+        try
+        {
+            PluginDescriptor Load(string maieuticsJson)
+            {
+                var directory = CreatePluginDirectory(deno, maieuticsJson);
+                directories.Add(directory);
+                Assert.True(PluginManifest.TryLoad(directory, out var descriptor, out var error), error);
+                return descriptor ?? throw new InvalidOperationException(error);
+            }
+
+            var baseline = Load("{" + workers + "}");
+            var mainRequester = Load("{" + workers + """, "actorRequester": "main" }""");
+            var helperRequester = Load("{" + workers + """, "actorRequester": "helper" }""");
+
+            Assert.Null(baseline.ActorRequester);
+            Assert.Equal("main", mainRequester.ActorRequester);
+            Assert.Equal("helper", helperRequester.ActorRequester);
+            Assert.Contains(PluginDeclarationFingerprint.Describe(helperRequester),
+                item => item is { Kind: "actorRequester", Value: "helper" });
+            Assert.NotEqual(
+                PluginDeclarationFingerprint.Compute(baseline),
+                PluginDeclarationFingerprint.Compute(mainRequester));
+            Assert.NotEqual(
+                PluginDeclarationFingerprint.Compute(mainRequester),
+                PluginDeclarationFingerprint.Compute(helperRequester));
+
+            var invalid = CreatePluginDirectory(deno, "{" + workers + """, "actorRequester": "missing" }""");
+            directories.Add(invalid);
+            Assert.False(PluginManifest.TryLoad(invalid, out _, out var loadError));
+            Assert.Contains("actorRequester", loadError);
+        }
+        finally
+        {
+            foreach (var directory in directories)
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void RejectsDirectoriesWithoutMaieuticsJson()
     {
         var directory = CreatePluginDirectory(

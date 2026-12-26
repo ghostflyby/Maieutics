@@ -165,6 +165,8 @@ export function createRenderHandler(
       ) return Response.json({ code: "invalid_request" }, { status: 400 });
       const actorPluginId = body.actorPluginId;
       const actorGrant = body.actorGrant;
+      const actorRenderId = body.actorRenderId;
+      const actorWorkspaceRoot = body.actorWorkspaceRoot;
       if (
         actorPluginId !== undefined &&
         (path !== "/v1/vue" || typeof actorPluginId !== "string" ||
@@ -174,7 +176,20 @@ export function createRenderHandler(
         actorGrant !== undefined &&
         (typeof actorGrant !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(actorGrant))
       ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if (
+        actorRenderId !== undefined &&
+        (typeof actorRenderId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(actorRenderId))
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if (
+        actorWorkspaceRoot !== undefined &&
+        (typeof actorWorkspaceRoot !== "string" || actorWorkspaceRoot.length === 0 ||
+          actorWorkspaceRoot.length > 4096 || actorWorkspaceRoot.includes("\0") ||
+          actorPluginId === undefined)
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
       if ((actorPluginId === undefined) !== (actorGrant === undefined)) {
+        return Response.json({ code: "invalid_request" }, { status: 400 });
+      }
+      if ((actorPluginId === undefined) !== (actorRenderId === undefined)) {
         return Response.json({ code: "invalid_request" }, { status: 400 });
       }
       if (actorPluginId !== undefined && hostAccess === undefined) {
@@ -185,6 +200,8 @@ export function createRenderHandler(
         hostAccess!.actorBaseUrl,
         hostAccess!.hostToken,
         actorGrant as string,
+        actorRenderId as string,
+        actorWorkspaceRoot as string | undefined,
         hostAccess!.fetch ?? globalThis.fetch,
         request.signal,
       );
@@ -275,6 +292,8 @@ function createActorAccess(
   baseUrl: string,
   hostToken: string,
   grantToken: string,
+  renderId: string,
+  workspaceRoot: string | undefined,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
 ): SsrActorAccess {
@@ -282,6 +301,7 @@ function createActorAccess(
     `/v1/plugins/${encodeURIComponent(pluginId)}/actor-calls`,
     baseUrl,
   );
+  if (workspaceRoot !== undefined) url.searchParams.set("workspaceRoot", workspaceRoot);
   return {
     async call(request, requestSignal) {
       const body = encodeActorWireFrame({
@@ -300,6 +320,7 @@ function createActorAccess(
         headers: {
           authorization: `Bearer ${hostToken}`,
           "x-maieutics-actor-grant": grantToken,
+          "x-maieutics-actor-render": renderId,
           "content-type": ACTOR_CALL_CONTENT_TYPE,
           accept: ACTOR_RESULT_CONTENT_TYPE,
         },

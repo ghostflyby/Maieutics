@@ -245,6 +245,8 @@ interface WorkerHandle {
   extensionPoints: Set<string>;
   /** Contract identities (extension points) this worker's entry exports. */
   contractIdentities: ContractExportIdentity[];
+  /** Incremented whenever a reload, stop or restart retires this worker generation. */
+  generation: number;
   restarts: number;
   /** Cancel frames that arrived while the worker was still starting, replayed once it is
    * running. The plugin module is not loaded before that, so nothing is listening. */
@@ -364,6 +366,7 @@ export class PluginHost {
           state: State.Stopped,
           extensionPoints: new Set(),
           contractIdentities: [],
+          generation: 0,
           restarts: 0,
           pendingCancels: [],
         });
@@ -634,8 +637,27 @@ export class PluginHost {
     request: unknown,
   ): Promise<unknown> {
     const key = workerKey(pluginId, exportName);
-    this.#requireHandle(key);
+    const initial = this.#requireHandle(key);
+    const generation = initial.generation;
     await this.#ensureStarted(key);
+    if (extensionPoint === "__maieuticsActorCall") {
+      for (;;) {
+        const tail = this.#lifecycleTail;
+        await tail;
+        if (tail === this.#lifecycleTail) break;
+      }
+      const current = this.#workers.get(key);
+      if (
+        current !== initial || initial.generation !== generation ||
+        initial.state !== State.Running
+      ) {
+        const error = new Error(
+          "The plugin worker generation was retired before Actor dispatch.",
+        );
+        error.name = "ActorGrantInvalidError";
+        throw error;
+      }
+    }
     const handle = this.#requireHandle(key);
     if (handle.state !== State.Running) {
       throw new Error(
@@ -858,6 +880,7 @@ export class PluginHost {
           state: State.Stopped,
           extensionPoints: new Set(),
           contractIdentities: [],
+          generation: 0,
           restarts: 0,
           pendingCancels: [],
         };
@@ -881,6 +904,7 @@ export class PluginHost {
       }
     }
     if (handle === undefined) return;
+    handle.generation += 1;
     await this.#cascade(key);
     if (this.#disposed) return;
     // Restart the whole cascaded closure (the worker plus its transitive
@@ -920,6 +944,7 @@ export class PluginHost {
     const key = workerKey(pluginId, exportName);
     const handle = this.#workers.get(key);
     if (handle === undefined) return;
+    handle.generation += 1;
     // The cascade closes the dependents too (they cannot honor their declarations
     // without the dependency); their handles stay so a later re-approval of the
     // dependency restarts them through the upsert closure.
@@ -1376,6 +1401,7 @@ export class PluginHost {
     if (handle === undefined || handle.state === State.Stopped || handle.state === State.Failed) {
       return;
     }
+    handle.generation += 1;
     // Before the worker dies, tell every dependency it contributes to that this
     // provider is gone, so the definers drop its remote contributions (the
     // provider's change stream would otherwise hang and the value would linger).

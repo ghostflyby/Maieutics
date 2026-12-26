@@ -157,6 +157,9 @@ internal sealed record PluginDescriptor(
 
     /// <summary>Host-served SSR modules declared in the manifest's `ssrFragments` map.</summary>
     internal IReadOnlyList<PluginSsrFragmentDescriptor> SsrFragments { get; init; } = [];
+
+    /// <summary>Worker export that performs fragment Actor calls for a multi-worker plugin.</summary>
+    internal string? ActorRequester { get; init; }
 }
 
 internal sealed record AgentHookGrant(string ExportName, string Point);
@@ -494,6 +497,13 @@ internal static class PluginManifest
             error = $"Invalid 'ssrFragments' section: {exception.Message}";
             return false;
         }
+        var actorRequester = pluginManifest.ActorRequester;
+        if (actorRequester is not null &&
+            !workers.Any(worker => string.Equals(worker.ExportName, actorRequester, StringComparison.Ordinal)))
+        {
+            error = "Invalid 'actorRequester': expected one declared worker export name.";
+            return false;
+        }
         var permissions = ReadPermissions(ReadPackagePermissions(directory));
         var isolation = pluginManifest.Isolation;
         var dependencies = pluginManifest.Dependencies ?? [];
@@ -686,7 +696,8 @@ internal static class PluginManifest
             ToolResultTransformFailurePolicy = failurePolicy,
             SettingsSchema = settingsSchema,
             InspectionsTurnStopSubagents = turnStopSubagents,
-            SsrFragments = ssrFragments
+            SsrFragments = ssrFragments,
+            ActorRequester = actorRequester
         };
         error = string.Empty;
         return true;
@@ -1221,7 +1232,8 @@ internal sealed record MaieuticsManifestFile(
     JsonElement? Inspections = null,
     JsonElement? Triggers = null,
     JsonElement? SettingsSchema = null,
-    string? ToolResultTransformFailurePolicy = null);
+    string? ToolResultTransformFailurePolicy = null,
+    string? ActorRequester = null);
 
 /// <summary>The package identity file (deno.json), read for name and permissions only.</summary>
 internal sealed record PluginManifestFile(

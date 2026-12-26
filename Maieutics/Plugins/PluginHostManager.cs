@@ -687,6 +687,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     internal sealed record PluginSsrFragmentGrant(
         string Token,
+        string RenderId,
         string PluginId,
         string FragmentName,
         string Source,
@@ -776,7 +777,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     }
 
     private static string? ActorRequesterExportName(PluginDescriptor descriptor) =>
-        descriptor.Workers.Count == 1 ? descriptor.Workers[0].ExportName : null;
+        descriptor.ActorRequester ?? (descriptor.Workers.Count == 1 ? descriptor.Workers[0].ExportName : null);
 
     private Dictionary<string, long> SsrFragmentLifecyclesLock(PluginDescriptor descriptor)
     {
@@ -818,6 +819,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         {
             var grant = new PluginSsrFragmentGrant(
                 Convert.ToHexString(RandomNumberGenerator.GetBytes(24)),
+                Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
                 pluginId,
                 fragmentName,
                 source.Source,
@@ -842,11 +844,13 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     private bool TryValidateSsrFragmentGrant(
         string token,
+        string renderId,
         string routePluginId,
         out PluginSsrFragmentGrant? grant)
     {
         grant = null;
         if (!_ssrFragmentGrants.TryGetValue(token, out var found)) return false;
+        if (!string.Equals(found.RenderId, renderId, StringComparison.Ordinal)) return false;
         if (found.ExpiresAt <= _timeProvider.GetUtcNow() ||
             !string.Equals(found.PluginId, routePluginId, StringComparison.Ordinal))
         {
@@ -877,6 +881,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// with native binary values carried by the binary Actor frame.</summary>
     internal Task<ActorCallOutcome> InvokeActorAsync(
         string grantToken,
+        string renderId,
         string routePluginId,
         string specifier,
         string actor,
@@ -885,10 +890,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         byte[] argumentsGraph,
         CancellationToken cancellationToken) =>
         ForWorkspace(null).InvokeActorAsync(
-            grantToken, routePluginId, specifier, actor, method, argumentCount, argumentsGraph, cancellationToken);
+            grantToken, renderId, routePluginId, specifier, actor, method, argumentCount, argumentsGraph,
+            cancellationToken);
 
     private async Task<ActorCallOutcome> InvokeOwnActorAsync(
         string grantToken,
+        string renderId,
         string routePluginId,
         string specifier,
         string actor,
@@ -897,7 +904,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         byte[] argumentsGraph,
         CancellationToken cancellationToken)
     {
-        if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out var grant) || grant is null)
+        if (!TryValidateSsrFragmentGrant(grantToken, renderId, routePluginId, out var grant) || grant is null)
             return ActorCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
         if (specifier.Length is 0 or > 512 || actor.Length is 0 or > 128 || method.Length is 0 or > 128 ||
             argumentCount is < 0 or > 64 ||
@@ -921,7 +928,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             cancellationToken,
             _lifetime).ConfigureAwait(false);
         if (outcome.IsError) return outcome;
-        if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out _))
+        if (!TryValidateSsrFragmentGrant(grantToken, renderId, routePluginId, out _))
             return ActorCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
         return outcome;
     }

@@ -120,6 +120,14 @@ public sealed class FrontendOutputRendererTests
         using var forged = await harness.Client.PostAsJsonAsync("/v1/render/ready",
             new FrontendRendererReady(1, 1234, "not-the-child"), FrontendViewJsonContext.Default.FrontendRendererReady, budget.Token);
         Assert.Equal(HttpStatusCode.Conflict, forged.StatusCode);
+        using var forgedActor = await harness.Client.PostAsJsonAsync("/v1/render/vue",
+            new FrontendRenderMarkdown(
+                1, "forged-actor", "<template><p>forged</p></template>",
+                Vue: new FrontendVueRequest(1, "sfc"),
+                ActorPluginId: "other",
+                ActorGrant: "test-grant"),
+            FrontendViewJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.BadRequest, forgedActor.StatusCode);
         Assert.Null(harness.OutputRenderer.ProcessId);
     }
 
@@ -289,7 +297,7 @@ public sealed class FrontendOutputRendererTests
         var observation = Assert.IsAssignableFrom<Task>(harness.OutputRenderer.ProcessCompletion);
         var pending = harness.OutputRenderer.RenderAsync(new FrontendRenderMarkdown(1, "active",
                 "<script setup>while(true){}</script><template/>", Vue: new FrontendVueRequest(1, "sfc")),
-            budget.Token, vue: true);
+            budget.Token, FrontendRenderKind.Vue);
         using var process = Process.GetProcessById(pid);
         process.Kill(entireProcessTree: true);
         await observation.WaitAsync(budget.Token);
@@ -309,7 +317,7 @@ public sealed class FrontendOutputRendererTests
         await RenderAsync(harness, "Ready", budget.Token);
         var pid = Assert.IsType<int>(harness.OutputRenderer.ProcessId);
         var pending = harness.OutputRenderer.RenderAsync(new FrontendRenderMarkdown(1, "cancel",
-            "<script setup>while(true){}</script><template/>", Vue: new FrontendVueRequest(1, "sfc")), caller.Token, vue: true);
+            "<script setup>while(true){}</script><template/>", Vue: new FrontendVueRequest(1, "sfc")), caller.Token, FrontendRenderKind.Vue);
         await caller.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(budget.Token));
         Assert.Contains("After caller cancellation", (await RenderAsync(harness, "After caller cancellation", budget.Token)).Html);
@@ -327,7 +335,7 @@ public sealed class FrontendOutputRendererTests
         var pid = Assert.IsType<int>(harness.OutputRenderer.ProcessId);
         using var process = Process.GetProcessById(pid);
         var request = new FrontendRenderMarkdown(1, "shutdown", "<script setup>while(true){}</script><template/>", Vue: new FrontendVueRequest(1, "sfc"));
-        var pending = Enumerable.Range(0, 3).Select(_ => harness.OutputRenderer.RenderAsync(request, budget.Token, vue: true)).ToArray();
+        var pending = Enumerable.Range(0, 3).Select(_ => harness.OutputRenderer.RenderAsync(request, budget.Token, FrontendRenderKind.Vue)).ToArray();
         var first = harness.OutputRenderer.DisposeAsync().AsTask();
         var second = harness.OutputRenderer.DisposeAsync().AsTask();
         foreach (var operation in pending)
@@ -339,7 +347,7 @@ public sealed class FrontendOutputRendererTests
         harness.OutputRenderer.BeginShutdown();
         Assert.True(process.HasExited, "Renderer disposal must join the child before returning.");
         Assert.False(Directory.Exists(harness.OutputRenderer.ModuleDirectory));
-        var late = await Assert.ThrowsAsync<FrontendFailureException>(() => harness.OutputRenderer.RenderAsync(request, budget.Token, vue: true));
+        var late = await Assert.ThrowsAsync<FrontendFailureException>(() => harness.OutputRenderer.RenderAsync(request, budget.Token, FrontendRenderKind.Vue));
         Assert.Equal("render_unavailable", late.Code);
         Assert.Null(harness.OutputRenderer.ProcessId);
     }
@@ -516,18 +524,12 @@ public sealed class FrontendOutputRendererTests
             <template><p>{{ boom() }}</p></template>
             """;
         var failure = await Assert.ThrowsAsync<FrontendFailureException>(() =>
-            harness.OutputRenderer.RenderAsync(
-                new FrontendRenderMarkdown(
-                    1,
-                    "reply-failure",
-                    failingSource,
-                    Vue: new FrontendVueRequest(1, "sfc"),
-                    ReplyId: "reply-failure",
-                    ActorPluginId: "scope-provider",
-                    ActorGrant: "test-grant"),
-                budget.Token,
-                vue: true,
-                allowActor: true));
+            RenderFragmentAsync(
+                harness.OutputRenderer,
+                "scope-provider",
+                failingSource,
+                "reply-failure",
+                budget.Token));
         Assert.Equal("render_unavailable", failure.Code);
 
         const string fixedSource = """
@@ -539,18 +541,12 @@ public sealed class FrontendOutputRendererTests
             </script>
             <template><p>{{ count }}</p></template>
             """;
-        var repeated = await harness.OutputRenderer.RenderAsync(
-            new FrontendRenderMarkdown(
-                1,
-                "reply-failure-fixed",
-                fixedSource,
-                Vue: new FrontendVueRequest(1, "sfc"),
-                ReplyId: "reply-failure",
-                ActorPluginId: "scope-provider",
-                ActorGrant: "test-grant"),
-            budget.Token,
-            vue: true,
-            allowActor: true);
+        var repeated = await RenderFragmentAsync(
+            harness.OutputRenderer,
+            "scope-provider",
+            fixedSource,
+            "reply-failure",
+            budget.Token);
         Assert.Null(repeated.ReplyOnce);
         Assert.Contains(">0</p>", repeated.Html);
     }
@@ -572,48 +568,36 @@ public sealed class FrontendOutputRendererTests
             <template><p>Reply {{ count }}</p></template>
             """;
         const string replyId = "shared-reply-scope";
-        var firstPlugin = await harness.OutputRenderer.RenderAsync(
-            new FrontendRenderMarkdown(
-                1,
-                "scope-first",
-                source,
-                Vue: new FrontendVueRequest(1, "sfc"),
-                ReplyId: replyId,
-                ActorPluginId: "plugin-first",
-                ActorGrant: "test-grant"),
-            budget.Token, vue: true, allowActor: true);
+        var firstPlugin = await RenderFragmentAsync(
+            harness.OutputRenderer,
+            "plugin-first",
+            source,
+            replyId,
+            budget.Token);
         Assert.Equal(new[] { "load" }, firstPlugin.ReplyOnce);
         Assert.Contains("Reply 1", firstPlugin.Html);
 
-        var secondPlugin = await harness.OutputRenderer.RenderAsync(
-            new FrontendRenderMarkdown(
-                1,
-                "scope-second",
-                source,
-                Vue: new FrontendVueRequest(1, "sfc"),
-                ReplyId: replyId,
-                ActorPluginId: "plugin-second",
-                ActorGrant: "test-grant"),
-            budget.Token, vue: true, allowActor: true);
+        var secondPlugin = await RenderFragmentAsync(
+            harness.OutputRenderer,
+            "plugin-second",
+            source,
+            replyId,
+            budget.Token);
         Assert.Equal(new[] { "load" }, secondPlugin.ReplyOnce);
         Assert.Contains("Reply 1", secondPlugin.Html);
 
         var assistant = await harness.OutputRenderer.RenderAsync(
             new FrontendRenderMarkdown(1, "scope-assistant", source, ReplyId: replyId),
-            budget.Token, assistant: true);
+            budget.Token, FrontendRenderKind.Assistant);
         Assert.Equal(new[] { "load" }, assistant.ReplyOnce);
         Assert.Contains("Reply 1", assistant.Html);
 
-        var repeatedFirst = await harness.OutputRenderer.RenderAsync(
-            new FrontendRenderMarkdown(
-                1,
-                "scope-first-repeat",
-                source,
-                Vue: new FrontendVueRequest(1, "sfc"),
-                ReplyId: replyId,
-                ActorPluginId: "plugin-first",
-                ActorGrant: "test-grant"),
-            budget.Token, vue: true, allowActor: true);
+        var repeatedFirst = await RenderFragmentAsync(
+            harness.OutputRenderer,
+            "plugin-first",
+            source,
+            replyId,
+            budget.Token);
         Assert.Null(repeatedFirst.ReplyOnce);
         Assert.Contains("Reply 0", repeatedFirst.Html);
     }
@@ -629,7 +613,7 @@ public sealed class FrontendOutputRendererTests
         {
             await harness.OutputRenderer.RenderAsync(
                 new FrontendRenderMarkdown(1, "empty-reply", "plain", ReplyId: $"empty-{index}"),
-                budget.Token, assistant: true);
+                budget.Token, FrontendRenderKind.Assistant);
         }
         var field = typeof(FrontendOutputRenderer).GetField(
             "_replyOnceLedger", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -662,31 +646,23 @@ public sealed class FrontendOutputRendererTests
         const string replyId = "capacity-reply";
         for (var group = 0; group < 8; group++)
         {
-            var result = await harness.OutputRenderer.RenderAsync(
-                new FrontendRenderMarkdown(
-                    1,
-                    "capacity-render",
-                    GroupSource($"g{group}-", 64),
-                    Vue: new FrontendVueRequest(1, "sfc"),
-                    ReplyId: replyId,
-                    ActorPluginId: "capacity-plugin",
-                    ActorGrant: "test-grant"),
-                budget.Token, vue: true, allowActor: true);
+            var result = await RenderFragmentAsync(
+                harness.OutputRenderer,
+                "capacity-plugin",
+                GroupSource($"g{group}-", 64),
+                replyId,
+                budget.Token);
             Assert.Equal(64, result.ReplyOnce?.Length);
         }
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var failure = await Assert.ThrowsAsync<FrontendFailureException>(() =>
-                harness.OutputRenderer.RenderAsync(
-                    new FrontendRenderMarkdown(
-                        1,
-                        "capacity-render",
-                        GroupSource("overflow-", 1),
-                        Vue: new FrontendVueRequest(1, "sfc"),
-                        ReplyId: replyId,
-                        ActorPluginId: "capacity-plugin",
-                        ActorGrant: "test-grant"),
-                    budget.Token, vue: true, allowActor: true));
+                RenderFragmentAsync(
+                    harness.OutputRenderer,
+                    "capacity-plugin",
+                    GroupSource("overflow-", 1),
+                    replyId,
+                    budget.Token));
             Assert.Equal("render_unavailable", failure.Code);
         }
     }
@@ -704,20 +680,14 @@ public sealed class FrontendOutputRendererTests
             onServerPrefetch(() => new Promise(() => {}));
             </script><template><p>waiting</p></template>
             """;
-        FrontendRenderMarkdown Request() => new(
-            1,
-            "admission-render",
-            source,
-            Vue: new FrontendVueRequest(1, "sfc"),
-            ReplyId: "admission-reply",
-            ActorPluginId: "admission-plugin",
-            ActorGrant: "test-grant");
         using var callers = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         var admitted = Enumerable.Range(0, 8)
-            .Select(_ => harness.OutputRenderer.RenderAsync(Request(), callers.Token, vue: true, allowActor: true))
+            .Select(_ => RenderFragmentAsync(
+                harness.OutputRenderer, "admission-plugin", source, "admission-reply", callers.Token))
             .ToArray();
         var busy = await Assert.ThrowsAsync<FrontendFailureException>(() =>
-            harness.OutputRenderer.RenderAsync(Request(), deadline.Token, vue: true, allowActor: true));
+            RenderFragmentAsync(
+                harness.OutputRenderer, "admission-plugin", source, "admission-reply", deadline.Token));
         Assert.Equal("render_busy", busy.Code);
 
         await callers.CancelAsync();
@@ -780,6 +750,35 @@ public sealed class FrontendOutputRendererTests
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
             Records.Enqueue((logLevel, formatter(state, exception)));
     }
+
+    private sealed class FragmentSurface(string source) : IFrontendPluginSurface
+    {
+        public FrontendPluginGateway? GetHttpGateway() => null;
+
+        public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot) => [];
+
+        public Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+            string pluginId,
+            string fragmentName,
+            string? workspaceRoot,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<FrontendPluginSsrFragmentGrant?>(new FrontendPluginSsrFragmentGrant("test-grant", source, "test-render"));
+
+        public ValueTask PublishUiFormAsync(
+            string pluginId,
+            string? workspaceRoot,
+            CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    private static Task<FrontendRenderedMarkdown> RenderFragmentAsync(
+        FrontendOutputRenderer renderer,
+        string pluginId,
+        string source,
+        string? replyId,
+        CancellationToken cancellationToken) =>
+        new PluginFragmentRenderer(new FragmentSurface(source), renderer)
+            .RenderAsync(pluginId, "card", replyId, cancellationToken);
 
     private static async Task<FrontendRenderedMarkdown> RenderAsync(
         FrontendHarness harness, string source, CancellationToken cancellationToken)

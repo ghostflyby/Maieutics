@@ -14,8 +14,9 @@ internal sealed record PluginDeclarationReviewItem(string Kind, string Name, str
 /// <remarks>
 ///     The fingerprint covers declarations only — never module code — so editing an approved
 ///     plugin's source keeps its approval, while any change to entrypoints, permissions,
-///     dependencies, isolation, capabilities, extensions, data entries, MCP servers, triggers,
-///     or content observation revokes it. Canonicalization follows the
+///     dependencies, isolation, SSR fragments, actor requester, capabilities, extensions, data
+///     entries, MCP servers, triggers, settings schema, or content observation revokes it.
+///     Canonicalization follows the
 ///     <see cref="Mcp.McpServerDefinition.CreateGenerationKey" /> style (fixed field order,
 ///     Ordinal-sorted lists, length-prefixed UTF-8 into SHA-256), and embedded JSON data is
 ///     canonicalized recursively so formatting-only manifest edits do not revoke approval.
@@ -28,6 +29,8 @@ internal static class PluginDeclarationFingerprint
         items.Add(new("isolation", descriptor.Isolation ?? "default"));
         items.AddRange(descriptor.Workers.Select(worker => new PluginDeclarationReviewItem(
             "entrypoint", worker.ExportName, SafeAddress(worker.EntryUrl))));
+        if (descriptor.ActorRequester is { } actorRequester)
+            items.Add(new("actorRequester", "worker", actorRequester));
         items.AddRange(descriptor.Dependencies.Select(name => new PluginDeclarationReviewItem("dependency", name)));
         items.AddRange(descriptor.SsrFragments
             .OrderBy(fragment => fragment.Name, StringComparer.Ordinal)
@@ -172,6 +175,12 @@ internal static class PluginDeclarationFingerprint
             Add(worker.EntryUrl);
         }
 
+        if (descriptor.ActorRequester is { } actorRequester)
+        {
+            Add("actorRequester");
+            Add(actorRequester);
+        }
+
         if (descriptor.SsrFragments.Count > 0)
         {
             Add("ssrFragments");
@@ -285,7 +294,7 @@ internal static class PluginDeclarationFingerprint
                !descriptor.InspectionsUserInputRead && !descriptor.InspectionsAssistantOutputRead &&
                !descriptor.InspectionsToolResultTransform && !descriptor.InspectionsTurnStopSubagents &&
                descriptor.ToolResultTransformFailurePolicy == "failOpen" &&
-               descriptor.SettingsSchema is null &&
+               descriptor.SettingsSchema is null && descriptor.ActorRequester is null &&
                HasNoGrants(descriptor.Permissions);
     }
 

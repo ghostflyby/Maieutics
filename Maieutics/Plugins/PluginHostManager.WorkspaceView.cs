@@ -166,6 +166,7 @@ internal sealed partial class PluginHostManager
 
         internal async Task<ActorCallOutcome> InvokeActorAsync(
             string grantToken,
+            string renderId,
             string routePluginId,
             string specifier,
             string actor,
@@ -176,8 +177,8 @@ internal sealed partial class PluginHostManager
         {
             var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return await host.InvokeOwnActorAsync(
-                grantToken, routePluginId, specifier, actor, method, argumentCount, argumentsGraph, cancellationToken)
-                .ConfigureAwait(false);
+                grantToken, renderId, routePluginId, specifier, actor, method, argumentCount, argumentsGraph,
+                cancellationToken).ConfigureAwait(false);
         }
 
         internal Task<JsonElement?> InvokeProviderAsync(

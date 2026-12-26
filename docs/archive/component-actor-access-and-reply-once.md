@@ -40,12 +40,12 @@ the SSR worker, deadline and outstanding calls. Only the trusted adapter receive
 The worker receives a private port exposing one method, `plugin.invoke`. Keep the completion
 port separate so an Actor result cannot complete a hook.
 
-Keep [plugin HTTP](archive/architecture/decisions/0051-plugin-scoped-http-fetch.md) for
+Keep [plugin HTTP](architecture/decisions/0051-plugin-scoped-http-fetch.md) for
 resource paths, streaming bodies and standard Fetch semantics. Use the Actor bridge for
 named, structured Actor methods. Its JSON headers contain only routing, correlation and
 result-kind metadata; Actor values travel as bounded binary graphs on native binary frames.
 Tool execution and approval stay with the
-[presenter action dispatcher design](inline-tool-and-artifact-rendering.md). This proposal
+[presenter action dispatcher design](../inline-tool-and-artifact-rendering.md). This proposal
 does not add a generic tool invocation capability, a plugin iframe bridge or an arbitrary
 binary file relay.
 
@@ -53,7 +53,7 @@ binary file relay.
 
 ### Preserve successful commands and nullable results
 
-In [worker_init.ts](../deno/maieutics-plugin-sdk/worker_init.ts), a command can finish its
+In [worker_init.ts](../../deno/maieutics-plugin-sdk/worker_init.ts), a command can finish its
 work and return `undefined`. Its transport must distinguish that outcome from an explicit
 `null` and every other returned value through the component adapter. Both cases affect what
 a caller can safely retry.
@@ -84,7 +84,7 @@ metadata. The plugin host decodes and encodes one binary graph value per frame; 
 carries the opaque bytes without a JSON value round trip. Reject unknown kinds, a void result
 with a payload and a value result without one.
 
-In [mod.ts](../deno/maieutics-output-client/mod.ts), project callable members to asynchronous
+In [mod.ts](../../deno/maieutics-output-client/mod.ts), project callable members to asynchronous
 methods using `Promise<Awaited<R>>` for supported returns. Keep the documented
 `importActor<typeof pluginUi>(...)` usage. Validate Actor values with the shared bounded binary
 graph codec before dispatch and before encoding results. The graph includes binary views, maps,
@@ -101,7 +101,7 @@ Verify an invalid argument never reaches the method.
 
 ### Admit the whole render and isolate the ledger
 
-In [FrontendOutputRenderer.cs](../Maieutics/Frontend/FrontendOutputRenderer.cs), the
+In [FrontendOutputRenderer.cs](../../Maieutics/Frontend/FrontendOutputRenderer.cs), the
 per-reply semaphore currently precedes `Admit()`. Same-reply requests can wait outside both
 the eight-request limit and the 30-second budget. Use this order for every render.
 
@@ -120,8 +120,8 @@ lock across an await. A cancelled waiter releases only its reference. Remove an 
 after its final user leaves. Preserve non-empty entries for the kernel process lifetime.
 
 **Identity decision.** Keep the current conversation mapping from
-[`entry.interactionId`](../deno/maieutics-output-client/conversation.ts) to
-[`RunId`](../Maieutics/Frontend/FrontendConversationView.cs). The effective key is
+[`entry.interactionId`](../../deno/maieutics-output-client/conversation.ts) to
+[`RunId`](../../Maieutics/Frontend/FrontendConversationView.cs). The effective key is
 `(replyId, assistant | pluginId, hookKey)`. Two assistant messages in a run share the
 assistant scope. Fragments from the same plugin share its scope, so independent effects
 should use distinct keys such as `card.load` and `panel.load`. A standalone fragment's
@@ -142,10 +142,10 @@ execution slot leaks. Retain the nested 64-hook, 512-key and cross-principal ret
 
 | Owner | Required behavior |
 | --- | --- |
-| [SSR supervisor](../deno/maieutics-output-renderer/vueSsr.ts) | Create a controller per evaluation. Link it to caller cancellation, pool disposal and the five-second worker deadline. Pass its signal into every [host fetch](../deno/maieutics-output-renderer/service.ts). |
-| [Browser mount](../deno/maieutics-output-client/protectedComponent.ts) | Pass the current mount generation's signal to `ComponentActorAccess.call`. Abort on unmount, failure or replacement. Keep the 1.5-second watchdog independent of plugin work. |
-| [Kernel gateway](../Maieutics/Plugins/PluginHostManager.cs) | Issue a unique call ID, carry it in the bridge request and pass it as `cancellableCallId` to the [existing cancellation path](../Maieutics/Plugins/PluginHostConnection.cs). Bound the wait by the remaining render budget. |
-| [Requester worker](../deno/maieutics-plugin-sdk/worker_init.ts) | Use `startCall` and `finishCall`. Check cancellation before acquiring and dispatching. On abort, dispose the private temporary stub to reject pending acquisition or RPC. Release it exactly once on every terminal path. |
+| [SSR supervisor](../../deno/maieutics-output-renderer/vueSsr.ts) | Create a controller per evaluation. Link it to caller cancellation, pool disposal and the five-second worker deadline. Pass its signal into every [host fetch](../../deno/maieutics-output-renderer/service.ts). |
+| [Browser mount](../../deno/maieutics-output-client/protectedComponent.ts) | Pass the current mount generation's signal to `ComponentActorAccess.call`. Abort on unmount, failure or replacement. Keep the 1.5-second watchdog independent of plugin work. |
+| [Kernel gateway](../../Maieutics/Plugins/PluginHostManager.cs) | Issue a unique call ID, carry it in the bridge request and pass it as `cancellableCallId` to the [existing cancellation path](../../Maieutics/Plugins/PluginHostConnection.cs). Bound the wait by the remaining render budget. |
+| [Requester worker](../../deno/maieutics-plugin-sdk/worker_init.ts) | Use `startCall` and `finishCall`. Check cancellation before acquiring and dispatching. On abort, dispose the private temporary stub to reject pending acquisition or RPC. Release it exactly once on every terminal path. |
 
 Stop admitting calls before closing ports. Reject pending callers once, cancel owned work,
 observe late failures and join cleanup within the remaining budget. Preserve already reported
@@ -167,7 +167,7 @@ second mount stays usable. A late result cannot update a replacement mount.
 ### Bind the requester to an approved fragment
 
 Keep the authenticated fragment source and render routes in
-[FrontendHost.cs](../Maieutics/Frontend/FrontendHost.cs). Introduce a kernel-owned
+[FrontendHost.cs](../../Maieutics/Frontend/FrontendHost.cs). Introduce a kernel-owned
 `PluginFragmentRenderer` to resolve the declaration and issue a short-lived opaque grant.
 Replace the internal combination of `vue`, `assistant` and `allowActor` flags with an explicit
 render kind and a trusted plugin context constructed only by this path. Preserve ordinary
@@ -189,14 +189,16 @@ Markdown, assistant, template and Vue request shapes.
   access at dispatch. Keep the kernel approval check. Move requester selection out of
   `Workers.FirstOrDefault()`. Use the sole worker by default, require an explicit approved
   requester for ambiguous multi-worker plugins, and support static rendering without any
-  worker. Include new requester declarations in review and fingerprinting.
+  worker. The multi-worker declaration is `"actorRequester": "<workerName>"` in `maieutics.json`;
+  it joins the declaration review and fingerprint.
 - Keep ordinary assistant output, restored snapshots and ungranted browser mounts free of
   plugin authority. A new browser mount needs its own grant. Never reuse an SSR grant.
 
 **Compatibility.** Treat the grant change as a lockstep change to the embedded renderer and
 kernel. Reject legacy unscoped callbacks. Keep static rendering available when no Actor
-access is needed. Approval changes follow [ADR 0037](archive/architecture/decisions/0037-plugin-declaration-approval.md).
-Require a decision on the multi-worker manifest syntax before publishing that extension.
+access is needed. Approval changes follow [ADR 0037](architecture/decisions/0037-plugin-declaration-approval.md).
+Multi-worker plugins select their requester explicitly with `actorRequester`; without it their
+Actor calls remain `actor_unavailable`.
 
 **Acceptance.** Run two approved plugins with distinct grants. Verify that changing the
 route plugin, substituting a grant from another render or withdrawing approval during
@@ -206,9 +208,9 @@ requester stays stable. A fragment with no worker must still render static marku
 ### Reuse the restricted Actor runtime on private ports
 
 Typed component calls meet the adoption condition in
-[Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md). Both the SSR and browser
+[Deferred JS Actor Boundaries](../deferred-js-actor-boundaries.md). Both the SSR and browser
 workers use one
-[`createActorConnection`](../deno/maieutics-plugin-sdk/actor-runtime/core/connection.ts)
+[`createActorConnection`](../../deno/maieutics-plugin-sdk/actor-runtime/core/connection.ts)
 over `fromMessagePort(port, { peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES } })`
 at both ends before the handshake. The connection advertises only
 `plugin.invoke({ specifier, actor, method, argumentsGraph, argumentCount })`. The adapter
@@ -223,8 +225,8 @@ the affected connection. Observe connection `completion` during cleanup.
 
 Keep
 batched DOM commands, heartbeat, private completion messages and native Fetch streams on
-their existing paths. Preserve [browser isolation](archive/architecture/decisions/0059-shared-browser-presentation-and-owned-component-workers.md)
-and the [Actor connection lifecycle](archive/architecture/decisions/0053-browser-actor-connections.md).
+their existing paths. Preserve [browser isolation](architecture/decisions/0059-shared-browser-presentation-and-owned-component-workers.md)
+and the [Actor connection lifecycle](architecture/decisions/0053-browser-actor-connections.md).
 Never retry an Actor operation over a fallback transport.
 
 **Release order.** Land the result envelope with both readers and writers together. Move
@@ -244,6 +246,6 @@ embedded renderer and kernel together so neither side interprets an older wire s
 - Before granting browser access, run Web and VS Code component tests with real workers.
   Cover port transfer, revoked grants, stale generations, quota overflow, unmount during
   dispatch and independent mounts. Verify that the bundles contain no host-only adapters.
-- Update the [rendering guide](guides/rendering.md) and [plugin contract](guides/plugin-api.md)
+- Update the [rendering guide](../guides/rendering.md) and [plugin contract](../guides/plugin-api.md)
   with the chosen identity, result types and retry semantics. Keep browser grants disabled
   until both hosts pass the authorization and teardown checks.

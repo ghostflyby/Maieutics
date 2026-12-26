@@ -1042,15 +1042,15 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             FrontendCoreJsonContext.Default.FrontendCapabilities);
     }
 
-    private Task HandleRenderMarkdown(HttpContext context) => HandleRender(context, template: false);
+    private Task HandleRenderMarkdown(HttpContext context) => HandleRender(context, FrontendRenderKind.Markdown);
 
-    private Task HandleRenderTemplate(HttpContext context) => HandleRender(context, template: true);
+    private Task HandleRenderTemplate(HttpContext context) => HandleRender(context, FrontendRenderKind.Template);
 
-    private Task HandleRenderVue(HttpContext context) => HandleRender(context, template: false, vue: true);
+    private Task HandleRenderVue(HttpContext context) => HandleRender(context, FrontendRenderKind.Vue);
 
-    private Task HandleRenderAssistant(HttpContext context) => HandleRender(context, template: false, assistant: true);
+    private Task HandleRenderAssistant(HttpContext context) => HandleRender(context, FrontendRenderKind.Assistant);
 
-    private async Task HandleRender(HttpContext context, bool template, bool vue = false, bool assistant = false)
+    private async Task HandleRender(HttpContext context, FrontendRenderKind kind)
     {
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             limit.MaxRequestBodySize = 2 * 1024 * 1024;
@@ -1059,7 +1059,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         await GuardAsync(context, async () => Results.Json(
             await (_outputRenderer ?? throw new FrontendFailureException(
                 "render_unavailable", "This server does not expose Markdown rendering."))
-                .RenderAsync(request, context.RequestAborted, template, vue, assistant).ConfigureAwait(false),
+                .RenderAsync(request, context.RequestAborted, kind).ConfigureAwait(false),
             FrontendViewJsonContext.Default.FrontendRenderedMarkdown));
     }
 

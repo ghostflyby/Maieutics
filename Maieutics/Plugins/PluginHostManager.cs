@@ -776,7 +776,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     }
 
     private static string? ActorRequesterExportName(PluginDescriptor descriptor) =>
-        descriptor.Workers.Count == 1 ? descriptor.Workers[0].ExportName : null;
+        descriptor.ActorRequester ?? (descriptor.Workers.Count == 1 ? descriptor.Workers[0].ExportName : null);
 
     private Dictionary<string, long> SsrFragmentLifecyclesLock(PluginDescriptor descriptor)
     {

@@ -28,6 +28,8 @@ internal static class PluginDeclarationFingerprint
         items.Add(new("isolation", descriptor.Isolation ?? "default"));
         items.AddRange(descriptor.Workers.Select(worker => new PluginDeclarationReviewItem(
             "entrypoint", worker.ExportName, SafeAddress(worker.EntryUrl))));
+        if (descriptor.ActorRequester is { } actorRequester)
+            items.Add(new("actorRequester", "worker", actorRequester));
         items.AddRange(descriptor.Dependencies.Select(name => new PluginDeclarationReviewItem("dependency", name)));
         items.AddRange(descriptor.SsrFragments
             .OrderBy(fragment => fragment.Name, StringComparer.Ordinal)
@@ -172,6 +174,12 @@ internal static class PluginDeclarationFingerprint
             Add(worker.EntryUrl);
         }
 
+        if (descriptor.ActorRequester is { } actorRequester)
+        {
+            Add("actorRequester");
+            Add(actorRequester);
+        }
+
         if (descriptor.SsrFragments.Count > 0)
         {
             Add("ssrFragments");
@@ -285,7 +293,7 @@ internal static class PluginDeclarationFingerprint
                !descriptor.InspectionsUserInputRead && !descriptor.InspectionsAssistantOutputRead &&
                !descriptor.InspectionsToolResultTransform && !descriptor.InspectionsTurnStopSubagents &&
                descriptor.ToolResultTransformFailurePolicy == "failOpen" &&
-               descriptor.SettingsSchema is null &&
+               descriptor.SettingsSchema is null && descriptor.ActorRequester is null &&
                HasNoGrants(descriptor.Permissions);
     }
 

@@ -13,7 +13,7 @@ This reference documents the complete public plugin contract supported by the Ma
 
 A Maieutics plugin is a directory containing a `maieutics.json` manifest and an optional `deno.json` package file.
 
-- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `ssrFragments`, `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
+- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `ssrFragments`, `actorRequester`, `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
 - **`deno.json`** (package metadata and Deno runtime permissions): declares `name`, `imports`, and `permissions.default` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`). Exports in `deno.json` never start workers; only `maieutics.json` entrypoints do.
 - **Namespace**: Third-party plugin directory names cannot use the reserved `builtin:` prefix. Built-in plugins materialized by the kernel carry `builtin:<id>` identifiers (`builtin:agents-md`, `builtin:output-target`, `builtin:compaction`, `builtin:session-title`, `builtin:subagent-profiles`).
 - **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any change to entrypoints, capabilities, extensions, inspections, settingsSchema, toolResultTransformFailurePolicy, MCP servers, or Deno permissions changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
@@ -92,6 +92,7 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
 | `settingsSchema` | `object` | Optional bounded JSON Schema subset for declarative plugin settings: object/array/string/number/integer/boolean/null, properties, required, additionalProperties, items, default, enum, minimum, maximum, maxLength, description, title, writeOnly. Defaults fill missing keys, invalid settings fall back with diagnostics, and `writeOnly` values stay available to the worker but are masked from management/status snapshots. |
 | `dependencies` | `string[]` | Declared plugin package dependencies for cross-plugin Actor/service interop. |
 | `ssrFragments` | `Record<string, string>` | Named SSR Vue components at plugin-root-relative paths. The host exposes only declared files, for approved plugins, and includes the declaration in the approval fingerprint. |
+| `actorRequester` | `string` | Worker export name that dispatches fragment Actor calls for a multi-worker plugin. Must name a declared worker export; joins the approval review and fingerprint. Single-worker plugins default to their sole worker. |
 | `isolation` | `string` | Worker isolation mode. |
 | `triggers` | `object[]` | Declarative activation triggers. |
 
@@ -244,8 +245,10 @@ declaration, fragment, active plugin generation and permitted targets (the plugi
 its approved direct dependencies). The grant stays in the renderer adapter; the
 `/v1/plugins/{pluginId}/actor-calls` route requires it in addition to frontend authentication. It
 is revoked when the render ends and becomes stale on reload, disablement or approval withdrawal.
-A single-worker plugin uses that worker as the requester; a multi-worker plugin has no implicit
-Actor requester and remains unavailable until an explicit, approved requester declaration exists.
+A single-worker plugin uses that worker as the requester. A multi-worker plugin selects one
+explicitly with `"actorRequester": "<workerName>"` in `maieutics.json`; the declaration is
+reviewed and fingerprinted with the rest of the plugin declaration. A multi-worker plugin without
+that declaration has no requester and Actor calls remain unavailable.
 Actor calls are bounded by the render budget and the mount lifetime; cancellation is cooperative
 and an accepted method cannot be undone. Retrying an unknown Actor outcome can repeat side
 effects, so persistent mutations should use a business-level idempotency key.

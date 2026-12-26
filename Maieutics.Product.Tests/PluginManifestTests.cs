@@ -57,6 +57,37 @@ public sealed class PluginManifestTests
     }
 
     [Fact]
+    public void ActorRequesterSelectsADeclaredWorkerAndJoinsReviewAndFingerprint()
+    {
+        const string deno = """{ "name": "@maieutics/requester", "version": "0.1.0" }""";
+        const string workers = """
+            "entrypoints": { "worker": {
+              "main": ["./main.ts"],
+              "helper": ["./helper.ts"]
+            } }
+            """;
+        var baseline = LoadPlugin(deno, "{" + workers + "}");
+        var mainRequester = LoadPlugin(deno, "{" + workers + """, "actorRequester": "main" }""");
+        var helperRequester = LoadPlugin(deno, "{" + workers + """, "actorRequester": "helper" }""");
+
+        Assert.Null(baseline.ActorRequester);
+        Assert.Equal("main", mainRequester.ActorRequester);
+        Assert.Equal("helper", helperRequester.ActorRequester);
+        Assert.Contains(PluginDeclarationFingerprint.Describe(helperRequester),
+            item => item is { Kind: "actorRequester", Value: "helper" });
+        Assert.NotEqual(
+            PluginDeclarationFingerprint.Compute(baseline),
+            PluginDeclarationFingerprint.Compute(mainRequester));
+        Assert.NotEqual(
+            PluginDeclarationFingerprint.Compute(mainRequester),
+            PluginDeclarationFingerprint.Compute(helperRequester));
+
+        var invalid = CreatePluginDirectory(deno, "{" + workers + """, "actorRequester": "missing" }""");
+        Assert.False(PluginManifest.TryLoad(invalid, out _, out var error));
+        Assert.Contains("actorRequester", error);
+    }
+
+    [Fact]
     public void RejectsDirectoriesWithoutMaieuticsJson()
     {
         var directory = CreatePluginDirectory(

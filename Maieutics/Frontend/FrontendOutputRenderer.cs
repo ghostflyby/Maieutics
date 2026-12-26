@@ -13,6 +13,16 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Frontend;
 
+/// <summary>The request shape selected by the frontend route or the trusted fragment adapter.</summary>
+internal enum FrontendRenderKind
+{
+    Markdown,
+    Template,
+    Vue,
+    Assistant,
+    PluginFragment
+}
+
 /// <summary>Owns the lazy, offline Deno rendering child independently of Agent runs and frontend connections.</summary>
 internal sealed class FrontendOutputRenderer(
     FrontendOptions frontend,
@@ -105,9 +115,28 @@ internal sealed class FrontendOutputRenderer(
     }
 
     internal async Task<FrontendRenderedMarkdown> RenderAsync(
-        FrontendRenderMarkdown request, CancellationToken cancellationToken, bool template = false, bool vue = false, bool assistant = false,
-        bool allowActor = false)
+        FrontendRenderMarkdown request,
+        CancellationToken cancellationToken,
+        FrontendRenderKind kind = FrontendRenderKind.Markdown,
+        PluginFragmentRenderer.TrustedPluginContext? pluginContext = null)
     {
+        if (!Enum.IsDefined(kind))
+            throw new FrontendFailureException("invalid_request", "Invalid Markdown render request.");
+        if ((kind == FrontendRenderKind.PluginFragment) != (pluginContext is not null))
+            throw new FrontendFailureException("invalid_request", "Invalid render context.");
+        if (pluginContext is { } trusted &&
+            (trusted.PluginId is not { Length: > 0 and <= 128 } ||
+             trusted.PluginId.Any(character =>
+                 !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-') ||
+             trusted.GrantToken is not { Length: > 0 and <= 256 } ||
+             trusted.GrantToken.Any(character =>
+                 !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')))
+            throw new FrontendFailureException("invalid_request", "Invalid actor access grant.");
+        if (request.ActorPluginId is not null || request.ActorGrant is not null)
+            throw new FrontendFailureException("invalid_request", "Invalid actor access scope.");
+        var template = kind == FrontendRenderKind.Template;
+        var vue = kind is FrontendRenderKind.Vue or FrontendRenderKind.PluginFragment;
+        var assistant = kind == FrontendRenderKind.Assistant;
         if (request.Version != 1 || request.DocumentId is not { Length: > 0 and <= 64 } ||
             !char.IsAsciiLetter(request.DocumentId[0]) ||
             request.DocumentId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_') ||
@@ -120,7 +149,7 @@ internal sealed class FrontendOutputRenderer(
         if ((request.Progressive is true && !assistant) || (request.CompileOnly is true && request.Progressive is not true))
             throw new FrontendFailureException("invalid_request", "Invalid progressive rendering request.");
         if (request.ReplyId is not null &&
-            (!(assistant || (vue && allowActor && request.ActorPluginId is not null)) ||
+            (!(assistant || kind == FrontendRenderKind.PluginFragment) ||
              request.ReplyId is not { Length: > 0 and <= 64 } ||
              !char.IsAsciiLetterOrDigit(request.ReplyId[0]) ||
              request.ReplyId.Any(character =>
@@ -128,17 +157,6 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid reply identity.");
         if (request.ReplyId is null && request.ReplyOnce is not null)
             throw new FrontendFailureException("invalid_request", "Reply hooks require a reply identity.");
-        if (request.ActorPluginId is not null &&
-            (!vue || assistant || !allowActor || request.ActorPluginId is not { Length: > 0 and <= 128 } ||
-             request.ActorPluginId.Any(character =>
-                 !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-')))
-            throw new FrontendFailureException("invalid_request", "Invalid actor access scope.");
-        if (request.ActorPluginId is null
-                ? request.ActorGrant is not null
-                : request.ActorGrant is not { Length: > 0 and <= 256 } ||
-                  request.ActorGrant.Any(character =>
-                      !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
-            throw new FrontendFailureException("invalid_request", "Invalid actor access grant.");
         var lifetime = Admit();
         ReplyOnceLease? replyLease = null;
         var entered = false;
@@ -150,8 +168,8 @@ internal sealed class FrontendOutputRenderer(
                 cancellationToken, lifetime, budget.Token);
             if (request.ReplyId is { } replyId)
             {
-                var scope = request.ActorPluginId is { } pluginId
-                    ? $"plugin:{pluginId}"
+                var scope = pluginContext is { } context
+                    ? $"plugin:{context.PluginId}"
                     : "assistant";
                 replyLease = await _replyOnceLedger.AcquireAsync(
                     new ReplyOnceKey(replyId, scope), operation.Token).ConfigureAwait(false);
@@ -175,11 +193,24 @@ internal sealed class FrontendOutputRenderer(
                 if (generation is not { Exited: false, Stopping: false, Port: { } readyPort }) throw Unavailable();
                 port = readyPort;
             }
-            var endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
+            var endpoint = kind switch
+            {
+                FrontendRenderKind.Assistant => "assistant",
+                FrontendRenderKind.Vue or FrontendRenderKind.PluginFragment => "vue",
+                FrontendRenderKind.Template => "template",
+                _ => "markdown"
+            };
+            var serviceRequest = pluginContext is { } trustedContext
+                ? request with
+                {
+                    ActorPluginId = trustedContext.PluginId,
+                    ActorGrant = trustedContext.GrantToken
+                }
+                : request;
             using var message = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/{endpoint}");
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", generation.Nonce);
             message.Content = JsonContent.Create(
-                replyLease is null ? request : request with { ReplyOnce = replyLease.Completed() },
+                replyLease is null ? serviceRequest : serviceRequest with { ReplyOnce = replyLease.Completed() },
                 FrontendViewJsonContext.Default.FrontendRenderMarkdown);
             using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
@@ -435,25 +466,6 @@ internal sealed class FrontendOutputRenderer(
             }
         }
     }
-
-    internal Task<FrontendRenderedMarkdown> RenderPluginFragmentAsync(
-        string pluginId,
-        string source,
-        string? replyId,
-        string grantToken,
-        CancellationToken cancellationToken) =>
-        RenderAsync(
-            new FrontendRenderMarkdown(
-                1,
-                "plugin-ssr-fragment",
-                source,
-                Vue: new FrontendVueRequest(1, "sfc"),
-                ActorPluginId: pluginId,
-                ActorGrant: grantToken,
-                ReplyId: replyId),
-            cancellationToken,
-            vue: true,
-            allowActor: true);
 
     private async Task<Generation> AcquireGenerationAsync(CancellationToken cancellationToken)
     {

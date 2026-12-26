@@ -271,6 +271,149 @@ public sealed class PluginHostInvokeTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task MultiWorkerActorBridgeUsesTheExplicitApprovedRequesterWorker()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+        var pluginsRoot = await CreateActorPluginRootAsync(
+            """
+            {
+              "isolation": "auto",
+              "entrypoints": { "worker": {
+                "helper": ["./helper.ts"],
+                "main": ["./mod.ts"]
+              } },
+              "actorRequester": "main",
+              "ssrFragments": { "card": "./card.vue" }
+            }
+            """,
+            deadline.Token);
+        try
+        {
+            await using var harness = await CreateHarnessAsync(
+                pluginsRoot,
+                deadline.Token,
+                approvalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
+            var pluginId = Path.GetFileName(pluginsRoot);
+            var grant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
+            Assert.NotNull(grant);
+            var call = harness.Manager.InvokeActorAsync(
+                grant.Token,
+                pluginId,
+                "@maieutics/probe/main",
+                "math",
+                "double",
+                1,
+                [1, 2, 3],
+                deadline.Token);
+            if (call.IsCompleted)
+            {
+                var early = await call;
+                Assert.Fail($"actor bridge stopped before host.invoke: {early.Code}: {early.Message}");
+            }
+            var (header, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
+            Assert.Equal("main", header.ExportName);
+            QueueActorResult(harness.Host, Assert.IsType<string>(header.CorrelationId), "value", [42]);
+            var outcome = await call;
+            Assert.False(outcome.IsError, outcome.Message);
+            Assert.Equal("value", outcome.Kind);
+        }
+        finally
+        {
+            if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, recursive: true);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task MultiWorkerActorBridgeWithoutARequesterFailsClosedWhileTheFragmentRemainsReadable()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+        var pluginsRoot = await CreateActorPluginRootAsync(
+            """
+            {
+              "isolation": "auto",
+              "entrypoints": { "worker": {
+                "main": ["./mod.ts"],
+                "helper": ["./helper.ts"]
+              } },
+              "ssrFragments": { "card": "./card.vue" }
+            }
+            """,
+            deadline.Token);
+        try
+        {
+            await using var harness = await CreateHarnessAsync(
+                pluginsRoot,
+                deadline.Token,
+                approvalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
+            var pluginId = Path.GetFileName(pluginsRoot);
+            var fragment = await harness.Manager.GetSsrFragmentAsync(pluginId, "card", deadline.Token);
+            Assert.NotNull(fragment);
+            Assert.Equal("<template><p>card</p></template>", fragment.Source);
+            var grant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
+            Assert.NotNull(grant);
+            var outcome = await harness.Manager.InvokeActorAsync(
+                grant.Token,
+                pluginId,
+                "@maieutics/probe/main",
+                "math",
+                "double",
+                1,
+                [1, 2, 3],
+                deadline.Token);
+            Assert.True(outcome.IsError);
+            Assert.Equal("actor_unavailable", outcome.Code);
+        }
+        finally
+        {
+            if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, recursive: true);
+        }
+    }
+
+    private static async Task<string> CreateActorPluginRootAsync(
+        string maieuticsJson,
+        CancellationToken cancellationToken)
+    {
+        var pluginsRoot = Path.Combine(Path.GetTempPath(), $"mc-actor-bridge-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(pluginsRoot);
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(pluginsRoot, "deno.json"),
+                """
+                {
+                  "name": "@maieutics/probe",
+                  "version": "0.1.0",
+                  "exports": { "./main": "./mod.ts" },
+                  "permissions": { "default": { "read": ["./"] } }
+                }
+                """,
+                cancellationToken);
+            await File.WriteAllTextAsync(
+                Path.Combine(pluginsRoot, "maieutics.json"), maieuticsJson, cancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(pluginsRoot, "mod.ts"), "export {};", cancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(pluginsRoot, "helper.ts"), "export {};", cancellationToken);
+            await File.WriteAllTextAsync(
+                Path.Combine(pluginsRoot, "card.vue"),
+                "<template><p>card</p></template>",
+                cancellationToken);
+            return pluginsRoot;
+        }
+        catch
+        {
+            if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, recursive: true);
+            throw;
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task InvokeErrorResponseCompletesWithTheTypedFailure()
     {
         if (OperatingSystem.IsWindows())

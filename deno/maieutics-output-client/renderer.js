@@ -556,9 +556,10 @@ export function createRenderer(
     }
   };
   const updateCopyButtons = (root) => {
+    const label = t(messages.copyCode);
     for (const button of root.querySelectorAll("button.code-copy[data-code-copy]")) {
-      button.textContent = t(messages.copyCode);
-      button.setAttribute("aria-label", t(messages.copyCode));
+      if (button.textContent !== label) button.textContent = label;
+      if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
     }
   };
   const ensureCssStyle = (root, css) => {
@@ -575,6 +576,7 @@ export function createRenderer(
   const ensureRendered = (root, html, reuse) => {
     const next = document.createElement("div");
     next.innerHTML = html;
+    updateCopyButtons(next);
     let rendered = reuse
       ? [...root.children].find((child) =>
         child instanceof HTMLDivElement && child.hasAttribute("data-maieutics-rendered")
@@ -586,6 +588,29 @@ export function createRenderer(
     }
     reconcileChildren(rendered, next.childNodes);
     return rendered;
+  };
+  const insertBeforeStylesheet = (root, node) => {
+    const stylesheet = [...root.children].find((child) =>
+      child instanceof Element && child.hasAttribute("data-maieutics-output-stylesheet")
+    );
+    if (stylesheet) root.insertBefore(node, stylesheet);
+    else root.append(node);
+  };
+  const commitFallbackContent = (target, source) => {
+    if (source.shadowRoot && !target.shadowRoot) {
+      target.replaceWith(source);
+      return source;
+    }
+    const root = target.shadowRoot ?? target;
+    const sourceRoot = source.shadowRoot ?? source;
+    const stylesheet = syncOutputStylesheet(root, stylesheetUrl);
+    const nodes = [...sourceRoot.childNodes].filter((child) =>
+      !(child instanceof Element && child.hasAttribute("data-maieutics-output-stylesheet"))
+    ).map((child) => child.cloneNode(true));
+    reconcileChildren(root, nodes, stylesheet ? new Set([stylesheet]) : undefined);
+    if (stylesheet && stylesheet.parentNode !== root) root.append(stylesheet);
+    target.style.cssText = source.style.cssText;
+    return target;
   };
   const forgetPending = (id, cancel) => {
     for (const [requestId, request] of pending) {
@@ -693,35 +718,31 @@ export function createRenderer(
           ...(incomplete ? [t(messages.incomplete)] : []),
           ...details,
         ].join("\n");
-        root.appendChild(note);
+        insertBeforeStylesheet(root, note);
         diagnostics.set(request.node, note);
       }
     };
     const fallback = () => {
       releaseRegion(state.regions.get(request.node));
       state.regions.delete(request.node);
-      const root = request.node.shadowRoot ?? request.node;
-      const stylesheet = syncOutputStylesheet(root, stylesheetUrl);
+      const oldRoot = request.node.shadowRoot ?? request.node;
       diagnostics.get(request.node)?.remove();
       diagnostics.delete(request.node);
-      const oldRetry = [...root.children].find((child) =>
+      const oldRetry = [...oldRoot.children].find((child) =>
         child instanceof Element && child.hasAttribute("data-render-retry")
       );
       oldRetry?.remove();
-      if (request.node !== request.fallback) {
-        const source = request.fallback.shadowRoot ?? request.fallback;
-        const nodes = [...source.childNodes].filter((child) =>
-          !(child instanceof Element && child.hasAttribute("data-maieutics-output-stylesheet"))
-        ).map((child) => child.cloneNode(true));
-        reconcileChildren(root, nodes, stylesheet ? new Set([stylesheet]) : undefined);
-        request.node.style.cssText = request.fallback.style.cssText;
-        if (request.fallback.dataset.nativeRenderError !== undefined) {
-          request.node.dataset.nativeRenderError = request.fallback.dataset.nativeRenderError;
-        } else {
-          delete request.node.dataset.nativeRenderError;
-        }
+      if (request.node === request.fallback) {
+        const stylesheet = syncOutputStylesheet(oldRoot, stylesheetUrl);
+        if (stylesheet && stylesheet.parentNode !== oldRoot) oldRoot.append(stylesheet);
+      } else {
+        request.node = commitFallbackContent(request.node, request.fallback);
       }
-      if (stylesheet && stylesheet.parentNode !== root) root.append(stylesheet);
+      if (request.fallback.dataset.nativeRenderError !== undefined) {
+        request.node.dataset.nativeRenderError = request.fallback.dataset.nativeRenderError;
+      } else {
+        delete request.node.dataset.nativeRenderError;
+      }
       delete request.node.dataset.renderEngine;
       state.regions.set(request.node, {
         mode: request.mode,
@@ -758,11 +779,7 @@ export function createRenderer(
           });
         }, { signal: state.lifetime.signal });
         notice.append(label, retry);
-        const stylesheet = [...root.children].find((child) =>
-          child instanceof Element && child.hasAttribute("data-maieutics-output-stylesheet")
-        );
-        if (stylesheet) root.insertBefore(notice, stylesheet);
-        else root.append(notice);
+        insertBeforeStylesheet(request.node.shadowRoot ?? request.node, notice);
       }
       onCommit(request.outputId);
       acknowledge("native");
@@ -840,7 +857,8 @@ export function createRenderer(
     }
     rememberCodeTabs(state.element, state);
     const root = request.node.shadowRoot ?? request.node;
-    const reuseRendered = previousRegion !== undefined && previousRegion.fallback !== true &&
+    const reuseRendered = !component && previousRegion !== undefined &&
+      previousRegion.fallback !== true && !previousRegion.component &&
       previousRegion.dispose === undefined && request.node.dataset.renderEngine === "ssr";
     releaseRegion(state.regions.get(request.node));
     state.regions.delete(request.node);
@@ -852,7 +870,6 @@ export function createRenderer(
       request.node.style.removeProperty("white-space");
     }
     delete request.node.dataset.nativeRenderError;
-    updateCopyButtons(rendered);
     restoreCodeTabs(rendered, state);
     const interactions = new AbortController();
     rendered.addEventListener("click", (event) => {
@@ -912,6 +929,7 @@ export function createRenderer(
       interactions,
       ready: false,
       mounting: !!component,
+      component: !!component,
       text: request.text,
       setupKey: message.vue?.setupKey,
       css: message.css,
@@ -1105,14 +1123,25 @@ export function createRenderer(
           const keepMount = previous?.mounting && assistant && previous.mode === mode &&
             blocks[index].startsWith(previous.text);
           if (keepMount) previous.text = blocks[index];
-          if (!reply || (!previous?.ready && !keepMount)) {
+          if (!reply) {
+            releaseRegion(previous);
+            regions.delete(node);
+            if (previous?.ready) {
+              target = commitFallbackContent(node, fallback);
+            } else {
+              node.replaceWith(fallback);
+              target = fallback;
+            }
+            regions.set(target, { mode, key, ready: true });
+            continue;
+          }
+          if (!previous?.ready && !keepMount) {
             releaseRegion(previous);
             regions.delete(node);
             node.replaceWith(fallback);
             target = fallback;
             regions.set(target, { mode, key, ready: true, fallback: true });
           }
-          if (!reply) continue;
           const region = regions.get(target);
           region.requestRevision = revision;
           const documentId = state.documents[index] ??= `md-${crypto.randomUUID()}`;

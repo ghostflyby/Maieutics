@@ -65,6 +65,18 @@ const events = new Set(
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
+function captureStyle(element: HTMLElement, keys: readonly string[]) {
+  return new Map(keys.map((key) => [key, {
+    value: element.style.getPropertyValue(key),
+    priority: element.style.getPropertyPriority(key),
+  }]));
+}
+function restoreStyle(element: HTMLElement, styles: ReturnType<typeof captureStyle>): void {
+  for (const [key, style] of styles) {
+    if (style.value) element.style.setProperty(key, style.value, style.priority);
+    else element.style.removeProperty(key);
+  }
+}
 function safeUrl(value: string, image = false) {
   return image
     ? /^(blob:|data:image\/(?:png|jpeg|webp|gif)[;,])/.test(value)
@@ -200,6 +212,26 @@ export class ProtectedComponents {
     const lifetime = new AbortController();
     const joined = AbortSignal.any([signal, lifetime.signal]);
     const original = [...container.childNodes].map((node) => node.cloneNode(true));
+    const boundary = container.getRootNode() instanceof ShadowRoot
+      ? (container.getRootNode() as ShadowRoot).host as HTMLElement
+      : container;
+    const containerStyles = captureStyle(container, [
+      "contain",
+      "isolation",
+      "overflow",
+      "max-height",
+    ]);
+    const boundaryStyles = captureStyle(boundary, [
+      "position",
+      "inset",
+      "margin",
+      "transform",
+      "z-index",
+      "max-width",
+      "overflow",
+      "contain",
+      "max-height",
+    ]);
     let worker: ComponentChannel | undefined,
       generation = 0,
       serial = 0,
@@ -243,9 +275,6 @@ export class ProtectedComponents {
       );
     };
     constrain();
-    const boundary = container.getRootNode() instanceof ShadowRoot
-      ? (container.getRootNode() as ShadowRoot).host as HTMLElement
-      : container;
     for (
       const [key, value] of Object.entries({
         position: "relative",
@@ -516,6 +545,8 @@ export class ProtectedComponents {
       stopWorker();
       this.instances.delete(dispose);
       container.dataset.vueState = "disposed";
+      restoreStyle(container, containerStyles);
+      restoreStyle(boundary, boundaryStyles);
     };
     dispose.state = () => failed ? "failed" : "mounted";
     if (progressive) {

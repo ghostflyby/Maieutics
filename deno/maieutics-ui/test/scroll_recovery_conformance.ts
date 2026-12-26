@@ -248,6 +248,69 @@ export async function checkAnchoredReading(artifact: {
         !root.querySelector(".mui-latest") &&
         viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2 &&
         geometryApplied(root),
+      "returning to latest before near-bottom anchor test failed",
+    );
+    const nearGate = Promise.withResolvers<void>();
+    restored = nearGate;
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -30 }));
+    viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight - 40);
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    viewport.dispatchEvent(new Event("scrollend"));
+    await guarded(nearGate.promise, "small upward scroll did not settle its anchor");
+    await waitFor(() => geometryApplied(root), "near-bottom history did not settle geometry");
+    await nextTick();
+    const nearBounds = viewport.getBoundingClientRect();
+    const nearRows = [...root.querySelectorAll<HTMLElement>(".mui-row[data-entry-id]")].sort(
+      (left, right) => Number(left.dataset.ordinal) - Number(right.dataset.ordinal),
+    );
+    const nearVisible = nearRows.filter((row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > nearBounds.top + 1 && bounds.top < nearBounds.bottom - 1;
+    });
+    const nearAnchor = nearVisible.find((row) =>
+      nearRows.some((other) => Number(other.dataset.ordinal) < Number(row.dataset.ordinal))
+    );
+    assert(nearAnchor, "near-bottom view has no anchored message with an earlier row");
+    const nearAnchorId = nearAnchor.dataset.entryId;
+    const nearAnchorOrdinal = Number(nearAnchor.dataset.ordinal);
+    assert(nearAnchorId, "near-bottom anchor has no identity");
+    const nearEarlier = nearRows.filter((row) =>
+      Number(row.dataset.ordinal) < nearAnchorOrdinal && row.dataset.entryId !== undefined
+    ).at(-1);
+    assert(nearEarlier?.dataset.entryId, "near-bottom anchor has no mounted earlier row");
+    const nearEarlierId = nearEarlier.dataset.entryId;
+    const nearRemaining = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    assert(
+      nearRemaining > 2 && nearRemaining < 60,
+      `near-bottom fixture has unexpected remaining extent ${nearRemaining}`,
+    );
+    const nearAnchorTop = nearAnchor.getBoundingClientRect().top - nearBounds.top;
+    updateEntry(nearEarlierId, "Near bottom expansion line\n".repeat(40));
+    await waitFor(
+      () =>
+        root.querySelector(`[data-entry-id="${nearEarlierId}"] .mui-text`)?.textContent?.includes(
+            "Near bottom expansion",
+          ) === true && geometryApplied(root),
+      "near-bottom earlier row expansion did not finish measuring",
+    );
+    await nextTick();
+    const nearCurrent = root.querySelector<HTMLElement>(`[data-entry-id="${nearAnchorId}"]`);
+    assert(nearCurrent, "near-bottom anchor row was replaced");
+    const nearCurrentTop = nearCurrent.getBoundingClientRect().top - nearBounds.top;
+    assert(
+      Math.abs(nearCurrentTop - nearAnchorTop) <= 2,
+      `near-bottom growth moved the visible anchor from ${nearAnchorTop} to ${nearCurrentTop}`,
+    );
+    assert(root.querySelector(".mui-latest"), "near-bottom history resumed following");
+    viewport.scrollTop = viewport.scrollHeight;
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    await waitFor(
+      () =>
+        !root.querySelector(".mui-latest") &&
+        viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2 &&
+        geometryApplied(root),
       "returning to latest did not restore following",
     );
     const followingRows = [...root.querySelectorAll<HTMLElement>(".mui-row[data-entry-id]")]
@@ -274,6 +337,7 @@ export async function checkAnchoredReading(artifact: {
     assert(!root.querySelector(".mui-latest"), "following expansion left history mode active");
     return [
       "earlier row height changes keep the visible history anchor and viewport offset",
+      "near-bottom history anchoring is not clamped by an unflushed virtual extent",
       "following mode keeps the measured live end visible when an earlier row grows",
     ];
   } finally {

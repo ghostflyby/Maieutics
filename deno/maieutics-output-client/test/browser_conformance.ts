@@ -1350,13 +1350,22 @@ async function vueTransitionResetsContainer(api: OutputClient): Promise<void> {
     },
     mountVueIsland(element) {
       mounts++;
+      const boundary = element.getRootNode() instanceof ShadowRoot
+        ? (element.getRootNode() as ShadowRoot).host as HTMLElement
+        : element;
       element.style.contain = "layout style paint";
       element.style.overflow = "auto";
       element.style.maxHeight = "40px";
       element.dataset.vueState = "mounted";
+      boundary.style.setProperty("max-height", "70vh", "important");
+      boundary.style.setProperty("contain", "layout style paint", "important");
+      boundary.style.setProperty("overflow", "auto", "important");
       return () => {
         disposals++;
         element.dataset.vueState = "disposed";
+        boundary.style.removeProperty("max-height");
+        boundary.style.removeProperty("contain");
+        boundary.style.removeProperty("overflow");
       };
     },
   });
@@ -1387,8 +1396,10 @@ async function vueTransitionResetsContainer(api: OutputClient): Promise<void> {
     });
     const root = renderedRoot(container, "p");
     const oldContainer = find<HTMLElement>(root, "[data-maieutics-rendered]");
+    const boundary = root.host as HTMLElement;
     assertEquals(mounts, 1);
     assertEquals(oldContainer.style.contain, "layout style paint");
+    assertEquals(boundary.style.getPropertyPriority("max-height"), "important");
     const second = await paint("second");
     await renderer.receive({
       ...second,
@@ -1402,12 +1413,56 @@ async function vueTransitionResetsContainer(api: OutputClient): Promise<void> {
     assertEquals(nextContainer.style.contain, "", "component containment leaked into Markdown");
     assertEquals(nextContainer.style.overflow, "", "component overflow leaked into Markdown");
     assertEquals(nextContainer.dataset.vueState, undefined);
+    assertEquals(boundary.style.getPropertyValue("max-height"), "");
+    assertEquals(boundary.style.getPropertyPriority("contain"), "");
+    assertEquals(boundary.style.getPropertyPriority("overflow"), "");
     assertEquals(
       root.querySelectorAll("[data-maieutics-rendered]").length,
       1,
       "component transition left a stale rendered container",
     );
     assertEquals(find(root, "p").textContent, "Plain Markdown");
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function offlineFallbackReusesRoot(api: OutputClient): Promise<void> {
+  const container = element();
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    offline: true,
+    sendMessage() {},
+  });
+  try {
+    await renderer.render({
+      id: "offline",
+      kind: "assistant",
+      value: { text: "# Offline\n\nFirst" },
+    }, container);
+    const root = renderedRoot(container, "h1");
+    const host = root.host;
+    const link = find<HTMLLinkElement>(root, 'link[rel="stylesheet"]');
+    const heading = find(root, "h1");
+    await renderer.render({
+      id: "offline",
+      kind: "assistant",
+      value: { text: "# Offline\n\nFirst" },
+    }, container);
+    assertStrictEquals(renderedRoot(container, "h1"), root);
+    assertStrictEquals(find(root, "h1"), heading);
+    assertStrictEquals(root.host, host);
+    await renderer.render({
+      id: "offline",
+      kind: "assistant",
+      value: { text: "# Offline\n\nSecond" },
+    }, container);
+    assertStrictEquals(renderedRoot(container, "h1"), root, "offline update replaced its root");
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assert(document.contains(host), "offline update rebuilt the fallback host");
+    assert(root.textContent?.includes("Second"));
+    assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
   } finally {
     renderer.dispose();
     container.remove();
@@ -1554,6 +1609,7 @@ export async function runBrowserConformance(): Promise<string[]> {
   await nativeFallbackStreaming(api);
   await sameContentRerender(api);
   await vueTransitionResetsContainer(api);
+  await offlineFallbackReusesRoot(api);
   await failedFallbackUpdate(api);
   await sealedModeKeepsContent(api);
   await nativeFetch(api);
@@ -1574,6 +1630,7 @@ export async function runBrowserConformance(): Promise<string[]> {
     "native fallback updates preserve completed Markdown and reject late enhanced replies",
     "same-content re-renders keep enhanced work and retry active",
     "component-to-Markdown transitions reset the rendered container",
+    "offline fallback revisions keep their root, stylesheet and completed content",
     "failed native fallback updates retain host styling until enhanced output recovers",
     "sealing keeps visible enhanced content until the replacement revision commits",
     "native browser HTTP streams binary across origins and unmount cancels only the owning request",

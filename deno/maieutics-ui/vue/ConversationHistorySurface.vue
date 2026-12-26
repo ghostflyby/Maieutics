@@ -76,6 +76,7 @@ const lifetime = new AbortController();
 const signal = AbortSignal.any([view.signal, lifetime.signal]);
 const root = ref<HTMLElement>();
 const viewport = ref<HTMLElement>();
+const historySpace = ref<HTMLElement>();
 const rows = shallowRef(signal.aborted ? [] : runtime.projection.rows);
 const status = ref(signal.aborted ? messages.closed : "");
 const following = ref(true);
@@ -719,6 +720,13 @@ const virtual = useVirtualizer<HTMLElement, HTMLElement>(computed(() => {
     },
     scrollToFn: (offset, options, instance) => {
       if (!frozenLayout.value) {
+        const space = historySpace.value;
+        if (space) {
+          const extent = `${instance.getTotalSize()}px`;
+          if (space.style.getPropertyValue("--mui-virtual-extent") !== extent) {
+            space.style.setProperty("--mui-virtual-extent", extent);
+          }
+        }
         elementScroll(offset, options, instance);
         programmaticOffset = instance.scrollElement?.scrollTop;
         if (programmaticOffset !== undefined) reportOffset?.(programmaticOffset, false);
@@ -1362,6 +1370,7 @@ const measureRow = (element: HTMLElement) => virtual.value.measureElement(elemen
       @scroll="onViewportScroll"
     >
       <ol
+        ref="historySpace"
         class="mui-history-space"
         role="list"
         :aria-label="localize(messages.entries)"

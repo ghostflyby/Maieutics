@@ -32,7 +32,6 @@ internal sealed class PluginWatcherReloadCoordinator(
     private FileSystemWatcher? _pluginWatcher;
     private FileSystemWatcher? _overlayPluginWatcher;
     private FileSystemWatcher? _approvalWatcher;
-    private FileSystemWatcher? _workspaceApprovalWatcher;
     private CancellationTokenSource? _approvalWatcherDebounce;
     private CancellationTokenSource? _watcherDebounce;
     private readonly Dictionary<string, string> _pendingPluginChanges = new(StringComparer.Ordinal);
@@ -121,16 +120,14 @@ internal sealed class PluginWatcherReloadCoordinator(
         watcher.Renamed += OnPluginFileChanged;
         FileSystemWatcher? overlayWatcher = null;
         FileSystemWatcher? approvalWatcher = null;
-        FileSystemWatcher? workspaceApprovalWatcher = null;
         try
         {
             overlayWatcher = CreateOverlayPluginWatcher();
-            // Only the root host watches the global approvals file and fans out reloads to child
-            // overlays; each overlay host watches only its own workspace-scoped approvals file.
+            // Only the root host watches the single global approvals file and fans out reloads
+            // to active overlay hosts.
             approvalWatcher = overlayWorkspaceRoot is null
                 ? CreateApprovalWatcher(approvals.ApprovalsPath)
                 : null;
-            workspaceApprovalWatcher = CreateApprovalWatcher(approvals.WorkspaceApprovalsPath);
             lock (gate)
             {
                 generation.ThrowIfCancellationRequested();
@@ -138,11 +135,9 @@ internal sealed class PluginWatcherReloadCoordinator(
                 _pluginWatcher = watcher;
                 _overlayPluginWatcher = overlayWatcher;
                 _approvalWatcher = approvalWatcher;
-                _workspaceApprovalWatcher = workspaceApprovalWatcher;
                 watcher.EnableRaisingEvents = true;
                 if (overlayWatcher is not null) overlayWatcher.EnableRaisingEvents = true;
                 if (approvalWatcher is not null) approvalWatcher.EnableRaisingEvents = true;
-                if (workspaceApprovalWatcher is not null) workspaceApprovalWatcher.EnableRaisingEvents = true;
             }
         }
         catch
@@ -152,12 +147,10 @@ internal sealed class PluginWatcherReloadCoordinator(
                 if (_pluginWatcher == watcher) _pluginWatcher = null;
                 if (_overlayPluginWatcher == overlayWatcher) _overlayPluginWatcher = null;
                 if (_approvalWatcher == approvalWatcher) _approvalWatcher = null;
-                if (_workspaceApprovalWatcher == workspaceApprovalWatcher) _workspaceApprovalWatcher = null;
             }
             watcher.Dispose();
             overlayWatcher?.Dispose();
             approvalWatcher?.Dispose();
-            workspaceApprovalWatcher?.Dispose();
             throw;
         }
         logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", pluginsRoot);
@@ -165,8 +158,6 @@ internal sealed class PluginWatcherReloadCoordinator(
             logger.LogInformation("Watching '{PluginsRoot}' for workspace plugin changes.", overlayWorkspacePluginsRoot);
         if (approvalWatcher is not null)
             logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", approvals.ApprovalsPath);
-        if (workspaceApprovalWatcher is not null)
-            logger.LogInformation("Watching '{ApprovalsPath}' for workspace plugin approval changes.", approvals.WorkspaceApprovalsPath);
     }
 
     private FileSystemWatcher? CreateOverlayPluginWatcher()
@@ -211,16 +202,13 @@ internal sealed class PluginWatcherReloadCoordinator(
     {
         lock (gate)
         {
-            if (sender is FileSystemWatcher watcher &&
-                watcher != _approvalWatcher &&
-                watcher != _workspaceApprovalWatcher)
+            if (sender is FileSystemWatcher watcher && watcher != _approvalWatcher)
                 return;
-            var isGlobalApprovalWatcher = sender is FileSystemWatcher source && source == _approvalWatcher;
             ScheduleLock(ref _approvalWatcherDebounce,
                 async (generation, _) =>
                 {
                     var changed = await approvals.ReloadApprovalFileAsync(generation).ConfigureAwait(false);
-                    if (isGlobalApprovalWatcher && onGlobalApprovalsReloaded is not null)
+                    if (onGlobalApprovalsReloaded is not null)
                         await onGlobalApprovalsReloaded(generation).ConfigureAwait(false);
                     return changed;
                 }, args.FullPath);
@@ -344,17 +332,14 @@ internal sealed class PluginWatcherReloadCoordinator(
         FileSystemWatcher? plugins;
         FileSystemWatcher? overlayPlugins;
         FileSystemWatcher? approvalFile;
-        FileSystemWatcher? workspaceApprovalFile;
         lock (gate)
         {
             plugins = _pluginWatcher;
             overlayPlugins = _overlayPluginWatcher;
             approvalFile = _approvalWatcher;
-            workspaceApprovalFile = _workspaceApprovalWatcher;
             _pluginWatcher = null;
             _overlayPluginWatcher = null;
             _approvalWatcher = null;
-            _workspaceApprovalWatcher = null;
             _watcherDebounce?.Cancel();
             _approvalWatcherDebounce?.Cancel();
             _pendingPluginChanges.Clear();
@@ -362,7 +347,6 @@ internal sealed class PluginWatcherReloadCoordinator(
         plugins?.Dispose();
         overlayPlugins?.Dispose();
         approvalFile?.Dispose();
-        workspaceApprovalFile?.Dispose();
     }
 
     internal async Task StopAsync(CancellationToken shutdownBudget)

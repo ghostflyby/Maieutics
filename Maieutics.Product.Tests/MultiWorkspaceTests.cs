@@ -1643,7 +1643,8 @@ public sealed class MultiWorkspaceTests
             Assert.Equal(HttpStatusCode.OK, approveGlobal.StatusCode);
         }
 
-        // Workspace A materializes one overlay host; its same-named "shared-form" is NOT auto-approved by global approval.
+        // Workspace A materializes one overlay host; its same-named "shared-form" has a different
+        // declaration fingerprint than global "shared-form", so it remains PendingApproval.
         var wsAList = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
         var wsAPlugin = Assert.Single(
             wsAList.GetProperty("plugins").EnumerateArray(),
@@ -1652,7 +1653,8 @@ public sealed class MultiWorkspaceTests
         Assert.Equal("PendingApproval", wsAPlugin.GetProperty("approvalState").GetString());
         Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
 
-        // Approving Workspace A's "shared-form" persists to Workspace A's isolated approval store.
+        // Approving Workspace A's "shared-form" persists to the single global approval store
+        // (never creating a per-workspace plugin-approvals.json file).
         var wsADeclaration = await client.GetFromJsonAsync<JsonElement>(
             $"/v1/plugins/shared-form/declaration?workspaceRoot={wsAQuery}", token);
         var wsAFingerprint = wsADeclaration.GetProperty("fingerprint").GetString()
@@ -1664,7 +1666,8 @@ public sealed class MultiWorkspaceTests
         {
             Assert.Equal(HttpStatusCode.OK, approveWsA.StatusCode);
         }
-        Assert.True(File.Exists(registry.GetPluginApprovalsPath(workspaceA.RootPath)));
+        Assert.True(File.Exists(Path.Combine(dataRoot, "plugin-approvals.json")));
+        Assert.False(File.Exists(Path.Combine(workspaceA.RootPath, WorkspaceHome.StateDirectoryName, "plugin-approvals.json")));
 
         var wsAListApproved = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
         var wsAPluginApproved = Assert.Single(
@@ -1672,16 +1675,52 @@ public sealed class MultiWorkspaceTests
             static p => p.GetProperty("id").GetString() == "shared-form");
         Assert.Equal("Approved", wsAPluginApproved.GetProperty("approvalState").GetString());
 
-        // Revoking Workspace A's override does not revoke Workspace B's global approval.
+        // A third workspace declaring the exact same plugin id and declaration fingerprint
+        // shares the global approval without requiring workspace-bound re-approval.
+        var workspaceC = registry.CreateManaged("ws-shared-approval");
+        var wsCPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspaceC.RootPath)).FullName;
+        var wsCSharedDir = Directory.CreateDirectory(Path.Combine(wsCPluginsRoot, "shared-form")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCPluginsRoot, "deno.json"),
+            """{"name":"@maieutics/ws-plugins","imports":{"@test/shared-form":"./shared-form/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsCSharedDir, "deno.json"), """{"name":"@test/shared-form"}""", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCSharedDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{"ui":"./ui.json"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCSharedDir, "ui.json"),
+            """{"title":"Workspace A Form","fields":[{"name":"q","type":"text"}]}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsCSharedDir, "mod.ts"), "export {};\n", token);
+
+        var wsCQuery = Uri.EscapeDataString(workspaceC.RootPath);
+        var wsCList = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsCQuery}", token);
+        var wsCPlugin = Assert.Single(
+            wsCList.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("Approved", wsCPlugin.GetProperty("approvalState").GetString());
+
+        // Revoking removes the plugin from the single global store across every host.
         using (var revokeWsA = await client.DeleteAsync($"/v1/plugins/shared-form/approval?workspaceRoot={wsAQuery}", token))
         {
             Assert.Equal(HttpStatusCode.OK, revokeWsA.StatusCode);
         }
+        var wsCListAfterRevoke = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsCQuery}", token);
+        var wsCPluginAfterRevoke = Assert.Single(
+            wsCListAfterRevoke.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("PendingApproval", wsCPluginAfterRevoke.GetProperty("approvalState").GetString());
         var wsBListAfterRevoke = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsBQuery}", token);
         var wsBPluginAfterRevoke = Assert.Single(
             wsBListAfterRevoke.GetProperty("plugins").EnumerateArray(),
             static p => p.GetProperty("id").GetString() == "shared-form");
-        Assert.Equal("Approved", wsBPluginAfterRevoke.GetProperty("approvalState").GetString());
+        Assert.Equal("PendingApproval", wsBPluginAfterRevoke.GetProperty("approvalState").GetString());
     }
 
     [Fact(Timeout = 60_000)]
@@ -1745,7 +1784,6 @@ public sealed class MultiWorkspaceTests
         var overlayConfig = new PluginHostOverlayConfig(
             wsRoot,
             wsPluginsRoot,
-            Path.Combine(wsRoot, ".maieutics", "plugin-approvals.json"),
             wsDataRoot,
             System.Threading.Channels.Channel.CreateUnbounded<PluginCapabilityInvocation>().Writer,
             static _ => true,

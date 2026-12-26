@@ -288,8 +288,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             () => _connection.WhenConnected, InvokeExtensionPointAsync);
         _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
             pluginApprovalsPath, _timeProvider, _logger, NotifyApprovalSnapshotChangedLock,
-            blocked => ApplyApprovalSnapshotAsync(blocked),
-            overlay?.WorkspaceApprovalsPath);
+            blocked => ApplyApprovalSnapshotAsync(blocked));
         _pluginDataRoot = pluginDataRoot;
         _socketPath = socketPath;
         _workspaceRootsSource = workspaceRootsSource;
@@ -2411,7 +2410,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         var target = await EnsureWorkspaceHostReadyAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
         var message = await target.ApproveOwnAsync(pluginId, cancellationToken, reviewedFingerprint)
             .ConfigureAwait(false);
-        await SyncApprovalChangeAcrossHostsAsync(target, pluginId, cancellationToken).ConfigureAwait(false);
+        await SyncApprovalChangeAcrossHostsAsync(target, cancellationToken).ConfigureAwait(false);
         return message;
     }
 
@@ -2422,24 +2421,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         var target = await EnsureWorkspaceHostReadyAsync(workspaceRoot, cancellationToken).ConfigureAwait(false);
         var message = await target.RevokeOwnAsync(pluginId, cancellationToken).ConfigureAwait(false);
-        await SyncApprovalChangeAcrossHostsAsync(target, pluginId, cancellationToken).ConfigureAwait(false);
+        await SyncApprovalChangeAcrossHostsAsync(target, cancellationToken).ConfigureAwait(false);
         return message;
     }
 
     private async Task SyncApprovalChangeAcrossHostsAsync(
         PluginHostManager target,
-        string pluginId,
         CancellationToken cancellationToken)
     {
         if (_overlayWorkspaceRoot is not null) return;
-        if (ReferenceEquals(target, this))
-        {
-            await ReloadAllOverlayApprovalsAsync(cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        if (target.TryGetDescriptorScope(pluginId) != PluginScope.User) return;
-        await ReloadApprovalsAsync(cancellationToken).ConfigureAwait(false);
+        if (!ReferenceEquals(target, this))
+            await ReloadApprovalsAsync(cancellationToken).ConfigureAwait(false);
         foreach (var overlay in SnapshotOverlayHosts())
         {
             if (!ReferenceEquals(overlay, target))
@@ -2458,14 +2450,6 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     private Task ReloadApprovalsAsync(CancellationToken cancellationToken) =>
         _approvals.ReloadApprovalFileAsync(cancellationToken);
-
-    private PluginScope? TryGetDescriptorScope(string pluginId)
-    {
-        lock (_gate)
-        {
-            return TryGetDescriptorLock(pluginId)?.Scope;
-        }
-    }
 
     public IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() => _approvals.ListPluginApprovals();
 

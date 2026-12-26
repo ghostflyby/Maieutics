@@ -56,9 +56,6 @@ internal sealed class WorkspaceRegistry
     internal string GetPluginsRootPath(string workspaceRoot) =>
         _layout.GetPluginsRootPath(workspaceRoot);
 
-    internal string GetPluginApprovalsPath(string workspaceRoot) =>
-        _layout.GetPluginApprovalsPath(workspaceRoot);
-
     internal string GetPluginDataRoot(string workspaceRoot) =>
         _layout.GetPluginDataRoot(workspaceRoot);
 

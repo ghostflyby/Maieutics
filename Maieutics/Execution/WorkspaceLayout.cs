@@ -17,7 +17,6 @@ internal sealed class WorkspaceLayout(ApplicationPaths paths)
     internal const string PermissionsFileName = "permissions.json";
     internal const string LinkRegistryFileName = "registry.json";
     internal const string PluginsDirectoryName = "plugins";
-    internal const string PluginApprovalsFileName = "plugin-approvals.json";
     internal const string PluginDataDirectoryName = "plugin-data";
     internal const string LegacyWorkspaceDirectoryName = "legacy";
     internal const string ExternalStateDirectoryName = ".external-state";
@@ -73,9 +72,6 @@ internal sealed class WorkspaceLayout(ApplicationPaths paths)
 
     internal string GetPluginsRootPath(string workspaceRoot) =>
         Path.Combine(GetStateDirectory(workspaceRoot), PluginsDirectoryName);
-
-    internal string GetPluginApprovalsPath(string workspaceRoot) =>
-        Path.Combine(GetStateDirectory(workspaceRoot), PluginApprovalsFileName);
 
     internal string GetPluginDataRoot(string workspaceRoot) =>
         Path.Combine(GetStateDirectory(workspaceRoot), PluginDataDirectoryName);

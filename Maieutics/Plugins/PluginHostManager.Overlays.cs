@@ -16,7 +16,6 @@ namespace Maieutics.Plugins;
 internal sealed record PluginHostOverlayConfig(
     string WorkspaceRoot,
     string WorkspacePluginsRoot,
-    string? WorkspaceApprovalsPath,
     string? WorkspacePluginDataRoot,
     ChannelWriter<PluginCapabilityInvocation> CapabilityWriter,
     Func<string?, bool> ParentEnablementCheck,
@@ -158,7 +157,6 @@ internal sealed partial class PluginHostManager
             var overlayConfig = new PluginHostOverlayConfig(
                 normalizedWorkspaceRoot,
                 workspacePluginsRoot,
-                _workspaceRegistry?.GetPluginApprovalsPath(normalizedWorkspaceRoot),
                 _workspaceRegistry?.GetPluginDataRoot(normalizedWorkspaceRoot),
                 _capabilityQueue.Writer,
                 IsContributionsEnabledCore,

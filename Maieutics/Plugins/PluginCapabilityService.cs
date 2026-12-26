@@ -31,7 +31,6 @@ internal sealed class PluginCapabilityService : IHostedService, IAsyncDisposable
         : this(
             pluginHosts,
             new PluginCapabilityDispatcher(
-                pluginHosts,
                 logger,
                 workspace,
                 modelCapabilities,
@@ -107,7 +106,7 @@ internal sealed class PluginCapabilityService : IHostedService, IAsyncDisposable
             await foreach (var invocation in _pluginHosts.CapabilityInvocations.ReadAllAsync(_lifetime.Token)
                                .ConfigureAwait(false))
             {
-                _dispatcher.Dispatch(invocation.Socket, invocation.Envelope, invocation.Generation);
+                _dispatcher.Dispatch(invocation.Socket, invocation.Envelope, invocation.Generation, invocation.Owner);
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)

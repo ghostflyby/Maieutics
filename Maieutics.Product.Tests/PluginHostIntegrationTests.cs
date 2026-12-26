@@ -521,7 +521,6 @@ public sealed class PluginHostIntegrationTests
         await using var capabilities = new PluginCapabilityService(
             manager,
             new PluginCapabilityDispatcher(
-                manager,
                 NullLogger<PluginCapabilityService>.Instance,
                 capabilityExecutor: (tool, arguments, token) => controlHost.InvokeScriptToolAsync(tool, arguments, token)),
             TimeProvider.System);

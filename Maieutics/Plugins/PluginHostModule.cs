@@ -32,10 +32,9 @@ internal sealed class PluginHostModule(DenoModuleCache cache)
             "@maieutics/plugin-sdk"
         };
 
-    /// <summary>Resolves the immutable host import map for this plugin set and linked SDK.</summary>
-    public void WriteRootConfig(
-        IReadOnlyList<KeyValuePair<string, string>> mergedImports,
-        IReadOnlyList<KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>>? scopedImports = null)
+    /// <summary>Resolves the immutable host import map for this plugin set and linked SDK,
+    /// returning the content-addressed config file path.</summary>
+    public string WriteRootConfig(IReadOnlyList<KeyValuePair<string, string>> mergedImports)
     {
         ArgumentNullException.ThrowIfNull(mergedImports);
         using var stream = new MemoryStream();
@@ -59,28 +58,15 @@ internal sealed class PluginHostModule(DenoModuleCache cache)
                 writer.WriteString(key, value);
             }
             writer.WriteEndObject();
-            if (scopedImports is { Count: > 0 })
-            {
-                writer.WriteStartObject("scopes");
-                foreach (var (scopeUri, entries) in scopedImports)
-                {
-                    if (entries.Count == 0) continue;
-                    writer.WriteStartObject(scopeUri);
-                    foreach (var (key, value) in entries)
-                    {
-                        writer.WriteString(key, value);
-                    }
-                    writer.WriteEndObject();
-                }
-                writer.WriteEndObject();
-            }
             writer.WriteStartArray("links");
             writer.WriteStringValue(SdkDirectory);
             writer.WriteEndArray();
             writer.WriteNumber("minimumDependencyAge", 0);
             writer.WriteEndObject();
         }
-        _configFile = _cache.StoreConfig(stream.ToArray());
+        var configFile = _cache.StoreConfig(stream.ToArray());
+        _configFile = configFile;
+        return configFile;
     }
 
     public string SdkUrl => $"{SdkDirectory}/mod.ts";

@@ -33,30 +33,22 @@ internal sealed partial class PluginHostManager
 
     internal IReadOnlyList<string> AllActiveResourceSchemes()
     {
+        var schemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectActiveResourceSchemesInto(schemes);
+        foreach (var overlay in SnapshotOverlayHosts())
+            overlay.CollectActiveResourceSchemesInto(schemes);
+        return schemes.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private void CollectActiveResourceSchemesInto(HashSet<string> schemes)
+    {
         lock (_gate)
         {
-            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            var schemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!IsContributionsEnabledLock(_overlayWorkspaceRoot) || _lifetime.IsCancellationRequested) return;
             foreach (var provider in CollectProvidersLock(
                          ReplExtensionPointName.ResourceProvider,
-                         (manager, pluginId) => manager.IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot: null)))
+                         (manager, pluginId) => manager.IsPluginVisibleToWorkspaceLock(pluginId, _overlayWorkspaceRoot)))
                 schemes.Add(provider.Name);
-
-            var workspaceRoots = _descriptors
-                .Where(static descriptor => descriptor.Scope == PluginScope.Workspace)
-                .Select(static descriptor => descriptor.WorkspaceRoot)
-                .OfType<string>()
-                .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            foreach (var workspaceRoot in workspaceRoots)
-            {
-                if (!IsContributionsEnabledLock(workspaceRoot)) continue;
-                foreach (var provider in CollectProvidersLock(
-                             ReplExtensionPointName.ResourceProvider,
-                             (manager, pluginId) => manager.IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot)))
-                    schemes.Add(provider.Name);
-            }
-
-            return schemes.Order(StringComparer.Ordinal).ToArray();
         }
     }
 
@@ -131,6 +123,14 @@ internal sealed partial class PluginHostManager
             ?? (AgentSessionId.TryParse(request.SessionId, out var parsedSession)
                 ? _sessionWorkspaceRootResolver?.Invoke(parsedSession)
                 : null);
+        var target = await EnsureWorkspaceHostReadyAsync(effectiveWorkspaceRoot, cancellationToken)
+            .ConfigureAwait(false);
+        if (!ReferenceEquals(target, this))
+        {
+            return await target.InvokeProviderAsync(provider, request, cancellationToken, effectiveWorkspaceRoot)
+                .ConfigureAwait(false);
+        }
+
         var registration = provider.Owner.Registration;
         bool Current() => provider.Name == request.Name &&
             ProvidersCore(registration.ExtensionPoint, effectiveWorkspaceRoot).Any(item => item.Name == request.Name &&

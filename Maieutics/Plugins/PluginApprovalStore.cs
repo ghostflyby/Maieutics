@@ -13,9 +13,19 @@ internal sealed record PluginApprovalRecord(
     PluginPermissionGrants Grants,
     PluginDeclarationReviewItem[]? Declaration = null);
 
+internal enum PluginApprovalLoadStatus
+{
+    Loaded,
+    LegacyReset,
+    ScrubWarning,
+    Unavailable
+}
+
 /// <summary>
 ///     The persisted plugin approval registry (ADR 0037): <c>&lt;DataRoot&gt;/plugin-approvals.json</c>.
-///     One record per plugin id, replaced wholesale by each approval. The file is versioned and
+///     One record per canonical ES-module identity (<c>jsr:&lt;pkg&gt;@&lt;version&gt;</c>,
+///     <c>npm:&lt;pkg&gt;@&lt;version&gt;</c>, or canonical <c>file://</c> URL for local plugins),
+///     replaced wholesale by each approval. The file is versioned and
 ///     tolerates unknown fields; loading is fail-closed (a missing file is an empty store, an
 ///     unusable file approves nothing and reports its error); saves are atomic and a failed
 ///     save fails the approval action. The store is a consent gate at the same trust level as
@@ -23,13 +33,15 @@ internal sealed record PluginApprovalRecord(
 /// </summary>
 internal sealed class PluginApprovalStore
 {
-    internal const int CurrentVersion = 1;
+    internal const int CurrentVersion = 2;
+    private const int LegacyBareIdVersion = 1;
 
     private readonly string _path;
     private readonly Lock _gate = new();
-    private Dictionary<string, PluginApprovalRecord> _approvals = new(StringComparer.Ordinal);
+    private Dictionary<string, PluginApprovalRecord> _approvals = new(PluginModuleIdentity.KeyComparer);
     private bool _writable = true;
     internal bool IsUsable => _writable;
+    internal PluginApprovalLoadStatus LoadStatus { get; private set; } = PluginApprovalLoadStatus.Loaded;
 
     private PluginApprovalStore(string path)
     {
@@ -63,28 +75,54 @@ internal sealed class PluginApprovalStore
             var original = File.ReadAllText(path);
             var document = JsonNode.Parse(original);
             var file = document.Deserialize(PluginApprovalsJsonContext.Default.PluginApprovalsFile);
-            if (file is null || file.Version != CurrentVersion)
+            if (file is null)
             {
                 store._writable = false;
-                error = file is null
-                    ? "The plugin approvals file is null."
-                    : $"The plugin approvals file version {file.Version} is not supported (expected {CurrentVersion}).";
+                store.LoadStatus = PluginApprovalLoadStatus.Unavailable;
+                error = "The plugin approvals file is null.";
                 return store;
             }
 
-            store._approvals = (file.Approvals ?? new Dictionary<string, PluginApprovalRecordFile>())
-                .ToDictionary(
-                    static pair => pair.Key,
-                    static pair => new PluginApprovalRecord(
-                        pair.Value.Fingerprint,
-                        pair.Value.Name,
-                        pair.Value.ApprovedAt,
-                        PluginDeclarationFingerprint.RedactAddressGrants(FromFileGrants(pair.Value.Grants)),
-                        pair.Value.Declaration?.OfType<PluginDeclarationReviewItem>()
-                            .Select(PluginDeclarationFingerprint.RedactReviewItem).ToArray()),
-                    StringComparer.Ordinal);
+            if (file.Version == LegacyBareIdVersion)
+            {
+                // Legacy v1 files keyed approvals by bare plugin id. Fail closed without blindly
+                // migrating bare ids to local paths or registry versions, while keeping the store
+                // writable so the next approval rewrites a clean v2 file without orphaned v1 keys.
+                store.LoadStatus = PluginApprovalLoadStatus.LegacyReset;
+                error = "The plugin approvals file uses legacy version 1 (bare plugin ids); " +
+                        "approvals were reset and plugins must be re-approved under ES-module identities (version 2).";
+                return store;
+            }
+
+            if (file.Version != CurrentVersion)
+            {
+                store._writable = false;
+                store.LoadStatus = PluginApprovalLoadStatus.Unavailable;
+                error = $"The plugin approvals file version {file.Version} is not supported (expected {CurrentVersion}).";
+                return store;
+            }
+
+            var loaded = new Dictionary<string, PluginApprovalRecord>(PluginModuleIdentity.KeyComparer);
+            if (file.Approvals is not null)
+            {
+                foreach (var (key, recordFile) in file.Approvals)
+                {
+                    loaded[key] = new PluginApprovalRecord(
+                        recordFile.Fingerprint,
+                        recordFile.Name,
+                        recordFile.ApprovedAt,
+                        PluginDeclarationFingerprint.RedactAddressGrants(FromFileGrants(recordFile.Grants)),
+                        recordFile.Declaration?.OfType<PluginDeclarationReviewItem>()
+                            .Select(PluginDeclarationFingerprint.RedactReviewItem).ToArray());
+                }
+            }
+            store._approvals = loaded;
             if (document is JsonObject root && RedactDocument(root))
+            {
                 error = store.TryRewriteRedacted(root, original);
+                if (error is not null)
+                    store.LoadStatus = PluginApprovalLoadStatus.ScrubWarning;
+            }
             return store;
         }
         catch (Exception exception) when (
@@ -92,6 +130,7 @@ internal sealed class PluginApprovalStore
                 NotSupportedException or InvalidOperationException)
         {
             store._writable = false;
+            store.LoadStatus = PluginApprovalLoadStatus.Unavailable;
             error = $"The plugin approvals file '{path}' could not be read: {exception.Message}";
             return store;
         }
@@ -187,7 +226,7 @@ internal sealed class PluginApprovalStore
                 throw new InvalidOperationException(
                     "The plugin approvals file was rejected at load time (invalid or unsupported version); " +
                     "it is read-only until inspected or removed.");
-            var next = new Dictionary<string, PluginApprovalRecord>(_approvals, StringComparer.Ordinal)
+            var next = new Dictionary<string, PluginApprovalRecord>(_approvals, PluginModuleIdentity.KeyComparer)
             {
                 [pluginId] = record with
                 {
@@ -213,7 +252,7 @@ internal sealed class PluginApprovalStore
                     "The plugin approvals file was rejected at load time (invalid or unsupported version); " +
                     "it is read-only until inspected or removed.");
             if (!_approvals.ContainsKey(pluginId)) return false;
-            var next = new Dictionary<string, PluginApprovalRecord>(_approvals, StringComparer.Ordinal);
+            var next = new Dictionary<string, PluginApprovalRecord>(_approvals, PluginModuleIdentity.KeyComparer);
             next.Remove(pluginId);
             Persist(next);
             _approvals = next;
@@ -225,23 +264,23 @@ internal sealed class PluginApprovalStore
     {
         lock (_gate)
         {
-            return new Dictionary<string, PluginApprovalRecord>(_approvals, StringComparer.Ordinal);
+            return new Dictionary<string, PluginApprovalRecord>(_approvals, PluginModuleIdentity.KeyComparer);
         }
     }
 
     private void Persist(Dictionary<string, PluginApprovalRecord> next)
     {
-        var file = new PluginApprovalsFile(
-            CurrentVersion,
-            next.ToDictionary(
-                static pair => pair.Key,
-                static pair => new PluginApprovalRecordFile(
-                    pair.Value.Fingerprint,
-                    pair.Value.Name,
-                    pair.Value.ApprovedAt,
-                    ToFileGrants(pair.Value.Grants),
-                    pair.Value.Declaration),
-                StringComparer.Ordinal));
+        var persisted = new Dictionary<string, PluginApprovalRecordFile>(StringComparer.Ordinal);
+        foreach (var (key, value) in next)
+        {
+            persisted[key] = new PluginApprovalRecordFile(
+                value.Fingerprint,
+                value.Name,
+                value.ApprovedAt,
+                ToFileGrants(value.Grants),
+                value.Declaration);
+        }
+        var file = new PluginApprovalsFile(CurrentVersion, persisted);
         PersistJson(JsonSerializer.Serialize(file, PluginApprovalsJsonContext.Default.PluginApprovalsFile));
     }
 

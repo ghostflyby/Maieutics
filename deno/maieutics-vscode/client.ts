@@ -466,10 +466,19 @@ export class FrontendClient {
   }
 
   /** Publishes one plugin's declarative form into the live session's comm plane. */
-  async publishPluginForm(pluginId: string, signal?: AbortSignal): Promise<void> {
+  async publishPluginForm(
+    pluginId: string,
+    signal?: AbortSignal,
+    scope?: { sessionId?: string; workspaceRoot?: string },
+  ): Promise<void> {
+    const params = new URLSearchParams();
+    if (scope?.sessionId) params.set("sessionId", scope.sessionId);
+    if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
+    const query = params.toString();
+    const path = `/v1/plugins/${encodeURIComponent(pluginId)}/form`;
     const response = await this.fetchJson(
       "POST",
-      `/v1/plugins/${encodeURIComponent(pluginId)}/form`,
+      query ? `${path}?${query}` : path,
       undefined,
       signal,
     );

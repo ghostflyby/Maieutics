@@ -300,22 +300,43 @@ internal interface IFrontendPluginSurface
     FrontendPluginGateway? GetHttpGateway();
 
     /// <summary>Every discovered plugin's surface entry, approval state included.</summary>
-    IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot = null);
+    IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot);
+
+    /// <summary>Awaits workspace overlay readiness and returns every discovered plugin's surface entry.</summary>
+    Task<IReadOnlyList<FrontendPluginSurfaceEntry>> GetPluginSurfacesAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(GetPluginSurfaces(workspaceRoot));
 
     /// <summary>Looks up one plugin's surface entry by id after enforcing workspace ownership
     /// and enablement checks.</summary>
-    FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot = null) =>
+    FrontendPluginSurfaceEntry? TryGetPluginSurface(string pluginId, string? workspaceRoot) =>
         GetPluginSurfaces(workspaceRoot).FirstOrDefault(entry =>
             string.Equals(entry.Id, pluginId, StringComparison.Ordinal));
 
+    /// <summary>Awaits workspace overlay readiness and looks up one plugin's surface entry.</summary>
+    Task<FrontendPluginSurfaceEntry?> TryGetPluginSurfaceAsync(
+        string pluginId,
+        string? workspaceRoot,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(TryGetPluginSurface(pluginId, workspaceRoot));
+
     /// <summary>Returns whether a plugin's HTTP/SSR/actor/form endpoint is accessible under
     /// <paramref name="workspaceRoot" />.</summary>
-    bool IsPluginEndpointAccessible(string pluginId, string? workspaceRoot = null) => true;
+    bool IsPluginEndpointAccessible(string pluginId, string? workspaceRoot) => true;
+
+    /// <summary>Awaits workspace overlay readiness and checks endpoint accessibility.</summary>
+    Task<bool> IsPluginEndpointAccessibleAsync(
+        string pluginId,
+        string? workspaceRoot,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(IsPluginEndpointAccessible(pluginId, workspaceRoot));
 
     /// <summary>Reads one declared SSR module for an approved, enabled plugin.</summary>
     Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
         string pluginId,
         string fragmentName,
+        string? workspaceRoot,
         CancellationToken cancellationToken) =>
         Task.FromResult<FrontendPluginSsrFragment?>(null);
 
@@ -323,6 +344,7 @@ internal interface IFrontendPluginSurface
     Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
         string pluginId,
         string fragmentName,
+        string? workspaceRoot,
         CancellationToken cancellationToken) =>
         Task.FromResult<FrontendPluginSsrFragmentGrant?>(null);
 
@@ -338,11 +360,15 @@ internal interface IFrontendPluginSurface
         string method,
         int argumentCount,
         byte[] argumentsGraph,
+        string? workspaceRoot,
         CancellationToken cancellationToken) =>
         throw new FrontendFailureException("actor_unavailable", "Plugin actor access is unavailable.");
 
     /// <summary>Publishes the plugin's declarative form into the live session's comm plane.</summary>
-    ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken);
+    ValueTask PublishUiFormAsync(
+        string pluginId,
+        string? workspaceRoot,
+        CancellationToken cancellationToken);
 
     Task<FrontendPluginViewResponse> ChangeViewAsync(string pluginId, string sessionId, string? workspace,
         FrontendPluginViewRequest request, CancellationToken cancellationToken) =>
@@ -351,12 +377,12 @@ internal interface IFrontendPluginSurface
 
 internal interface IFrontendPluginManagement
 {
-    FrontendPluginStatus[] GetStatus(string? workspaceRoot = null);
-    FrontendPluginDeclaration? Review(string pluginId);
-    Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken);
-    Task RevokeAsync(string pluginId, CancellationToken cancellationToken);
+    Task<FrontendPluginStatus[]> GetStatusAsync(string? workspaceRoot, CancellationToken cancellationToken);
+    Task<FrontendPluginDeclaration?> ReviewAsync(string pluginId, string? workspaceRoot, CancellationToken cancellationToken);
+    Task ApproveAsync(string pluginId, string fingerprint, string? workspaceRoot, CancellationToken cancellationToken);
+    Task RevokeAsync(string pluginId, string? workspaceRoot, CancellationToken cancellationToken);
 
     /// <summary>Enables or disables plugin contributions host-wide or for one workspace. The
     /// plugin host stays running; all Agent-facing snapshots and hooks are filtered.</summary>
-    void SetEnabled(bool enabled, string? workspaceRoot = null);
+    void SetEnabled(bool enabled, string? workspaceRoot);
 }

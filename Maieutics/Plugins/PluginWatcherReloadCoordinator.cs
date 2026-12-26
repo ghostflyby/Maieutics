@@ -18,7 +18,9 @@ internal sealed class PluginWatcherReloadCoordinator(
     Func<bool> stopping,
     Func<Task> stopGeneration,
     Func<Task?> startGeneration,
-    Func<IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)>>? workspacePluginRootsAccessor = null)
+    string? overlayWorkspaceRoot = null,
+    string? overlayWorkspacePluginsRoot = null,
+    Func<CancellationToken, Task>? onGlobalApprovalsReloaded = null)
 {
     private CancellationToken _generation;
     internal Task? Restart { get; private set; }
@@ -28,13 +30,8 @@ internal sealed class PluginWatcherReloadCoordinator(
     internal static readonly TimeSpan PluginReloadDebounce = TimeSpan.FromMilliseconds(500);
 
     private FileSystemWatcher? _pluginWatcher;
+    private FileSystemWatcher? _overlayPluginWatcher;
     private FileSystemWatcher? _approvalWatcher;
-    private readonly Dictionary<string, FileSystemWatcher> _workspacePluginWatchers =
-        new(WorkspacePaths.PathComparer);
-    private readonly Dictionary<string, FileSystemWatcher> _workspacePluginsParentWatchers =
-        new(WorkspacePaths.PathComparer);
-    private bool _workspaceRefreshRunning;
-    private bool _workspaceRefreshPending;
     private CancellationTokenSource? _approvalWatcherDebounce;
     private CancellationTokenSource? _watcherDebounce;
     private readonly Dictionary<string, string> _pendingPluginChanges = new(StringComparer.Ordinal);
@@ -121,17 +118,25 @@ internal sealed class PluginWatcherReloadCoordinator(
         watcher.Created += OnPluginFileChanged;
         watcher.Deleted += OnPluginFileChanged;
         watcher.Renamed += OnPluginFileChanged;
+        FileSystemWatcher? overlayWatcher = null;
         FileSystemWatcher? approvalWatcher = null;
         try
         {
-            approvalWatcher = CreateApprovalWatcher();
+            overlayWatcher = CreateOverlayPluginWatcher();
+            // Only the root host watches the single global approvals file and fans out reloads
+            // to active overlay hosts.
+            approvalWatcher = overlayWorkspaceRoot is null
+                ? CreateApprovalWatcher(approvals.ApprovalsPath)
+                : null;
             lock (gate)
             {
                 generation.ThrowIfCancellationRequested();
                 _generation = generation;
                 _pluginWatcher = watcher;
+                _overlayPluginWatcher = overlayWatcher;
                 _approvalWatcher = approvalWatcher;
                 watcher.EnableRaisingEvents = true;
+                if (overlayWatcher is not null) overlayWatcher.EnableRaisingEvents = true;
                 if (approvalWatcher is not null) approvalWatcher.EnableRaisingEvents = true;
             }
         }
@@ -140,23 +145,49 @@ internal sealed class PluginWatcherReloadCoordinator(
             lock (gate)
             {
                 if (_pluginWatcher == watcher) _pluginWatcher = null;
+                if (_overlayPluginWatcher == overlayWatcher) _overlayPluginWatcher = null;
                 if (_approvalWatcher == approvalWatcher) _approvalWatcher = null;
             }
             watcher.Dispose();
+            overlayWatcher?.Dispose();
             approvalWatcher?.Dispose();
             throw;
         }
-        SyncWorkspacePluginWatchers();
         logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", pluginsRoot);
+        if (overlayWatcher is not null)
+            logger.LogInformation("Watching '{PluginsRoot}' for workspace plugin changes.", LogText.Escape(overlayWorkspacePluginsRoot ?? string.Empty));
         if (approvalWatcher is not null)
             logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", approvals.ApprovalsPath);
     }
 
-    private FileSystemWatcher? CreateApprovalWatcher()
+    private FileSystemWatcher? CreateOverlayPluginWatcher()
     {
-        var directory = Path.GetDirectoryName(approvals.ApprovalsPath);
+        if (string.IsNullOrWhiteSpace(overlayWorkspacePluginsRoot)) return null;
+        var parentDir = Path.GetDirectoryName(overlayWorkspacePluginsRoot);
+        if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir)) ||
+            !Directory.Exists(overlayWorkspacePluginsRoot) ||
+            WorkspacePaths.IsReparsePoint(overlayWorkspacePluginsRoot))
+            return null;
+
+        var watcher = new FileSystemWatcher(overlayWorkspacePluginsRoot)
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName |
+                           NotifyFilters.DirectoryName | NotifyFilters.Size
+        };
+        watcher.Changed += OnPluginFileChanged;
+        watcher.Created += OnPluginFileChanged;
+        watcher.Deleted += OnPluginFileChanged;
+        watcher.Renamed += OnPluginFileChanged;
+        return watcher;
+    }
+
+    private FileSystemWatcher? CreateApprovalWatcher(string? approvalsPath)
+    {
+        if (string.IsNullOrWhiteSpace(approvalsPath)) return null;
+        var directory = Path.GetDirectoryName(approvalsPath);
         if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return null;
-        var watcher = new FileSystemWatcher(directory, Path.GetFileName(approvals.ApprovalsPath))
+        var watcher = new FileSystemWatcher(directory, Path.GetFileName(approvalsPath))
         {
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
         };
@@ -171,9 +202,16 @@ internal sealed class PluginWatcherReloadCoordinator(
     {
         lock (gate)
         {
-            if (sender is FileSystemWatcher && sender != _approvalWatcher) return;
+            if (sender is FileSystemWatcher watcher && watcher != _approvalWatcher)
+                return;
             ScheduleLock(ref _approvalWatcherDebounce,
-                (generation, _) => approvals.ReloadApprovalFileAsync(generation), args.FullPath);
+                async (generation, _) =>
+                {
+                    var changed = await approvals.ReloadApprovalFileAsync(generation).ConfigureAwait(false);
+                    if (onGlobalApprovalsReloaded is not null)
+                        await onGlobalApprovalsReloaded(generation).ConfigureAwait(false);
+                    return changed;
+                }, args.FullPath);
         }
     }
 
@@ -183,7 +221,7 @@ internal sealed class PluginWatcherReloadCoordinator(
         {
             if (sender is FileSystemWatcher watcher &&
                 watcher != _pluginWatcher &&
-                !_workspacePluginWatchers.ContainsValue(watcher))
+                watcher != _overlayPluginWatcher)
                 return;
             if (args is RenamedEventArgs renamed) RecordPathLock(renamed.OldFullPath);
             RecordPathLock(args.FullPath);
@@ -292,28 +330,23 @@ internal sealed class PluginWatcherReloadCoordinator(
     internal void Stop()
     {
         FileSystemWatcher? plugins;
+        FileSystemWatcher? overlayPlugins;
         FileSystemWatcher? approvalFile;
-        FileSystemWatcher[] workspaceWatchers;
-        FileSystemWatcher[] parentWatchers;
         lock (gate)
         {
             plugins = _pluginWatcher;
+            overlayPlugins = _overlayPluginWatcher;
             approvalFile = _approvalWatcher;
             _pluginWatcher = null;
+            _overlayPluginWatcher = null;
             _approvalWatcher = null;
-            workspaceWatchers = [.. _workspacePluginWatchers.Values];
-            _workspacePluginWatchers.Clear();
-            parentWatchers = [.. _workspacePluginsParentWatchers.Values];
-            _workspacePluginsParentWatchers.Clear();
-            _workspaceRefreshPending = false;
             _watcherDebounce?.Cancel();
             _approvalWatcherDebounce?.Cancel();
             _pendingPluginChanges.Clear();
         }
         plugins?.Dispose();
+        overlayPlugins?.Dispose();
         approvalFile?.Dispose();
-        foreach (var watcher in workspaceWatchers) watcher.Dispose();
-        foreach (var watcher in parentWatchers) watcher.Dispose();
     }
 
     internal async Task StopAsync(CancellationToken shutdownBudget)
@@ -380,13 +413,17 @@ internal sealed class PluginWatcherReloadCoordinator(
         workers = false;
         ScanPluginTree(pluginsRoot, manifestVariables, roots, processIsolatedRoots, ref workers, rejectReparsePoints: false);
 
-        if (workspacePluginRootsAccessor is not null)
+        if (!string.IsNullOrWhiteSpace(overlayWorkspaceRoot) &&
+            !string.IsNullOrWhiteSpace(overlayWorkspacePluginsRoot))
         {
-            foreach (var (workspaceRoot, workspacePluginsDir) in PluginDiscovery.EnumerateValidWorkspacePluginRoots(workspacePluginRootsAccessor))
-            {
-                var workspaceVariables = manifestVariables?.WithWorkspace(workspaceRoot);
-                ScanPluginTree(workspacePluginsDir, workspaceVariables, roots, processIsolatedRoots, ref workers, rejectReparsePoints: true);
-            }
+            var parentDir = Path.GetDirectoryName(overlayWorkspacePluginsRoot);
+            if ((!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir)) ||
+                !Directory.Exists(overlayWorkspacePluginsRoot) ||
+                WorkspacePaths.IsReparsePoint(overlayWorkspacePluginsRoot))
+                return roots;
+
+            var workspaceVariables = manifestVariables?.WithWorkspace(overlayWorkspaceRoot);
+            ScanPluginTree(overlayWorkspacePluginsRoot, workspaceVariables, roots, processIsolatedRoots, ref workers, rejectReparsePoints: true);
         }
 
         return roots;
@@ -410,137 +447,6 @@ internal sealed class PluginWatcherReloadCoordinator(
         }
     }
 
-    private void SyncWorkspacePluginWatchers()
-    {
-        if (workspacePluginRootsAccessor is null) return;
-        var desired = new HashSet<string>(WorkspacePaths.PathComparer);
-        var desiredParents = new Dictionary<string, string>(WorkspacePaths.PathComparer);
-        foreach (var (_, rawPluginsDir) in workspacePluginRootsAccessor())
-        {
-            if (string.IsNullOrWhiteSpace(rawPluginsDir)) continue;
-            var parentDir = Path.GetDirectoryName(rawPluginsDir);
-            if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && WorkspacePaths.IsReparsePoint(parentDir))
-                continue;
-            if (Directory.Exists(rawPluginsDir))
-            {
-                if (!WorkspacePaths.IsReparsePoint(rawPluginsDir)) desired.Add(WorkspacePaths.Normalize(rawPluginsDir));
-                continue;
-            }
-
-            if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir))
-            {
-                var leaf = Path.GetFileName(rawPluginsDir);
-                if (!string.IsNullOrWhiteSpace(leaf))
-                    desiredParents[WorkspacePaths.Normalize(parentDir)] = leaf;
-            }
-        }
-
-        var toDispose = new List<FileSystemWatcher>();
-        var toCreate = new List<string>();
-        var toCreateParents = new List<(string ParentDir, string Leaf)>();
-        lock (gate)
-        {
-            if (_pluginWatcher is null || _generation.IsCancellationRequested) return;
-            foreach (var (root, existing) in _workspacePluginWatchers.ToArray())
-            {
-                if (!desired.Contains(root))
-                {
-                    _workspacePluginWatchers.Remove(root);
-                    toDispose.Add(existing);
-                }
-            }
-
-            foreach (var root in desired)
-            {
-                if (!_workspacePluginWatchers.ContainsKey(root))
-                    toCreate.Add(root);
-            }
-
-            foreach (var (parentDir, existing) in _workspacePluginsParentWatchers.ToArray())
-            {
-                if (!desiredParents.ContainsKey(parentDir))
-                {
-                    _workspacePluginsParentWatchers.Remove(parentDir);
-                    toDispose.Add(existing);
-                }
-            }
-
-            foreach (var (parentDir, leaf) in desiredParents)
-            {
-                if (!_workspacePluginsParentWatchers.ContainsKey(parentDir))
-                    toCreateParents.Add((parentDir, leaf));
-            }
-        }
-
-        foreach (var stale in toDispose) stale.Dispose();
-
-        foreach (var root in toCreate)
-        {
-            FileSystemWatcher? created = null;
-            try
-            {
-                created = new FileSystemWatcher(root)
-                {
-                    IncludeSubdirectories = true,
-                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName |
-                                   NotifyFilters.DirectoryName | NotifyFilters.Size
-                };
-                created.Changed += OnPluginFileChanged;
-                created.Created += OnPluginFileChanged;
-                created.Deleted += OnPluginFileChanged;
-                created.Renamed += OnPluginFileChanged;
-                bool installed;
-                lock (gate)
-                {
-                    installed = _pluginWatcher is not null &&
-                                !_generation.IsCancellationRequested &&
-                                _workspacePluginWatchers.TryAdd(root, created);
-                    if (installed) created.EnableRaisingEvents = true;
-                }
-                if (!installed) created.Dispose();
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                created?.Dispose();
-                logger.LogWarning(exception, "Could not watch workspace plugins directory '{PluginsRoot}'.", root);
-            }
-        }
-
-        foreach (var (parentDir, leaf) in toCreateParents)
-        {
-            FileSystemWatcher? created = null;
-            try
-            {
-                created = new FileSystemWatcher(parentDir, leaf)
-                {
-                    IncludeSubdirectories = false,
-                    NotifyFilter = NotifyFilters.DirectoryName
-                };
-                created.Created += OnWorkspacePluginsDirectoryChanged;
-                created.Renamed += OnWorkspacePluginsDirectoryChanged;
-                bool installed;
-                lock (gate)
-                {
-                    installed = _pluginWatcher is not null &&
-                                !_generation.IsCancellationRequested &&
-                                _workspacePluginsParentWatchers.TryAdd(parentDir, created);
-                    if (installed) created.EnableRaisingEvents = true;
-                }
-                if (!installed) created.Dispose();
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                created?.Dispose();
-                logger.LogWarning(exception, "Could not watch workspace state directory '{ParentDir}'.", parentDir);
-            }
-        }
-    }
-
-    private void OnWorkspacePluginsDirectoryChanged(object sender, FileSystemEventArgs args)
-    {
-        RequestWorkspacePluginRefresh();
-    }
-
     private void WarnOutOfRootImportTargetOnce(string normalizedDirectory)
     {
         lock (gate)
@@ -558,58 +464,6 @@ internal sealed class PluginWatcherReloadCoordinator(
 
     private bool _restartRequested;
     private TaskCompletionSource? _restartApplied;
-
-    internal void RequestWorkspacePluginRefresh()
-    {
-        if (workspacePluginRootsAccessor is null) return;
-        lock (gate)
-        {
-            if (_pluginWatcher is null || _generation.IsCancellationRequested) return;
-            _workspaceRefreshPending = true;
-            if (_workspaceRefreshRunning) return;
-            _workspaceRefreshRunning = true;
-            var generation = _generation;
-            _watcherReloads.RemoveAll(static task => task.IsCompleted);
-            _watcherReloads.Add(Task.Run(() => RunWorkspacePluginRefreshAsync(generation)));
-        }
-    }
-
-    private Task RunWorkspacePluginRefreshAsync(CancellationToken generation)
-    {
-        try
-        {
-            while (true)
-            {
-                lock (gate)
-                {
-                    if (!_workspaceRefreshPending || generation.IsCancellationRequested || _generation != generation)
-                    {
-                        _workspaceRefreshRunning = false;
-                        return Task.CompletedTask;
-                    }
-                    _workspaceRefreshPending = false;
-                }
-
-                SyncWorkspacePluginWatchers();
-                if (LocalPluginSetDiffers())
-                {
-                    lock (gate)
-                    {
-                        _workspaceRefreshPending = false;
-                        _workspaceRefreshRunning = false;
-                    }
-                    RequestRestart(generation);
-                    return Task.CompletedTask;
-                }
-            }
-        }
-        catch (Exception exception) when (!generation.IsCancellationRequested)
-        {
-            logger.LogWarning(exception, "Workspace plugin refresh did not complete.");
-            lock (gate) _workspaceRefreshRunning = false;
-            return Task.CompletedTask;
-        }
-    }
 
     internal void RequestRestart(CancellationToken? generation = null)
     {

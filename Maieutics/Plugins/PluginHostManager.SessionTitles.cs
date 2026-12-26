@@ -15,6 +15,14 @@ internal sealed partial class PluginHostManager
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        var target = await EnsureWorkspaceHostReadyAsync(context.WorkspaceRoot, cancellationToken)
+            .ConfigureAwait(false);
+        if (!ReferenceEquals(target, this))
+        {
+            return await target.GetSessionTitleAsync(context, providerId, optionsAccessor, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         try
         {
             return await CollectSessionTitleAsync(context, providerId, optionsAccessor, cancellationToken)

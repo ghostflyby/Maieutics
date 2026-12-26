@@ -12,7 +12,7 @@ internal interface IPluginSkillSink
         IReadOnlyList<SkillDescriptor> descriptors,
         string? ownerWorkspaceRoot = null);
 
-    void RemovePluginSkillContribution(string pluginId);
+    void RemovePluginSkillContribution(string pluginId, string? ownerWorkspaceRoot = null);
 
     void AttachEnablementSource(Func<string?, bool> isEnabled);
 

@@ -14,6 +14,84 @@ internal enum PluginScope
     Workspace
 }
 
+/// <summary>Canonical ES-module identity helpers used as the global approval key for plugins.
+/// Registry plugins carry their full versioned specifier (<c>jsr:@scope/pkg@1.2.3</c>,
+/// <c>npm:pkg@1.2.3</c>), local plugins carry the canonical <c>file://</c> URL of their root
+/// directory, and embedded plugins carry their reserved <c>builtin:&lt;id&gt;</c> id.</summary>
+internal static class PluginModuleIdentity
+{
+    internal static string ForLocalDirectory(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return string.Empty;
+        try
+        {
+            return new Uri(Execution.WorkspacePaths.Normalize(directory)).AbsoluteUri;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or NotSupportedException or PathTooLongException or UriFormatException)
+        {
+            return directory;
+        }
+    }
+
+    internal static string ForJsr(string packageName, string version) =>
+        $"jsr:{packageName}@{version}";
+
+    internal static string ForNpm(string packageName, string? version, string packageDir) =>
+        !string.IsNullOrWhiteSpace(packageName) && !string.IsNullOrWhiteSpace(version)
+            ? $"npm:{packageName}@{version}"
+            : ForLocalDirectory(packageDir);
+
+    internal static string ForBuiltIn(string id) =>
+        id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase) ? id : "builtin:" + id;
+
+    /// <summary>Compares canonical ES-module approval keys: <c>file:</c> keys match
+    /// case-insensitively on Windows and macOS (matching <see cref="Execution.WorkspacePaths.IsCaseInsensitive" />),
+    /// while registry specifiers (<c>jsr:</c>/<c>npm:</c>), <c>builtin:</c> ids, and Linux paths
+    /// compare strictly ordinally.</summary>
+    internal static IEqualityComparer<string> KeyComparer { get; } = new ModuleIdentityEqualityComparer();
+
+    private static bool IsCaseInsensitiveFileKey(string? key) =>
+        Execution.WorkspacePaths.IsCaseInsensitive &&
+        key is not null &&
+        key.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class ModuleIdentityEqualityComparer : IEqualityComparer<string>
+    {
+        public bool Equals(string? x, string? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null) return false;
+            return IsCaseInsensitiveFileKey(x) && IsCaseInsensitiveFileKey(y)
+                ? StringComparer.OrdinalIgnoreCase.Equals(x, y)
+                : StringComparer.Ordinal.Equals(x, y);
+        }
+
+        public int GetHashCode(string obj) =>
+            IsCaseInsensitiveFileKey(obj)
+                ? StringComparer.OrdinalIgnoreCase.GetHashCode(obj)
+                : StringComparer.Ordinal.GetHashCode(obj);
+    }
+}
+
+internal static class PluginScopeExtensions
+{
+    /// <summary>Returns whether a plugin from <paramref name="scope" /> and
+    /// <paramref name="pluginWorkspaceRoot" /> is visible in <paramref name="targetWorkspaceRoot" />.
+    /// A null target restricts visibility to host-wide (<see cref="PluginScope.BuiltIn" /> and
+    /// <see cref="PluginScope.User" />) plugins.</summary>
+    internal static bool IsVisibleToWorkspace(
+        this PluginScope scope,
+        string? pluginWorkspaceRoot,
+        string? targetWorkspaceRoot)
+    {
+        if (scope != PluginScope.Workspace) return true;
+        if (string.IsNullOrWhiteSpace(targetWorkspaceRoot) || string.IsNullOrWhiteSpace(pluginWorkspaceRoot))
+            return false;
+        return Execution.WorkspacePaths.Equals(pluginWorkspaceRoot, targetWorkspaceRoot);
+    }
+}
+
 internal sealed record PluginDescriptor(
     string Id,
     string Name,
@@ -44,19 +122,26 @@ internal sealed record PluginDescriptor(
     /// built-in plugin set. Only kernel discovery sets it; manifests cannot.</summary>
     internal bool IsBuiltIn { get; init; }
 
-    /// <summary>The discovery layer that produced this plugin.</summary>
+    /// <summary>The discovery layer that produced this plugin, used for permission,
+    /// approval, storage isolation, and audit attribution.</summary>
     internal PluginScope Scope { get; init; } = PluginScope.User;
 
-    /// <summary>Unscoped plugin id declared in the manifest before workspace prefixing.</summary>
-    internal string RawId { get; init; } = Id;
-
-    /// <summary>Canonical workspace root for workspace-scoped plugins, or null for built-in
-    /// and user-layer plugins.</summary>
+    /// <summary>Canonical workspace root for workspace-origin plugins, or null for built-in
+    /// and user-layer plugins; used for permission and audit attribution.</summary>
     internal string? WorkspaceRoot { get; init; }
 
-    /// <summary>Structured identity separating discovery scope, raw manifest id, and owning
-    /// workspace root.</summary>
-    internal PluginKey Key => new(Scope, RawId, WorkspaceRoot);
+    /// <summary>Explicit canonical ES-module identity for registry-installed plugins
+    /// (<c>jsr:</c>/<c>npm:</c>). Built-in and local plugins derive <see cref="ModuleIdentity" />
+    /// directly from <see cref="IsBuiltIn" />, <see cref="Id" />, and <see cref="RootDirectory" />.</summary>
+    internal string? RegistryModuleIdentity { get; init; }
+
+    /// <summary>Canonical ES-module identity for global approval and audit attribution:
+    /// versioned <c>jsr:</c>/<c>npm:</c> specifier for registry plugins, canonical <c>file://</c>
+    /// URL for local plugins, or <c>builtin:&lt;id&gt;</c> for embedded plugins.</summary>
+    internal string ModuleIdentity =>
+        IsBuiltIn
+            ? PluginModuleIdentity.ForBuiltIn(Id)
+            : RegistryModuleIdentity ?? PluginModuleIdentity.ForLocalDirectory(RootDirectory);
 
     internal bool InspectionsUserInputRead { get; init; }
 
@@ -335,7 +420,13 @@ internal static class PluginManifest
             return false;
         }
 
-        descriptor = descriptor with { Id = "builtin:" + id, IsBuiltIn = true, Scope = PluginScope.BuiltIn };
+        descriptor = descriptor with
+        {
+            Id = "builtin:" + id,
+            IsBuiltIn = true,
+            Scope = PluginScope.BuiltIn,
+            RegistryModuleIdentity = null
+        };
         return true;
     }
 

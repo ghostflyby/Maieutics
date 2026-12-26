@@ -315,7 +315,7 @@ internal sealed partial class ReplControlHost : IDisposable
         {
             if (_pluginHosts is { } manager)
             {
-                await manager.AttachHostAsync(socket, connectionToken).ConfigureAwait(false);
+                await manager.AttachHostAsync(socket, identity.Id, connectionToken).ConfigureAwait(false);
             }
             else
             {

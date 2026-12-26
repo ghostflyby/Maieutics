@@ -975,7 +975,7 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         if (picked.publishForm) {
-          await client.publishPluginForm(picked.pluginId);
+          await client.publishPluginForm(picked.pluginId, undefined, pluginScope);
           await vscode.window.showInformationMessage(
             `Plugin form '${picked.pluginId}' published to the live conversation.`,
           );

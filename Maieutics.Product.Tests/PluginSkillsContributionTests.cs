@@ -131,7 +131,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
             string? ownerWorkspaceRoot = null) =>
             catalog.UpdatePluginContribution(pluginId, descriptors);
 
-        public void RemovePluginSkillContribution(string pluginId) =>
+        public void RemovePluginSkillContribution(string pluginId, string? ownerWorkspaceRoot = null) =>
             catalog.RemovePluginContribution(pluginId);
 
         public void AttachEnablementSource(Func<string?, bool> isEnabled)
@@ -154,7 +154,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
     {
         var capabilities = new PluginCapabilityService(
             manager,
-            new PluginCapabilityDispatcher(manager, NullLogger<PluginCapabilityService>.Instance),
+            new PluginCapabilityDispatcher(NullLogger<PluginCapabilityService>.Instance),
             clock);
         await capabilities.StartAsync(cancellationToken);
         return capabilities;

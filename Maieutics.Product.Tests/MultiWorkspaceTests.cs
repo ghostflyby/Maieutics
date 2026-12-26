@@ -3,10 +3,14 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.Control;
 using Maieutics.DenoExecution;
+using Maieutics.DenoRepl;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Mcp;
 using Maieutics.Memory;
 using Maieutics.Permissions;
@@ -1021,7 +1025,8 @@ public sealed class MultiWorkspaceTests
             includeBuiltInPlugins: false,
             manifestVariables: manifestVariables,
             logger: NullLogger.Instance,
-            workspacePluginRootsAccessor: registry.ListWorkspacePluginRoots);
+            overlayWorkspaceRoot: workspaceA.RootPath,
+            overlayWorkspacePluginsRoot: workspacePluginsDir);
         var watcher = new PluginWatcherReloadCoordinator(
             new Lock(),
             new Lock(),
@@ -1045,21 +1050,24 @@ public sealed class MultiWorkspaceTests
             static () => false,
             static () => Task.CompletedTask,
             static () => null,
-            registry.ListWorkspacePluginRoots);
+            overlayWorkspaceRoot: workspaceA.RootPath,
+            overlayWorkspacePluginsRoot: workspacePluginsDir);
         var plan = await discovery.DiscoverPluginsAsync(watcher, token);
         var discoveredWorkspacePlugin = Assert.Single(
             plan.Enabled,
             descriptor => descriptor.Scope == PluginScope.Workspace);
         Assert.Equal(workspaceA.RootPath, discoveredWorkspacePlugin.WorkspaceRoot);
-        Assert.StartsWith("workspace:", discoveredWorkspacePlugin.Id, StringComparison.Ordinal);
+        Assert.Equal("plugins", discoveredWorkspacePlugin.Id);
+        Assert.Equal("@test/ws-plugin", discoveredWorkspacePlugin.Name);
+        Assert.False(discoveredWorkspacePlugin.Id.StartsWith("workspace:", StringComparison.Ordinal));
         var trigger = Assert.Single(discoveredWorkspacePlugin.Triggers);
         Assert.Contains(
             Path.Combine(workspaceA.RootPath, "README.md"),
             trigger.WatchPaths.Select(WorkspacePaths.Normalize),
             WorkspacePaths.PathComparer);
 
-        // Hot-reloading a workspace plugin preserves its workspace id, scope, and workspaceRoot
-        // instead of downgrading to User scope; changing its raw manifest id requires a full restart.
+        // Hot-reloading a workspace plugin preserves its pure module id, scope, and workspaceRoot
+        // instead of downgrading to User scope; changing its id requires a full restart.
         Assert.True(PluginManifest.TryLoad(
             discoveredWorkspacePlugin.RootDirectory,
             manifestVariables.WithWorkspace(workspaceA.RootPath),
@@ -1072,15 +1080,12 @@ public sealed class MultiWorkspaceTests
         Assert.Equal(discoveredWorkspacePlugin.Id, normalizedReloaded.Id);
         Assert.Equal(PluginScope.Workspace, normalizedReloaded.Scope);
         Assert.Equal(workspaceA.RootPath, normalizedReloaded.WorkspaceRoot);
-        Assert.Equal(discoveredWorkspacePlugin.Key, normalizedReloaded.Key);
-        Assert.Equal(discoveredWorkspacePlugin.RawId, normalizedReloaded.RawId);
-        Assert.Equal(discoveredWorkspacePlugin.Id, normalizedReloaded.Key.WireId);
         Assert.Null(PluginHostManager.NormalizeReloadedDescriptor(
             discoveredWorkspacePlugin,
             rawReloaded with { Id = "@test/renamed-plugin" }));
 
-        // User-layer plugins keep top-level Imports while independent workspace plugins land in
-        // per-plugin-root import map scopes so workspaces never exclude each other or shadow user imports.
+        // Within one workspace overlay graph, workspace imports override same-key user imports
+        // into one unified top-level import map so every module resolves the single overlaid ES module.
         var zUserPlugin = discoveredWorkspacePlugin with
         {
             Id = "z-user-plugin",
@@ -1089,27 +1094,12 @@ public sealed class MultiWorkspaceTests
             WorkspaceRoot = null,
             Imports = [new PluginImportEntry("@shared/lib", "jsr:@user/lib@1", ValueWasArray: false)]
         };
-        var secondWorkspacePluginsDir = Path.Combine(workspaceB.RootPath, WorkspaceHome.StateDirectoryName, "plugins");
-        Directory.CreateDirectory(secondWorkspacePluginsDir);
-        var workspaceBPlugin = discoveredWorkspacePlugin with
-        {
-            Id = "workspace:beta/@test/ws-plugin",
-            RootDirectory = secondWorkspacePluginsDir,
-            Scope = PluginScope.Workspace,
-            WorkspaceRoot = workspaceB.RootPath,
-            Imports = [new PluginImportEntry("@shared/lib", "jsr:@ws/lib@2", ValueWasArray: false)]
-        };
         var mergeResult = PluginImportMerger.Merge(
-            [discoveredWorkspacePlugin, workspaceBPlugin, zUserPlugin],
+            [discoveredWorkspacePlugin, zUserPlugin],
             new HashSet<string>());
         Assert.Empty(mergeResult.ExcludedPluginIds);
-        Assert.Contains(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@user/lib@1");
-        Assert.NotNull(mergeResult.Scopes);
-        Assert.Equal(2, mergeResult.Scopes.Count);
-        Assert.Contains(mergeResult.Scopes, scope =>
-            scope.Value.Any(pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@1"));
-        Assert.Contains(mergeResult.Scopes, scope =>
-            scope.Value.Any(pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@2"));
+        Assert.Contains(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@1");
+        Assert.DoesNotContain(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@user/lib@1");
     }
 
     [Fact(Timeout = 60_000)]
@@ -1390,6 +1380,870 @@ public sealed class MultiWorkspaceTests
         Assert.True(Directory.Exists(registry.ManagedRoot));
         Assert.False(WorkspacePaths.IsReparsePoint(registry.ManagedRoot));
         Assert.False(token.IsCancellationRequested);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceOverlayDependencyGraphResolvesAndDeduplicatesModules()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("workspace-plugin-overlay-graph");
+        var dataRoot = Directory.CreateDirectory(Path.Combine(area.Path, "data")).FullName;
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+        var registry = new WorkspaceRegistry(paths);
+        registry.Initialize();
+        var workspaceA = registry.CreateManaged("overlay-a");
+
+        var userPluginsRoot = Directory.CreateDirectory(Path.Combine(area.Path, "user-plugins")).FullName;
+        var userBaseDir = Directory.CreateDirectory(Path.Combine(userPluginsRoot, "base")).FullName;
+        var userSharedDir = Directory.CreateDirectory(Path.Combine(userPluginsRoot, "shared")).FullName;
+        var userRenamedDir = Directory.CreateDirectory(Path.Combine(userPluginsRoot, "legacy-mod")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(userPluginsRoot, "deno.json"),
+            """{"name":"@maieutics/user-root","imports":{"@test/base":"./base/mod.ts","@test/shared":"./shared/mod.ts","@test/module-dup":"./legacy-mod/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(userPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(userBaseDir, "deno.json"), """{"name":"@test/base"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(userBaseDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(userBaseDir, "mod.ts"), "export {};\n", token);
+        await File.WriteAllTextAsync(Path.Combine(userSharedDir, "deno.json"), """{"name":"@test/shared"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(userSharedDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(userSharedDir, "mod.ts"), "export {};\n", token);
+        await File.WriteAllTextAsync(Path.Combine(userRenamedDir, "deno.json"), """{"name":"@test/module-dup"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(userRenamedDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(userRenamedDir, "mod.ts"), "export {};\n", token);
+
+        var wsPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspaceA.RootPath)).FullName;
+        var wsSharedDir = Directory.CreateDirectory(Path.Combine(wsPluginsRoot, "shared")).FullName;
+        var wsConsumerDir = Directory.CreateDirectory(Path.Combine(wsPluginsRoot, "consumer")).FullName;
+        var wsRenamedDir = Directory.CreateDirectory(Path.Combine(wsPluginsRoot, "local-mod")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "deno.json"),
+            """{"name":"@maieutics/ws-root","imports":{"@test/shared":"./shared/mod.ts","@test/consumer":"./consumer/mod.ts","@test/module-dup":"./local-mod/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsSharedDir, "deno.json"), """{"name":"@test/shared"}""", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSharedDir, "maieutics.json"),
+            """{"isolation":"auto","dependencies":["base"],"entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsSharedDir, "mod.ts"), "export {};\n", token);
+        await File.WriteAllTextAsync(Path.Combine(wsConsumerDir, "deno.json"), """{"name":"@test/consumer"}""", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsConsumerDir, "maieutics.json"),
+            """{"isolation":"auto","dependencies":["shared","base"],"entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsConsumerDir, "mod.ts"), "export {};\n", token);
+        await File.WriteAllTextAsync(Path.Combine(wsRenamedDir, "deno.json"), """{"name":"@test/module-dup"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(wsRenamedDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(wsRenamedDir, "mod.ts"), "export {};\n", token);
+
+        var discovery = new PluginDiscovery(
+            userPluginsRoot,
+            "deno",
+            new PluginHostModule(new DenoModuleCache(paths)),
+            includeBuiltInPlugins: false,
+            manifestVariables: null,
+            logger: NullLogger.Instance,
+            overlayWorkspaceRoot: workspaceA.RootPath,
+            overlayWorkspacePluginsRoot: wsPluginsRoot);
+        var watcher = new PluginWatcherReloadCoordinator(
+            new Lock(),
+            new Lock(),
+            userPluginsRoot,
+            manifestVariables: null,
+            TimeProvider.System,
+            NullLogger.Instance,
+            new PluginApprovalCoordinator(
+                new Lock(),
+                new SemaphoreSlim(1, 1),
+                [],
+                Path.Combine(area.Path, "plugin-data"),
+                null,
+                TimeProvider.System,
+                NullLogger.Instance,
+                static () => { },
+                static _ => Task.CompletedTask),
+            [],
+            static () => false,
+            static (_, _, _) => Task.CompletedTask,
+            static () => false,
+            static () => Task.CompletedTask,
+            static () => null,
+            overlayWorkspaceRoot: workspaceA.RootPath,
+            overlayWorkspacePluginsRoot: wsPluginsRoot);
+
+        var plan = await discovery.DiscoverPluginsAsync(watcher, token);
+        Assert.Empty(plan.ImportMerge.ExcludedPluginIds);
+
+        // User root imports ("@test/base") survive root-container overlay while workspace root
+        // overrides "@test/shared" and adds "@test/consumer" in the single top-level import map.
+        var mergedImportMap = plan.ImportMerge.Imports.ToDictionary(static p => p.Key, static p => p.Value, StringComparer.Ordinal);
+        Assert.Equal(new Uri(Path.Combine(userBaseDir, "mod.ts")).AbsoluteUri, mergedImportMap["@test/base"]);
+        Assert.Equal(new Uri(Path.Combine(wsSharedDir, "mod.ts")).AbsoluteUri, mergedImportMap["@test/shared"]);
+        Assert.Equal(new Uri(Path.Combine(wsConsumerDir, "mod.ts")).AbsoluteUri, mergedImportMap["@test/consumer"]);
+
+        var byId = plan.Enabled.ToDictionary(static d => d.Id, StringComparer.Ordinal);
+        // Workspace root overlay always retains Workspace scope and provenance for approval/auditing.
+        Assert.Equal(PluginScope.Workspace, byId["plugins"].Scope);
+        Assert.Equal(workspaceA.RootPath, byId["plugins"].WorkspaceRoot);
+        Assert.Equal(PluginScope.User, byId["base"].Scope);
+        Assert.Null(byId["base"].WorkspaceRoot);
+
+        // Workspace "shared" overlays user "shared" without duplicating it; "consumer" resolves both.
+        Assert.Equal(PluginScope.Workspace, byId["shared"].Scope);
+        Assert.Equal(workspaceA.RootPath, byId["shared"].WorkspaceRoot);
+        Assert.Equal(WorkspacePaths.Normalize(wsSharedDir), WorkspacePaths.Normalize(byId["shared"].RootDirectory));
+        Assert.Equal(PluginScope.Workspace, byId["consumer"].Scope);
+        Assert.Equal(workspaceA.RootPath, byId["consumer"].WorkspaceRoot);
+
+        // Same ES module package name ("@test/module-dup") deduplicates across different directory names.
+        var dupModule = Assert.Single(plan.Enabled, static d => d.Name == "@test/module-dup");
+        Assert.Equal("local-mod", dupModule.Id);
+        Assert.Equal(PluginScope.Workspace, dupModule.Scope);
+        Assert.DoesNotContain(plan.Enabled, static d => d.Id == "legacy-mod");
+
+        // Built-in plugins remain reserved and cannot be overridden by user or workspace descriptors.
+        var builtIn = byId["base"] with { Id = "builtin:core", Name = "@maieutics/core", IsBuiltIn = true, Scope = PluginScope.BuiltIn };
+        Assert.Equal("builtin:core", builtIn.ModuleIdentity);
+        var wsShadowBuiltIn = byId["shared"] with { Id = "builtin:core", Name = "@maieutics/core" };
+        var overlaid = PluginDiscovery.OverlayDescriptors([builtIn], [], [wsShadowBuiltIn]);
+        var preserved = Assert.Single(overlaid);
+        Assert.Equal(PluginScope.BuiltIn, preserved.Scope);
+        Assert.True(preserved.IsBuiltIn);
+    }
+
+    [Fact(Timeout = 90_000)]
+    public async Task WorkspaceOverlayHostIsolatesApprovalsAndRoutesPurePluginIdsOverHttp()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(75));
+        var token = deadline.Token;
+        await using var area = TempArea.Create("workspace-overlay-http-approval");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var pluginsRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "plugins")).FullName;
+        var userSharedDir = Directory.CreateDirectory(Path.Combine(pluginsRoot, "shared-form")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "deno.json"),
+            """{"name":"@maieutics/plugins","version":"0.1.0","imports":{"@maieutics/plugin-sdk":"jsr:@maieutics/plugin-sdk@^0.3","@test/shared-form":"./shared-form/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(userSharedDir, "deno.json"), """{"name":"@test/shared-form"}""", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(userSharedDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{"ui":"./ui.json"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(userSharedDir, "ui.json"),
+            """{"title":"Global Form","fields":[{"name":"q","type":"text"}]}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(userSharedDir, "mod.ts"), "export {};\n", token);
+
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configPath, """{"Maieutics":{}}""", token);
+        var discoveryPath = Path.Combine(area.Path, "discovery.json");
+
+        await using var host = MaieuticsHost.CreateApplication(
+            [
+                "--config", configPath,
+                "--frontend-discovery", discoveryPath,
+                "--Maieutics:DataRoot", dataRoot
+            ],
+            builder =>
+            {
+                var existing = builder.Services
+                    .Last(static descriptor => descriptor.ServiceType == typeof(PluginHostOptions))
+                    .ImplementationInstance as PluginHostOptions
+                    ?? throw new InvalidOperationException("Missing PluginHostOptions.");
+                builder.Services.AddSingleton(existing with
+                {
+                    PluginsRoot = pluginsRoot,
+                    IncludeBuiltInPlugins = false
+                });
+            });
+        await host.StartAsync(token);
+
+        var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
+        var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+        var workspaceA = registry.CreateManaged("ws-with-overlay");
+        var workspaceB = registry.CreateManaged("ws-global-only");
+
+        // Workspace A overrides the same plugin id ("shared-form") with its own workspace manifest.
+        var wsPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspaceA.RootPath)).FullName;
+        var wsSharedDir = Directory.CreateDirectory(Path.Combine(wsPluginsRoot, "shared-form")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "deno.json"),
+            """{"name":"@maieutics/ws-plugins","imports":{"@test/shared-form":"./shared-form/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsSharedDir, "deno.json"), """{"name":"@test/shared-form"}""", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSharedDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{"ui":"./ui.json"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSharedDir, "ui.json"),
+            """{"title":"Workspace A Form","fields":[{"name":"q","type":"text"}]}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsSharedDir, "mod.ts"), "export {};\n", token);
+
+        var discovery = await FrontendDiscoveryFile.ReadAsync(discoveryPath, TimeSpan.FromSeconds(20), token);
+        var baseUrl = discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL.");
+        var bearer = discovery.GetProperty("token").GetString() ?? throw new InvalidOperationException("Missing token.");
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(baseUrl);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+
+        // Overlay host materialization is strictly lazy: Workspace A has local plugins on disk,
+        // yet zero overlay hosts start before Workspace A is actually addressed.
+        Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+
+        // Approve global "shared-form" via Workspace B (which has no local plugins and uses the global host).
+        var wsBQuery = Uri.EscapeDataString(workspaceB.RootPath);
+        var wsAQuery = Uri.EscapeDataString(workspaceA.RootPath);
+
+        var wsBList = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsBQuery}", token);
+        var wsBPlugin = Assert.Single(
+            wsBList.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("Global Form", wsBPlugin.GetProperty("form").GetProperty("title").GetString());
+        Assert.Equal("PendingApproval", wsBPlugin.GetProperty("approvalState").GetString());
+        Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+
+        // Signed /plugin-ui grants bind to workspace scope so relative sub-resources route back
+        // to the workspace overlay gateway and reject cross-workspace or unscoped replay.
+        var wsPageEntry = new FrontendPluginSurfaceEntry(
+            "shared-form",
+            "@test/shared-form",
+            "Approved",
+            null,
+            null,
+            "http://127.0.0.1:43210/ws-token/plugins/shared-form/");
+        var pageKey = new byte[32];
+        var signedWsLink = FrontendHost.PluginPagePath(wsPageEntry, pageKey, 100, workspaceA.RootPath);
+        Assert.NotNull(signedWsLink);
+        Assert.Equal(
+            "http://127.0.0.1:43210/ws-token/plugins/shared-form/app.js",
+            FrontendHost.ResolvePluginRequest(wsPageEntry, pageKey, 110, signedWsLink + "app.js", workspaceA.RootPath)?.AbsoluteUri);
+        Assert.Null(FrontendHost.ResolvePluginRequest(wsPageEntry, pageKey, 110, signedWsLink + "app.js", workspaceB.RootPath));
+        Assert.Null(FrontendHost.ResolvePluginRequest(wsPageEntry, pageKey, 110, signedWsLink + "app.js", workspaceRoot: null));
+
+        var wsBDeclaration = await client.GetFromJsonAsync<JsonElement>(
+            $"/v1/plugins/shared-form/declaration?workspaceRoot={wsBQuery}", token);
+        var wsBFingerprint = wsBDeclaration.GetProperty("fingerprint").GetString()
+            ?? throw new InvalidOperationException("Missing global plugin fingerprint.");
+        using (var approveGlobal = await client.PostAsJsonAsync(
+                   $"/v1/plugins/shared-form/approval?workspaceRoot={wsBQuery}",
+                   new { fingerprint = wsBFingerprint },
+                   token))
+        {
+            Assert.Equal(HttpStatusCode.OK, approveGlobal.StatusCode);
+        }
+
+        // Workspace A materializes one overlay host; its local "shared-form" has a distinct
+        // canonical file:// module identity from global "shared-form", so it remains PendingApproval.
+        var wsAList = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
+        var wsAPlugin = Assert.Single(
+            wsAList.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("Workspace A Form", wsAPlugin.GetProperty("form").GetProperty("title").GetString());
+        Assert.Equal("PendingApproval", wsAPlugin.GetProperty("approvalState").GetString());
+        Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
+
+        // Approving Workspace A's "shared-form" persists under its canonical file:// module identity
+        // in the single global approval store (never creating a per-workspace plugin-approvals.json
+        // and never clobbering global "shared-form" under its own file:// identity).
+        var wsADeclaration = await client.GetFromJsonAsync<JsonElement>(
+            $"/v1/plugins/shared-form/declaration?workspaceRoot={wsAQuery}", token);
+        var wsAFingerprint = wsADeclaration.GetProperty("fingerprint").GetString()
+            ?? throw new InvalidOperationException("Missing workspace plugin fingerprint.");
+        using (var approveWsA = await client.PostAsJsonAsync(
+                   $"/v1/plugins/shared-form/approval?workspaceRoot={wsAQuery}",
+                   new { fingerprint = wsAFingerprint },
+                   token))
+        {
+            Assert.Equal(HttpStatusCode.OK, approveWsA.StatusCode);
+        }
+        var globalApprovalsPath = Path.Combine(dataRoot, "plugin-approvals.json");
+        Assert.True(File.Exists(globalApprovalsPath));
+        Assert.False(File.Exists(Path.Combine(workspaceA.RootPath, WorkspaceHome.StateDirectoryName, "plugin-approvals.json")));
+        var savedStore = PluginApprovalStore.Load(globalApprovalsPath, out var loadError);
+        Assert.Null(loadError);
+        Assert.True(savedStore.TryGet(PluginModuleIdentity.ForLocalDirectory(userSharedDir), out _));
+        Assert.True(savedStore.TryGet(PluginModuleIdentity.ForLocalDirectory(wsSharedDir), out _));
+        Assert.False(savedStore.TryGet("shared-form", out _));
+
+        var wsAListApproved = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
+        var wsAPluginApproved = Assert.Single(
+            wsAListApproved.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("Approved", wsAPluginApproved.GetProperty("approvalState").GetString());
+
+        // Global "shared-form" (seen by Workspace B) remains Approved after Workspace A's approval.
+        var wsBListStillApproved = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsBQuery}", token);
+        var wsBPluginStillApproved = Assert.Single(
+            wsBListStillApproved.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("Approved", wsBPluginStillApproved.GetProperty("approvalState").GetString());
+
+        // A third workspace with its own local directory at a different file:// path does NOT
+        // inherit Workspace A's local approval, even when the manifest id and contents match.
+        var workspaceC = registry.CreateManaged("ws-distinct-local-path");
+        var wsCPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspaceC.RootPath)).FullName;
+        var wsCSharedDir = Directory.CreateDirectory(Path.Combine(wsCPluginsRoot, "shared-form")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCPluginsRoot, "deno.json"),
+            """{"name":"@maieutics/ws-plugins","imports":{"@test/shared-form":"./shared-form/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsCSharedDir, "deno.json"), """{"name":"@test/shared-form"}""", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCSharedDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{"ui":"./ui.json"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsCSharedDir, "ui.json"),
+            """{"title":"Workspace A Form","fields":[{"name":"q","type":"text"}]}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsCSharedDir, "mod.ts"), "export {};\n", token);
+
+        var wsCQuery = Uri.EscapeDataString(workspaceC.RootPath);
+        var wsCList = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsCQuery}", token);
+        var wsCPlugin = Assert.Single(
+            wsCList.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("PendingApproval", wsCPlugin.GetProperty("approvalState").GetString());
+
+        // Revoking Workspace A's local plugin removes only its file:// record in the global store,
+        // leaving Workspace B's global user plugin Approved.
+        using (var revokeWsA = await client.DeleteAsync($"/v1/plugins/shared-form/approval?workspaceRoot={wsAQuery}", token))
+        {
+            Assert.Equal(HttpStatusCode.OK, revokeWsA.StatusCode);
+        }
+        var wsAListAfterRevoke = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
+        var wsAPluginAfterRevoke = Assert.Single(
+            wsAListAfterRevoke.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("PendingApproval", wsAPluginAfterRevoke.GetProperty("approvalState").GetString());
+        var wsBListAfterRevoke = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsBQuery}", token);
+        var wsBPluginAfterRevoke = Assert.Single(
+            wsBListAfterRevoke.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("Approved", wsBPluginAfterRevoke.GetProperty("approvalState").GetString());
+
+        // Registry packages carry full versioned ES-module identities (jsr:/npm: + exact version)
+        // so identical versioned packages share one global approval while different versions stay distinct.
+        var npmPkgDir = Directory.CreateDirectory(Path.Combine(area.Path, "npm-pkg")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(npmPkgDir, "package.json"),
+            """{"name":"@acme/tool","version":"1.2.3"}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(npmPkgDir, "maieutics.json"),
+            """{"entrypoints":{"main":["./mod.ts"]}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(npmPkgDir, "mod.ts"), "export {};\n", token);
+        var npmDiagnostics = new List<string>();
+        var npmDescriptor = PluginRegistryDiscovery.TryLoadFromPackageDir(
+            "@acme/tool", "npm:@acme/tool@1.2.3", npmPkgDir, npmDiagnostics);
+        Assert.NotNull(npmDescriptor);
+        Assert.Equal("npm:@acme/tool@1.2.3", npmDescriptor.ModuleIdentity);
+
+        // An npm package lacking any resolved version falls back to its canonical local cache
+        // directory file:// URL rather than an unpinned version range specifier.
+        var unversionedNpmDir = Directory.CreateDirectory(Path.Combine(area.Path, "npm-unversioned")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(unversionedNpmDir, "package.json"), """{"name":"@acme/unversioned"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(unversionedNpmDir, "maieutics.json"), """{"entrypoints":{"main":["./mod.ts"]}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(unversionedNpmDir, "mod.ts"), "export {};\n", token);
+        var unversionedNpm = PluginRegistryDiscovery.TryLoadFromPackageDir(
+            "@acme/unversioned", "npm:@acme/unversioned@^1.0.0", unversionedNpmDir, npmDiagnostics);
+        Assert.NotNull(unversionedNpm);
+        Assert.Equal(PluginModuleIdentity.ForLocalDirectory(unversionedNpmDir), unversionedNpm.ModuleIdentity);
+
+        var jsrCacheDir = Directory.CreateDirectory(Path.Combine(area.Path, "jsr-pkg")).FullName;
+        var jsrDenoPath = Path.Combine(jsrCacheDir, "deno.json");
+        var jsrManifestPath = Path.Combine(jsrCacheDir, "maieutics.json");
+        await File.WriteAllTextAsync(jsrDenoPath, """{"name":"@acme/jsr-tool","version":"2.0.1"}""", token);
+        await File.WriteAllTextAsync(jsrManifestPath, """{"entrypoints":{"main":["./mod.ts"]}}""", token);
+        var jsrDiagnostics = new List<string>();
+        var jsrDescriptor = await PluginRegistryDiscovery.TryLoadJsrAsync(
+            "@acme/jsr-tool",
+            "jsr:@acme/jsr-tool@2.0.1",
+            "deno",
+            (url, _) => Task.FromResult<string?>(url.EndsWith("/deno.json", StringComparison.Ordinal) ? jsrDenoPath : jsrManifestPath),
+            jsrDiagnostics,
+            token);
+        Assert.NotNull(jsrDescriptor);
+        Assert.Equal("jsr:@acme/jsr-tool@2.0.1", jsrDescriptor.ModuleIdentity);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceSkillCatalogOverridesGlobalPluginSkillsPerWorkspace()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("workspace-skill-overlay");
+        var dataRoot = Directory.CreateDirectory(Path.Combine(area.Path, "data")).FullName;
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+        var registry = new WorkspaceRegistry(paths);
+        registry.Initialize();
+        var workspaceA = registry.CreateManaged("skill-a");
+        var workspaceB = registry.CreateManaged("skill-b");
+
+        var globalSkillDir = Directory.CreateDirectory(Path.Combine(area.Path, "global-skills", "alpha")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(globalSkillDir, "SKILL.md"),
+            "---\nname: alpha\ndescription: Global skill.\n---\nGlobal body.\n",
+            token);
+        var wsSkillDir = Directory.CreateDirectory(Path.Combine(area.Path, "ws-skills", "beta")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillDir, "SKILL.md"),
+            "---\nname: beta\ndescription: Workspace override skill.\n---\nWorkspace body.\n",
+            token);
+
+        await using var catalogs = new WorkspaceSkillCatalogRegistry(
+            new SkillsOptions { Enabled = true },
+            TimeProvider.System,
+            NullLogger<SkillCatalog>.Instance);
+
+        var globalSkill = new SkillDescriptor("alpha", "Global skill.", SkillSource.PluginDeclared, globalSkillDir, Path.Combine(globalSkillDir, "SKILL.md"));
+        var wsSkill = new SkillDescriptor("beta", "Workspace override skill.", SkillSource.PluginDeclared, wsSkillDir, Path.Combine(wsSkillDir, "SKILL.md"));
+        catalogs.UpdatePluginSkillContribution("shared-plugin", [globalSkill], ownerWorkspaceRoot: null);
+        catalogs.UpdatePluginSkillContribution("shared-plugin", [wsSkill], ownerWorkspaceRoot: workspaceA.RootPath);
+
+        var skillsA = catalogs.GetCatalog(workspaceA.RootPath).Current.Skills;
+        var skillsB = catalogs.GetCatalog(workspaceB.RootPath).Current.Skills;
+        Assert.Contains(skillsA, static s => s.Name == "beta");
+        Assert.DoesNotContain(skillsA, static s => s.Name == "alpha");
+        Assert.Contains(skillsB, static s => s.Name == "alpha");
+        Assert.DoesNotContain(skillsB, static s => s.Name == "beta");
+
+        // Removing the workspace override restores the inherited global skill for Workspace A.
+        catalogs.RemovePluginSkillContribution("shared-plugin", workspaceA.RootPath);
+        var restoredA = catalogs.GetCatalog(workspaceA.RootPath).Current.Skills;
+        Assert.Contains(restoredA, static s => s.Name == "alpha");
+        Assert.DoesNotContain(restoredA, static s => s.Name == "beta");
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceOverlayBuildConfigIsolatesStorageAndSuppressesGlobalTriggers()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("workspace-overlay-build-config");
+        var globalDataRoot = Path.Combine(area.Path, "global-plugin-data");
+        var wsDataRoot = Path.Combine(area.Path, "ws-plugin-data");
+        var wsRoot = Directory.CreateDirectory(Path.Combine(area.Path, "ws-a")).FullName;
+        var wsPluginsRoot = Directory.CreateDirectory(Path.Combine(wsRoot, ".maieutics", "plugins")).FullName;
+        var userPluginsRoot = Directory.CreateDirectory(Path.Combine(area.Path, "user-plugins")).FullName;
+
+        var overlayConfig = new PluginHostOverlayConfig(
+            wsRoot,
+            wsPluginsRoot,
+            wsDataRoot,
+            Channel.CreateUnbounded<PluginCapabilityInvocation>().Writer,
+            static _ => true,
+            static (_, _) => { },
+            static () => { },
+            static (_, _) => { });
+        await using var overlayHost = new PluginHostManager(
+            userPluginsRoot,
+            globalDataRoot,
+            ReplControlHost.CreateSocketPath(),
+            new DenoReplOptions { Executable = "deno" },
+            new PluginHostModule(),
+            new ReplControlSessionRegistry(),
+            NullLogger<PluginHostManager>.Instance,
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            overlay: overlayConfig);
+
+        var userTrigger = new PluginTrigger("user-watch", "watch", PluginTriggerAction.Event, [Path.Combine(area.Path, "a.txt")], null, null, null);
+        var wsTrigger = new PluginTrigger("ws-watch", "watch", PluginTriggerAction.Event, [Path.Combine(wsRoot, "b.txt")], null, null, null);
+        var emptyPermissions = new PluginPermissionGrants(
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []));
+        var userDescriptor = new PluginDescriptor(
+            "builtin:global-helper",
+            "@maieutics/global-helper",
+            userPluginsRoot,
+            [],
+            emptyPermissions,
+            "auto",
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [userTrigger],
+            [],
+            false)
+        {
+            IsBuiltIn = true,
+            Scope = PluginScope.BuiltIn
+        };
+        var wsDescriptor = new PluginDescriptor(
+            "ws-helper",
+            "@ws/helper",
+            wsPluginsRoot,
+            [],
+            emptyPermissions,
+            "auto",
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [wsTrigger],
+            [],
+            false)
+        {
+            Scope = PluginScope.Workspace,
+            WorkspaceRoot = wsRoot
+        };
+
+        var config = overlayHost.BuildConfig([userDescriptor, wsDescriptor]);
+        Assert.Equal(wsDataRoot, config.StorageDataRoot);
+        var builtInEntry = Assert.Single(config.Plugins, static p => p.Id == "builtin:global-helper");
+        var wsEntry = Assert.Single(config.Plugins, static p => p.Id == "ws-helper");
+
+        // Every plugin in an overlay host writes into the workspace's isolated storage root,
+        // and inherited BuiltIn/User triggers are suppressed so global triggers do not duplicate.
+        Assert.NotNull(builtInEntry.Storage);
+        Assert.StartsWith(WorkspacePaths.Normalize(wsDataRoot), WorkspacePaths.Normalize(builtInEntry.Storage.DataDir), WorkspacePaths.PathComparison);
+        Assert.Empty(builtInEntry.Triggers ?? []);
+        Assert.NotNull(wsEntry.Storage);
+        Assert.StartsWith(WorkspacePaths.Normalize(wsDataRoot), WorkspacePaths.Normalize(wsEntry.Storage.DataDir), WorkspacePaths.PathComparison);
+        Assert.Single(wsEntry.Triggers ?? []);
+        Assert.False(token.IsCancellationRequested);
+    }
+
+    [Fact(Timeout = 90_000)]
+    public async Task WorkspaceOverlayNegativelyCachesBrokenManifestsAndCapturesOnManagement()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(75));
+        var token = deadline.Token;
+        await using var area = TempArea.Create("workspace-overlay-broken-manifest");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var pluginsRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "plugins")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "deno.json"),
+            """{"name":"@maieutics/plugins","version":"0.1.0","imports":{"@maieutics/plugin-sdk":"jsr:@maieutics/plugin-sdk@^0.3"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configPath, """{"Maieutics":{}}""", token);
+        var discoveryPath = Path.Combine(area.Path, "discovery.json");
+
+        await using var host = MaieuticsHost.CreateApplication(
+            [
+                "--config", configPath,
+                "--frontend-discovery", discoveryPath,
+                "--Maieutics:DataRoot", dataRoot
+            ],
+            builder =>
+            {
+                var existing = builder.Services
+                    .Last(static descriptor => descriptor.ServiceType == typeof(PluginHostOptions))
+                    .ImplementationInstance as PluginHostOptions
+                    ?? throw new InvalidOperationException("Missing PluginHostOptions.");
+                builder.Services.AddSingleton(existing with
+                {
+                    PluginsRoot = pluginsRoot,
+                    IncludeBuiltInPlugins = false
+                });
+            });
+        await host.StartAsync(token);
+
+        var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
+        var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+        var workspace = registry.CreateManaged("ws-broken-then-fixed");
+        var wsPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspace.RootPath)).FullName;
+        var manifestPath = Path.Combine(wsPluginsRoot, "maieutics.json");
+        await File.WriteAllTextAsync(manifestPath, "{ invalid json", token);
+
+        // Broken workspace manifest yields no enabled workspace plugins: overlay retires and
+        // stays negatively cached across repeated calls instead of thrashing.
+        var firstHost = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
+        Assert.Same(pluginHosts, firstHost);
+        Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+        var secondHost = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
+        Assert.Same(pluginHosts, secondHost);
+        Assert.Equal(0, pluginHosts.ActiveOverlayHostCount);
+
+        // Once the manifest is fixed on disk, GET /v1/agent/sessions/{id}/management lazily
+        // materializes the overlay host and surfaces the workspace plugin on the first snapshot.
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "deno.json"),
+            """{"name":"@ws/recovered"}""",
+            token);
+        await File.WriteAllTextAsync(
+            manifestPath,
+            """{"isolation":"auto","entrypoints":{"ui":"./ui.json"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "ui.json"),
+            """{"title":"Recovered Form","fields":[{"name":"q","type":"text"}]}""",
+            token);
+
+        var discovery = await FrontendDiscoveryFile.ReadAsync(discoveryPath, TimeSpan.FromSeconds(20), token);
+        var baseUrl = discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL.");
+        var bearer = discovery.GetProperty("token").GetString() ?? throw new InvalidOperationException("Missing token.");
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(baseUrl);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+
+        var session = await CreateSessionAsync(client, new { workspaceRoot = workspace.RootPath }, token);
+        var management = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{session.Id}/management", token);
+        Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
+        var recoveredPlugin = Assert.Single(
+            management.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "plugins");
+        Assert.Equal("workspace", recoveredPlugin.GetProperty("scope").GetString());
+        Assert.Equal(workspace.RootPath, recoveredPlugin.GetProperty("workspaceRoot").GetString());
+
+        var wsDep = registry.CreateManaged("ws-missing-global-dep");
+        var wsDepPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(wsDep.RootPath)).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsDepPluginsRoot, "deno.json"),
+            """{"name":"@ws/dep-consumer"}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsDepPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","dependencies":["late-global-base"],"entrypoints":{}}""",
+            token);
+
+        // Excluded due to missing global dependency: retired and negatively cached.
+        Assert.Same(pluginHosts, await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token));
+        Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
+
+        // Adding the missing global dependency in the user plugins root triggers the real global
+        // plugin watcher restart (incrementing the global generation inside ReconcileDescriptorsLock)
+        // and invalidates the negative cache without modifying any workspace file.
+        var restarted = pluginHosts.RegistryChangesReplaced;
+        var lateGlobalDir = Directory.CreateDirectory(Path.Combine(pluginsRoot, "late-global-base")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "deno.json"), """{"name":"@test/late-global-base"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(lateGlobalDir, "mod.ts"), "export {};\n", token);
+        await File.WriteAllTextAsync(
+            Path.Combine(pluginsRoot, "deno.json"),
+            """{"name":"@maieutics/plugins","version":"0.1.0","imports":{"@maieutics/plugin-sdk":"jsr:@maieutics/plugin-sdk@^0.3","@test/late-global-base":"./late-global-base/mod.ts"}}""",
+            token);
+
+        await restarted.WaitAsync(token);
+        await pluginHosts.WaitUntilReadyAsync(token);
+
+        // Immediately after a global restart, synchronous views never expose an unready empty
+        // overlay (they fall back cleanly to the ready global host until the restored overlay
+        // finishes starting), while untouched workspaces remain lazy.
+        Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
+        var immediateSyncStatus = pluginHosts.ForWorkspace(workspace.RootPath).GetStatus();
+        Assert.True(immediateSyncStatus.PluginCount > 0);
+        Assert.NotEmpty(pluginHosts.ForWorkspace(workspace.RootPath).ListPluginApprovals());
+
+        // Existing workspaces stay bound to their restored overlay host once ready.
+        var rematerialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
+        Assert.NotSame(pluginHosts, rematerialized);
+        Assert.True(rematerialized.IsReady);
+        Assert.Same(rematerialized, pluginHosts.TryGetActiveOverlay(workspace.RootPath));
+        Assert.Contains(
+            pluginHosts.ForWorkspace(workspace.RootPath).ListPluginApprovals(),
+            static p => p.PluginId == "plugins" && p.Scope == PluginScope.Workspace);
+
+        var materialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token);
+        Assert.NotSame(pluginHosts, materialized);
+        Assert.Equal(2, pluginHosts.ActiveOverlayHostCount);
+
+        // Approve the workspace plugin, then verify toggling workspace plugin enablement refreshes
+        // the active overlay and bumps root GenerationEpoch so turn-preparation caches observe it.
+        await pluginHosts.ForWorkspace(workspace.RootPath).ApproveAsync("plugins", token);
+        Assert.NotNull(rematerialized.FindActiveDescriptor("plugins"));
+
+        var epochBeforeToggle = pluginHosts.GenerationEpoch;
+        pluginHosts.ForWorkspace(workspace.RootPath).SetContributionsEnabled(false);
+        Assert.True(pluginHosts.GenerationEpoch > epochBeforeToggle);
+        Assert.False(pluginHosts.ForWorkspace(workspace.RootPath).IsContributionsEnabled);
+        Assert.Null(rematerialized.FindActiveDescriptor("plugins"));
+
+        var epochBeforeReenable = pluginHosts.GenerationEpoch;
+        pluginHosts.ForWorkspace(workspace.RootPath).SetContributionsEnabled(true);
+        Assert.True(pluginHosts.GenerationEpoch > epochBeforeReenable);
+        Assert.True(pluginHosts.ForWorkspace(workspace.RootPath).IsContributionsEnabled);
+        Assert.NotNull(rematerialized.FindActiveDescriptor("plugins"));
+
+        // Creating an existing empty plugins/nested/ subdirectory before writing a manifest inside
+        // it must not get stuck behind a stale absent-directory cache.
+        var wsNested = registry.CreateManaged("ws-nested-dir-later");
+        var wsNestedPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(wsNested.RootPath)).FullName;
+        var wsNestedChildDir = Directory.CreateDirectory(Path.Combine(wsNestedPluginsRoot, "child")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsNestedPluginsRoot, "deno.json"),
+            """{"name":"@ws/nested-root","imports":{"@ws/child":"./child/mod.ts"}}""",
+            token);
+        Assert.Same(pluginHosts, await pluginHosts.EnsureWorkspaceHostReadyAsync(wsNested.RootPath, token));
+
+        await File.WriteAllTextAsync(Path.Combine(wsNestedChildDir, "deno.json"), """{"name":"@ws/child"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(wsNestedChildDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(wsNestedChildDir, "mod.ts"), "export {};\n", token);
+        var nestedHost = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsNested.RootPath, token);
+        Assert.NotSame(pluginHosts, nestedHost);
+        Assert.Equal(3, pluginHosts.ActiveOverlayHostCount);
+
+        // GET /v1/skills lazily materializes a workspace overlay and returns approved workspace
+        // plugin skills on the very first request without requiring a prior management/session call.
+        var wsSkills = registry.CreateManaged("ws-skills-first-call");
+        var wsSkillsPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(wsSkills.RootPath)).FullName;
+        var wsSkillPluginDir = Directory.CreateDirectory(Path.Combine(wsSkillsPluginsRoot, "ws-skill-plugin")).FullName;
+        var wsSkillDir = Directory.CreateDirectory(Path.Combine(wsSkillPluginDir, "skills", "ws-first-skill")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillDir, "SKILL.md"),
+            "---\nname: ws-first-skill\ndescription: Skill materialized on first /v1/skills call.\n---\nBody.\n",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillsPluginsRoot, "deno.json"),
+            """{"name":"@ws/skills-root","imports":{"@ws/skill-plugin":"./ws-skill-plugin/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillPluginDir, "deno.json"),
+            """{"name":"@ws/skill-plugin"}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillPluginDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{},"extensions":{"skills":[{"roots":["./skills"]}]}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsSkillPluginDir, "mod.ts"), "export {};\n", token);
+        Assert.True(PluginManifest.TryLoad(wsSkillPluginDir, out var wsSkillDescriptor, out _));
+        var approvalStore = PluginApprovalStore.Load(Path.Combine(dataRoot, "plugin-approvals.json"), out var storeError);
+        Assert.Null(storeError);
+        approvalStore.Set(
+            wsSkillDescriptor.ModuleIdentity,
+            new PluginApprovalRecord(
+                PluginDeclarationFingerprint.Compute(wsSkillDescriptor),
+                wsSkillDescriptor.Name,
+                DateTimeOffset.UtcNow,
+                wsSkillDescriptor.Permissions));
+
+        var wsSkillsQuery = Uri.EscapeDataString(wsSkills.RootPath);
+        var skillsPayload = await client.GetFromJsonAsync<JsonElement>($"/v1/skills?workspaceRoot={wsSkillsQuery}", token);
+        Assert.Contains(
+            skillsPayload.GetProperty("skills").EnumerateArray(),
+            static s => s.GetProperty("name").GetString() == "ws-first-skill");
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceSubPluginHotReloadPreservesMergedUserImports()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        await using var area = TempArea.Create("workspace-subplugin-reload-imports");
+        var dataRoot = Path.Combine(area.Path, "data");
+        var paths = new ApplicationPaths(dataRoot, Path.Combine(area.Path, "cache"), null, Path.Combine(area.Path, "tmp"));
+        var registry = new WorkspaceRegistry(paths);
+        registry.Initialize();
+        var workspace = registry.CreateManaged("ws-sub-reload");
+
+        var userPluginsRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "plugins")).FullName;
+        var userSubDir = Directory.CreateDirectory(Path.Combine(userPluginsRoot, "shared-sub")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(userPluginsRoot, "deno.json"),
+            """{"name":"@maieutics/plugins","imports":{"@user/shared-sub":"./shared-sub/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(userPluginsRoot, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(userSubDir, "deno.json"),
+            """{"name":"@shared/sub","imports":{"@user/helper":"./helper.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(userSubDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(userSubDir, "mod.ts"), "export {};\n", token);
+        await File.WriteAllTextAsync(Path.Combine(userSubDir, "helper.ts"), "export const u = 1;\n", token);
+
+        var wsPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspace.RootPath)).FullName;
+        var wsSubDir = Directory.CreateDirectory(Path.Combine(wsPluginsRoot, "shared-sub")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsPluginsRoot, "deno.json"),
+            """{"name":"@ws/plugins","imports":{"@ws/shared-sub":"./shared-sub/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSubDir, "deno.json"),
+            """{"name":"@shared/sub","imports":{"@ws/extra":"./extra.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSubDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsSubDir, "mod.ts"), "export const v = 1;\n", token);
+        await File.WriteAllTextAsync(Path.Combine(wsSubDir, "extra.ts"), "export const w = 2;\n", token);
+
+        var approvalsPath = PluginApprovalSeeds.SeedPlugins(userPluginsRoot, userSubDir, wsSubDir);
+        await using var pluginHosts = new PluginHostManager(
+            userPluginsRoot,
+            Path.Combine(dataRoot, "plugin-data"),
+            ReplControlHost.CreateSocketPath(),
+            new DenoReplOptions { Executable = "deno" },
+            new PluginHostModule(),
+            new ReplControlSessionRegistry(),
+            NullLogger<PluginHostManager>.Instance,
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            pluginApprovalsPath: approvalsPath,
+            includeBuiltInPlugins: false,
+            workspaceRegistry: registry);
+        await pluginHosts.StartAsync(token);
+        await pluginHosts.WaitUntilReadyAsync(token);
+
+        var overlay = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
+        Assert.NotSame(pluginHosts, overlay);
+
+        var initialDescriptor = overlay.FindActiveDescriptor("shared-sub");
+        Assert.NotNull(initialDescriptor);
+        Assert.Equal(PluginScope.Workspace, initialDescriptor.Scope);
+        Assert.Contains(initialDescriptor.Imports, static entry => entry.Key == "@user/helper");
+        Assert.Contains(initialDescriptor.Imports, static entry => entry.Key == "@ws/extra");
+
+        // Trigger an in-process watched reload of the non-root workspace sub-plugin and verify
+        // its overlaid User-layer imports remain merged identically to initial discovery.
+        var reloadApplied = overlay.ReloadApplied;
+        await File.WriteAllTextAsync(Path.Combine(wsSubDir, "mod.ts"), "export const v = 2;\n", token);
+        await reloadApplied.WaitAsync(token);
+
+        var reloadedDescriptor = overlay.FindActiveDescriptor("shared-sub");
+        Assert.NotNull(reloadedDescriptor);
+        Assert.Equal(PluginScope.Workspace, reloadedDescriptor.Scope);
+        Assert.Contains(reloadedDescriptor.Imports, static entry => entry.Key == "@user/helper");
+        Assert.Contains(reloadedDescriptor.Imports, static entry => entry.Key == "@ws/extra");
+        Assert.True(PluginImportMerger.SameMapping(initialDescriptor.Imports, reloadedDescriptor.Imports));
     }
 
     private sealed class ScopedTestPermissionLayers(

@@ -56,6 +56,9 @@ internal sealed class WorkspaceRegistry
     internal string GetPluginsRootPath(string workspaceRoot) =>
         _layout.GetPluginsRootPath(workspaceRoot);
 
+    internal string GetPluginDataRoot(string workspaceRoot) =>
+        _layout.GetPluginDataRoot(workspaceRoot);
+
     /// <summary>Lists every known workspace root paired with its authoritative plugins directory.</summary>
     internal IReadOnlyList<(string WorkspaceRoot, string PluginsRoot)> ListWorkspacePluginRoots()
     {

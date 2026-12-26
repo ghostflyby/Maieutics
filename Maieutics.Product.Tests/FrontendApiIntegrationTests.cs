@@ -565,13 +565,21 @@ public sealed class FrontendApiIntegrationTests
         private static readonly string Fingerprint = new('B', 64);
         public bool Approved { get; private set; }
         public bool Enabled { get; private set; } = true;
-        public FrontendPluginStatus[] GetStatus(string? workspaceRoot = null) => [];
-        public void SetEnabled(bool enabled, string? workspaceRoot = null) => Enabled = enabled;
-        public FrontendPluginDeclaration? Review(string id) => id == "test"
-            ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
-                Approved ? Fingerprint : null, [], Approved ? [] : null)
-            : null;
-        public Task ApproveAsync(string id, string fingerprint, CancellationToken cancellationToken)
+        public Task<FrontendPluginStatus[]> GetStatusAsync(string? workspaceRoot, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(Array.Empty<FrontendPluginStatus>());
+        }
+        public void SetEnabled(bool enabled, string? workspaceRoot) => Enabled = enabled;
+        public Task<FrontendPluginDeclaration?> ReviewAsync(string id, string? workspaceRoot, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<FrontendPluginDeclaration?>(id == "test"
+                ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
+                    Approved ? Fingerprint : null, [], Approved ? [] : null)
+                : null);
+        }
+        public Task ApproveAsync(string id, string fingerprint, string? workspaceRoot, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (fingerprint != Fingerprint) throw new FrontendFailureException("plugin_declaration_changed", "Stale review.");
@@ -579,7 +587,7 @@ public sealed class FrontendApiIntegrationTests
             return Task.CompletedTask;
         }
 
-        public Task RevokeAsync(string id, CancellationToken cancellationToken)
+        public Task RevokeAsync(string id, string? workspaceRoot, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Approved = false;

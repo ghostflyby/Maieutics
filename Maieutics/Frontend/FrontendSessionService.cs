@@ -286,9 +286,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return (answer.Markdown, answer.MovedForeground);
     }
 
-    /// <summary>Renders the status snapshot as markdown.</summary>
+    /// <summary>Renders the status snapshot as markdown after ensuring the addressed workspace's
+    /// plugin overlay host is ready.</summary>
     /// <exception cref="FrontendFailureException">The status provider is unavailable.</exception>
-    public string CaptureStatusMarkdown(string? sessionId = null)
+    public async Task<string> CaptureStatusMarkdownAsync(
+        string? sessionId = null,
+        CancellationToken cancellationToken = default)
     {
         if (_statusProvider is null)
             throw new FrontendFailureException(
@@ -297,7 +300,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         AgentSessionId? addressed = null;
         if (!string.IsNullOrWhiteSpace(sessionId))
             addressed = ResolveSession(sessionId).Id;
-        return MaieuticsStatusRenderer.Render(_statusProvider.Capture(addressed));
+        var snapshot = await _statusProvider.CaptureAsync(addressed, cancellationToken).ConfigureAwait(false);
+        return MaieuticsStatusRenderer.Render(snapshot);
     }
 
     internal bool IsCommand(string text, AgentSessionId? sessionId = null) => _commandExecutor.IsCommand(text, sessionId);
@@ -314,7 +318,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         if (before.StartsWith('@') && !before.Any(char.IsWhiteSpace))
         {
             var parts = before[1..].Split('/', 2);
-            var providers = scopedPlugins.Providers(ReplExtensionPointName.ContextProvider);
+            var providers = await scopedPlugins.ProvidersAsync(ReplExtensionPointName.ContextProvider, token)
+                .ConfigureAwait(false);
             if (parts.Length == 1)
                 return new(providers.Where(item => item.Name.StartsWith(parts[0], StringComparison.OrdinalIgnoreCase))
                     .Take(32).Select(item => $"@{item.Name}/").ToArray(), baseline.TokenStart, baseline.TokenEnd);
@@ -329,7 +334,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         if (!before.StartsWith('/')) return baseline;
         if (!before.Any(char.IsWhiteSpace))
         {
-            var commands = scopedPlugins.Providers(ReplExtensionPointName.Command).Select(item => "/" + item.Name)
+            var commandProviders = await scopedPlugins.ProvidersAsync(ReplExtensionPointName.Command, token)
+                .ConfigureAwait(false);
+            var commands = commandProviders.Select(item => "/" + item.Name)
                 .Where(name => name.StartsWith(before, StringComparison.OrdinalIgnoreCase));
             return baseline with
             {
@@ -337,7 +344,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                     .Distinct(StringComparer.Ordinal).Take(128).ToArray()
             };
         }
-        if (scopedPlugins.FindCommand(before) is not { } command || before.Length > 4096) return baseline;
+        if (await scopedPlugins.FindCommandAsync(before, token).ConfigureAwait(false) is not { } command || before.Length > 4096) return baseline;
         var id = request.SessionId is null ? null : ResolveSession(request.SessionId).Id.Value.ToString("N");
         var matches = await ProviderMatchesAsync(plugins, command,
             new("complete", command.Name, before[(command.Name.Length + 1)..].TrimStart(), id), token, workspaceRoot).ConfigureAwait(false);
@@ -1705,9 +1712,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             deadline.CancelAfter(TimeSpan.FromSeconds(10));
             foreach (var reference in references)
             {
-                if (_commandExecutor.Plugins is not { } plugins ||
-                    plugins.ForWorkspace(sessionWorkspaceRoot).Providers(ReplExtensionPointName.ContextProvider).FirstOrDefault(item =>
-                        item.Name == reference.Provider) is not { } provider ||
+                if (_commandExecutor.Plugins is not { } plugins)
+                    throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Select the plugin attachment again.");
+                var scoped = plugins.ForWorkspace(sessionWorkspaceRoot);
+                var contextProviders = await scoped.ProvidersAsync(ReplExtensionPointName.ContextProvider, deadline.Token)
+                    .ConfigureAwait(false);
+                if (contextProviders.FirstOrDefault(item => item.Name == reference.Provider) is not { } provider ||
                     plugins.ContextReference(provider, sessionId, reference.Name) != reference.Reference)
                     throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Select the plugin attachment again.");
                 JsonElement? reply;

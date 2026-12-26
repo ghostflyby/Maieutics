@@ -15,6 +15,14 @@ internal sealed partial class PluginHostManager
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
+        var target = await EnsureWorkspaceHostReadyAsync(context.WorkspaceRoot, cancellationToken)
+            .ConfigureAwait(false);
+        if (!ReferenceEquals(target, this))
+        {
+            return await target.GetCompactionPromptsAsync(context, optionsAccessor, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         try
         {
             return await CollectCompactionPromptsAsync(context, optionsAccessor, cancellationToken)

@@ -127,13 +127,16 @@ internal sealed class MaieuticsCommandExecutor
         var originalArguments = code.Split((char[]?)null,
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var workspaceRoot = ResolveWorkspaceRoot(session);
-        if (_pluginHosts?.ForWorkspace(workspaceRoot).FindCommand(code) is { } command)
+        if (_pluginHosts is not null &&
+            code.TrimStart().StartsWith('/') &&
+            await _pluginHosts.ForWorkspace(workspaceRoot).FindCommandAsync(code, cancellationToken)
+                .ConfigureAwait(false) is { } command)
         {
             var input = code.TrimStart()[originalArguments[0].Length..].TrimStart();
             if (input.Length <= 32_000 &&
-                await _pluginHosts.InvokeProviderAsync(command,
+                await _pluginHosts.ForWorkspace(workspaceRoot).InvokeProviderAsync(command,
                     new("execute", command.Name, input, session?.Value.ToString("N")),
-                    cancellationToken, workspaceRoot).ConfigureAwait(false) is { } reply &&
+                    cancellationToken).ConfigureAwait(false) is { } reply &&
                 PluginHostManager.ProviderField(reply, "markdown", 64_000) is { } markdown)
                 return new MaieuticsCommandAnswer(markdown, false);
             throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, "Plugin command unavailable.");
@@ -173,7 +176,7 @@ internal sealed class MaieuticsCommandExecutor
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Plugin, StringComparison.OrdinalIgnoreCase))
             {
-                var markdown = await ExecutePluginCommandAsync(arguments, cancellationToken).ConfigureAwait(false);
+                var markdown = await ExecutePluginCommandAsync(arguments, session, cancellationToken).ConfigureAwait(false);
                 return new MaieuticsCommandAnswer(markdown, MovedForeground: false);
             }
 
@@ -186,7 +189,10 @@ internal sealed class MaieuticsCommandExecutor
             }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Status, StringComparison.OrdinalIgnoreCase))
-                return new MaieuticsCommandAnswer(ExecuteStatusCommand(arguments, session), MovedForeground: false);
+            {
+                var markdown = await ExecuteStatusCommandAsync(arguments, session, cancellationToken).ConfigureAwait(false);
+                return new MaieuticsCommandAnswer(markdown, MovedForeground: false);
+            }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Permissions, StringComparison.OrdinalIgnoreCase))
                 return new MaieuticsCommandAnswer(
@@ -312,21 +318,26 @@ internal sealed class MaieuticsCommandExecutor
     /// <c>%plugin approve/revoke &lt;id&gt;</c> persist and apply the decision.</summary>
     private async Task<string> ExecutePluginCommandAsync(
         string[] arguments,
+        AgentSessionId? session,
         CancellationToken cancellationToken)
     {
         if (_pluginHosts is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Plugin commands are not available in this host.");
 
+        var scoped = _pluginHosts.ForWorkspace(ResolveWorkspaceRoot(session));
+
         if (arguments.Length == 2 ||
             (arguments.Length == 3 &&
              string.Equals(arguments[2], MaieuticsCommandLanguage.List, StringComparison.OrdinalIgnoreCase)))
-            return RenderPluginList(_pluginHosts.ListPluginApprovals(), _pluginHosts);
+            return RenderPluginList(
+                await scoped.ListPluginApprovalsAsync(cancellationToken).ConfigureAwait(false),
+                scoped);
 
         if (arguments.Length == 4 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Review, StringComparison.OrdinalIgnoreCase))
         {
-            var review = _pluginHosts.ReviewDeclaration(arguments[3]) ??
+            var review = await scoped.ReviewDeclarationAsync(arguments[3], cancellationToken).ConfigureAwait(false) ??
                          throw new MaieuticsCommandException(
                              MaieuticsCommandException.CommandError,
                              $"No discovered plugin has id '{arguments[3]}'.");
@@ -344,8 +355,8 @@ internal sealed class MaieuticsCommandExecutor
             try
             {
                 return approving
-                    ? await _pluginHosts.ApproveAsync(arguments[3], cancellationToken).ConfigureAwait(false)
-                    : await _pluginHosts.RevokeAsync(arguments[3], cancellationToken).ConfigureAwait(false);
+                    ? await scoped.ApproveAsync(arguments[3], cancellationToken).ConfigureAwait(false)
+                    : await scoped.RevokeAsync(arguments[3], cancellationToken).ConfigureAwait(false);
             }
             catch (InvalidOperationException exception)
             {
@@ -360,7 +371,7 @@ internal sealed class MaieuticsCommandExecutor
 
     private static string RenderPluginList(
         IReadOnlyList<PluginApprovalInfo> plugins,
-        PluginHostManager pluginHosts)
+        PluginHostManager.WorkspaceView scoped)
     {
         if (plugins.Count == 0) return "### Plugins\n\nNo plugins are discovered.";
 
@@ -384,7 +395,7 @@ internal sealed class MaieuticsCommandExecutor
                     .Append(MarkdownText.CodeSpan(plugin.RequestedFingerprint[..8]));
 
             output.AppendLine();
-            if (pluginHosts.ReviewDeclaration(plugin.PluginId) is { } review)
+            if (scoped.ReviewDeclaration(plugin.PluginId) is { } review)
             {
                 var observations = review.Proposed
                     .Where(static item => item.Kind is "observation" or "toolResultTransformFailurePolicy")
@@ -575,7 +586,10 @@ internal sealed class MaieuticsCommandExecutor
     // The parameter exists to reject unexpected arguments — the precondition is the
     // status command's whole use of it.
     // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
-    private string ExecuteStatusCommand(string[] arguments, AgentSessionId? session)
+    private async Task<string> ExecuteStatusCommandAsync(
+        string[] arguments,
+        AgentSessionId? session,
+        CancellationToken cancellationToken)
     {
         if (arguments.Length != 2)
             throw new MaieuticsCommandException(
@@ -585,7 +599,8 @@ internal sealed class MaieuticsCommandExecutor
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Status is not available in this host.");
 
-        return MaieuticsStatusRenderer.Render(_statusProvider.Capture(session));
+        var snapshot = await _statusProvider.CaptureAsync(session, cancellationToken).ConfigureAwait(false);
+        return MaieuticsStatusRenderer.Render(snapshot);
     }
 
     /// <summary>Executes the <c>%permissions</c> family (ADR 0018 Phase 5 session overrides —

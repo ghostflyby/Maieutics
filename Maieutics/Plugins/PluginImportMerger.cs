@@ -11,8 +11,7 @@ internal sealed record PluginImportEntry(string Key, string Value, bool ValueWas
 internal sealed record PluginImportMergeResult(
     IReadOnlyList<KeyValuePair<string, string>> Imports,
     IReadOnlyList<PluginExclusion> Exclusions,
-    IReadOnlyList<string> Warnings,
-    IReadOnlyList<KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>>? Scopes = null)
+    IReadOnlyList<string> Warnings)
 {
     public IReadOnlySet<string> ExcludedPluginIds { get; init; } =
         Exclusions.Select(exclusion => exclusion.PluginId).ToHashSet(StringComparer.Ordinal);
@@ -55,13 +54,13 @@ internal static class PluginImportMerger
         }
 
         var merged = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        var ownerByKey = new Dictionary<string, string>(StringComparer.Ordinal);
-        var scopedMerged = new SortedDictionary<string, SortedDictionary<string, string>>(StringComparer.Ordinal);
-        var scopedOwners = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        var ownerByKey = new Dictionary<string, (string PluginId, PluginScope Scope)>(StringComparer.Ordinal);
 
-        // Process higher-trust layers first (BuiltIn -> User -> Workspace). Built-in and user
-        // plugins populate top-level imports; workspace plugins land in per-plugin-root import
-        // map scopes so independent workspaces never collide or exclude each other.
+        // Process layers in precedence order (BuiltIn -> User -> Workspace) into one unified
+        // top-level import map for this host's overlaid dependency graph. Within a layer, a
+        // conflicting mapping excludes the lexicographically later plugin; across layers, a
+        // workspace plugin overlays a user plugin's mapping so every module in the graph resolves
+        // to the single overlaid ES module, while built-in mappings stay protected.
         foreach (var plugin in plugins
                      .OrderBy(static plugin => plugin.Scope)
                      .ThenBy(static plugin => plugin.Id, StringComparer.Ordinal))
@@ -103,7 +102,7 @@ internal static class PluginImportMerger
                         continue;
                     }
                 }
-                else if (IsRegistryScheme(entry.Value))
+                else if (IsFileUri(entry.Value) || IsRegistryScheme(entry.Value))
                 {
                     value = entry.Value;
                 }
@@ -140,58 +139,19 @@ internal static class PluginImportMerger
                 continue;
             }
 
-            if (plugin.Scope == PluginScope.Workspace)
-            {
-                if (staged.Count == 0) continue;
-                var scopeUri = DirectoryScopeUri(plugin.RootDirectory);
-                if (!scopedMerged.TryGetValue(scopeUri, out var scopeMap))
-                {
-                    scopeMap = new SortedDictionary<string, string>(StringComparer.Ordinal);
-                    scopedMerged[scopeUri] = scopeMap;
-                    scopedOwners[scopeUri] = new Dictionary<string, string>(StringComparer.Ordinal);
-                }
-
-                var scopeOwner = scopedOwners[scopeUri];
-                string? scopeConflict = null;
-                foreach (var pair in staged)
-                {
-                    if (scopeMap.TryGetValue(pair.Key, out var existing) && existing != pair.Value)
-                    {
-                        scopeConflict = pair.Key;
-                        break;
-                    }
-                }
-
-                if (scopeConflict is not null)
-                {
-                    exclusions.Add(new PluginExclusion(
-                        plugin.Id,
-                        PluginExclusionReason.ImportMapping,
-                        $"Import '{scopeConflict}' is mapped to '{scopeMap[scopeConflict]}' by plugin '{scopeOwner[scopeConflict]}' and to " +
-                        $"'{staged.First(pair => pair.Key == scopeConflict).Value}' by plugin '{plugin.Id}'; " +
-                        "the later plugin id is excluded."));
-                    excluded.Add(plugin.Id);
-                    continue;
-                }
-
-                foreach (var (key, value) in staged)
-                {
-                    scopeMap[key] = value;
-                    scopeOwner.TryAdd(key, plugin.Id);
-                }
-                continue;
-            }
-
-            // Iteration is in ascending plugin-id order, so the current plugin is the
-            // lexicographically later one and loses the conflict (§4 R8).
+            // Within the same layer (or against a built-in owner), a conflicting value excludes
+            // the lexicographically later plugin (§4 R8). A workspace plugin overlays a user
+            // plugin's mapping cleanly so the overlaid dependency graph shares one module resolution.
             string? conflictKey = null;
             foreach (var pair in staged)
             {
-                if (merged.TryGetValue(pair.Key, out var existing) && existing != pair.Value)
-                {
-                    conflictKey = pair.Key;
-                    break;
-                }
+                if (!merged.TryGetValue(pair.Key, out var existing) || existing == pair.Value)
+                    continue;
+                var owner = ownerByKey[pair.Key];
+                if (plugin.Scope == PluginScope.Workspace && owner.Scope == PluginScope.User)
+                    continue;
+                conflictKey = pair.Key;
+                break;
             }
 
             if (conflictKey is not null)
@@ -199,7 +159,7 @@ internal static class PluginImportMerger
                 exclusions.Add(new PluginExclusion(
                     plugin.Id,
                     PluginExclusionReason.ImportMapping,
-                    $"Import '{conflictKey}' is mapped to '{merged[conflictKey]}' by plugin '{ownerByKey[conflictKey]}' and to " +
+                    $"Import '{conflictKey}' is mapped to '{merged[conflictKey]}' by plugin '{ownerByKey[conflictKey].PluginId}' and to " +
                     $"'{staged.First(pair => pair.Key == conflictKey).Value}' by plugin '{plugin.Id}'; " +
                     "the later plugin id is excluded."));
                 excluded.Add(plugin.Id);
@@ -208,31 +168,25 @@ internal static class PluginImportMerger
 
             foreach (var (key, value) in staged)
             {
-                merged[key] = value;
-                // A key an earlier plugin already mapped (identical value) keeps its
-                // first owner: the owner names the plugin a future conflict must not evict.
-                if (!ownerByKey.ContainsKey(key)) ownerByKey[key] = plugin.Id;
+                if (ownerByKey.TryGetValue(key, out var existingOwner) &&
+                    plugin.Scope == PluginScope.Workspace &&
+                    existingOwner.Scope == PluginScope.User)
+                {
+                    merged[key] = value;
+                    ownerByKey[key] = (plugin.Id, plugin.Scope);
+                }
+                else
+                {
+                    merged[key] = value;
+                    ownerByKey.TryAdd(key, (plugin.Id, plugin.Scope));
+                }
             }
         }
-
-        IReadOnlyList<KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>> scopes =
-            scopedMerged.Count == 0
-                ? []
-                : [.. scopedMerged.Select(entry => new KeyValuePair<string, IReadOnlyList<KeyValuePair<string, string>>>(
-                    entry.Key,
-                    [.. entry.Value.Select(pair => new KeyValuePair<string, string>(pair.Key, pair.Value))]))];
 
         return new PluginImportMergeResult(
             [.. merged.Select(pair => new KeyValuePair<string, string>(pair.Key, pair.Value))],
             exclusions,
-            warnings,
-            scopes);
-    }
-
-    private static string DirectoryScopeUri(string directory)
-    {
-        var fullPath = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return new Uri(fullPath + Path.DirectorySeparatorChar).AbsoluteUri;
+            warnings);
     }
 
     private static bool IsPathValue(string value) =>
@@ -240,14 +194,16 @@ internal static class PluginImportMerger
         value.StartsWith("../", StringComparison.Ordinal) ||
         Path.IsPathRooted(value);
 
+    private static bool IsFileUri(string value) =>
+        value.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsRegistryScheme(string value) =>
         value.StartsWith("jsr:", StringComparison.Ordinal) ||
         value.StartsWith("npm:", StringComparison.Ordinal) ||
         value.StartsWith("http:", StringComparison.OrdinalIgnoreCase) ||
         value.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ||
         value.StartsWith("node:", StringComparison.Ordinal) ||
-        value.StartsWith("data:", StringComparison.Ordinal) ||
-        value.StartsWith("file:", StringComparison.Ordinal);
+        value.StartsWith("data:", StringComparison.Ordinal);
 
     /// <summary>True when two import-map sets carry identical key→value mappings
     /// (declaration order and array-vs-string shape are not runtime-visible).</summary>

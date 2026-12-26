@@ -10,13 +10,15 @@ namespace Maieutics.Plugins.Contributions;
 /// <summary>The host-state input one skills reconcile pass captures under the manager's
 /// gate before any await: the generation token, the descriptor (null = gone or
 /// approval-blocked — the whole slot goes), the plugin's declared Skills entries, its
-/// live Skills generator exports, and whether it currently holds a slot.</summary>
+/// live Skills generator exports, whether it currently holds a slot, and the host's
+/// overlay workspace root.</summary>
 internal sealed record SkillPassInput(
     CancellationToken InvokeToken,
     PluginDescriptor? Descriptor,
     IReadOnlyList<PluginExtensionEntry> DeclaredEntries,
     IReadOnlyList<string> GeneratorExports,
-    bool HoldsContribution);
+    bool HoldsContribution,
+    string? OverlayWorkspaceRoot);
 
 /// <summary>The skills contribution kind's delivery endpoint: PerPlugin shape — one
 /// targeted pass per plugin. The pass body is the former
@@ -94,13 +96,13 @@ internal sealed class SkillsContributionDelivery(
         // In a workspace overlay host, inherited BuiltIn/User plugins already publish their
         // skills once from the global host; only workspace-origin plugins publish into this
         // workspace's overlay skill slot (and mask same-id global skills when shadowed).
-        if (_host.OverlayWorkspaceRoot is not null && input.Descriptor.Scope != PluginScope.Workspace)
+        if (input.OverlayWorkspaceRoot is not null && input.Descriptor.Scope != PluginScope.Workspace)
         {
             RemoveContribution(pluginId);
             return;
         }
 
-        var isWorkspaceOverlayPlugin = _host.OverlayWorkspaceRoot is not null &&
+        var isWorkspaceOverlayPlugin = input.OverlayWorkspaceRoot is not null &&
                                        input.Descriptor.Scope == PluginScope.Workspace;
         if (!isWorkspaceOverlayPlugin &&
             input.DeclaredEntries.Count == 0 &&

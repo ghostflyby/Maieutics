@@ -155,7 +155,7 @@ internal sealed class PluginWatcherReloadCoordinator(
         }
         logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", pluginsRoot);
         if (overlayWatcher is not null)
-            logger.LogInformation("Watching '{PluginsRoot}' for workspace plugin changes.", overlayWorkspacePluginsRoot);
+            logger.LogInformation("Watching '{PluginsRoot}' for workspace plugin changes.", LogText.Escape(overlayWorkspacePluginsRoot ?? string.Empty));
         if (approvalWatcher is not null)
             logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", approvals.ApprovalsPath);
     }

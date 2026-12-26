@@ -135,8 +135,8 @@ internal sealed partial class PluginHostManager
         // O(1) hot path: an already-active overlay host owns its own watcher and does not
         // re-scan the plugin tree on every request.
         var currentGlobalGen = Volatile.Read(ref _globalPluginSetGeneration);
-        WorkspaceProbeCacheEntry cached = default;
-        var hasCached = false;
+        WorkspaceProbeCacheEntry cached;
+        bool hasCached;
         lock (_overlayGate)
         {
             if (_overlayHosts.TryGetValue(canonical, out var existing))
@@ -257,7 +257,7 @@ internal sealed partial class PluginHostManager
             _logger.LogWarning(
                 exception,
                 "Workspace plugin overlay host for '{WorkspaceRoot}' failed to start.",
-                workspaceRoot);
+                LogText.Escape(workspaceRoot));
             EvictFailedOverlay(workspaceRoot, child);
         }
     }
@@ -427,7 +427,7 @@ internal sealed partial class PluginHostManager
             _logger.LogWarning(
                 exception,
                 "Disposing retired workspace plugin overlay host for '{WorkspaceRoot}' failed.",
-                overlay._overlayWorkspaceRoot);
+                LogText.Escape(overlay._overlayWorkspaceRoot ?? string.Empty));
         }
     }
 

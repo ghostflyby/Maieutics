@@ -2313,7 +2313,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 descriptor,
                 entries,
                 generatorExports,
-                holdsContribution);
+                holdsContribution,
+                _overlayWorkspaceRoot);
         }
     }
 

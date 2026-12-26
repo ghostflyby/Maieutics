@@ -409,7 +409,7 @@ public sealed class PluginApprovalTests
             store.Set("file:///Repo/Plugins/Demo", new PluginApprovalRecord("fp-file", "demo", DateTimeOffset.UtcNow, EmptyGrants()));
             store.Set("jsr:@Acme/Tool@1.0.0", new PluginApprovalRecord("fp-jsr", "@Acme/Tool", DateTimeOffset.UtcNow, EmptyGrants()));
 
-            Assert.Equal(Maieutics.Execution.WorkspacePaths.IsCaseInsensitive, store.TryGet("file:///repo/plugins/demo", out _));
+            Assert.Equal(Execution.WorkspacePaths.IsCaseInsensitive, store.TryGet("file:///repo/plugins/demo", out _));
             Assert.True(store.TryGet("jsr:@Acme/Tool@1.0.0", out _));
             Assert.False(store.TryGet("jsr:@acme/tool@1.0.0", out _));
         }

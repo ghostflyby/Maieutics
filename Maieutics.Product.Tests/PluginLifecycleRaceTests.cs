@@ -13,7 +13,7 @@ namespace Maieutics.Product.Tests;
 ///     before returning so nothing lives or attaches behind it. The interleavings are driven
 ///     deterministically through the simulated-host seam
 ///     (<see cref="PluginHostInvokeTests.CreateHarnessAsync(CancellationToken, PluginWorkspaceCapabilities?, bool, PluginCapabilityExecutor?, PluginUiFrameSink?, Func{string, JsonElement?}?, Func{string, bool}?)"/> +
-///     <see cref="PluginHostManager.HandleHostMessage"/> + <see cref="PluginHostManager.AttachHostAsync"/>)
+///     <see cref="PluginHostManager.HandleHostMessage"/> + <see cref="PluginHostManager.AttachHostAsync(System.Net.WebSockets.WebSocket, System.Threading.CancellationToken)"/>)
 ///     with the fake deno executable, so no real deno host process runs; the dispose-restart
 ///     interleaving additionally arms the manager's real watcher and triggers it through the
 ///     plugin-set file-change seam.

@@ -25,7 +25,7 @@ namespace Maieutics.Product.Tests;
 ///     correlation through the host message switch, and the factory's dual-track behavior with a
 ///     simulated host that reports <c>host.repl.spawned</c> / <c>host.repl.deriveFailed</c> and
 ///     then serves the eval channel. The simulated host is attached through
-///     <see cref="PluginHostManager.AttachHostAsync"/> (the same receive loop the real control-host
+///     <see cref="PluginHostManager.AttachHostAsync(System.Net.WebSockets.WebSocket, System.Threading.CancellationToken)"/> (the same receive loop the real control-host
 ///     connection feeds) and answers by driving <see cref="PluginHostManager.HandleHostMessage"/>,
 ///     the same seam the B2/B4 registration tests use; the eval channel is a real Kestrel WebSocket.
 ///     The actor-skeleton eval bridge (process_main.ts serving the WebSocket eval channel) is a

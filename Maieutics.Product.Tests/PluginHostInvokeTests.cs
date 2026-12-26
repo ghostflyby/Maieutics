@@ -18,7 +18,7 @@ namespace Maieutics.Product.Tests;
 ///     completes with the result or the typed failure. These tests cover the .NET send side
 ///     (envelope shape), the correlation through the host message switch, the failure path, the
 ///     invoke timeout, caller cancellation, and the host-disconnect failure — using the same
-///     simulated-host seam (<see cref="PluginHostManager.AttachHostAsync"/> +
+///     simulated-host seam (<see cref="PluginHostManager.AttachHostAsync(System.Net.WebSockets.WebSocket, System.Threading.CancellationToken)"/> +
 ///     <see cref="PluginHostManager.HandleHostMessage"/>) the host derive tests use.
 /// </summary>
 public sealed class PluginHostInvokeTests

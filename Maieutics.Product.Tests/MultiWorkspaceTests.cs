@@ -3,9 +3,12 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.Control;
 using Maieutics.DenoExecution;
+using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Mcp;
@@ -1850,7 +1853,7 @@ public sealed class MultiWorkspaceTests
             wsRoot,
             wsPluginsRoot,
             wsDataRoot,
-            System.Threading.Channels.Channel.CreateUnbounded<PluginCapabilityInvocation>().Writer,
+            Channel.CreateUnbounded<PluginCapabilityInvocation>().Writer,
             static _ => true,
             static (_, _) => { },
             static () => { },
@@ -1858,10 +1861,10 @@ public sealed class MultiWorkspaceTests
         await using var overlayHost = new PluginHostManager(
             userPluginsRoot,
             globalDataRoot,
-            Maieutics.Control.ReplControlHost.CreateSocketPath(),
-            new Maieutics.DenoRepl.DenoReplOptions { Executable = "deno" },
+            ReplControlHost.CreateSocketPath(),
+            new DenoReplOptions { Executable = "deno" },
             new PluginHostModule(),
-            new Maieutics.Control.ReplControlSessionRegistry(),
+            new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
             TimeProvider.System,
@@ -2207,10 +2210,10 @@ public sealed class MultiWorkspaceTests
         await using var pluginHosts = new PluginHostManager(
             userPluginsRoot,
             Path.Combine(dataRoot, "plugin-data"),
-            Maieutics.Control.ReplControlHost.CreateSocketPath(),
-            new Maieutics.DenoRepl.DenoReplOptions { Executable = "deno" },
+            ReplControlHost.CreateSocketPath(),
+            new DenoReplOptions { Executable = "deno" },
             new PluginHostModule(),
-            new Maieutics.Control.ReplControlSessionRegistry(),
+            new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
             TimeProvider.System,

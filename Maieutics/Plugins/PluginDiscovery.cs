@@ -553,8 +553,8 @@ internal sealed class PluginDiscovery(
             result.Add(scoped);
             logger.LogInformation(
                 "Discovered workspace plugin '{PluginId}' for workspace '{WorkspaceRoot}' with {WorkerCount} worker entrypoint(s).",
-                scoped.Id,
-                workspaceRoot,
+                LogText.Escape(scoped.Id),
+                LogText.Escape(workspaceRoot),
                 scoped.Workers.Count);
         }
 
@@ -566,8 +566,8 @@ internal sealed class PluginDiscovery(
                     File.Exists(Path.Combine(candidateDir, "mcp.json")))
                     logger.LogWarning(
                         "Workspace plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
-                        candidateDir,
-                        error);
+                        LogText.Escape(candidateDir),
+                        LogText.Escape(error));
                 continue;
             }
 

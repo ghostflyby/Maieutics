@@ -226,7 +226,7 @@ internal static class PluginRegistryDiscovery
                 [],
                 InspectionsContentReadAll: false)
             {
-                ModuleIdentity = PluginModuleIdentity.ForNpm(name, version, value)
+                ModuleIdentity = PluginModuleIdentity.ForNpm(name, version, packageDir)
             };
         }
         catch (Exception exception) when (exception is JsonException or IOException)

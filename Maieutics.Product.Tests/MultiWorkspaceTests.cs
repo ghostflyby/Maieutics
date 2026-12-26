@@ -1507,6 +1507,7 @@ public sealed class MultiWorkspaceTests
 
         // Built-in plugins remain reserved and cannot be overridden by user or workspace descriptors.
         var builtIn = byId["base"] with { Id = "builtin:core", Name = "@maieutics/core", IsBuiltIn = true, Scope = PluginScope.BuiltIn };
+        Assert.Equal("builtin:core", builtIn.ModuleIdentity);
         var wsShadowBuiltIn = byId["shared"] with { Id = "builtin:core", Name = "@maieutics/core" };
         var overlaid = PluginDiscovery.OverlayDescriptors([builtIn], [], [wsShadowBuiltIn]);
         var preserved = Assert.Single(overlaid);
@@ -1754,6 +1755,17 @@ public sealed class MultiWorkspaceTests
             "@acme/tool", "npm:@acme/tool@1.2.3", npmPkgDir, npmDiagnostics);
         Assert.NotNull(npmDescriptor);
         Assert.Equal("npm:@acme/tool@1.2.3", npmDescriptor.ModuleIdentity);
+
+        // An npm package lacking any resolved version falls back to its canonical local cache
+        // directory file:// URL rather than an unpinned version range specifier.
+        var unversionedNpmDir = Directory.CreateDirectory(Path.Combine(area.Path, "npm-unversioned")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(unversionedNpmDir, "package.json"), """{"name":"@acme/unversioned"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(unversionedNpmDir, "maieutics.json"), """{"entrypoints":{"main":["./mod.ts"]}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(unversionedNpmDir, "mod.ts"), "export {};\n", token);
+        var unversionedNpm = PluginRegistryDiscovery.TryLoadFromPackageDir(
+            "@acme/unversioned", "npm:@acme/unversioned@^1.0.0", unversionedNpmDir, npmDiagnostics);
+        Assert.NotNull(unversionedNpm);
+        Assert.Equal(PluginModuleIdentity.ForLocalDirectory(unversionedNpmDir), unversionedNpm.ModuleIdentity);
 
         var jsrCacheDir = Directory.CreateDirectory(Path.Combine(area.Path, "jsr-pkg")).FullName;
         var jsrDenoPath = Path.Combine(jsrCacheDir, "deno.json");

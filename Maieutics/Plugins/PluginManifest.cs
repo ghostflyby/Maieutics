@@ -37,13 +37,41 @@ internal static class PluginModuleIdentity
     internal static string ForJsr(string packageName, string version) =>
         $"jsr:{packageName}@{version}";
 
-    internal static string ForNpm(string packageName, string? version, string fallbackSpecifier) =>
+    internal static string ForNpm(string packageName, string? version, string packageDir) =>
         !string.IsNullOrWhiteSpace(packageName) && !string.IsNullOrWhiteSpace(version)
             ? $"npm:{packageName}@{version}"
-            : fallbackSpecifier;
+            : ForLocalDirectory(packageDir);
 
     internal static string ForBuiltIn(string id) =>
         id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase) ? id : "builtin:" + id;
+
+    /// <summary>Compares canonical ES-module approval keys: <c>file:</c> keys match
+    /// case-insensitively on Windows and macOS (matching <see cref="Execution.WorkspacePaths.IsCaseInsensitive" />),
+    /// while registry specifiers (<c>jsr:</c>/<c>npm:</c>), <c>builtin:</c> ids, and Linux paths
+    /// compare strictly ordinally.</summary>
+    internal static IEqualityComparer<string> KeyComparer { get; } = new ModuleIdentityEqualityComparer();
+
+    private static bool IsCaseInsensitiveFileKey(string? key) =>
+        Execution.WorkspacePaths.IsCaseInsensitive &&
+        key is not null &&
+        key.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class ModuleIdentityEqualityComparer : IEqualityComparer<string>
+    {
+        public bool Equals(string? x, string? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null) return false;
+            return IsCaseInsensitiveFileKey(x) && IsCaseInsensitiveFileKey(y)
+                ? StringComparer.OrdinalIgnoreCase.Equals(x, y)
+                : StringComparer.Ordinal.Equals(x, y);
+        }
+
+        public int GetHashCode(string obj) =>
+            IsCaseInsensitiveFileKey(obj)
+                ? StringComparer.OrdinalIgnoreCase.GetHashCode(obj)
+                : StringComparer.Ordinal.GetHashCode(obj);
+    }
 }
 
 internal static class PluginScopeExtensions
@@ -102,10 +130,18 @@ internal sealed record PluginDescriptor(
     /// and user-layer plugins; used for permission and audit attribution.</summary>
     internal string? WorkspaceRoot { get; init; }
 
+    private readonly string? _moduleIdentity;
+
     /// <summary>Canonical ES-module identity for global approval and audit attribution:
     /// versioned <c>jsr:</c>/<c>npm:</c> specifier for registry plugins, canonical <c>file://</c>
     /// URL for local plugins, or <c>builtin:&lt;id&gt;</c> for embedded plugins.</summary>
-    internal string ModuleIdentity { get; init; } = PluginModuleIdentity.ForLocalDirectory(RootDirectory);
+    internal string ModuleIdentity
+    {
+        get => _moduleIdentity ?? (IsBuiltIn
+            ? PluginModuleIdentity.ForBuiltIn(Id)
+            : PluginModuleIdentity.ForLocalDirectory(RootDirectory));
+        init => _moduleIdentity = value;
+    }
 
     internal bool InspectionsUserInputRead { get; init; }
 

@@ -286,7 +286,7 @@ public sealed class PluginApprovalTests
         var path = Path.Combine(Path.GetTempPath(), $"approvals-legacy-{Guid.NewGuid():N}.json");
         const string legacy = """
             {
-              "version": 1,
+              "version": 2,
               "approvals": {
                 "test": {
                   "name": "Test", "fingerprint": "legacy-fingerprint", "approvedAt": "2025-11-01T00:00:00+00:00",
@@ -346,11 +346,87 @@ public sealed class PluginApprovalTests
         Assert.False(invalidStore.TryGet("probe", out _));
 
         var newer = Path.Combine(Path.GetTempPath(), $"approvals-{Guid.NewGuid():N}.json");
-        File.WriteAllText(newer, """{ "version": 2, "approvals": {} }""");
+        File.WriteAllText(newer, """{ "version": 3, "approvals": {} }""");
         var newerStore = PluginApprovalStore.Load(newer, out var newerError);
         Assert.NotNull(newerError);
         Assert.False(newerStore.TryGet("probe", out _));
+        Assert.False(newerStore.IsUsable);
     }
+
+    [Fact]
+    public void LegacyVersion1ApprovalFileResetsFailClosedAndRewritesCleanV2OnApproval()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"approvals-v1-{Guid.NewGuid():N}.json");
+        File.WriteAllText(
+            path,
+            """
+            {
+              "version": 1,
+              "approvals": {
+                "old-bare-id": {
+                  "name": "Old", "fingerprint": "abc", "approvedAt": "2025-11-01T00:00:00+00:00",
+                  "grants": {}
+                }
+              }
+            }
+            """);
+        try
+        {
+            var store = PluginApprovalStore.Load(path, out var warning);
+            Assert.NotNull(warning);
+            Assert.Contains("legacy version 1", warning, StringComparison.OrdinalIgnoreCase);
+            Assert.True(store.IsUsable);
+            Assert.False(store.TryGet("old-bare-id", out _));
+
+            var moduleKey = "jsr:@acme/fresh@1.0.0";
+            store.Set(moduleKey, new PluginApprovalRecord("fp-1", "@acme/fresh", DateTimeOffset.UtcNow, EmptyGrants()));
+
+            var reloaded = PluginApprovalStore.Load(path, out var reloadError);
+            Assert.Null(reloadError);
+            Assert.False(reloaded.TryGet("old-bare-id", out _));
+            Assert.True(reloaded.TryGet(moduleKey, out var saved));
+            Assert.Equal("fp-1", saved?.Fingerprint);
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            Assert.Equal(PluginApprovalStore.CurrentVersion, doc.RootElement.GetProperty("version").GetInt32());
+            Assert.False(doc.RootElement.GetProperty("approvals").TryGetProperty("old-bare-id", out _));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ApprovalStoreFileIdentityMatchingRespectsPlatformCaseSensitivity()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"approvals-case-{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = PluginApprovalStore.Load(path, out var error);
+            Assert.Null(error);
+            store.Set("file:///Repo/Plugins/Demo", new PluginApprovalRecord("fp-file", "demo", DateTimeOffset.UtcNow, EmptyGrants()));
+            store.Set("jsr:@Acme/Tool@1.0.0", new PluginApprovalRecord("fp-jsr", "@Acme/Tool", DateTimeOffset.UtcNow, EmptyGrants()));
+
+            Assert.Equal(Maieutics.Execution.WorkspacePaths.IsCaseInsensitive, store.TryGet("file:///repo/plugins/demo", out _));
+            Assert.True(store.TryGet("jsr:@Acme/Tool@1.0.0", out _));
+            Assert.False(store.TryGet("jsr:@acme/tool@1.0.0", out _));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    private static PluginPermissionGrants EmptyGrants() =>
+        new(
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []),
+            new PluginPermissionGrant(false, []));
 
     // —— Manager gate ——
 
@@ -562,7 +638,7 @@ public sealed class PluginApprovalTests
             // applied: the plugin returns to pending without a process restart.
             var revoked = manager.ReloadApplied;
             await File.WriteAllTextAsync(
-                approvalsPath, """{"version":1,"approvals":{}}""", deadline.Token);
+                approvalsPath, """{"version":2,"approvals":{}}""", deadline.Token);
             await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(
                 manager, clock, revoked, deadline.Token);
             Assert.Equal(PluginApprovalState.PendingApproval, Assert.Single(manager.ListPluginApprovals()).State);

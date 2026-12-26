@@ -115,7 +115,10 @@ internal static class PluginRegistryDiscovery
                 [],
                 [],
                 [],
-                InspectionsContentReadAll: false);
+                InspectionsContentReadAll: false)
+            {
+                ModuleIdentity = PluginModuleIdentity.ForJsr(packageName, version)
+            };
         }
         catch (Exception exception) when (exception is JsonException or IOException)
         {
@@ -150,7 +153,7 @@ internal static class PluginRegistryDiscovery
             diagnostics.Add($"Registry discovery: '{value}' could not be resolved (offline or not found).");
             return null;
         }
-        return TryLoadFromPackageDir(key, value, package.LocalPath, diagnostics);
+        return TryLoadFromPackageDir(key, value, package.LocalPath, diagnostics, package.Version);
     }
 
     /// <summary>Shared tail of registry discovery: the package directory (extracted
@@ -160,7 +163,8 @@ internal static class PluginRegistryDiscovery
         string key,
         string value,
         string packageDir,
-        List<string> diagnostics)
+        List<string> diagnostics,
+        string? resolvedVersion = null)
     {
         try
         {
@@ -206,6 +210,9 @@ internal static class PluginRegistryDiscovery
                 return null;
             }
 
+            var version = resolvedVersion
+                          ?? ReadJsonField(Path.Combine(packageDir, "package.json"), "version")
+                          ?? ReadJsonField(denoJsonPath, "version");
             return new PluginDescriptor(
                 name, name, packageDir,
                 workers, permissions, pluginManifest.Isolation,
@@ -217,7 +224,10 @@ internal static class PluginRegistryDiscovery
                 [],
                 [],
                 [],
-                InspectionsContentReadAll: false);
+                InspectionsContentReadAll: false)
+            {
+                ModuleIdentity = PluginModuleIdentity.ForNpm(name, version, value)
+            };
         }
         catch (Exception exception) when (exception is JsonException or IOException)
         {
@@ -245,16 +255,18 @@ internal static class PluginRegistryDiscovery
 
 
     /// <summary>Reads the npm identity file's package name, when present.</summary>
-    private static string? ReadPackageJsonName(string packageDir)
+    private static string? ReadPackageJsonName(string packageDir) =>
+        ReadJsonField(Path.Combine(packageDir, "package.json"), "name");
+
+    private static string? ReadJsonField(string jsonPath, string propertyName)
     {
-        var packageJsonPath = Path.Combine(packageDir, "package.json");
-        if (!File.Exists(packageJsonPath)) return null;
+        if (!File.Exists(jsonPath)) return null;
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(packageJsonPath));
-            return document.RootElement.TryGetProperty("name", out var name) &&
-                   name.ValueKind == JsonValueKind.String
-                ? name.GetString()
+            using var document = JsonDocument.Parse(File.ReadAllText(jsonPath));
+            return document.RootElement.TryGetProperty(propertyName, out var field) &&
+                   field.ValueKind == JsonValueKind.String
+                ? field.GetString()
                 : null;
         }
         catch (JsonException)

@@ -25,10 +25,8 @@ internal sealed record PluginHostOverlayConfig(
 internal sealed partial class PluginHostManager
 {
     private readonly record struct WorkspaceProbeCacheEntry(
-        long GlobalGeneration,
+        long GlobalPluginSetGeneration,
         long ParentDirWriteTicks,
-        long PluginsDirWriteTicks,
-        bool PluginsDirExists,
         string? FullStamp,
         bool HasPlugins);
 
@@ -37,7 +35,7 @@ internal sealed partial class PluginHostManager
     private readonly Dictionary<string, WorkspaceProbeCacheEntry> _workspaceProbeCache = new(WorkspacePaths.PathComparer);
     private readonly ConcurrentDictionary<string, PluginHostManager> _hostsByHostId = new(StringComparer.Ordinal);
     private readonly List<Task> _retiringOverlays = [];
-    private long _globalGeneration;
+    private long _globalPluginSetGeneration;
     private bool _overlaysStopped;
 
     private readonly string? _overlayWorkspaceRoot;
@@ -87,8 +85,8 @@ internal sealed partial class PluginHostManager
 
     /// <summary>Lazily materializes or retires the overlay host for <paramref name="workspaceRoot" />
     /// and awaits startup readiness on whichever host serves that workspace. Active overlays
-    /// resolve in O(1); workspaces without plugins or with unchanged empty-overlay manifests
-    /// short-circuit via directory metadata and global-generation caching.</summary>
+    /// resolve in O(1); absent plugins directories short-circuit via parent directory mtime;
+    /// empty/broken overlays cache by workspace file stamp and global plugin-set generation.</summary>
     internal async Task<PluginHostManager> EnsureWorkspaceHostReadyAsync(
         string? workspaceRoot,
         CancellationToken cancellationToken)
@@ -129,7 +127,7 @@ internal sealed partial class PluginHostManager
 
         // O(1) hot path: an already-active overlay host owns its own watcher and does not
         // re-scan the plugin tree on every request.
-        var currentGlobalGen = Volatile.Read(ref _globalGeneration);
+        var currentGlobalGen = Volatile.Read(ref _globalPluginSetGeneration);
         WorkspaceProbeCacheEntry cached = default;
         var hasCached = false;
         lock (_overlayGate)
@@ -140,31 +138,27 @@ internal sealed partial class PluginHostManager
         }
 
         var pluginsRoot = _workspaceRegistry.GetPluginsRootPath(canonical);
-        var (pluginsDirExists, parentTicks, pluginsDirTicks) = ReadQuickDirState(pluginsRoot);
-        if (hasCached &&
-            !cached.HasPlugins &&
-            cached.PluginsDirExists == pluginsDirExists &&
-            cached.ParentDirWriteTicks == parentTicks &&
-            cached.PluginsDirWriteTicks == pluginsDirTicks)
+        var pluginsDirExists = Directory.Exists(pluginsRoot);
+        if (!pluginsDirExists)
         {
+            var parentTicks = ReadParentDirWriteTicks(pluginsRoot);
+            if (hasCached && !cached.HasPlugins && cached.ParentDirWriteTicks == parentTicks)
+                return this;
+
+            lock (_overlayGate)
+            {
+                _workspaceProbeCache[canonical] = new WorkspaceProbeCacheEntry(
+                    currentGlobalGen, parentTicks, FullStamp: null, HasPlugins: false);
+            }
             return this;
         }
 
+        // When the plugins directory exists, scan it in one pass so files added inside nested
+        // subdirectories are always observed immediately.
         var stamp = PluginDiscovery.TryComputeWorkspacePluginsStamp(pluginsRoot);
         if (stamp is null)
         {
-            // Only cache the "no plugins" fast path when no root deno.json exists (creating
-            // deno.json, maieutics.json, mcp.json, or the plugins directory itself updates the
-            // directory mtime we check above).
-            var canCacheAbsent = !pluginsDirExists || !File.Exists(Path.Combine(pluginsRoot, "deno.json"));
-            lock (_overlayGate)
-            {
-                if (canCacheAbsent)
-                    _workspaceProbeCache[canonical] = new WorkspaceProbeCacheEntry(
-                        currentGlobalGen, parentTicks, pluginsDirTicks, pluginsDirExists, null, HasPlugins: false);
-                else
-                    _workspaceProbeCache.Remove(canonical);
-            }
+            lock (_overlayGate) _workspaceProbeCache.Remove(canonical);
             return this;
         }
 
@@ -174,7 +168,7 @@ internal sealed partial class PluginHostManager
                 return existing;
             if (_workspaceProbeCache.TryGetValue(canonical, out var emptyEntry) &&
                 emptyEntry.HasPlugins &&
-                emptyEntry.GlobalGeneration == currentGlobalGen &&
+                emptyEntry.GlobalPluginSetGeneration == currentGlobalGen &&
                 string.Equals(emptyEntry.FullStamp, stamp, StringComparison.Ordinal))
                 return this;
         }
@@ -280,9 +274,6 @@ internal sealed partial class PluginHostManager
     private void RetireEmptyOverlay(string normalizedWorkspaceRoot, PluginHostManager emptyOverlay)
     {
         var pluginsRoot = _workspaceRegistry?.GetPluginsRootPath(normalizedWorkspaceRoot);
-        var (pluginsDirExists, parentTicks, pluginsDirTicks) = pluginsRoot is not null
-            ? ReadQuickDirState(pluginsRoot)
-            : (false, 0L, 0L);
         var stamp = pluginsRoot is not null
             ? PluginDiscovery.TryComputeWorkspacePluginsStamp(pluginsRoot)
             : null;
@@ -300,9 +291,7 @@ internal sealed partial class PluginHostManager
                 {
                     _workspaceProbeCache[normalizedWorkspaceRoot] = new WorkspaceProbeCacheEntry(
                         emptyOverlay._overlayGlobalGeneration,
-                        parentTicks,
-                        pluginsDirTicks,
-                        pluginsDirExists,
+                        ParentDirWriteTicks: 0L,
                         stamp,
                         HasPlugins: true);
                 }
@@ -317,22 +306,18 @@ internal sealed partial class PluginHostManager
             TrackRetiringOverlay(emptyOverlay);
     }
 
-    private static (bool PluginsDirExists, long ParentDirWriteTicks, long PluginsDirWriteTicks) ReadQuickDirState(
-        string workspacePluginsRoot)
+    private static long ReadParentDirWriteTicks(string workspacePluginsRoot)
     {
         try
         {
-            if (Directory.Exists(workspacePluginsRoot))
-                return (true, 0L, Directory.GetLastWriteTimeUtc(workspacePluginsRoot).Ticks);
             var parent = Path.GetDirectoryName(workspacePluginsRoot);
-            var parentTicks = !string.IsNullOrEmpty(parent) && Directory.Exists(parent)
+            return !string.IsNullOrEmpty(parent) && Directory.Exists(parent)
                 ? Directory.GetLastWriteTimeUtc(parent).Ticks
                 : 0L;
-            return (false, parentTicks, 0L);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return (false, 0L, 0L);
+            return 0L;
         }
     }
 

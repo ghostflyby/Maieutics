@@ -14,6 +14,38 @@ internal enum PluginScope
     Workspace
 }
 
+/// <summary>Canonical ES-module identity helpers used as the global approval key for plugins.
+/// Registry plugins carry their full versioned specifier (<c>jsr:@scope/pkg@1.2.3</c>,
+/// <c>npm:pkg@1.2.3</c>), local plugins carry the canonical <c>file://</c> URL of their root
+/// directory, and embedded plugins carry their reserved <c>builtin:&lt;id&gt;</c> id.</summary>
+internal static class PluginModuleIdentity
+{
+    internal static string ForLocalDirectory(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return string.Empty;
+        try
+        {
+            return new Uri(Execution.WorkspacePaths.Normalize(directory)).AbsoluteUri;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or NotSupportedException or PathTooLongException or UriFormatException)
+        {
+            return directory;
+        }
+    }
+
+    internal static string ForJsr(string packageName, string version) =>
+        $"jsr:{packageName}@{version}";
+
+    internal static string ForNpm(string packageName, string? version, string fallbackSpecifier) =>
+        !string.IsNullOrWhiteSpace(packageName) && !string.IsNullOrWhiteSpace(version)
+            ? $"npm:{packageName}@{version}"
+            : fallbackSpecifier;
+
+    internal static string ForBuiltIn(string id) =>
+        id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase) ? id : "builtin:" + id;
+}
+
 internal static class PluginScopeExtensions
 {
     /// <summary>Returns whether a plugin from <paramref name="scope" /> and
@@ -67,8 +99,13 @@ internal sealed record PluginDescriptor(
     internal PluginScope Scope { get; init; } = PluginScope.User;
 
     /// <summary>Canonical workspace root for workspace-origin plugins, or null for built-in
-    /// and user-layer plugins; used for permission, approval, and audit attribution.</summary>
+    /// and user-layer plugins; used for permission and audit attribution.</summary>
     internal string? WorkspaceRoot { get; init; }
+
+    /// <summary>Canonical ES-module identity for global approval and audit attribution:
+    /// versioned <c>jsr:</c>/<c>npm:</c> specifier for registry plugins, canonical <c>file://</c>
+    /// URL for local plugins, or <c>builtin:&lt;id&gt;</c> for embedded plugins.</summary>
+    internal string ModuleIdentity { get; init; } = PluginModuleIdentity.ForLocalDirectory(RootDirectory);
 
     internal bool InspectionsUserInputRead { get; init; }
 
@@ -347,7 +384,13 @@ internal static class PluginManifest
             return false;
         }
 
-        descriptor = descriptor with { Id = "builtin:" + id, IsBuiltIn = true, Scope = PluginScope.BuiltIn };
+        descriptor = descriptor with
+        {
+            Id = "builtin:" + id,
+            IsBuiltIn = true,
+            Scope = PluginScope.BuiltIn,
+            ModuleIdentity = PluginModuleIdentity.ForBuiltIn(id)
+        };
         return true;
     }
 

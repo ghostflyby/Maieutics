@@ -1346,6 +1346,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
             _contributions.Reset();
             ReconcileDescriptorsLock();
+            if (_overlayWorkspaceRoot is null)
+                Interlocked.Increment(ref _globalPluginSetGeneration);
         }
 
         // Outside the gate: Reset cancels any describe pass still awaiting the previous
@@ -1496,7 +1498,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return reloaded with
         {
             Scope = owner.Scope,
-            WorkspaceRoot = owner.WorkspaceRoot
+            WorkspaceRoot = owner.WorkspaceRoot,
+            ModuleIdentity = owner.ModuleIdentity
         };
     }
 
@@ -1506,6 +1509,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             "Watched change at '{Path}' reloads plugin '{PluginId}'.",
             changedPath,
             owner.Id);
+        if (_overlayWorkspaceRoot is null)
+            Interlocked.Increment(ref _globalPluginSetGeneration);
         _approvals.EnsureApprovalStoreLoaded();
 
         // Re-resolve the descriptor from disk so manifest, permission, and mcp.json
@@ -2217,13 +2222,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private IEnumerable<PluginDescriptor> DescriptorsForPublicationLock() =>
         _contributionsEnabled ? _descriptors.Where(IsPluginActiveLock) : [];
 
-    private void ReconcileDescriptorsLock()
-    {
-        if (_overlayWorkspaceRoot is null)
-            Interlocked.Increment(ref _globalGeneration);
+    private void ReconcileDescriptorsLock() =>
         _contributions.ReconcileDescriptorsLock(_descriptors.Where(item => !IsApprovalBlockedLock(item.Id)),
             id => _contributionsEnabled && IsPluginActiveLock(id));
-    }
 
     private void EnsureContributionEngine()
     {

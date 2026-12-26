@@ -15,7 +15,9 @@ internal sealed record PluginApprovalRecord(
 
 /// <summary>
 ///     The persisted plugin approval registry (ADR 0037): <c>&lt;DataRoot&gt;/plugin-approvals.json</c>.
-///     One record per plugin id, replaced wholesale by each approval. The file is versioned and
+///     One record per canonical ES-module identity (<c>jsr:&lt;pkg&gt;@&lt;version&gt;</c>,
+///     <c>npm:&lt;pkg&gt;@&lt;version&gt;</c>, or canonical <c>file://</c> URL for local plugins),
+///     replaced wholesale by each approval. The file is versioned and
 ///     tolerates unknown fields; loading is fail-closed (a missing file is an empty store, an
 ///     unusable file approves nothing and reports its error); saves are atomic and a failed
 ///     save fails the approval action. The store is a consent gate at the same trust level as

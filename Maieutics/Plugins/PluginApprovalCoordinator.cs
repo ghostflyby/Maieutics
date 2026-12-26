@@ -183,7 +183,7 @@ internal sealed class PluginApprovalCoordinator(
                 _approvalStates[descriptor.Id] = PluginApprovalState.BuiltIn;
             else if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
                 _approvalStates[descriptor.Id] = PluginApprovalState.Exempt;
-            else if (_approvalStore.TryGet(descriptor.Id, out var record) && record is { } approved &&
+            else if (_approvalStore.TryGet(descriptor.ModuleIdentity, out var record) && record is { } approved &&
                      string.Equals(approved.Fingerprint, fingerprint, StringComparison.Ordinal))
                 _approvalStates[descriptor.Id] = PluginApprovalState.Approved;
             else
@@ -252,7 +252,7 @@ internal sealed class PluginApprovalCoordinator(
 
             var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
             _approvalStore.Set(
-                pluginId,
+                descriptor.ModuleIdentity,
                 new PluginApprovalRecord(
                     fingerprint,
                     descriptor.Name,
@@ -270,8 +270,9 @@ internal sealed class PluginApprovalCoordinator(
 
             await applySnapshot(previouslyBlocked).ConfigureAwait(false);
             logger.LogInformation(
-                "Plugin '{PluginId}' ({Scope}{WorkspaceSuffix}) declarations approved (fingerprint {FingerprintPrefix}).",
+                "Plugin '{PluginId}' ({ModuleIdentity}, {Scope}{WorkspaceSuffix}) declarations approved (fingerprint {FingerprintPrefix}).",
                 LogText.Escape(pluginId),
+                LogText.Escape(descriptor.ModuleIdentity),
                 descriptor.Scope,
                 descriptor.WorkspaceRoot is { Length: > 0 } wsRoot ? $":{wsRoot}" : string.Empty,
                 fingerprint[..8]);
@@ -311,7 +312,7 @@ internal sealed class PluginApprovalCoordinator(
                              ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
                 if (descriptor.IsBuiltIn)
                     return $"Plugin '{descriptor.Name}' is built in; disable it through configuration instead.";
-                if (!_approvalStore.TryGet(pluginId, out _))
+                if (!_approvalStore.TryGet(descriptor.ModuleIdentity, out _))
                 {
                     return IsApprovalBlockedLock(pluginId)
                         ? $"Plugin '{descriptor.Name}' is already unapproved (pending)."
@@ -324,7 +325,7 @@ internal sealed class PluginApprovalCoordinator(
                 previouslyBlocked = BlockedIdsLock();
             }
 
-            _approvalStore.Remove(pluginId);
+            _approvalStore.Remove(descriptor.ModuleIdentity);
             lock (gate)
             {
                 RecomputeApprovalStatesLock();
@@ -354,7 +355,7 @@ internal sealed class PluginApprovalCoordinator(
             {
                 var state = _approvalStates.GetValueOrDefault(descriptor.Id);
                 _declarationFingerprints.TryGetValue(descriptor.Id, out var requested);
-                _approvalStore.TryGet(descriptor.Id, out var record);
+                _approvalStore.TryGet(descriptor.ModuleIdentity, out var record);
                 result.Add(new PluginApprovalInfo(
                     descriptor.Id,
                     descriptor.Name,
@@ -381,7 +382,7 @@ internal sealed class PluginApprovalCoordinator(
             var descriptor = descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
             if (descriptor is null || !_declarationFingerprints.TryGetValue(pluginId, out var fingerprint))
                 return null;
-            _approvalStore.TryGet(pluginId, out var approval);
+            _approvalStore.TryGet(descriptor.ModuleIdentity, out var approval);
             var proposed = PluginDeclarationFingerprint.Describe(descriptor);
             var approved = approval is null ? null : approval.Fingerprint == fingerprint
                 ? proposed : approval.Declaration ?? PluginDeclarationFingerprint.DescribeGrants(approval.Grants);

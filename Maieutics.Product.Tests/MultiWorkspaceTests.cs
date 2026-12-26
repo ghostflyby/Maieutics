@@ -1643,8 +1643,8 @@ public sealed class MultiWorkspaceTests
             Assert.Equal(HttpStatusCode.OK, approveGlobal.StatusCode);
         }
 
-        // Workspace A materializes one overlay host; its same-named "shared-form" has a different
-        // declaration fingerprint than global "shared-form", so it remains PendingApproval.
+        // Workspace A materializes one overlay host; its local "shared-form" has a distinct
+        // canonical file:// module identity from global "shared-form", so it remains PendingApproval.
         var wsAList = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
         var wsAPlugin = Assert.Single(
             wsAList.GetProperty("plugins").EnumerateArray(),
@@ -1653,8 +1653,9 @@ public sealed class MultiWorkspaceTests
         Assert.Equal("PendingApproval", wsAPlugin.GetProperty("approvalState").GetString());
         Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
 
-        // Approving Workspace A's "shared-form" persists to the single global approval store
-        // (never creating a per-workspace plugin-approvals.json file).
+        // Approving Workspace A's "shared-form" persists under its canonical file:// module identity
+        // in the single global approval store (never creating a per-workspace plugin-approvals.json
+        // and never clobbering global "shared-form" under its own file:// identity).
         var wsADeclaration = await client.GetFromJsonAsync<JsonElement>(
             $"/v1/plugins/shared-form/declaration?workspaceRoot={wsAQuery}", token);
         var wsAFingerprint = wsADeclaration.GetProperty("fingerprint").GetString()
@@ -1666,8 +1667,14 @@ public sealed class MultiWorkspaceTests
         {
             Assert.Equal(HttpStatusCode.OK, approveWsA.StatusCode);
         }
-        Assert.True(File.Exists(Path.Combine(dataRoot, "plugin-approvals.json")));
+        var globalApprovalsPath = Path.Combine(dataRoot, "plugin-approvals.json");
+        Assert.True(File.Exists(globalApprovalsPath));
         Assert.False(File.Exists(Path.Combine(workspaceA.RootPath, WorkspaceHome.StateDirectoryName, "plugin-approvals.json")));
+        var savedStore = PluginApprovalStore.Load(globalApprovalsPath, out var loadError);
+        Assert.Null(loadError);
+        Assert.True(savedStore.TryGet(PluginModuleIdentity.ForLocalDirectory(userSharedDir), out _));
+        Assert.True(savedStore.TryGet(PluginModuleIdentity.ForLocalDirectory(wsSharedDir), out _));
+        Assert.False(savedStore.TryGet("shared-form", out _));
 
         var wsAListApproved = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
         var wsAPluginApproved = Assert.Single(
@@ -1675,9 +1682,16 @@ public sealed class MultiWorkspaceTests
             static p => p.GetProperty("id").GetString() == "shared-form");
         Assert.Equal("Approved", wsAPluginApproved.GetProperty("approvalState").GetString());
 
-        // A third workspace declaring the exact same plugin id and declaration fingerprint
-        // shares the global approval without requiring workspace-bound re-approval.
-        var workspaceC = registry.CreateManaged("ws-shared-approval");
+        // Global "shared-form" (seen by Workspace B) remains Approved after Workspace A's approval.
+        var wsBListStillApproved = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsBQuery}", token);
+        var wsBPluginStillApproved = Assert.Single(
+            wsBListStillApproved.GetProperty("plugins").EnumerateArray(),
+            static p => p.GetProperty("id").GetString() == "shared-form");
+        Assert.Equal("Approved", wsBPluginStillApproved.GetProperty("approvalState").GetString());
+
+        // A third workspace with its own local directory at a different file:// path does NOT
+        // inherit Workspace A's local approval, even when the manifest id and contents match.
+        var workspaceC = registry.CreateManaged("ws-distinct-local-path");
         var wsCPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(workspaceC.RootPath)).FullName;
         var wsCSharedDir = Directory.CreateDirectory(Path.Combine(wsCPluginsRoot, "shared-form")).FullName;
         await File.WriteAllTextAsync(
@@ -1704,23 +1718,58 @@ public sealed class MultiWorkspaceTests
         var wsCPlugin = Assert.Single(
             wsCList.GetProperty("plugins").EnumerateArray(),
             static p => p.GetProperty("id").GetString() == "shared-form");
-        Assert.Equal("Approved", wsCPlugin.GetProperty("approvalState").GetString());
+        Assert.Equal("PendingApproval", wsCPlugin.GetProperty("approvalState").GetString());
 
-        // Revoking removes the plugin from the single global store across every host.
+        // Revoking Workspace A's local plugin removes only its file:// record in the global store,
+        // leaving Workspace B's global user plugin Approved.
         using (var revokeWsA = await client.DeleteAsync($"/v1/plugins/shared-form/approval?workspaceRoot={wsAQuery}", token))
         {
             Assert.Equal(HttpStatusCode.OK, revokeWsA.StatusCode);
         }
-        var wsCListAfterRevoke = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsCQuery}", token);
-        var wsCPluginAfterRevoke = Assert.Single(
-            wsCListAfterRevoke.GetProperty("plugins").EnumerateArray(),
+        var wsAListAfterRevoke = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsAQuery}", token);
+        var wsAPluginAfterRevoke = Assert.Single(
+            wsAListAfterRevoke.GetProperty("plugins").EnumerateArray(),
             static p => p.GetProperty("id").GetString() == "shared-form");
-        Assert.Equal("PendingApproval", wsCPluginAfterRevoke.GetProperty("approvalState").GetString());
+        Assert.Equal("PendingApproval", wsAPluginAfterRevoke.GetProperty("approvalState").GetString());
         var wsBListAfterRevoke = await client.GetFromJsonAsync<JsonElement>($"/v1/plugins?workspaceRoot={wsBQuery}", token);
         var wsBPluginAfterRevoke = Assert.Single(
             wsBListAfterRevoke.GetProperty("plugins").EnumerateArray(),
             static p => p.GetProperty("id").GetString() == "shared-form");
-        Assert.Equal("PendingApproval", wsBPluginAfterRevoke.GetProperty("approvalState").GetString());
+        Assert.Equal("Approved", wsBPluginAfterRevoke.GetProperty("approvalState").GetString());
+
+        // Registry packages carry full versioned ES-module identities (jsr:/npm: + exact version)
+        // so identical versioned packages share one global approval while different versions stay distinct.
+        var npmPkgDir = Directory.CreateDirectory(Path.Combine(area.Path, "npm-pkg")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(npmPkgDir, "package.json"),
+            """{"name":"@acme/tool","version":"1.2.3"}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(npmPkgDir, "maieutics.json"),
+            """{"entrypoints":{"main":["./mod.ts"]}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(npmPkgDir, "mod.ts"), "export {};\n", token);
+        var npmDiagnostics = new List<string>();
+        var npmDescriptor = PluginRegistryDiscovery.TryLoadFromPackageDir(
+            "@acme/tool", "npm:@acme/tool@1.2.3", npmPkgDir, npmDiagnostics);
+        Assert.NotNull(npmDescriptor);
+        Assert.Equal("npm:@acme/tool@1.2.3", npmDescriptor.ModuleIdentity);
+
+        var jsrCacheDir = Directory.CreateDirectory(Path.Combine(area.Path, "jsr-pkg")).FullName;
+        var jsrDenoPath = Path.Combine(jsrCacheDir, "deno.json");
+        var jsrManifestPath = Path.Combine(jsrCacheDir, "maieutics.json");
+        await File.WriteAllTextAsync(jsrDenoPath, """{"name":"@acme/jsr-tool","version":"2.0.1"}""", token);
+        await File.WriteAllTextAsync(jsrManifestPath, """{"entrypoints":{"main":["./mod.ts"]}}""", token);
+        var jsrDiagnostics = new List<string>();
+        var jsrDescriptor = await PluginRegistryDiscovery.TryLoadJsrAsync(
+            "@acme/jsr-tool",
+            "jsr:@acme/jsr-tool@2.0.1",
+            "deno",
+            (url, _) => Task.FromResult<string?>(url.EndsWith("/deno.json", StringComparison.Ordinal) ? jsrDenoPath : jsrManifestPath),
+            jsrDiagnostics,
+            token);
+        Assert.NotNull(jsrDescriptor);
+        Assert.Equal("jsr:@acme/jsr-tool@2.0.1", jsrDescriptor.ModuleIdentity);
     }
 
     [Fact(Timeout = 60_000)]
@@ -1992,6 +2041,24 @@ public sealed class MultiWorkspaceTests
         var rematerialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
         Assert.NotSame(pluginHosts, rematerialized);
         Assert.Equal(2, pluginHosts.ActiveOverlayHostCount);
+
+        // Creating an existing empty plugins/nested/ subdirectory before writing a manifest inside
+        // it must not get stuck behind a stale absent-directory cache.
+        var wsNested = registry.CreateManaged("ws-nested-dir-later");
+        var wsNestedPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(wsNested.RootPath)).FullName;
+        var wsNestedChildDir = Directory.CreateDirectory(Path.Combine(wsNestedPluginsRoot, "child")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsNestedPluginsRoot, "deno.json"),
+            """{"name":"@ws/nested-root","imports":{"@ws/child":"./child/mod.ts"}}""",
+            token);
+        Assert.Same(pluginHosts, await pluginHosts.EnsureWorkspaceHostReadyAsync(wsNested.RootPath, token));
+
+        await File.WriteAllTextAsync(Path.Combine(wsNestedChildDir, "deno.json"), """{"name":"@ws/child"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(wsNestedChildDir, "maieutics.json"), """{"isolation":"auto","entrypoints":{}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(wsNestedChildDir, "mod.ts"), "export {};\n", token);
+        var nestedHost = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsNested.RootPath, token);
+        Assert.NotSame(pluginHosts, nestedHost);
+        Assert.Equal(3, pluginHosts.ActiveOverlayHostCount);
     }
 
     private sealed class ScopedTestPermissionLayers(

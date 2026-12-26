@@ -45,7 +45,7 @@ internal static class PluginApprovalSeeds
     {
         if (!PluginManifest.TryLoad(directory, out var descriptor, out _)) return;
         store.Set(
-            descriptor.Id,
+            descriptor.ModuleIdentity,
             new PluginApprovalRecord(
                 PluginDeclarationFingerprint.Compute(descriptor),
                 descriptor.Name,

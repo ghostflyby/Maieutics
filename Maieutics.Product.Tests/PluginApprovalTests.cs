@@ -412,7 +412,7 @@ public sealed class PluginApprovalTests
             await adapter.ApproveAsync(pluginId, review.Fingerprint, workspaceRoot: null, TestContext.Current.CancellationToken);
             var saved = PluginApprovalStore.Load(approvalsPath, out var loadError);
             Assert.Null(loadError);
-            Assert.True(saved.TryGet(pluginId, out var record));
+            Assert.True(saved.TryGet(PluginModuleIdentity.ForLocalDirectory(root), out var record));
             Assert.Equal(review.Proposed, Assert.IsType<PluginApprovalRecord>(record).Declaration);
             Assert.Equal(pluginId, Assert.Single(manager.GetRegistrations(McpDiscoverContributionKind.ExtensionKind)).PluginId);
             Assert.Equal(0, manager.GetStatus().PendingApprovals);

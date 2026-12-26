@@ -99,6 +99,11 @@ try {
                 headers: { "content-type": "text/css" },
               });
             }
+            if (path === "/fixture-output-alt.css") {
+              return new Response("h1, pre.shiki { color: rgb(20, 80, 140); }", {
+                headers: { "content-type": "text/css" },
+              });
+            }
             return path === "/outputClient.js"
               ? new Response(artifact, { headers: { "content-type": "text/javascript" } })
               : new Response(null, { status: 404 });

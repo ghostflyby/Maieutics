@@ -23,6 +23,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 
 ## Frontend
 
+- [Stable streaming output and scroll position](conversation-rendering-stability.md) — persistent theme stylesheets, in-place Markdown and SSR updates, streaming table reflow, and history anchoring when earlier rows change height
 - [Find and highlight conversation text](vscode-conversation-search.md) — editor-local find widget, committed-history occurrence search and location, accessible DOM ranges and CSS highlights across inline formatting, code, tables and shadow roots
 - [Session navigation and grouping](vscode-session-sidebar.md) — VS Code session scope, status, grouping and sorting selectors, pinned results and stable collapsed groups
 - [Session ownership by editor workspace](vscode-session-workspace.md) — optional editor workspace identity and label on sessions, write-once ownership, fork inheritance, explicit assignment and Unassigned fallback

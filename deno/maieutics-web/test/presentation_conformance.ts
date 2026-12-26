@@ -415,6 +415,109 @@ export async function runBrowserConformance(): Promise<string[]> {
     passed.push(
       "live forms restore and submit over the addressed comm plane and release on MIME replacement",
     );
+    await show(
+      `<script setup>import {ref} from 'vue';const ready=ref(true)</script>\n\n<p class="boundary-probe">Boundary probe</p>`,
+      "assistant",
+    );
+    await waitFor(
+      () =>
+        !!find(root, ".boundary-probe")?.closest('[data-vue-state="mounted"]') &&
+        !!find(root, '[data-render-engine="vue"]'),
+      "boundary probe component did not mount",
+    );
+    const componentBoundary = find(root, '[data-render-engine="vue"]');
+    assert(
+      componentBoundary instanceof HTMLElement,
+      "component boundary was not identified",
+    );
+    equal(
+      componentBoundary.style.getPropertyPriority("max-height"),
+      "important",
+      "protected component did not constrain its host boundary",
+    );
+    equal(
+      componentBoundary.style.getPropertyPriority("contain"),
+      "important",
+      "protected component did not contain its host boundary",
+    );
+    await show("Plain boundary probe", "markdown");
+    await waitFor(
+      () =>
+        !!find(root, '[data-render-engine="ssr"]') &&
+        find(root, ".maieutics-output")?.textContent?.includes("Plain boundary probe") === true &&
+        !find(root, ".boundary-probe"),
+      "plain Markdown did not replace the protected component",
+    );
+    equal(
+      componentBoundary.style.getPropertyValue("max-height"),
+      "",
+      "component host max-height leaked into Markdown",
+    );
+    equal(
+      componentBoundary.style.getPropertyPriority("contain"),
+      "",
+      "component host containment leaked into Markdown",
+    );
+    equal(
+      componentBoundary.style.getPropertyPriority("overflow"),
+      "",
+      "component host overflow leaked into Markdown",
+    );
+    equal(
+      componentBoundary.style.getPropertyValue("transform"),
+      "",
+      "component host transform leaked into Markdown",
+    );
+    passed.push("leaving a protected component restores its shadow host boundary styles");
+    const streamingIntro = "Intro paragraph\n\nHeader | Value\n| ---";
+    await show(streamingIntro, "markdown", undefined, true);
+    await waitFor(
+      () =>
+        find(root, ".maieutics-output p")?.textContent?.includes("Intro paragraph") === true &&
+        !!find(root, '[data-render-engine="ssr"]'),
+      "streaming intro did not commit its enhanced output",
+    );
+    const outputRoot = find(root, ".maieutics-output p")?.getRootNode();
+    assert(outputRoot instanceof ShadowRoot, "streaming output lost its shadow boundary");
+    const streamingLink = find(root, 'link[rel="stylesheet"]');
+    const introParagraph = find(root, ".maieutics-output p");
+    await show(streamingIntro + " | ---\n| A |", "markdown", undefined, true);
+    await waitFor(
+      () =>
+        !!find(root, ".maieutics-output table") &&
+        !!find(root, '[data-render-engine="ssr"]'),
+      "streaming table did not commit",
+    );
+    equal(
+      find(root, ".maieutics-output p"),
+      introParagraph,
+      "streaming table reinterpretation replaced completed content",
+    );
+    const streamingTable = find(root, ".maieutics-output table");
+    await show(streamingIntro + " | ---\n| A | longer |", "markdown", undefined, true);
+    await waitFor(
+      () => find(root, ".maieutics-output table")?.textContent?.includes("longer") === true,
+      "streaming table growth did not commit",
+    );
+    equal(
+      find(root, ".maieutics-output table"),
+      streamingTable,
+      "streaming table growth replaced its stable table node",
+    );
+    equal(
+      find(root, ".maieutics-output p")?.getRootNode(),
+      outputRoot,
+      "streaming table growth changed the render root",
+    );
+    equal(
+      find(root, 'link[rel="stylesheet"]'),
+      streamingLink,
+      "streaming table growth replaced the persistent stylesheet",
+    );
+    await show("Back to plain Markdown", "markdown");
+    passed.push(
+      "the browser presentation keeps render roots, tables and theme styles stable across streamed Markdown",
+    );
   } finally {
     lifetime.abort();
     surface.dispose();

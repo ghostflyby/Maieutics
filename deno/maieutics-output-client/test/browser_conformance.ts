@@ -383,8 +383,10 @@ async function snapshotInteractions(api: OutputClient): Promise<void> {
     find<HTMLLabelElement>(root, "label:last-child").click();
     assert(find<HTMLInputElement>(root, "input[id$=second]").checked);
     const updated = await paint("Revised source");
-    anchor.click();
-    assertEquals(scrolls, 1, "An obsolete SSR region still handled link clicks");
+    const updatedAnchor = find<HTMLAnchorElement>(updated, "a");
+    assertStrictEquals(updatedAnchor, anchor, "Compatible SSR anchors were not reused");
+    updatedAnchor.click();
+    assertEquals(scrolls, 2, "A superseded SSR listener still handled link clicks");
     assert(
       find<HTMLInputElement>(updated, "input[id$=second]").checked,
       "Replacing SSR reset the selected code example",
@@ -393,7 +395,7 @@ async function snapshotInteractions(api: OutputClient): Promise<void> {
     currentHeading.scrollIntoView = () => scrolls++;
     renderer.disposeOutput("toc");
     find<HTMLAnchorElement>(updated, "a").click();
-    assertEquals(scrolls, 1, "A disposed SSR region still handled link clicks");
+    assertEquals(scrolls, 2, "A disposed SSR region still handled link clicks");
   } finally {
     renderer.dispose();
     container.remove();
@@ -926,6 +928,666 @@ async function retiredComponentMount(api: OutputClient): Promise<void> {
   }
 }
 
+function waitForStylesheet(link: HTMLLinkElement): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("The host stylesheet did not finish loading")),
+      5_000,
+    );
+    link.addEventListener("load", () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+    link.addEventListener("error", () => {
+      clearTimeout(timer);
+      reject(new Error("The host stylesheet failed to load"));
+    }, { once: true });
+  });
+}
+
+async function stylesheetIdentity(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+  });
+  try {
+    await renderer.render({
+      id: "theme",
+      kind: "assistant",
+      value: { text: "# Plain\n\nParagraph", streaming: true },
+    }, container);
+    const first = requests.at(-1);
+    assert(first);
+    const root = renderedRoot(container, "h1");
+    const link = find<HTMLLinkElement>(root, 'link[rel="stylesheet"]');
+    await assertHostStylesheet(root, "h1");
+    const removed: Node[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) removed.push(...record.removedNodes);
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    await renderer.receive({
+      ...first,
+      type: "rendered",
+      streaming: true,
+      renderedSource: first.text,
+      html: '<div class="maieutics-output vp-doc"><h1>SSR one</h1><p>Body</p></div>',
+      css: "",
+    });
+    assertStrictEquals(find(root, "h1").textContent, "SSR one");
+    assertStrictEquals(
+      find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'),
+      link,
+      "enhanced rendering replaced the persistent host stylesheet",
+    );
+    assert(link.isConnected, "the host stylesheet detached after an enhanced commit");
+    assertStrictEquals(
+      root.lastElementChild,
+      link,
+      "the host stylesheet no longer follows rendered content in cascade order",
+    );
+    assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
+    await assertHostStylesheet(root, "h1");
+    await renderer.render({
+      id: "theme",
+      kind: "assistant",
+      value: { text: "# Plain\n\nParagraph\n\nSecond", streaming: true },
+    }, container);
+    const second = requests.at(-1);
+    assert(second);
+    await renderer.receive({
+      ...second,
+      type: "rendered",
+      streaming: true,
+      renderedSource: second.text,
+      html: '<div class="maieutics-output vp-doc"><h1>SSR two</h1><p>Body</p></div>',
+      css: "",
+    });
+    assertStrictEquals(find(root, "h1").textContent, "SSR two");
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assert(link.isConnected);
+    await assertHostStylesheet(root, "h1");
+    observer.disconnect();
+    assert(
+      !removed.includes(link),
+      "a content replacement detached the persistent host stylesheet",
+    );
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+
+  const preview = element();
+  const signal = new AbortController().signal;
+  try {
+    api.renderMarkdownPreview("# Preview\n\nFirst", preview, signal, "/fixture-output.css");
+    const root = preview.shadowRoot;
+    assert(root, "Markdown preview did not attach its shadow root");
+    const link = find<HTMLLinkElement>(root, 'link[rel="stylesheet"]');
+    const heading = find<HTMLElement>(root, "h1");
+    await assertHostStylesheet(root, "h1");
+    const removed: Node[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) removed.push(...record.removedNodes);
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    api.renderMarkdownPreview("# Preview\n\nSecond", preview, signal, "/fixture-output.css");
+    assertStrictEquals(
+      find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'),
+      link,
+      "Markdown updates replaced the persistent host stylesheet",
+    );
+    assertStrictEquals(root.lastElementChild, link);
+    assertStrictEquals(find(root, "h1"), heading, "Markdown updates replaced unchanged content");
+    assert(root.textContent?.includes("Second"));
+    observer.disconnect();
+    assert(!removed.includes(link), "Markdown updates detached the persistent host stylesheet");
+    const loaded = waitForStylesheet(link);
+    api.renderMarkdownPreview("# Preview\n\nSecond", preview, signal, "/fixture-output-alt.css");
+    await loaded;
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assertEquals(link.getAttribute("href"), "/fixture-output-alt.css");
+    assertEquals(getComputedStyle(find(root, "h1")).color, "rgb(20, 80, 140)");
+    api.renderMarkdownPreview(
+      "Intro paragraph\n\nHeader | Value\n| ---",
+      preview,
+      signal,
+      "/fixture-output-alt.css",
+    );
+    const intro = find<HTMLParagraphElement>(root, "p");
+    const introText = intro.firstChild;
+    api.renderMarkdownPreview(
+      "Intro paragraph\n\nHeader | Value\n| --- | ---\n| A | B |",
+      preview,
+      signal,
+      "/fixture-output-alt.css",
+    );
+    assertStrictEquals(find(root, "p"), intro, "native preview replaced completed Markdown");
+    assertStrictEquals(intro.firstChild, introText);
+    assert(find(root, "table"), "native preview did not reinterpret the trailing table");
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
+  } finally {
+    preview.remove();
+  }
+}
+
+async function stableStreamingDom(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+  });
+  const text = [
+    "Intro\n\nHeader | Value\n| ---",
+    "Intro\n\nHeader | Value\n| --- | ---",
+    "Intro\n\nHeader | Value\n| --- | ---\n| A |",
+    "Intro\n\nHeader | Value\n| --- | ---\n| A | B |",
+  ];
+  const paint = async (index: number) => {
+    await renderer.render({
+      id: "stable",
+      kind: "assistant",
+      value: { text: text[index], streaming: true },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "streaming render did not dispatch");
+    return request;
+  };
+  const reply = (request: RenderRequest, html: string) =>
+    renderer.receive({
+      ...request,
+      type: "rendered",
+      streaming: true,
+      renderedSource: request.text,
+      html,
+      css: "",
+    });
+  const wrapper = (body: string) =>
+    `<div class="maieutics-output vp-doc" data-document="stable">${body}</div>`;
+  const tableView = (id: string, content: string) =>
+    `<table id="${id}" style="display:block;width:120px;overflow:auto"><thead><tr><th style="min-width:600px;white-space:nowrap">Header</th><th style="min-width:600px;white-space:nowrap">Value</th></tr></thead><tbody>${content}</tbody></table>`;
+  const codeGroup =
+    `<fieldset class="vp-code-group"><input type="radio" name="stable-tabs" id="tab-one" checked><label for="tab-one">one</label><input type="radio" name="stable-tabs" id="tab-two"><label for="tab-two">two</label></fieldset>`;
+  const intro = '<p id="intro">Completed intro</p>';
+  const stableView = tableView(
+    "stable-table",
+    '<tr><td style="min-width:600px;white-space:nowrap">wide</td><td style="min-width:600px">column</td></tr>',
+  );
+  const firstHtml = wrapper(
+    `${intro}${stableView}<p id="trailing">Header | Value\n| ---</p>${codeGroup}`,
+  );
+  const secondHtml = wrapper(
+    `${intro}${stableView}${
+      tableView(
+        "reinterpreted",
+        '<tr><td style="min-width:600px;white-space:nowrap">A</td><td style="min-width:600px;white-space:nowrap">B</td></tr>',
+      )
+    }${codeGroup}`,
+  );
+  const reinterpretedThird = tableView(
+    "reinterpreted",
+    '<tr><td style="min-width:600px;white-space:nowrap">A longer first cell</td><td style="min-width:600px;white-space:nowrap">B</td></tr><tr><td style="min-width:600px;white-space:nowrap">Second row</td><td style="min-width:600px;white-space:nowrap">Value</td></tr>',
+  );
+  const thirdHtml = wrapper(`${intro}${stableView}${reinterpretedThird}${codeGroup}`);
+  const fourthHtml = wrapper(
+    `${intro}${stableView}${reinterpretedThird}<p id="inserted">Inserted block</p>${codeGroup}`,
+  );
+  try {
+    await reply(await paint(0), firstHtml);
+    const root = renderedRoot(container, "#intro");
+    const link = find<HTMLLinkElement>(root, 'link[rel="stylesheet"]');
+    const introNode = find<HTMLElement>(root, "#intro");
+    const introText = introNode.firstChild;
+    assert(introText && introText.nodeType === Node.TEXT_NODE);
+    const stableTable = find<HTMLElement>(root, "#stable-table");
+    stableTable.scrollLeft = 72;
+    const stableScroll = stableTable.scrollLeft;
+    assert(stableScroll > 0, "table fixture did not scroll horizontally");
+    const tabTwo = find<HTMLInputElement>(root, "#tab-two");
+    find<HTMLLabelElement>(root, 'label[for="tab-two"]').click();
+    assert(tabTwo.checked, "code tab did not activate");
+    const selection = document.getSelection();
+    assert(selection);
+    const range = document.createRange();
+    range.setStart(introText, 0);
+    range.setEnd(introText, introText.textContent?.length ?? 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    await reply(await paint(1), secondHtml);
+    assertStrictEquals(find(root, "#intro"), introNode, "completed intro block was replaced");
+    assertStrictEquals(introNode.firstChild, introText, "completed intro text node was replaced");
+    assertStrictEquals(find(root, "#stable-table"), stableTable);
+    assertStrictEquals(stableTable.scrollLeft, stableScroll, "completed table reset its scroll");
+    assertStrictEquals(find<HTMLInputElement>(root, "#tab-two"), tabTwo);
+    assert(tabTwo.checked, "code tab state reset during a content commit");
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assert(selection.anchorNode === introText, "selection into completed content was reset");
+    assertEquals(
+      root.querySelector("#trailing"),
+      null,
+      "reinterpreted paragraph remained attached",
+    );
+    const reinterpreted = find<HTMLElement>(root, "#reinterpreted");
+    reinterpreted.scrollLeft = 48;
+    const reinterpretedScroll = reinterpreted.scrollLeft;
+    assert(reinterpretedScroll > 0, "reinterpreted table did not scroll horizontally");
+    await reply(await paint(2), thirdHtml);
+    assertStrictEquals(find(root, "#stable-table"), stableTable);
+    assertStrictEquals(stableTable.scrollLeft, stableScroll);
+    assertStrictEquals(
+      find(root, "#reinterpreted"),
+      reinterpreted,
+      "growing table was replaced instead of updated",
+    );
+    assertStrictEquals(reinterpreted.scrollLeft, reinterpretedScroll);
+    assert(reinterpreted.textContent?.includes("A longer first cell"));
+    assert(reinterpreted.textContent?.includes("Second row"));
+    assertStrictEquals(find(root, "#intro"), introNode);
+    assert(tabTwo.checked);
+    await reply(await paint(3), fourthHtml);
+    assertStrictEquals(find(root, "#stable-table"), stableTable);
+    assertStrictEquals(find(root, "#reinterpreted"), reinterpreted);
+    assertStrictEquals(stableTable.scrollLeft, stableScroll);
+    assertStrictEquals(reinterpreted.scrollLeft, reinterpretedScroll);
+    assertStrictEquals(find<HTMLInputElement>(root, "#tab-two"), tabTwo);
+    assert(tabTwo.checked, "inserting an earlier block reset a later code tab");
+    assertStrictEquals(find(root, "#intro"), introNode);
+    assert(find(root, "#inserted").textContent === "Inserted block");
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
+    assertEquals(
+      [...root.children].filter((child) => child.tagName === "STYLE").length,
+      1,
+      "streaming commits left duplicate styles",
+    );
+  } finally {
+    document.getSelection()?.removeAllRanges();
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function nativeFallbackStreaming(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+  });
+  const paint = async (text: string) => {
+    await renderer.render({
+      id: "native-stream",
+      kind: "assistant",
+      value: { text, streaming: true },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "native streaming render did not dispatch");
+    return request;
+  };
+  try {
+    const introSource = "# Intro paragraph\n\nHeader | Value\n| ---";
+    const first = await paint(introSource);
+    const root = renderedRoot(container, "h1");
+    const link = find<HTMLLinkElement>(root, 'link[rel="stylesheet"]');
+    const intro = find(root, "h1");
+    const introText = intro.firstChild;
+    await assertHostStylesheet(root, "h1");
+    const second = await paint(introSource + " | ---\n| A | B |");
+    assertStrictEquals(find(root, "h1"), intro, "pending revision removed the visible fallback");
+    await renderer.receive({ ...second, type: "unavailable" });
+    assertStrictEquals(find(root, "h1"), intro, "unavailable update replaced completed content");
+    assertStrictEquals(intro.firstChild, introText);
+    assert(find(root, "table"), "native fallback update did not render its table");
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assert(link.isConnected);
+    await assertHostStylesheet(root, "h1");
+    const third = await paint(
+      "# Intro changed\n\nHeader | Value\n| --- | ---\n| A | B |\n| C | D |",
+    );
+    await renderer.receive({ ...third, type: "unavailable" });
+    assert(find(root, "table")?.textContent?.includes("C"));
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assertStrictEquals(find(root, "h1"), intro);
+    assertEquals(find(root, "h1").textContent, "Intro changed");
+    await assertHostStylesheet(root, "h1");
+    await renderer.receive({
+      ...first,
+      type: "rendered",
+      streaming: true,
+      renderedSource: first.text,
+      html: '<div class="maieutics-output vp-doc"><p>Stale SSR</p></div>',
+      css: "",
+    });
+    assert(!root.textContent?.includes("Stale SSR"), "a late reply replaced newer native content");
+    assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function sameContentRerender(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+  });
+  const paint = async (text: string) => {
+    await renderer.render({
+      id: "rerender",
+      kind: "assistant",
+      value: { text },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "same-content render did not dispatch");
+    return request;
+  };
+  try {
+    const first = await paint("same content");
+    const second = await paint("same content");
+    assert(second !== first, "same-content re-render reused a superseded request identity");
+    assertEquals(requests.length, 2, "same-content re-render skipped a fresh enhanced request");
+    await renderer.receive({
+      ...second,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Enhanced same</p></div>',
+      css: "",
+    });
+    assertEquals(
+      find(renderedRoot(container, "p"), "p").textContent,
+      "Enhanced same",
+    );
+
+    const unavailable = await paint("retry candidate");
+    await renderer.receive({ ...unavailable, type: "unavailable" });
+    const root = renderedRoot(container, "p");
+    assert(find(root, "[data-render-retry] button"), "unavailable render did not expose retry");
+    const refreshed = await paint("retry candidate");
+    assert(refreshed !== unavailable, "same-content retry render reused the old request");
+    assert(!root.querySelector("[data-render-retry]"), "superseded retry remained interactive");
+    await renderer.receive({ ...refreshed, type: "unavailable" });
+    const retry = find<HTMLButtonElement>(root, "[data-render-retry] button");
+    const beforeRetry = requests.length;
+    retry.click();
+    assertEquals(requests.length, beforeRetry + 1, "same-content re-render left retry dead");
+    const retryRequest = requests.at(-1);
+    assert(retryRequest?.requestId.includes(":retry-"));
+    await renderer.receive({
+      ...retryRequest,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Recovered</p></div>',
+      css: "",
+    });
+    assertEquals(find(renderedRoot(container, "p"), "p").textContent, "Recovered");
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function vueTransitionResetsContainer(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  let mounts = 0;
+  let disposals = 0;
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+    mountVueIsland(element) {
+      mounts++;
+      const boundary = element.getRootNode() instanceof ShadowRoot
+        ? (element.getRootNode() as ShadowRoot).host as HTMLElement
+        : element;
+      element.style.contain = "layout style paint";
+      element.style.overflow = "auto";
+      element.style.maxHeight = "40px";
+      element.dataset.vueState = "mounted";
+      boundary.style.setProperty("max-height", "70vh", "important");
+      boundary.style.setProperty("contain", "layout style paint", "important");
+      boundary.style.setProperty("overflow", "auto", "important");
+      return () => {
+        disposals++;
+        element.dataset.vueState = "disposed";
+        boundary.style.removeProperty("max-height");
+        boundary.style.removeProperty("contain");
+        boundary.style.removeProperty("overflow");
+      };
+    },
+  });
+  const paint = async (text: string) => {
+    await renderer.render({
+      id: "vue-reset",
+      kind: "assistant",
+      value: { text },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "component render did not dispatch");
+    return request;
+  };
+  try {
+    const first = await paint("first");
+    await renderer.receive({
+      ...first,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Component shell</p></div>',
+      css: "",
+      vue: {
+        version: 1,
+        scopeId: `data-v-${first.documentId}`,
+        code: "component",
+        setupKey: "a".repeat(64),
+        renderCode: "first",
+      },
+    });
+    const root = renderedRoot(container, "p");
+    const oldContainer = find<HTMLElement>(root, "[data-maieutics-rendered]");
+    const boundary = root.host as HTMLElement;
+    assertEquals(mounts, 1);
+    assertEquals(oldContainer.style.contain, "layout style paint");
+    assertEquals(boundary.style.getPropertyPriority("max-height"), "important");
+    const second = await paint("second");
+    await renderer.receive({
+      ...second,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Plain Markdown</p></div>',
+      css: "",
+    });
+    assertEquals(disposals, 1, "component transition did not dispose the old mount once");
+    const nextContainer = find<HTMLElement>(root, "[data-maieutics-rendered]");
+    assert(nextContainer !== oldContainer, "component container was reused for Markdown");
+    assertEquals(nextContainer.style.contain, "", "component containment leaked into Markdown");
+    assertEquals(nextContainer.style.overflow, "", "component overflow leaked into Markdown");
+    assertEquals(nextContainer.dataset.vueState, undefined);
+    assertEquals(boundary.style.getPropertyValue("max-height"), "");
+    assertEquals(boundary.style.getPropertyPriority("contain"), "");
+    assertEquals(boundary.style.getPropertyPriority("overflow"), "");
+    assertEquals(
+      root.querySelectorAll("[data-maieutics-rendered]").length,
+      1,
+      "component transition left a stale rendered container",
+    );
+    assertEquals(find(root, "p").textContent, "Plain Markdown");
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function offlineFallbackReusesRoot(api: OutputClient): Promise<void> {
+  const container = element();
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    offline: true,
+    sendMessage() {},
+  });
+  try {
+    await renderer.render({
+      id: "offline",
+      kind: "assistant",
+      value: { text: "# Offline\n\nFirst" },
+    }, container);
+    const root = renderedRoot(container, "h1");
+    const host = root.host;
+    const link = find<HTMLLinkElement>(root, 'link[rel="stylesheet"]');
+    const heading = find(root, "h1");
+    await renderer.render({
+      id: "offline",
+      kind: "assistant",
+      value: { text: "# Offline\n\nFirst" },
+    }, container);
+    assertStrictEquals(renderedRoot(container, "h1"), root);
+    assertStrictEquals(find(root, "h1"), heading);
+    assertStrictEquals(root.host, host);
+    await renderer.render({
+      id: "offline",
+      kind: "assistant",
+      value: { text: "# Offline\n\nSecond" },
+    }, container);
+    assertStrictEquals(renderedRoot(container, "h1"), root, "offline update replaced its root");
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assert(document.contains(host), "offline update rebuilt the fallback host");
+    assert(root.textContent?.includes("Second"));
+    assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function failedFallbackUpdate(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  let fail = false;
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+    renderMarkdown(text, node) {
+      if (fail) {
+        node.attachShadow({ mode: "open" });
+        throw new TypeError("private native failure");
+      }
+      node.attachShadow({ mode: "open" }).textContent = text;
+    },
+  });
+  const paint = async (text: string, streaming = true) => {
+    await renderer.render({
+      id: "failed-update",
+      kind: "assistant",
+      value: { text, streaming },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "failed-update render did not dispatch");
+    return request;
+  };
+  try {
+    await paint("first line");
+    const host = find<HTMLElement>(container, "[data-markdown-index]");
+    fail = true;
+    const second = await paint("second line\ncarried spacing");
+    await renderer.receive({ ...second, type: "unavailable" });
+    assertEquals(host.style.whiteSpace, "pre-wrap", "failed fallback host style was not retained");
+    assertEquals(host.dataset.nativeRenderError, "TypeError");
+    assert(host.shadowRoot?.textContent?.includes("second line\ncarried spacing"));
+    fail = false;
+    const third = await paint("recovered source", false);
+    await renderer.receive({
+      ...third,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Recovered SSR</p></div>',
+      css: "",
+    });
+    assertEquals(host.style.whiteSpace, "", "failed fallback host style survived enhanced output");
+    assertEquals(host.dataset.nativeRenderError, undefined);
+    assertEquals(find(renderedRoot(container, "p"), "p").textContent, "Recovered SSR");
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function sealedModeKeepsContent(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+  });
+  try {
+    await renderer.render({
+      id: "seal",
+      kind: "assistant",
+      value: { text: "open source", streaming: true },
+    }, container);
+    const first = requests.at(-1);
+    assert(first);
+    await renderer.receive({
+      ...first,
+      type: "rendered",
+      streaming: true,
+      renderedSource: first.text,
+      html: '<div class="maieutics-output vp-doc"><p class="sealed-content">Open SSR</p></div>',
+      css: "",
+    });
+    const boundary = find<HTMLElement>(container, '[data-render-engine="ssr"]');
+    const root = renderedRoot(container, ".sealed-content");
+    const link = find<HTMLLinkElement>(root, 'link[rel="stylesheet"]');
+    const openContent = find<HTMLElement>(root, ".sealed-content");
+    await renderer.render({
+      id: "seal",
+      kind: "assistant",
+      value: { text: "open source", streaming: false },
+    }, container);
+    const second = requests.at(-1);
+    assert(second && second !== first, "sealing did not request its enhanced revision");
+    assertStrictEquals(
+      find<HTMLElement>(container, '[data-render-engine="ssr"]'),
+      boundary,
+      "sealing removed the visible enhanced boundary before its replacement arrived",
+    );
+    assertStrictEquals(find(root, ".sealed-content"), openContent);
+    assertEquals(openContent.textContent, "Open SSR");
+    await renderer.receive({
+      ...second,
+      type: "rendered",
+      html:
+        '<div class="maieutics-output vp-doc"><p class="sealed-content">Sealed SSR</p><p>Complete</p></div>',
+      css: "",
+    });
+    assertStrictEquals(
+      find<HTMLElement>(container, '[data-render-engine="ssr"]'),
+      boundary,
+      "sealing replaced the render root identity",
+    );
+    assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
+    assertStrictEquals(find(root, ".sealed-content"), openContent);
+    assertEquals(find(root, ".sealed-content").textContent, "Sealed SSR");
+    assert(root.textContent?.includes("Complete"));
+    assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
 /** Runs against the separately bundled shared client in Chromium. */
 export async function runBrowserConformance(): Promise<string[]> {
   const artifact = "/outputClient.js";
@@ -942,6 +1604,14 @@ export async function runBrowserConformance(): Promise<string[]> {
   await snapshotInteractions(api);
   await toolDisclosure(api);
   await forms(api);
+  await stylesheetIdentity(api);
+  await stableStreamingDom(api);
+  await nativeFallbackStreaming(api);
+  await sameContentRerender(api);
+  await vueTransitionResetsContainer(api);
+  await offlineFallbackReusesRoot(api);
+  await failedFallbackUpdate(api);
+  await sealedModeKeepsContent(api);
   await nativeFetch(api);
   return [
     "shared Markdown is inert and template, SSR, and Vue replies replace their addressed output",
@@ -955,6 +1625,14 @@ export async function runBrowserConformance(): Promise<string[]> {
     "tool expansion survives updates and stays local to its output",
     "shared Vue forms retain focus, drafts, and scoped actions across updates and disposal",
     "the Actor form renderer forwards its host localizer to its snapshot",
+    "host stylesheets persist across Markdown and SSR updates while theme updates reload in place",
+    "streaming DOM updates preserve earlier blocks, table scroll, selection and code tabs",
+    "native fallback updates preserve completed Markdown and reject late enhanced replies",
+    "same-content re-renders keep enhanced work and retry active",
+    "component-to-Markdown transitions reset the rendered container",
+    "offline fallback revisions keep their root, stylesheet and completed content",
+    "failed native fallback updates retain host styling until enhanced output recovers",
+    "sealing keeps visible enhanced content until the replacement revision commits",
     "native browser HTTP streams binary across origins and unmount cancels only the owning request",
   ];
 }

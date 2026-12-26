@@ -6,6 +6,7 @@ import {
   renderSubagents as renderSubagentsMarkup,
   renderTurn as renderTurnMarkup,
 } from "./renderer.js";
+import { reconcileChildren, syncOutputStylesheet } from "./renderDom.ts";
 
 export const renderSubagents: typeof import("./types.d.ts").renderSubagents = renderSubagentsMarkup;
 export const renderTurn: typeof import("./types.d.ts").renderTurn = renderTurnMarkup;
@@ -65,13 +66,15 @@ function renderMarkdown(
 ): void {
   context.signal.throwIfAborted();
   const root = element.shadowRoot ?? element.attachShadow({ mode: "open" });
-  root.innerHTML = markdown.render(text);
-  if (stylesheetUrl) {
-    const stylesheet = document.createElement("link");
-    stylesheet.rel = "stylesheet";
-    stylesheet.href = stylesheetUrl;
-    root.append(stylesheet);
-  }
+  const template = document.createElement("template");
+  template.innerHTML = markdown.render(text);
+  const stylesheet = syncOutputStylesheet(root, stylesheetUrl);
+  reconcileChildren(
+    root,
+    template.content.childNodes,
+    stylesheet ? new Set([stylesheet]) : undefined,
+  );
+  if (stylesheet && stylesheet.parentNode !== root) root.append(stylesheet);
 }
 
 /** Render sanitized static Markdown into an isolated shadow root for composer preview. */

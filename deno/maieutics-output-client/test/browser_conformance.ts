@@ -1089,6 +1089,7 @@ async function stableStreamingDom(api: OutputClient): Promise<void> {
     "Intro\n\nHeader | Value\n| ---",
     "Intro\n\nHeader | Value\n| --- | ---",
     "Intro\n\nHeader | Value\n| --- | ---\n| A |",
+    "Intro\n\nHeader | Value\n| --- | ---\n| A | B |",
   ];
   const paint = async (index: number) => {
     await renderer.render({
@@ -1116,39 +1117,28 @@ async function stableStreamingDom(api: OutputClient): Promise<void> {
   const codeGroup =
     `<fieldset class="vp-code-group"><input type="radio" name="stable-tabs" id="tab-one" checked><label for="tab-one">one</label><input type="radio" name="stable-tabs" id="tab-two"><label for="tab-two">two</label></fieldset>`;
   const intro = '<p id="intro">Completed intro</p>';
+  const stableView = tableView(
+    "stable-table",
+    '<tr><td style="min-width:600px;white-space:nowrap">wide</td><td style="min-width:600px">column</td></tr>',
+  );
   const firstHtml = wrapper(
-    `${intro}${
-      tableView(
-        "stable-table",
-        '<tr><td style="min-width:600px;white-space:nowrap">wide</td><td style="min-width:600px">column</td></tr>',
-      )
-    }<p id="trailing">Header | Value\n| ---</p>${codeGroup}`,
+    `${intro}${stableView}<p id="trailing">Header | Value\n| ---</p>${codeGroup}`,
   );
   const secondHtml = wrapper(
-    `${intro}${
-      tableView(
-        "stable-table",
-        '<tr><td style="min-width:600px;white-space:nowrap">wide</td><td style="min-width:600px">column</td></tr>',
-      )
-    }${
+    `${intro}${stableView}${
       tableView(
         "reinterpreted",
         '<tr><td style="min-width:600px;white-space:nowrap">A</td><td style="min-width:600px;white-space:nowrap">B</td></tr>',
       )
     }${codeGroup}`,
   );
-  const thirdHtml = wrapper(
-    `${intro}${
-      tableView(
-        "stable-table",
-        '<tr><td style="min-width:600px;white-space:nowrap">wide</td><td style="min-width:600px">column</td></tr>',
-      )
-    }${
-      tableView(
-        "reinterpreted",
-        '<tr><td style="min-width:600px;white-space:nowrap">A longer first cell</td><td style="min-width:600px;white-space:nowrap">B</td></tr><tr><td style="min-width:600px;white-space:nowrap">Second row</td><td style="min-width:600px;white-space:nowrap">Value</td></tr>',
-      )
-    }${codeGroup}`,
+  const reinterpretedThird = tableView(
+    "reinterpreted",
+    '<tr><td style="min-width:600px;white-space:nowrap">A longer first cell</td><td style="min-width:600px;white-space:nowrap">B</td></tr><tr><td style="min-width:600px;white-space:nowrap">Second row</td><td style="min-width:600px;white-space:nowrap">Value</td></tr>',
+  );
+  const thirdHtml = wrapper(`${intro}${stableView}${reinterpretedThird}${codeGroup}`);
+  const fourthHtml = wrapper(
+    `${intro}${stableView}${reinterpretedThird}<p id="inserted">Inserted block</p>${codeGroup}`,
   );
   try {
     await reply(await paint(0), firstHtml);
@@ -1202,6 +1192,15 @@ async function stableStreamingDom(api: OutputClient): Promise<void> {
     assert(reinterpreted.textContent?.includes("Second row"));
     assertStrictEquals(find(root, "#intro"), introNode);
     assert(tabTwo.checked);
+    await reply(await paint(3), fourthHtml);
+    assertStrictEquals(find(root, "#stable-table"), stableTable);
+    assertStrictEquals(find(root, "#reinterpreted"), reinterpreted);
+    assertStrictEquals(stableTable.scrollLeft, stableScroll);
+    assertStrictEquals(reinterpreted.scrollLeft, reinterpretedScroll);
+    assertStrictEquals(find<HTMLInputElement>(root, "#tab-two"), tabTwo);
+    assert(tabTwo.checked, "inserting an earlier block reset a later code tab");
+    assertStrictEquals(find(root, "#intro"), introNode);
+    assert(find(root, "#inserted").textContent === "Inserted block");
     assertStrictEquals(find<HTMLLinkElement>(root, 'link[rel="stylesheet"]'), link);
     assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
     assertEquals(
@@ -1271,6 +1270,197 @@ async function nativeFallbackStreaming(api: OutputClient): Promise<void> {
     });
     assert(!root.textContent?.includes("Stale SSR"), "a late reply replaced newer native content");
     assertEquals(root.querySelectorAll('link[rel="stylesheet"]').length, 1);
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function sameContentRerender(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+  });
+  const paint = async (text: string) => {
+    await renderer.render({
+      id: "rerender",
+      kind: "assistant",
+      value: { text },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "same-content render did not dispatch");
+    return request;
+  };
+  try {
+    const first = await paint("same content");
+    const second = await paint("same content");
+    assert(second !== first, "same-content re-render reused a superseded request identity");
+    assertEquals(requests.length, 2, "same-content re-render skipped a fresh enhanced request");
+    await renderer.receive({
+      ...second,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Enhanced same</p></div>',
+      css: "",
+    });
+    assertEquals(
+      find(renderedRoot(container, "p"), "p").textContent,
+      "Enhanced same",
+    );
+
+    const unavailable = await paint("retry candidate");
+    await renderer.receive({ ...unavailable, type: "unavailable" });
+    const root = renderedRoot(container, "p");
+    assert(find(root, "[data-render-retry] button"), "unavailable render did not expose retry");
+    const refreshed = await paint("retry candidate");
+    assert(refreshed !== unavailable, "same-content retry render reused the old request");
+    assert(!root.querySelector("[data-render-retry]"), "superseded retry remained interactive");
+    await renderer.receive({ ...refreshed, type: "unavailable" });
+    const retry = find<HTMLButtonElement>(root, "[data-render-retry] button");
+    const beforeRetry = requests.length;
+    retry.click();
+    assertEquals(requests.length, beforeRetry + 1, "same-content re-render left retry dead");
+    const retryRequest = requests.at(-1);
+    assert(retryRequest?.requestId.includes(":retry-"));
+    await renderer.receive({
+      ...retryRequest,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Recovered</p></div>',
+      css: "",
+    });
+    assertEquals(find(renderedRoot(container, "p"), "p").textContent, "Recovered");
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function vueTransitionResetsContainer(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  let mounts = 0;
+  let disposals = 0;
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+    mountVueIsland(element) {
+      mounts++;
+      element.style.contain = "layout style paint";
+      element.style.overflow = "auto";
+      element.style.maxHeight = "40px";
+      element.dataset.vueState = "mounted";
+      return () => {
+        disposals++;
+        element.dataset.vueState = "disposed";
+      };
+    },
+  });
+  const paint = async (text: string) => {
+    await renderer.render({
+      id: "vue-reset",
+      kind: "assistant",
+      value: { text },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "component render did not dispatch");
+    return request;
+  };
+  try {
+    const first = await paint("first");
+    await renderer.receive({
+      ...first,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Component shell</p></div>',
+      css: "",
+      vue: {
+        version: 1,
+        scopeId: `data-v-${first.documentId}`,
+        code: "component",
+        setupKey: "a".repeat(64),
+        renderCode: "first",
+      },
+    });
+    const root = renderedRoot(container, "p");
+    const oldContainer = find<HTMLElement>(root, "[data-maieutics-rendered]");
+    assertEquals(mounts, 1);
+    assertEquals(oldContainer.style.contain, "layout style paint");
+    const second = await paint("second");
+    await renderer.receive({
+      ...second,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Plain Markdown</p></div>',
+      css: "",
+    });
+    assertEquals(disposals, 1, "component transition did not dispose the old mount once");
+    const nextContainer = find<HTMLElement>(root, "[data-maieutics-rendered]");
+    assert(nextContainer !== oldContainer, "component container was reused for Markdown");
+    assertEquals(nextContainer.style.contain, "", "component containment leaked into Markdown");
+    assertEquals(nextContainer.style.overflow, "", "component overflow leaked into Markdown");
+    assertEquals(nextContainer.dataset.vueState, undefined);
+    assertEquals(
+      root.querySelectorAll("[data-maieutics-rendered]").length,
+      1,
+      "component transition left a stale rendered container",
+    );
+    assertEquals(find(root, "p").textContent, "Plain Markdown");
+  } finally {
+    renderer.dispose();
+    container.remove();
+  }
+}
+
+async function failedFallbackUpdate(api: OutputClient): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  let fail = false;
+  const renderer = api.createOutputRenderer({
+    stylesheetUrl: "/fixture-output.css",
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+    renderMarkdown(text, node) {
+      if (fail) {
+        node.attachShadow({ mode: "open" });
+        throw new TypeError("private native failure");
+      }
+      node.attachShadow({ mode: "open" }).textContent = text;
+    },
+  });
+  const paint = async (text: string, streaming = true) => {
+    await renderer.render({
+      id: "failed-update",
+      kind: "assistant",
+      value: { text, streaming },
+    }, container);
+    const request = requests.at(-1);
+    assert(request, "failed-update render did not dispatch");
+    return request;
+  };
+  try {
+    await paint("first line");
+    const host = find<HTMLElement>(container, "[data-markdown-index]");
+    fail = true;
+    const second = await paint("second line\ncarried spacing");
+    await renderer.receive({ ...second, type: "unavailable" });
+    assertEquals(host.style.whiteSpace, "pre-wrap", "failed fallback host style was not retained");
+    assertEquals(host.dataset.nativeRenderError, "TypeError");
+    assert(host.shadowRoot?.textContent?.includes("second line\ncarried spacing"));
+    fail = false;
+    const third = await paint("recovered source", false);
+    await renderer.receive({
+      ...third,
+      type: "rendered",
+      html: '<div class="maieutics-output vp-doc"><p>Recovered SSR</p></div>',
+      css: "",
+    });
+    assertEquals(host.style.whiteSpace, "", "failed fallback host style survived enhanced output");
+    assertEquals(host.dataset.nativeRenderError, undefined);
+    assertEquals(find(renderedRoot(container, "p"), "p").textContent, "Recovered SSR");
   } finally {
     renderer.dispose();
     container.remove();
@@ -1362,6 +1552,9 @@ export async function runBrowserConformance(): Promise<string[]> {
   await stylesheetIdentity(api);
   await stableStreamingDom(api);
   await nativeFallbackStreaming(api);
+  await sameContentRerender(api);
+  await vueTransitionResetsContainer(api);
+  await failedFallbackUpdate(api);
   await sealedModeKeepsContent(api);
   await nativeFetch(api);
   return [
@@ -1379,6 +1572,9 @@ export async function runBrowserConformance(): Promise<string[]> {
     "host stylesheets persist across Markdown and SSR updates while theme updates reload in place",
     "streaming DOM updates preserve earlier blocks, table scroll, selection and code tabs",
     "native fallback updates preserve completed Markdown and reject late enhanced replies",
+    "same-content re-renders keep enhanced work and retry active",
+    "component-to-Markdown transitions reset the rendered container",
+    "failed native fallback updates retain host styling until enhanced output recovers",
     "sealing keeps visible enhanced content until the replacement revision commits",
     "native browser HTTP streams binary across origins and unmount cancels only the owning request",
   ];

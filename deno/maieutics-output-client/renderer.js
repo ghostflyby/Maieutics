@@ -572,19 +572,19 @@ export function createRenderer(
     if (style.textContent !== css) style.textContent = css;
     return style;
   };
-  const ensureRendered = (root, html) => {
+  const ensureRendered = (root, html, reuse) => {
     const next = document.createElement("div");
     next.innerHTML = html;
-    let rendered = [...root.children].find((child) =>
-      child instanceof HTMLDivElement && child.hasAttribute("data-maieutics-rendered")
-    );
+    let rendered = reuse
+      ? [...root.children].find((child) =>
+        child instanceof HTMLDivElement && child.hasAttribute("data-maieutics-rendered")
+      )
+      : undefined;
     if (!rendered) {
       rendered = document.createElement("div");
       rendered.setAttribute("data-maieutics-rendered", "");
-      for (const child of [...next.childNodes]) rendered.appendChild(child);
-    } else {
-      reconcileChildren(rendered, next.childNodes);
     }
+    reconcileChildren(rendered, next.childNodes);
     return rendered;
   };
   const forgetPending = (id, cancel) => {
@@ -714,14 +714,14 @@ export function createRenderer(
           !(child instanceof Element && child.hasAttribute("data-maieutics-output-stylesheet"))
         ).map((child) => child.cloneNode(true));
         reconcileChildren(root, nodes, stylesheet ? new Set([stylesheet]) : undefined);
+        request.node.style.cssText = request.fallback.style.cssText;
         if (request.fallback.dataset.nativeRenderError !== undefined) {
           request.node.dataset.nativeRenderError = request.fallback.dataset.nativeRenderError;
         } else {
           delete request.node.dataset.nativeRenderError;
         }
-      } else if (stylesheet && stylesheet.parentNode !== root) {
-        root.append(stylesheet);
       }
+      if (stylesheet && stylesheet.parentNode !== root) root.append(stylesheet);
       delete request.node.dataset.renderEngine;
       state.regions.set(request.node, {
         mode: request.mode,
@@ -840,12 +840,17 @@ export function createRenderer(
     }
     rememberCodeTabs(state.element, state);
     const root = request.node.shadowRoot ?? request.node;
+    const reuseRendered = previousRegion !== undefined && previousRegion.fallback !== true &&
+      previousRegion.dispose === undefined && request.node.dataset.renderEngine === "ssr";
     releaseRegion(state.regions.get(request.node));
     state.regions.delete(request.node);
     const style = ensureCssStyle(root, message.css);
-    const rendered = ensureRendered(root, message.html);
+    const rendered = ensureRendered(root, message.html, reuseRendered);
     const stylesheet = syncOutputStylesheet(root, stylesheetUrl);
     arrangeRootChildren(root, [style, rendered, stylesheet]);
+    if (request.node.style.whiteSpace === "pre-wrap") {
+      request.node.style.removeProperty("white-space");
+    }
     delete request.node.dataset.nativeRenderError;
     updateCopyButtons(rendered);
     restoreCodeTabs(rendered, state);
@@ -1061,9 +1066,18 @@ export function createRenderer(
           const index = Number(node.getAttribute("data-markdown-index"));
           const key = JSON.stringify([blocks[index], template, vue, assistant, streaming]);
           const previous = regions.get(node);
-          if (previous?.ready && previous.mode === mode && previous.key === key) continue;
+          if (
+            previous?.ready && previous.mode === mode && previous.key === key && !previous.fallback
+          ) continue;
           if (previous?.requestRevision === revision || previous?.preparingRevision === revision) {
             continue;
+          }
+          if (previous?.fallback) {
+            const visibleRoot = node.shadowRoot ?? node;
+            const oldRetry = [...visibleRoot.children].find((child) =>
+              child instanceof Element && child.hasAttribute("data-render-retry")
+            );
+            oldRetry?.remove();
           }
           const preparing = previous ?? { mode, key };
           preparing.preparingRevision = revision;

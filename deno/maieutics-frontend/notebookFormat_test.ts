@@ -350,6 +350,12 @@ Deno.test("tool notes and continuation feedback metadata survive notebook round 
   const notebook = emptyNotebook();
   notebook.cells[0].output = {
     tools: [{ tool: "read_file", status: "ok", note: "Removed personal data." }],
+    continuations: [{
+      attempt: 2,
+      maxContinuations: 3,
+      feedback: "Add a test.",
+      reason: "coverage",
+    }],
   };
   notebook.cells[0].recorded = {
     messages: [{
@@ -362,6 +368,12 @@ Deno.test("tool notes and continuation feedback metadata survive notebook round 
   };
   const parsed = parseNotebook(serializeNotebook(notebook));
   assertEquals(parsed.cells[0].output?.tools?.[0].note, "Removed personal data.");
+  assertEquals(parsed.cells[0].output?.continuations, [{
+    attempt: 2,
+    maxContinuations: 3,
+    feedback: "Add a test.",
+    reason: "coverage",
+  }]);
   const message = parsed.cells[0].recorded?.messages?.[0];
   assert(message);
   assertEquals(message.role, "continuation");

@@ -155,14 +155,26 @@ function validateScalar(node: Record<string, unknown>, value: unknown, path: str
   const type = schemaType(node);
   const enumValues = schemaEnum(node);
   if (enumValues.length > 0) {
-    const decoded = decodeEnumValue(String(value ?? ""));
-    if (!enumValues.some((candidate) => JSON.stringify(candidate) === JSON.stringify(decoded))) {
-      errors.push({ path, key: "pluginSettingInvalidOption" });
+    const text = String(value ?? "");
+    const decoded = decodeEnumValue(text);
+    if (enumValues.some((candidate) => JSON.stringify(candidate) === JSON.stringify(decoded))) {
+      return { value: decoded, errors };
+    }
+    if (enumValues.some((candidate) => typeof candidate === "string" && candidate === text)) {
+      return { value: text, errors };
+    }
+    errors.push({ path, key: "pluginSettingInvalidOption" });
+    return { errors };
+  }
+  if (type === "boolean") {
+    if (typeof value === "string") {
+      if (value === "true") return { value: true, errors };
+      if (value === "false") return { value: false, errors };
+      errors.push({ path, key: "pluginSettingInvalid" });
       return { errors };
     }
-    return { value: decoded, errors };
+    return { value: value === true, errors };
   }
-  if (type === "boolean") return { value: value === true, errors };
   if (type === "null") return { value: null, errors };
   if (type === "string") {
     if (typeof value !== "string") return { value: undefined, errors };

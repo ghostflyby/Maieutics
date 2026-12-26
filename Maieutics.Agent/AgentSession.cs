@@ -945,7 +945,7 @@ public sealed class AgentSession : IAgentSession
                         continuationAttempt < options.MaxTurnStopContinuations &&
                         recordingClient.IterationCount < options.MaxModelIterationsPerTurn)
                     {
-                        var feedback = BoundText(decision.Feedback, 6_144);
+                        var feedback = BoundText(SanitizeFeedbackText(decision.Feedback), 6_144);
                         var nextContinuationAttempt = continuationAttempt + 1;
                         var reason = decision.Reason is { } rawReason
                             ? BoundText(SanitizeInlineText(rawReason), 1_024)
@@ -1018,6 +1018,28 @@ public sealed class AgentSession : IAgentSession
         var length = maximumCharacters - 1;
         if (length > 0 && char.IsHighSurrogate(text[length - 1])) length--;
         return text[..length] + "…";
+    }
+
+    private static string SanitizeFeedbackText(string text)
+    {
+        var builder = new StringBuilder(text.Length);
+        foreach (var character in text)
+        {
+            if (character is '\n' or '\r' or '\t')
+            {
+                builder.Append(character);
+                continue;
+            }
+
+            var category = CharUnicodeInfo.GetUnicodeCategory(character);
+            builder.Append(char.IsControl(character) ||
+                          category is UnicodeCategory.Format or UnicodeCategory.LineSeparator or
+                              UnicodeCategory.ParagraphSeparator
+                ? ' '
+                : character);
+        }
+
+        return builder.ToString().Trim();
     }
 
     private static string SanitizeInlineText(string text)

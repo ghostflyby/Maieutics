@@ -60,6 +60,7 @@ const STYLE = `
 .maieutics-turn .del { color: var(--vscode-gitDecoration.deletedResourceForeground, #c74e39); }
 .maieutics-turn .hunk { opacity: 0.7; }
 .maieutics-turn .reasoning { margin: 6px 0; color: var(--vscode-descriptionForeground); }
+.maieutics-turn .continuations { margin: 6px 0; color: var(--vscode-descriptionForeground); }
 .maieutics-turn .reasoning summary { cursor: pointer; }
 .maieutics-turn .reasoning pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .maieutics-turn .subagents { margin: 6px 0; }
@@ -225,6 +226,27 @@ function toolListHtml(tools, t) {
   return `<ul class="tools">${tools.map((tool) => toolLi(tool, t)).join("")}</ul>`;
 }
 
+function continuationsHtml(continuations, t) {
+  if (!Array.isArray(continuations) || continuations.length === 0) return "";
+  const rows = continuations.slice(0, 32).map((entry) => {
+    if (!entry || typeof entry !== "object") return "";
+    const attempt = typeof entry.attempt === "number" ? Math.max(1, Math.trunc(entry.attempt)) : 1;
+    const maximum = typeof entry.maxContinuations === "number"
+      ? Math.max(attempt, Math.trunc(entry.maxContinuations))
+      : attempt;
+    const feedback = typeof entry.feedback === "string" ? entry.feedback : "";
+    const reason = typeof entry.reason === "string" ? entry.reason : "";
+    const detail = [feedback, reason ? `(${reason})` : ""].filter((part) => part.length > 0).join(
+      " ",
+    );
+    const title = `${t(messages.continuation)} ${attempt}/${maximum}`;
+    return `<div class="note">🔁 ${escapeHtml(title)}${
+      detail ? `: ${escapeHtml(detail)}` : ""
+    }</div>`;
+  }).filter((row) => row.length > 0);
+  return rows.length === 0 ? "" : `<div class="continuations">${rows.join("")}</div>`;
+}
+
 /** Status marks of the subagent timeline (⏳ running, ✅ ok, ❌ failed,
  * 🚫 cancelled — the cancelled child publishes run.failed code=cancelled). */
 const SubagentMarks = { running: "⏳", ok: "✅", failed: "❌", cancelled: "🚫" };
@@ -284,6 +306,8 @@ function renderExpanded(turn, markdownToHtml = plainMarkdown, t = formatOutputMe
       parts.push(subagentsHtml(turn.subagents, turn.subagentsOverflow === true, markdownToHtml, t));
     }
   }
+  const continuations = continuationsHtml(turn.continuations, t);
+  if (continuations) parts.push(continuations);
   if (
     !turn.error && typeof turn.text === "string" && turn.text.length > 0 &&
     !(Array.isArray(turn.timeline) &&
@@ -494,6 +518,8 @@ function render(turn, markdownToHtml = plainMarkdown, t = formatOutputMessage) {
       );
     }
   }
+  const continuations = continuationsHtml(turn.continuations, t);
+  if (continuations) parts.push(continuations);
   if (
     !turn.error && typeof turn.text === "string" && turn.text &&
     !entries.some((entry) => entry?.kind === "text" && entry.text === turn.text)

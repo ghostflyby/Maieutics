@@ -19,6 +19,7 @@
   "running": "运行中",
   "cancelled": "已中断",
   "warning": "注意",
+  "continuation": "验证续跑",
   "reasoning": "分析摘要",
   "activity": "活动",
   "truncated": "已截断",

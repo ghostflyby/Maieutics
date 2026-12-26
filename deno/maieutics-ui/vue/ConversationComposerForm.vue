@@ -105,8 +105,9 @@ const insertTemplateInvocation = (
   arguments_: Readonly<Record<string, string>>,
 ) => {
   const before = originalDraft.slice(0, tokenStart);
+  const after = originalDraft.slice(tokenEnd);
   const invocation = formatPromptTemplateInvocation(template, arguments_);
-  const value = `${before}${invocation} `;
+  const value = `${before}${invocation}${after.length > 0 ? after : " "}`;
   try {
     props.view.setDraft(value);
     notice.value = "";
@@ -116,7 +117,7 @@ const insertTemplateInvocation = (
   }
   templatePicker.value = undefined;
   templateArguments.value = {};
-  const nextCaret = before.length + invocation.length + 1;
+  const nextCaret = value.length;
   const settledRevision = props.view.input.revision;
   void nextTick(() => {
     const element = editor.value;
@@ -148,6 +149,13 @@ const cancelTemplate = () => {
 const closeTemplatePicker = () => {
   templatePicker.value = undefined;
   templateArguments.value = {};
+};
+
+const onTemplateArgumentKeydown = (event: KeyboardEvent) => {
+  if (event.key !== "Enter") return;
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  confirmTemplate();
 };
 
 const onFocusIn = () => {
@@ -250,9 +258,9 @@ const complete = () => {
         currentDraft.slice(caret),
       )
       : [];
-    const trailing = currentDraft.slice(trigger.tokenEnd);
     const templateEnd = caret +
       (/^[A-Za-z0-9_:-]*/.exec(currentDraft.slice(caret))?.[0].length ?? 0);
+    const trailing = currentDraft.slice(templateEnd);
     const commandMatches = commandAnswer?.matches ?? [];
     const templateMatches = catalog && trigger.kind === "command" && trigger.leader === "/" &&
         !/\s/.test(trigger.query) && trailing.trim().length === 0
@@ -803,7 +811,7 @@ const onPickContext = (event?: MouseEvent) => {
           :value="templateArguments[argument.name] ?? argument.default ?? ''"
           :required="argument.required"
           maxlength="4096"
-          @keydown.enter.prevent="confirmTemplate"
+          @keydown="onTemplateArgumentKeydown"
           @input="templateArguments = {
             ...templateArguments,
             [argument.name]: ($event.target as HTMLInputElement).value,

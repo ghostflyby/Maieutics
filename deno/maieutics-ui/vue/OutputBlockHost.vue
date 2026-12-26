@@ -171,7 +171,7 @@ const collapsed = computed(() => activity.value && !expanded.value);
 const writing = computed(() => entry.value?.state === "open");
 const rich = computed(() =>
   !!(entry.value && props.host.mountBlock && content.value?.presentation &&
-    entry.value.kind !== "unavailable")
+    entry.value.kind !== "unavailable" && entry.value.kind !== "continuation")
 );
 const continuationValue = computed(() => {
   const current = entry.value;

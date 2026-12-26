@@ -56,6 +56,7 @@ public sealed class PromptTemplateFrontendIntegrationTests
                 "additionalProperties":false,
                 "properties":{
                   "base":{"type":"string","default":"main"},
+                  "count":{"type":"integer","default":1},
                   "secret":{"type":"string","writeOnly":true}
                 }
               }
@@ -95,6 +96,7 @@ public sealed class PromptTemplateFrontendIntegrationTests
                                 ["Options"] = new JsonObject
                                 {
                                     ["base"] = "legacy",
+                                    ["count"] = 1,
                                     ["secret"] = "legacy-secret"
                                 }
                             }
@@ -137,6 +139,24 @@ public sealed class PromptTemplateFrontendIntegrationTests
                 Assert.Equal(System.Net.HttpStatusCode.BadRequest, overridden.StatusCode);
                 var error = await overridden.Content.ReadFromJsonAsync<JsonElement>(token);
                 Assert.Contains("overridden", error.GetProperty("message").GetString());
+            }
+
+            using (var rotated = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new { @base = "legacy", secret = "rotated-secret" }
+            }, token))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.BadRequest, rotated.StatusCode);
+                var error = await rotated.Content.ReadFromJsonAsync<JsonElement>(token);
+                Assert.Contains("overridden", error.GetProperty("message").GetString());
+            }
+
+            using (var maskedInvalid = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new { @base = "legacy", count = "not-an-integer" }
+            }, token))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.BadRequest, maskedInvalid.StatusCode);
             }
 
             using (var saved = await harness.Client.PutAsJsonAsync(updatePath, new

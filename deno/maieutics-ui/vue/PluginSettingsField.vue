@@ -171,6 +171,12 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
     <button type="button" class="mui-button" @click="addItem">
       {{ localize(messages.pluginSettingAddItem) }}
     </button>
+    <button
+      v-if="isSecret && isArray && modelValue === undefined"
+      type="button"
+      class="mui-button"
+      @click="update([])"
+    >{{ localize(messages.pluginSettingClearSecret) }}</button>
   </fieldset>
   <label v-else class="mui-settings-field">
     <span class="mui-settings-label">
@@ -190,7 +196,7 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
       >{{ formatEnumLabel(candidate) }}</option>
     </select>
     <input
-      v-else-if="type === 'boolean'"
+      v-else-if="type === 'boolean' && !isSecret"
       class="mui-settings-checkbox"
       type="checkbox"
       :checked="modelValue === true"
@@ -212,7 +218,9 @@ const childPath = (name: string) => props.path ? `${props.path}.${name}` : name;
       class="mui-settings-input"
       type="password"
       autocomplete="new-password"
-      :value="typeof modelValue === 'string' ? modelValue : ''"
+      :value="typeof modelValue === 'string' || typeof modelValue === 'boolean'
+        ? String(modelValue)
+        : ''"
       :placeholder="localize(messages.pluginSettingSecretPlaceholder)"
       @input="updateInput"
     >

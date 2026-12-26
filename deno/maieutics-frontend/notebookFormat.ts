@@ -10,7 +10,11 @@
  * silently corrupting a user's notebook.
  */
 
-import type { ReasoningSummaryView, SubagentSnapshotView } from "./turnView.ts";
+import type {
+  ContinuationSnapshot,
+  ReasoningSummaryView,
+  SubagentSnapshotView,
+} from "./turnView.ts";
 import type { ModelIdentity, UsageSummary } from "./frontendProtocol.ts";
 import type { TranscriptMessage } from "./frontendProtocol.ts";
 import { readStructuredInput, type StructuredInput } from "./frontendInput.ts";
@@ -53,6 +57,8 @@ export interface OutputSnapshot {
    * child state"). */
   subagents?: SubagentSnapshotView[];
   subagentsOverflow?: boolean;
+  /** TurnStop verification continuations recorded during the run. */
+  continuations?: ContinuationSnapshot[];
 }
 
 export interface ReplDisplaySnapshot {
@@ -256,6 +262,27 @@ function parseOutput(value: Record<string, unknown>): OutputSnapshot {
     ? value.subagents.filter(isRecord).map(parseSubagent)
     : undefined;
   const timeline = Array.isArray(value.timeline) ? parseTimeline(value.timeline) : undefined;
+  const continuations = Array.isArray(value.continuations)
+    ? value.continuations.slice(0, 32).filter(isRecord).map((entry): ContinuationSnapshot => {
+      const attempt = typeof entry.attempt === "number" && Number.isFinite(entry.attempt)
+        ? Math.max(1, Math.trunc(entry.attempt))
+        : 1;
+      const maximum = typeof entry.maxContinuations === "number" &&
+          Number.isFinite(entry.maxContinuations)
+        ? Math.max(attempt, Math.trunc(entry.maxContinuations))
+        : attempt;
+      return {
+        attempt,
+        maxContinuations: maximum,
+        ...(typeof entry.feedback === "string" && entry.feedback.length > 0
+          ? { feedback: entry.feedback }
+          : {}),
+        ...(typeof entry.reason === "string" && entry.reason.length > 0
+          ? { reason: entry.reason }
+          : {}),
+      };
+    })
+    : undefined;
   return {
     ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
     ...(typeof value.input === "string" ? { input: value.input } : {}),
@@ -311,6 +338,7 @@ function parseOutput(value: Record<string, unknown>): OutputSnapshot {
     repl,
     subagents,
     ...(value.subagentsOverflow === true ? { subagentsOverflow: true } : {}),
+    ...(continuations === undefined ? {} : { continuations }),
   };
 }
 

@@ -879,4 +879,10 @@ Deno.test("turn.continuation is folded as a distinct bounded indicator", () => {
   assertEquals(view.continuationLines(), [
     "- 🔁 Verification continuation 2/3: Add a test. (coverage)",
   ]);
+  assertEquals(view.finalOutput().continuations, [{
+    attempt: 2,
+    maxContinuations: 3,
+    feedback: "Add a test.",
+    reason: "coverage",
+  }]);
 });

@@ -129,6 +129,7 @@
   "pluginSettingSave": "Save settings",
   "pluginSettingAddItem": "Add item",
   "pluginSettingRemoveItem": "Remove",
+  "pluginSettingClearSecret": "Clear stored entries",
   "pluginSettingSecretPlaceholder": "Enter a new value to replace the stored secret; leave blank to keep it unchanged",
   "pluginSettingInvalid": "The settings value is invalid.",
   "pluginSettingInvalidOption": "Choose one of the listed options.",

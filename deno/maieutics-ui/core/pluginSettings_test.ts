@@ -124,3 +124,19 @@ Deno.test("plugin settings write-only secrets stay optional until entered", () =
   assertEquals(entered.errors, []);
   assertEquals(entered.payload, { secret: "new-secret" });
 });
+
+Deno.test("write-only primitive enum and boolean inputs accept masked text values", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      secretMode: { type: "string", enum: ["true", "false"], writeOnly: true },
+      secretBool: { type: "boolean", writeOnly: true },
+    },
+  };
+  const draft = pluginSettingsDraft(schema, {});
+  draft.secretMode = "true";
+  draft.secretBool = "true";
+  const { payload, errors } = preparePluginSettingsPayload(schema, draft);
+  assertEquals(errors, []);
+  assertEquals(payload, { secretMode: "true", secretBool: true });
+});

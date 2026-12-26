@@ -510,7 +510,7 @@ internal sealed class PluginSettingsSchema
         {
             if (node.Type == "array" && node.Items is { } items &&
                 int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
-                index >= 0)
+                index is >= 0 and <= 1_024)
             {
                 canonical.Add(index.ToString(CultureInfo.InvariantCulture));
                 node = items;

@@ -397,6 +397,69 @@ public sealed class PluginSettingsResolutionTests
         Assert.NotEqual(numericFingerprint, stringRuntime.Snapshot.Key.PromptsFingerprint);
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task InvalidLegacyRawOptionIsDiagnosedInsteadOfCoerced()
+    {
+        await using var area = TempArea.Create("plugin-settings-legacy-invalid");
+        var file = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(file,
+            """
+            {
+              "Maieutics": {
+                "Prompts": {
+                  "Contributors": {
+                    "legacy-invalid": { "Options": { "count": "2" } }
+                  }
+                }
+              }
+            }
+            """, TestContext.Current.CancellationToken);
+        using var schemaDocument = JsonDocument.Parse(
+            """
+            {
+              "type": "object",
+              "properties": {
+                "count": { "type": "integer", "minimum": 0, "maximum": 5, "default": 1 }
+              }
+            }
+            """);
+        var schema = PluginSettingsSchema.Parse(schemaDocument.RootElement);
+        var runtime = CreateRuntime(file, new Dictionary<string, string?>());
+        var resolved = runtime.ResolvePluginSettings("legacy-invalid", schema);
+        Assert.NotNull(resolved);
+        Assert.Equal(1, resolved.Value.GetProperty("count").GetInt32());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task CandidateValidationIgnoresInvalidConfigurationOverrideDiagnostics()
+    {
+        await using var area = TempArea.Create("plugin-settings-candidate-diagnostics");
+        var file = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(file, """{"Maieutics":{}}""", TestContext.Current.CancellationToken);
+        using var schemaDocument = JsonDocument.Parse(
+            """
+            {
+              "type": "object",
+              "properties": {
+                "mode": { "type": "string", "enum": ["fast", "full"], "default": "full" },
+                "count": { "type": "integer", "default": 1 }
+              }
+            }
+            """);
+        var schema = PluginSettingsSchema.Parse(schemaDocument.RootElement);
+        var runtime = CreateRuntime(file, new Dictionary<string, string?>
+        {
+            ["Maieutics:Plugins:Settings:candidate-plugin:mode"] = "invalid-mode"
+        });
+        using var candidate = JsonDocument.Parse("""{"mode":"fast","count":2}""");
+        var diagnostics = new List<string>();
+        var resolved = runtime.ResolvePluginSettingsCandidate(
+            "candidate-plugin", candidate.RootElement, schema, diagnostics);
+        Assert.Empty(diagnostics);
+        Assert.Equal("fast", resolved.GetProperty("mode").GetString());
+        Assert.Equal(2, resolved.GetProperty("count").GetInt32());
+    }
+
     private static MaieuticsRuntimeConfiguration CreateRuntime(
         string configurationFile,
         IReadOnlyDictionary<string, string?> overrides)

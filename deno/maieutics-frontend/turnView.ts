@@ -195,6 +195,14 @@ function foldReasoning(summaries: ReasoningSummaryView[], frame: EventFrame): bo
   return true;
 }
 
+/** One in-run TurnStop verification continuation recorded for display. */
+export interface ContinuationSnapshot {
+  attempt: number;
+  maxContinuations: number;
+  feedback?: string;
+  reason?: string;
+}
+
 /** Detached public snapshots and shared immutable render snapshots have the same shape. */
 export interface TurnOutputSnapshot {
   runId: string;
@@ -208,6 +216,7 @@ export interface TurnOutputSnapshot {
   repl: ReplDisplayEntry[];
   subagents?: SubagentSnapshotView[];
   subagentsOverflow?: boolean;
+  continuations?: ContinuationSnapshot[];
   usage?: UsageSummary;
   model?: ModelIdentity;
   error?: { code: string; message: string };
@@ -220,12 +229,7 @@ export class TurnView {
   private textCompleted = false;
   private readonly timeline = new TurnTimeline();
   private readonly reasoning: ReasoningSummaryView[] = [];
-  private readonly continuations: Array<{
-    attempt: number;
-    maxContinuations: number;
-    feedback?: string;
-    reason?: string;
-  }> = [];
+  private readonly continuations: ContinuationSnapshot[] = [];
   private readonly tools = new Map<string, ToolEntry>();
   private readonly toolOrder: string[] = [];
   private readonly replDisplays = new Map<string, ReplDisplayEntry>();
@@ -756,6 +760,9 @@ export class TurnView {
       ...(this.subagents.size === 0 ? {} : {
         subagents: this.renderChildren(),
         subagentsOverflow: this.subagentsOverflow,
+      }),
+      ...(this.continuations.length === 0 ? {} : {
+        continuations: this.continuations.map((entry) => ({ ...entry })),
       }),
       ...(this.usage === undefined ? {} : { usage: this.usage }),
       ...(this.model === undefined ? {} : { model: this.model }),

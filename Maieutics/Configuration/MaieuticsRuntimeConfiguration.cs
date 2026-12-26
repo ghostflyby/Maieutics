@@ -334,7 +334,10 @@ internal sealed class MaieuticsRuntimeConfiguration(
         var rawPluginSettings = LoadRawPluginSettings(configurationFile);
         options.Plugins.Settings = rawPluginSettings;
         options.Plugins.ConfigurationOverrides = LoadPluginSettingOverrides(configuration, rawPluginSettings);
-        BindPromptContributorOptions(root.GetSection("Prompts:Contributors"), options.Prompts.Contributors);
+        var legacyOverrideKeys = LoadConfigurationOverrideKeys(
+            configuration, root.GetSection("Prompts:Contributors"));
+        BindPromptContributorOptions(
+            root.GetSection("Prompts:Contributors"), options.Prompts.Contributors, legacyOverrideKeys);
         LoadRawPromptContributorOptions(configurationFile, options.Prompts.Contributors);
         BindCompactionContributorOptions(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
@@ -509,11 +512,12 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private static void BindPromptContributorOptions(
         IConfigurationSection section,
-        Dictionary<string, MaieuticsPromptContributorOptions> contributors)
+        Dictionary<string, MaieuticsPromptContributorOptions> contributors,
+        IReadOnlySet<string>? overrideKeys = null)
     {
         contributors.Clear();
         foreach (var child in section.GetChildren())
-            BindPromptContributorOptions("", child, contributors);
+            BindPromptContributorOptions("", child, contributors, overrideKeys);
     }
 
     private static readonly HashSet<string> PromptContributorFieldNames =
@@ -595,7 +599,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
     private static void BindPromptContributorOptions(
         string prefix,
         IConfigurationSection section,
-        Dictionary<string, MaieuticsPromptContributorOptions> contributors)
+        Dictionary<string, MaieuticsPromptContributorOptions> contributors,
+        IReadOnlySet<string>? overrideKeys)
     {
         var id = prefix.Length == 0 ? section.Key : $"{prefix}:{section.Key}";
         var children = section.GetChildren().ToArray();
@@ -609,7 +614,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         if (!children.Any(child => PromptContributorFieldNames.Contains(child.Key)))
         {
             foreach (var child in children)
-                BindPromptContributorOptions(id, child, contributors);
+                BindPromptContributorOptions(id, child, contributors, overrideKeys);
             return;
         }
 
@@ -664,7 +669,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
                         throw new InvalidOperationException(
                             $"Prompt contributor '{id}' Options must be a JSON object.");
                     options.RawOptions = parsed;
-                    CollectFlattenedLeaves(child, [], options.OverrideOptions);
+                    CollectFlattenedLeaves(child, [], options.OverrideOptions, overrideKeys);
                 }
             }
             else
@@ -680,11 +685,12 @@ internal sealed class MaieuticsRuntimeConfiguration(
     private static void CollectFlattenedLeaves(
         IConfigurationSection section,
         List<string> path,
-        Dictionary<string, string> leaves)
+        Dictionary<string, string> leaves,
+        IReadOnlySet<string>? overrideKeys)
     {
         if (section.Value is { } value)
         {
-            if (path.Count > 0)
+            if (path.Count > 0 && (overrideKeys is null || overrideKeys.Contains(section.Path)))
                 leaves[string.Join(':', path)] = value;
             return;
         }
@@ -692,7 +698,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         foreach (var child in section.GetChildren())
         {
             path.Add(child.Key);
-            CollectFlattenedLeaves(child, path, leaves);
+            CollectFlattenedLeaves(child, path, leaves, overrideKeys);
             path.RemoveAt(path.Count - 1);
         }
     }
@@ -863,23 +869,14 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         var overrides = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         var section = configuration.GetSection($"{MaieuticsOptions.SectionName}:Plugins:Settings");
+        var overrideKeys = LoadConfigurationOverrideKeys(configuration, section);
         var pairs = section.AsEnumerable()
             .Where(pair => pair.Value is not null && pair.Key.Length > section.Path.Length)
             .ToArray();
-        IConfigurationProvider[]? overrideProviders = null;
-        if (configuration is IConfigurationRoot root)
-            overrideProviders = root.Providers
-                .Where(static provider => !string.Equals(provider.GetType().FullName,
-                    "Microsoft.Extensions.Configuration.Json.JsonConfigurationProvider",
-                    StringComparison.Ordinal))
-                .ToArray();
 
         foreach (var pair in pairs)
         {
-            if (overrideProviders is not null &&
-                !overrideProviders.Any(provider =>
-                    provider.TryGet(pair.Key, out var providerValue) && providerValue is not null))
-                continue;
+            if (overrideKeys is not null && !overrideKeys.Contains(pair.Key)) continue;
             if (pair.Value is not { } value) continue;
             var relative = pair.Key[(section.Path.Length + 1)..];
             if (relative.Length == 0) continue;
@@ -904,6 +901,24 @@ internal sealed class MaieuticsRuntimeConfiguration(
         }
 
         return overrides;
+    }
+
+    private static HashSet<string>? LoadConfigurationOverrideKeys(
+        IConfiguration configuration,
+        IConfigurationSection section)
+    {
+        if (configuration is not IConfigurationRoot root) return null;
+        var providers = root.Providers
+            .Where(static provider => !string.Equals(provider.GetType().FullName,
+                "Microsoft.Extensions.Configuration.Json.JsonConfigurationProvider",
+                StringComparison.Ordinal))
+            .ToArray();
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in section.AsEnumerable())
+            if (pair.Value is not null &&
+                providers.Any(provider => provider.TryGet(pair.Key, out var value) && value is not null))
+                keys.Add(pair.Key);
+        return keys;
     }
 
     private static string ResolvePluginIdPrefix(
@@ -1019,7 +1034,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
         {
             var snapshot = CurrentLocked;
             var raw = FindRawPluginSettings(snapshot.Options.Plugins, pluginId);
-            effective = ResolvePluginSettingsLocked(snapshot, pluginId, raw, schema, diagnostics);
+            effective = ResolvePluginSettingsLocked(
+                snapshot, pluginId, raw, schema, diagnostics, overrideDiagnostics: null);
         }
 
         foreach (var diagnostic in diagnostics.Distinct(StringComparer.Ordinal))
@@ -1028,7 +1044,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
     }
 
     /// <summary>Validates a candidate raw plugin settings document against the schema with the
-    /// current legacy options and configuration overrides applied.</summary>
+    /// current legacy options and configuration overrides applied. Invalid override diagnostics are
+    /// ignored; only schema diagnostics from the candidate and legacy source are collected.</summary>
     internal JsonElement ResolvePluginSettingsCandidate(
         string pluginId,
         JsonElement raw,
@@ -1037,7 +1054,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         lock (_gate)
-            return ResolvePluginSettingsLocked(CurrentLocked, pluginId, raw, schema, diagnostics) ??
+            return ResolvePluginSettingsLocked(
+                       CurrentLocked, pluginId, raw, schema, diagnostics, new List<string>()) ??
                    PluginSettingsSchema.ToElement(new JsonObject());
     }
 
@@ -1046,7 +1064,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
         string pluginId,
         JsonElement? raw,
         PluginSettingsSchema? schema,
-        List<string> diagnostics)
+        List<string> diagnostics,
+        List<string>? overrideDiagnostics)
     {
         var legacy = FindLegacyPromptOptions(snapshot.Options.Prompts, pluginId);
         var legacyOverrides = FindLegacyPromptOverrides(snapshot.Options.Prompts, pluginId);
@@ -1063,8 +1082,10 @@ internal sealed class MaieuticsRuntimeConfiguration(
         var resolved = schema.Resolve(raw, legacy, baseDiagnostics);
         var covered = new HashSet<string>(StringComparer.Ordinal);
         if (legacyOverrides is { Count: > 0 })
-            resolved = ApplyTypedSettingOverrides(schema, resolved, legacyOverrides, diagnostics, covered);
-        resolved = ApplyTypedSettingOverrides(schema, resolved, overrides, diagnostics, covered);
+            resolved = ApplyTypedSettingOverrides(
+                schema, resolved, legacyOverrides, diagnostics, covered, overrideDiagnostics);
+        resolved = ApplyTypedSettingOverrides(
+            schema, resolved, overrides, diagnostics, covered, overrideDiagnostics);
         foreach (var diagnostic in baseDiagnostics)
             if (!IsDiagnosticCovered(diagnostic, covered))
                 diagnostics.Add(diagnostic);
@@ -1074,8 +1095,23 @@ internal sealed class MaieuticsRuntimeConfiguration(
     private static bool IsDiagnosticCovered(string diagnostic, HashSet<string> covered)
     {
         foreach (var path in covered)
-            if (diagnostic.StartsWith($"settings.{path}", StringComparison.Ordinal))
+        {
+            var prefix = $"settings.{path}";
+            if (diagnostic.Equals(prefix, StringComparison.Ordinal) ||
+                diagnostic.StartsWith(prefix + " ", StringComparison.Ordinal) ||
+                diagnostic.StartsWith(prefix + ":", StringComparison.Ordinal) ||
+                diagnostic.StartsWith(prefix + ".", StringComparison.Ordinal))
                 return true;
+            var separator = path.LastIndexOf('.');
+            if (separator <= 0) continue;
+            var parent = $"settings.{path[..separator]}";
+            var leaf = path[(separator + 1)..];
+            if (diagnostic.StartsWith(parent + ":", StringComparison.Ordinal) &&
+                (diagnostic.Contains($" '{leaf}'", StringComparison.Ordinal) ||
+                 diagnostic.StartsWith(parent + ": " + leaf + ":", StringComparison.Ordinal)))
+                return true;
+        }
+
         return false;
     }
 
@@ -1084,7 +1120,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
         JsonElement effective,
         Dictionary<string, string>? overrides,
         List<string> diagnostics,
-        HashSet<string> covered)
+        HashSet<string> covered,
+        List<string>? overrideDiagnostics)
     {
         if (overrides is not { Count: > 0 }) return effective;
         var root = JsonNode.Parse(effective.GetRawText()) as JsonObject ?? new JsonObject();
@@ -1102,13 +1139,13 @@ internal sealed class MaieuticsRuntimeConfiguration(
                 continue;
             if (!schema.TryCoerceConfigurationPath(segments, text, out var coerced, out var canonical))
             {
-                diagnostics.Add(
+                (overrideDiagnostics ?? diagnostics).Add(
                     $"Configuration override '{relative}' does not match the declared settingsSchema type and was ignored.");
                 continue;
             }
 
             SetJsonPath(root, canonical, coerced);
-            if (canonical.Length > 0) covered.Add(canonical[0]);
+            if (canonical.Length > 0) covered.Add(string.Join('.', canonical));
             changed = true;
         }
 

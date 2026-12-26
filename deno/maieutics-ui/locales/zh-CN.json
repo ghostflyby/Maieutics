@@ -129,6 +129,7 @@
   "pluginSettingSave": "保存设置",
   "pluginSettingAddItem": "添加项",
   "pluginSettingRemoveItem": "移除",
+  "pluginSettingClearSecret": "清除已保存项",
   "pluginSettingSecretPlaceholder": "输入新值以替换已保存的密钥，留空保持不变",
   "pluginSettingInvalid": "设置值无效。",
   "pluginSettingInvalidOption": "请选择列表中的选项。",

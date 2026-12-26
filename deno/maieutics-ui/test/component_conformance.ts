@@ -522,6 +522,11 @@ async function checkPluginSettings(): Promise<void> {
               },
               secretJson: { type: "object", writeOnly: true },
               secretEnum: { type: "string", enum: ["one", "two"], writeOnly: true },
+              secretBool: { type: "boolean", writeOnly: true },
+              secretList: {
+                type: "array",
+                items: { type: "string", writeOnly: true },
+              },
             },
           },
           settings: { nested: { label: "shown" } },
@@ -535,13 +540,18 @@ async function checkPluginSettings(): Promise<void> {
   try {
     await waitFor(() => !!root.querySelector("form"), "plugin settings form did not mount");
     const passwords = [...root.querySelectorAll<HTMLInputElement>('input[type="password"]')];
-    equal(passwords.length, 3, "write-only object and enum fields did not use password inputs");
+    equal(passwords.length, 4, "write-only scalar fields did not use password inputs");
     assert(passwords.every((input) => input.value === ""), "a stored secret value was rendered");
     const secretJson = root.querySelector<HTMLTextAreaElement>("textarea.mui-settings-secret");
     assert(secretJson && secretJson.value === "", "write-only JSON secret did not start empty");
     const nestedLabel = [...root.querySelectorAll(".mui-settings-label")]
       .find((label) => label.textContent?.startsWith("label"));
     assert(nestedLabel?.textContent?.includes("*"), "nested required field lost its marker");
+    const clearSecrets = [...root.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.includes("Clear stored entries"));
+    assert(clearSecrets, "write-only array lacked an explicit clear control");
+    clearSecrets.click();
+    await waitFor(() => clearSecrets.isConnected === false, "clear stored entries did not apply");
     root.querySelector("form")?.dispatchEvent(
       new Event("submit", { bubbles: true, cancelable: true }),
     );
@@ -553,6 +563,11 @@ async function checkPluginSettings(): Promise<void> {
     equal(Object.hasOwn(submitted ?? {}, "secretObject"), false, "write-only object was submitted");
     equal(Object.hasOwn(submitted ?? {}, "secretJson"), false, "write-only JSON was submitted");
     equal(Object.hasOwn(submitted ?? {}, "secretEnum"), false, "write-only enum was submitted");
+    equal(Object.hasOwn(submitted ?? {}, "secretBool"), false, "write-only boolean was submitted");
+    assert(
+      Array.isArray(submitted?.secretList) && submitted.secretList.length === 0,
+      "explicit clear of write-only array was not submitted",
+    );
   } finally {
     app.unmount();
     root.remove();

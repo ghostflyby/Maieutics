@@ -161,3 +161,18 @@ Deno.test("a fragment renders only its own timeline node", () => {
     html,
   );
 });
+
+Deno.test("verification continuations render as escaped localized notes", () => {
+  const html = render({
+    text: "Final",
+    continuations: [{
+      attempt: 2,
+      maxContinuations: 3,
+      feedback: "<verify>",
+      reason: "coverage",
+    }],
+  });
+  assert(html.includes("Verification continuation 2/3"), html);
+  assert(html.includes("&lt;verify&gt;") && html.includes("(coverage)"), html);
+  assert(!html.includes("<verify>"), html);
+});

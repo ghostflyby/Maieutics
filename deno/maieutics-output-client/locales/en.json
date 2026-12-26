@@ -19,6 +19,7 @@
   "running": "Running",
   "cancelled": "Interrupted",
   "warning": "Warning",
+  "continuation": "Verification continuation",
   "reasoning": "Reasoning summary",
   "activity": "Activity",
   "truncated": "Truncated",

@@ -326,7 +326,7 @@ public sealed class AgentTurnStopAndTransformTests
             MaxTurnStopContinuations = 2,
             TurnStop = (request, _) =>
                 Task.FromResult<AgentTurnStopDecision?>(request.ContinuationAttempt == 0
-                    ? AgentTurnStopDecision.Continue("verify", reason)
+                    ? AgentTurnStopDecision.Continue("verify\u202eplease", reason)
                     : AgentTurnStopDecision.Accept)
         });
 
@@ -335,6 +335,7 @@ public sealed class AgentTurnStopAndTransformTests
         var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
         await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
         var continuation = Assert.Single(events.OfType<AgentTurnContinuationRequested>());
+        Assert.Equal("verify please", continuation.Feedback);
         Assert.NotNull(continuation.Reason);
         Assert.True(continuation.Reason.Length <= 1_024);
         Assert.DoesNotContain('\u202e', continuation.Reason);

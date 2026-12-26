@@ -130,18 +130,18 @@ internal sealed record PluginDescriptor(
     /// and user-layer plugins; used for permission and audit attribution.</summary>
     internal string? WorkspaceRoot { get; init; }
 
-    private readonly string? _moduleIdentity;
+    /// <summary>Explicit canonical ES-module identity for registry-installed plugins
+    /// (<c>jsr:</c>/<c>npm:</c>). Built-in and local plugins derive <see cref="ModuleIdentity" />
+    /// directly from <see cref="IsBuiltIn" />, <see cref="Id" />, and <see cref="RootDirectory" />.</summary>
+    internal string? RegistryModuleIdentity { get; init; }
 
     /// <summary>Canonical ES-module identity for global approval and audit attribution:
     /// versioned <c>jsr:</c>/<c>npm:</c> specifier for registry plugins, canonical <c>file://</c>
     /// URL for local plugins, or <c>builtin:&lt;id&gt;</c> for embedded plugins.</summary>
-    internal string ModuleIdentity
-    {
-        get => _moduleIdentity ?? (IsBuiltIn
+    internal string ModuleIdentity =>
+        IsBuiltIn
             ? PluginModuleIdentity.ForBuiltIn(Id)
-            : PluginModuleIdentity.ForLocalDirectory(RootDirectory));
-        init => _moduleIdentity = value;
-    }
+            : RegistryModuleIdentity ?? PluginModuleIdentity.ForLocalDirectory(RootDirectory);
 
     internal bool InspectionsUserInputRead { get; init; }
 
@@ -425,7 +425,7 @@ internal static class PluginManifest
             Id = "builtin:" + id,
             IsBuiltIn = true,
             Scope = PluginScope.BuiltIn,
-            ModuleIdentity = PluginModuleIdentity.ForBuiltIn(id)
+            RegistryModuleIdentity = null
         };
         return true;
     }

@@ -901,9 +901,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// skills only (name, description, source), mirroring what the prompt section carries.
     /// A null catalog (no skills host) answers an empty list rather than an error, so a
     /// frontend built for skills degrades to "no skills offered" on hosts without them.</summary>
-    private Task HandleSkills(HttpContext context) => GuardAsync(context, () =>
+    private Task HandleSkills(HttpContext context) => GuardAsync(context, async () =>
     {
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        if (_pluginHosts is not null)
+            await _pluginHosts.ForWorkspace(workspaceRoot)
+                .EnsureSkillsReadyAsync(context.RequestAborted)
+                .ConfigureAwait(false);
         var snapshot = _skillSnapshotResolver(workspaceRoot);
 
         var skills = snapshot.Skills
@@ -912,9 +916,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 skill.Description,
                 skill.Source.ToString()))
             .ToArray();
-        return Task.FromResult(Results.Json(
+        return Results.Json(
             new FrontendSkillList(skills, snapshot.Diagnostics.Length),
-            FrontendCoreJsonContext.Default.FrontendSkillList));
+            FrontendCoreJsonContext.Default.FrontendSkillList);
     });
 
     /// <summary>Serves the live MCP prompt catalog for frontend completion and pickers

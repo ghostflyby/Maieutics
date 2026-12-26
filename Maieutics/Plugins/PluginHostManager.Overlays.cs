@@ -20,6 +20,8 @@ internal sealed record PluginHostOverlayConfig(
     ChannelWriter<PluginCapabilityInvocation> CapabilityWriter,
     Func<string?, bool> ParentEnablementCheck,
     Action<string?, IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>> ParentApprovalChanged,
+    Action OnEpochChanged,
+    Action<string, PluginHostManager> OnWorkspacePluginsEmptied,
     long ParentGlobalGeneration = 0);
 
 internal sealed partial class PluginHostManager
@@ -35,6 +37,7 @@ internal sealed partial class PluginHostManager
     private readonly Dictionary<string, WorkspaceProbeCacheEntry> _workspaceProbeCache = new(WorkspacePaths.PathComparer);
     private readonly ConcurrentDictionary<string, PluginHostManager> _hostsByHostId = new(StringComparer.Ordinal);
     private readonly List<Task> _retiringOverlays = [];
+    private readonly List<string> _overlaysToRestore = [];
     private long _globalPluginSetGeneration;
     private bool _overlaysStopped;
 
@@ -49,6 +52,8 @@ internal sealed partial class PluginHostManager
     private readonly ChannelWriter<PluginCapabilityInvocation> _capabilityWriter;
     private readonly Func<string?, bool>? _parentEnablementCheck;
     private readonly Action<string?, IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)>>? _parentApprovalChanged;
+    private readonly Action? _parentEpochChanged;
+    private readonly Action<string, PluginHostManager>? _onWorkspacePluginsEmptied;
 
     /// <summary>Canonical workspace root when this manager instance owns a dedicated
     /// per-workspace overlaid plugin host, or null for the shared global host.</summary>
@@ -195,6 +200,8 @@ internal sealed partial class PluginHostManager
                 _capabilityQueue.Writer,
                 IsContributionsEnabledCore,
                 ForwardOverlayApprovalSnapshot,
+                BumpGenerationEpoch,
+                RetireEmptyOverlay,
                 parentGlobalGeneration);
             created = CreateOverlayHost(overlayConfig);
             _overlayHosts[normalizedWorkspaceRoot] = created;
@@ -268,7 +275,10 @@ internal sealed partial class PluginHostManager
         }
 
         if (evicted)
+        {
+            BumpGenerationEpoch();
             TrackRetiringOverlay(failed);
+        }
     }
 
     private void RetireEmptyOverlay(string normalizedWorkspaceRoot, PluginHostManager emptyOverlay)
@@ -303,7 +313,10 @@ internal sealed partial class PluginHostManager
         }
 
         if (retired)
+        {
+            BumpGenerationEpoch();
             TrackRetiringOverlay(emptyOverlay);
+        }
     }
 
     private static long ReadParentDirWriteTicks(string workspacePluginsRoot)
@@ -372,6 +385,7 @@ internal sealed partial class PluginHostManager
 
         if (stale is not null)
         {
+            BumpGenerationEpoch();
             foreach (var overlay in stale)
                 TrackRetiringOverlay(overlay);
         }
@@ -416,7 +430,19 @@ internal sealed partial class PluginHostManager
         Task[] retiring;
         lock (_overlayGate)
         {
-            if (permanent) _overlaysStopped = true;
+            if (permanent)
+            {
+                _overlaysStopped = true;
+                _overlaysToRestore.Clear();
+            }
+            else if (_overlayHosts.Count > 0)
+            {
+                foreach (var root in _overlayHosts.Keys)
+                {
+                    if (!_overlaysToRestore.Contains(root, WorkspacePaths.PathComparer))
+                        _overlaysToRestore.Add(root);
+                }
+            }
             overlays = [.. _overlayHosts.Values];
             _overlayHosts.Clear();
             _workspaceProbeCache.Clear();
@@ -439,6 +465,29 @@ internal sealed partial class PluginHostManager
         catch (OperationCanceledException) when (shutdownBudget.IsCancellationRequested)
         {
             _logger.LogWarning("Workspace plugin overlay hosts exceeded the shutdown budget.");
+        }
+    }
+
+    private void RestorePreviouslyActiveOverlays()
+    {
+        if (_overlayWorkspaceRoot is not null || _workspaceRegistry is null) return;
+
+        string[] toRestore;
+        lock (_overlayGate)
+        {
+            if (_overlaysStopped || _externallyStopped || _overlaysToRestore.Count == 0)
+            {
+                _overlaysToRestore.Clear();
+                return;
+            }
+            toRestore = [.. _overlaysToRestore];
+            _overlaysToRestore.Clear();
+        }
+
+        foreach (var root in toRestore)
+        {
+            if (_workspaceRegistry.TryGetByPath(root) is not null)
+                ResolveOrMaterializeHost(root, out _);
         }
     }
 

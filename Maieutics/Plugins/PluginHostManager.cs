@@ -268,6 +268,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _capabilityWriter = overlay?.CapabilityWriter ?? _capabilityQueue.Writer;
         _parentEnablementCheck = overlay?.ParentEnablementCheck;
         _parentApprovalChanged = overlay?.ParentApprovalChanged;
+        _parentEpochChanged = overlay?.OnEpochChanged;
+        _onWorkspacePluginsEmptied = overlay?.OnWorkspacePluginsEmptied;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
             manifestVariables, logger, _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot);
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
@@ -1091,6 +1093,18 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 {
                     ObjectDisposedException.ThrowIf(_stopping is not null, this);
                     Start(plan, hostSlot);
+                    if (_overlayWorkspaceRoot is not null)
+                        _readiness.TrySetResult();
+                }
+
+                if (_overlayWorkspaceRoot is not null)
+                {
+                    if (!HasEnabledWorkspacePlugins)
+                        _onWorkspacePluginsEmptied?.Invoke(_overlayWorkspaceRoot, this);
+                }
+                else
+                {
+                    RestorePreviouslyActiveOverlays();
                     _readiness.TrySetResult();
                 }
             }
@@ -1176,7 +1190,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     internal long GenerationEpoch => Interlocked.Read(ref _generationEpoch);
 
-    private void BumpGenerationEpoch() => Interlocked.Increment(ref _generationEpoch);
+    private void BumpGenerationEpoch()
+    {
+        Interlocked.Increment(ref _generationEpoch);
+        _parentEpochChanged?.Invoke();
+    }
 
     private long PluginLifecycleLock(string pluginId) =>
         _pluginLifecycleVersions.TryGetValue(pluginId, out var version) ? version : 0;
@@ -1301,7 +1319,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         lock (_gate)
         {
-            return PluginModelProviderDeclaration.Read(_contributionsEnabled
+            return PluginModelProviderDeclaration.Read(IsContributionsEnabledLock(_overlayWorkspaceRoot)
                 ? _contributions.ActiveDescriptors : []);
         }
     }
@@ -1499,7 +1517,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         {
             Scope = owner.Scope,
             WorkspaceRoot = owner.WorkspaceRoot,
-            ModuleIdentity = owner.ModuleIdentity
+            RegistryModuleIdentity = owner.RegistryModuleIdentity
         };
     }
 
@@ -1529,6 +1547,21 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             {
                 _watcher.RequestRestart(generation);
                 return;
+            }
+
+            if (_overlayWorkspaceRoot is not null &&
+                _overlayWorkspacePluginsRoot is not null &&
+                reloaded.Scope == PluginScope.Workspace &&
+                WorkspacePaths.Equals(reloaded.RootDirectory, _overlayWorkspacePluginsRoot) &&
+                PluginManifest.TryLoad(_pluginsRoot, _manifestVariables, out var baseRootDescriptor, out _) &&
+                string.Equals(baseRootDescriptor.Id, reloaded.Id, StringComparison.Ordinal))
+            {
+                reloaded = reloaded with
+                {
+                    Imports = PluginDiscovery.MergeOverlayImports(
+                        baseRootDescriptor.RootDirectory, baseRootDescriptor.Imports,
+                        reloaded.RootDirectory, reloaded.Imports)
+                };
             }
 
             if (!PluginImportMerger.SameMapping(owner.Imports, reloaded.Imports))
@@ -1851,6 +1884,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// plugin host keeps running while all Agent-facing snapshots and hooks are gated consistently.</summary>
     internal void SetContributionsEnabled(bool enabled, string? workspaceRoot = null)
     {
+        ContributionFrameInput? rootFrame = null;
         lock (_gate)
         {
             if (!string.IsNullOrWhiteSpace(workspaceRoot))
@@ -1864,13 +1898,26 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             {
                 if (_contributionsEnabled == enabled) return;
                 _contributionsEnabled = enabled;
-                _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
+                rootFrame = _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
                 BumpAllPluginLifecyclesLock();
             }
         }
-        BumpGenerationEpoch();
-        foreach (var overlay in SnapshotOverlayHosts())
-            overlay.BumpGenerationEpoch();
+        if (rootFrame is not null)
+            _contributions.OnRegistryFrame(rootFrame);
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var overlay = TryGetActiveOverlay(workspaceRoot);
+            if (!ReferenceEquals(overlay, this))
+                overlay.RefreshPluginEnablement();
+            else
+                BumpGenerationEpoch();
+        }
+        else
+        {
+            BumpGenerationEpoch();
+            foreach (var overlay in SnapshotOverlayHosts())
+                overlay.RefreshPluginEnablement();
+        }
         _skillCatalog?.RefreshPluginEnablement(workspaceRoot);
         _logger.LogInformation(
             "Plugin contributions{Scope} are {State}.",
@@ -2220,11 +2267,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _contributions.ActiveDescriptors.Where(IsPluginActiveLock);
 
     private IEnumerable<PluginDescriptor> DescriptorsForPublicationLock() =>
-        _contributionsEnabled ? _descriptors.Where(IsPluginActiveLock) : [];
+        IsContributionsEnabledLock(_overlayWorkspaceRoot) ? _descriptors.Where(IsPluginActiveLock) : [];
 
     private void ReconcileDescriptorsLock() =>
         _contributions.ReconcileDescriptorsLock(_descriptors.Where(item => !IsApprovalBlockedLock(item.Id)),
-            id => _contributionsEnabled && IsPluginActiveLock(id));
+            id => IsContributionsEnabledLock(_overlayWorkspaceRoot) && IsPluginActiveLock(id));
 
     private void EnsureContributionEngine()
     {

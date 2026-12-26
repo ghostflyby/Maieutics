@@ -26,6 +26,14 @@ internal sealed partial class PluginHostManager
         internal Task EnsureReadyAsync(CancellationToken cancellationToken) =>
             EnsureHostReadyAsync(cancellationToken);
 
+        internal async Task EnsureSkillsReadyAsync(CancellationToken cancellationToken)
+        {
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
+            await host.ContributionsIdle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        internal long GenerationEpoch => root.GenerationEpoch;
+
         internal bool IsContributionsEnabled => ActiveHost.IsContributionsEnabledCore(WorkspaceRoot);
 
         internal void SetContributionsEnabled(bool enabled) =>

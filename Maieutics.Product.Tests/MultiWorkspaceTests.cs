@@ -1848,6 +1848,8 @@ public sealed class MultiWorkspaceTests
             wsDataRoot,
             System.Threading.Channels.Channel.CreateUnbounded<PluginCapabilityInvocation>().Writer,
             static _ => true,
+            static (_, _) => { },
+            static () => { },
             static (_, _) => { });
         await using var overlayHost = new PluginHostManager(
             userPluginsRoot,
@@ -2045,14 +2047,36 @@ public sealed class MultiWorkspaceTests
         await restarted.WaitAsync(token);
         await pluginHosts.WaitUntilReadyAsync(token);
 
-        var materialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token);
-        Assert.NotSame(pluginHosts, materialized);
+        // Previously active overlays restore automatically on global restart while untouched
+        // workspaces remain lazy.
+        Assert.NotSame(pluginHosts, pluginHosts.TryGetActiveOverlay(workspace.RootPath));
         Assert.Equal(1, pluginHosts.ActiveOverlayHostCount);
 
-        // Existing workspaces cleanly re-materialize against the restarted global plugin set.
+        var materialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token);
+        Assert.NotSame(pluginHosts, materialized);
+        Assert.Equal(2, pluginHosts.ActiveOverlayHostCount);
+
+        // Existing workspaces stay bound to their restored overlay host.
         var rematerialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(workspace.RootPath, token);
         Assert.NotSame(pluginHosts, rematerialized);
         Assert.Equal(2, pluginHosts.ActiveOverlayHostCount);
+
+        // Approve the workspace plugin, then verify toggling workspace plugin enablement refreshes
+        // the active overlay and bumps root GenerationEpoch so turn-preparation caches observe it.
+        await pluginHosts.ForWorkspace(workspace.RootPath).ApproveAsync("plugins", token);
+        Assert.NotNull(rematerialized.FindActiveDescriptor("plugins"));
+
+        var epochBeforeToggle = pluginHosts.GenerationEpoch;
+        pluginHosts.ForWorkspace(workspace.RootPath).SetContributionsEnabled(false);
+        Assert.True(pluginHosts.GenerationEpoch > epochBeforeToggle);
+        Assert.False(pluginHosts.ForWorkspace(workspace.RootPath).IsContributionsEnabled);
+        Assert.Null(rematerialized.FindActiveDescriptor("plugins"));
+
+        var epochBeforeReenable = pluginHosts.GenerationEpoch;
+        pluginHosts.ForWorkspace(workspace.RootPath).SetContributionsEnabled(true);
+        Assert.True(pluginHosts.GenerationEpoch > epochBeforeReenable);
+        Assert.True(pluginHosts.ForWorkspace(workspace.RootPath).IsContributionsEnabled);
+        Assert.NotNull(rematerialized.FindActiveDescriptor("plugins"));
 
         // Creating an existing empty plugins/nested/ subdirectory before writing a manifest inside
         // it must not get stuck behind a stale absent-directory cache.
@@ -2071,6 +2095,46 @@ public sealed class MultiWorkspaceTests
         var nestedHost = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsNested.RootPath, token);
         Assert.NotSame(pluginHosts, nestedHost);
         Assert.Equal(3, pluginHosts.ActiveOverlayHostCount);
+
+        // GET /v1/skills lazily materializes a workspace overlay and returns approved workspace
+        // plugin skills on the very first request without requiring a prior management/session call.
+        var wsSkills = registry.CreateManaged("ws-skills-first-call");
+        var wsSkillsPluginsRoot = Directory.CreateDirectory(registry.GetPluginsRootPath(wsSkills.RootPath)).FullName;
+        var wsSkillPluginDir = Directory.CreateDirectory(Path.Combine(wsSkillsPluginsRoot, "ws-skill-plugin")).FullName;
+        var wsSkillDir = Directory.CreateDirectory(Path.Combine(wsSkillPluginDir, "skills", "ws-first-skill")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillDir, "SKILL.md"),
+            "---\nname: ws-first-skill\ndescription: Skill materialized on first /v1/skills call.\n---\nBody.\n",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillsPluginsRoot, "deno.json"),
+            """{"name":"@ws/skills-root","imports":{"@ws/skill-plugin":"./ws-skill-plugin/mod.ts"}}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillPluginDir, "deno.json"),
+            """{"name":"@ws/skill-plugin"}""",
+            token);
+        await File.WriteAllTextAsync(
+            Path.Combine(wsSkillPluginDir, "maieutics.json"),
+            """{"isolation":"auto","entrypoints":{},"extensions":{"skills":[{"roots":["./skills"]}]}}""",
+            token);
+        await File.WriteAllTextAsync(Path.Combine(wsSkillPluginDir, "mod.ts"), "export {};\n", token);
+        Assert.True(PluginManifest.TryLoad(wsSkillPluginDir, out var wsSkillDescriptor, out _));
+        var approvalStore = PluginApprovalStore.Load(Path.Combine(dataRoot, "plugin-approvals.json"), out var storeError);
+        Assert.Null(storeError);
+        approvalStore.Set(
+            wsSkillDescriptor.ModuleIdentity,
+            new PluginApprovalRecord(
+                PluginDeclarationFingerprint.Compute(wsSkillDescriptor),
+                wsSkillDescriptor.Name,
+                DateTimeOffset.UtcNow,
+                wsSkillDescriptor.Permissions));
+
+        var wsSkillsQuery = Uri.EscapeDataString(wsSkills.RootPath);
+        var skillsPayload = await client.GetFromJsonAsync<JsonElement>($"/v1/skills?workspaceRoot={wsSkillsQuery}", token);
+        Assert.Contains(
+            skillsPayload.GetProperty("skills").EnumerateArray(),
+            static s => s.GetProperty("name").GetString() == "ws-first-skill");
     }
 
     private sealed class ScopedTestPermissionLayers(

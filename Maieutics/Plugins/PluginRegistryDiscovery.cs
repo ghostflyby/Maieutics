@@ -101,6 +101,9 @@ internal static class PluginRegistryDiscovery
                 return null;
             }
 
+            var resolvedVersion = ReadJsonField(denoJsonLocal, "version")?.Trim();
+            var effectiveVersion = !string.IsNullOrWhiteSpace(resolvedVersion) ? resolvedVersion : version;
+
             // Registry-discovered plugins carry no maieutics.json, so they start with
             // no capability grants and no declarative extensions or MCP data file
             // (deny-by-default; ADR 0033).
@@ -117,7 +120,7 @@ internal static class PluginRegistryDiscovery
                 [],
                 InspectionsContentReadAll: false)
             {
-                ModuleIdentity = PluginModuleIdentity.ForJsr(packageName, version)
+                RegistryModuleIdentity = PluginModuleIdentity.ForJsr(packageName, effectiveVersion)
             };
         }
         catch (Exception exception) when (exception is JsonException or IOException)
@@ -213,6 +216,9 @@ internal static class PluginRegistryDiscovery
             var version = resolvedVersion
                           ?? ReadJsonField(Path.Combine(packageDir, "package.json"), "version")
                           ?? ReadJsonField(denoJsonPath, "version");
+            var registryIdentity = !string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(version)
+                ? PluginModuleIdentity.ForNpm(name, version, packageDir)
+                : null;
             return new PluginDescriptor(
                 name, name, packageDir,
                 workers, permissions, pluginManifest.Isolation,
@@ -226,7 +232,7 @@ internal static class PluginRegistryDiscovery
                 [],
                 InspectionsContentReadAll: false)
             {
-                ModuleIdentity = PluginModuleIdentity.ForNpm(name, version, packageDir)
+                RegistryModuleIdentity = registryIdentity
             };
         }
         catch (Exception exception) when (exception is JsonException or IOException)

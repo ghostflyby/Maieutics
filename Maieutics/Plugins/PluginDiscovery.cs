@@ -379,7 +379,7 @@ internal sealed class PluginDiscovery(
     /// share the same plugin directory id (for example <c>plugins</c>). Non-conflicting base
     /// imports are absolutized against <paramref name="baseRootDirectory" /> so sibling user
     /// sub-plugins remain resolvable; on key collision the workspace entry wins.</summary>
-    private static IReadOnlyList<PluginImportEntry> MergeOverlayImports(
+    internal static IReadOnlyList<PluginImportEntry> MergeOverlayImports(
         string baseRootDirectory,
         IReadOnlyList<PluginImportEntry> baseImports,
         string overlayRootDirectory,

@@ -376,6 +376,7 @@ public sealed class PluginApprovalTests
             Assert.NotNull(warning);
             Assert.Contains("legacy version 1", warning, StringComparison.OrdinalIgnoreCase);
             Assert.True(store.IsUsable);
+            Assert.Equal(PluginApprovalLoadStatus.LegacyReset, store.LoadStatus);
             Assert.False(store.TryGet("old-bare-id", out _));
 
             var moduleKey = "jsr:@acme/fresh@1.0.0";
@@ -383,6 +384,7 @@ public sealed class PluginApprovalTests
 
             var reloaded = PluginApprovalStore.Load(path, out var reloadError);
             Assert.Null(reloadError);
+            Assert.Equal(PluginApprovalLoadStatus.Loaded, reloaded.LoadStatus);
             Assert.False(reloaded.TryGet("old-bare-id", out _));
             Assert.True(reloaded.TryGet(moduleKey, out var saved));
             Assert.Equal("fp-1", saved?.Fingerprint);
@@ -415,6 +417,26 @@ public sealed class PluginApprovalTests
         {
             if (File.Exists(path)) File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void PluginDescriptorModuleIdentityPreservesRecordEqualityAndBuiltInPrecedence()
+    {
+        var emptyPermissions = EmptyGrants();
+        var root = Path.Combine(Path.GetTempPath(), $"plugin-id-eq-{Guid.NewGuid():N}");
+        var first = new PluginDescriptor(
+            "demo", "demo", root, [], emptyPermissions, "auto", [], [], [], [], [], [], [], [], false);
+        var second = new PluginDescriptor(
+            "demo", "demo", root, [], emptyPermissions, "auto", [], [], [], [], [], [], [], [], false);
+
+        Assert.Equal(first, second);
+        Assert.Equal(PluginModuleIdentity.ForLocalDirectory(root), first.ModuleIdentity);
+
+        var registry = first with { RegistryModuleIdentity = "npm:@acme/demo@1.2.3" };
+        Assert.Equal("npm:@acme/demo@1.2.3", registry.ModuleIdentity);
+
+        var promotedBuiltIn = registry with { Id = "builtin:demo", IsBuiltIn = true, Scope = PluginScope.BuiltIn };
+        Assert.Equal("builtin:demo", promotedBuiltIn.ModuleIdentity);
     }
 
     private static PluginPermissionGrants EmptyGrants() =>

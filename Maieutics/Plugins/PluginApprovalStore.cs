@@ -13,6 +13,14 @@ internal sealed record PluginApprovalRecord(
     PluginPermissionGrants Grants,
     PluginDeclarationReviewItem[]? Declaration = null);
 
+internal enum PluginApprovalLoadStatus
+{
+    Loaded,
+    LegacyReset,
+    ScrubWarning,
+    Unavailable
+}
+
 /// <summary>
 ///     The persisted plugin approval registry (ADR 0037): <c>&lt;DataRoot&gt;/plugin-approvals.json</c>.
 ///     One record per canonical ES-module identity (<c>jsr:&lt;pkg&gt;@&lt;version&gt;</c>,
@@ -33,6 +41,7 @@ internal sealed class PluginApprovalStore
     private Dictionary<string, PluginApprovalRecord> _approvals = new(PluginModuleIdentity.KeyComparer);
     private bool _writable = true;
     internal bool IsUsable => _writable;
+    internal PluginApprovalLoadStatus LoadStatus { get; private set; } = PluginApprovalLoadStatus.Loaded;
 
     private PluginApprovalStore(string path)
     {
@@ -69,6 +78,7 @@ internal sealed class PluginApprovalStore
             if (file is null)
             {
                 store._writable = false;
+                store.LoadStatus = PluginApprovalLoadStatus.Unavailable;
                 error = "The plugin approvals file is null.";
                 return store;
             }
@@ -78,6 +88,7 @@ internal sealed class PluginApprovalStore
                 // Legacy v1 files keyed approvals by bare plugin id. Fail closed without blindly
                 // migrating bare ids to local paths or registry versions, while keeping the store
                 // writable so the next approval rewrites a clean v2 file without orphaned v1 keys.
+                store.LoadStatus = PluginApprovalLoadStatus.LegacyReset;
                 error = "The plugin approvals file uses legacy version 1 (bare plugin ids); " +
                         "approvals were reset and plugins must be re-approved under ES-module identities (version 2).";
                 return store;
@@ -86,6 +97,7 @@ internal sealed class PluginApprovalStore
             if (file.Version != CurrentVersion)
             {
                 store._writable = false;
+                store.LoadStatus = PluginApprovalLoadStatus.Unavailable;
                 error = $"The plugin approvals file version {file.Version} is not supported (expected {CurrentVersion}).";
                 return store;
             }
@@ -106,7 +118,11 @@ internal sealed class PluginApprovalStore
             }
             store._approvals = loaded;
             if (document is JsonObject root && RedactDocument(root))
+            {
                 error = store.TryRewriteRedacted(root, original);
+                if (error is not null)
+                    store.LoadStatus = PluginApprovalLoadStatus.ScrubWarning;
+            }
             return store;
         }
         catch (Exception exception) when (
@@ -114,6 +130,7 @@ internal sealed class PluginApprovalStore
                 NotSupportedException or InvalidOperationException)
         {
             store._writable = false;
+            store.LoadStatus = PluginApprovalLoadStatus.Unavailable;
             error = $"The plugin approvals file '{path}' could not be read: {exception.Message}";
             return store;
         }

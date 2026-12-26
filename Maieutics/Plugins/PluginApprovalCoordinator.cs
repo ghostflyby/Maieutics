@@ -82,8 +82,7 @@ internal sealed class PluginApprovalCoordinator(
         {
             // Load outside the gate: the reload's file I/O must not stall unrelated manager state.
             var reloaded = PluginApprovalStore.Load(ApprovalsPath, out var error);
-            if (error is { } loadError)
-                logger.LogError("Plugin approvals are unavailable after an external edit: {Error}.", loadError);
+            LogLoadOutcome(reloaded, error, externalReload: true);
 
             HashSet<string> previouslyBlocked;
             lock (gate)
@@ -117,12 +116,32 @@ internal sealed class PluginApprovalCoordinator(
         {
             if (_approvalStoreLoaded) return;
             _approvalStore = PluginApprovalStore.Load(ApprovalsPath, out var error);
-            if (error is { } rewriteError && _approvalStore.IsUsable)
-                logger.LogWarning("Plugin approvals loaded with a scrub warning: {Error}", rewriteError);
-            else if (error is { } loadError)
-                logger.LogError("Plugin approvals are unavailable: {Error}.", loadError);
+            LogLoadOutcome(_approvalStore, error, externalReload: false);
 
             _approvalStoreLoaded = true;
+        }
+    }
+
+    private void LogLoadOutcome(PluginApprovalStore store, string? error, bool externalReload)
+    {
+        if (error is null) return;
+        switch (store.LoadStatus)
+        {
+            case PluginApprovalLoadStatus.LegacyReset:
+                logger.LogWarning(
+                    "Plugin approvals were reset from legacy format and require re-approval: {Warning}",
+                    error);
+                break;
+            case PluginApprovalLoadStatus.ScrubWarning:
+                logger.LogWarning("Plugin approvals loaded with a scrub warning: {Warning}", error);
+                break;
+            default:
+                logger.LogError(
+                    externalReload
+                        ? "Plugin approvals are unavailable after an external edit: {Error}."
+                        : "Plugin approvals are unavailable: {Error}.",
+                    error);
+                break;
         }
     }
 

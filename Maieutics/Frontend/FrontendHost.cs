@@ -585,6 +585,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         FrontendWorkspaceJsonContext.Default.FrontendGitStatus)));
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
+        frontend.MapPut("/v1/plugins/{pluginId}/settings", HandleUpdatePluginSettings);
         frontend.MapGet("/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}", HandlePluginSsrFragment);
         frontend.MapPost(
             "/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}/render",
@@ -735,6 +736,57 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             new FrontendPluginsResponse(plugins),
             FrontendPluginJsonContext.Default.FrontendPluginsResponse);
     });
+
+    private async Task HandleUpdatePluginSettings(HttpContext context, string pluginId)
+    {
+        var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginSettingsUpdate)
+            .ConfigureAwait(false);
+        if (request is null) return;
+        await GuardAsync(context, async () =>
+        {
+            if (_pluginHosts is null)
+                throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
+            if (_providerConfig is null)
+                throw new FrontendFailureException(
+                    "configuration_unavailable", "Plugin settings management is not configured in this host.");
+            var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+            var scoped = _pluginHosts.ForWorkspace(workspaceRoot);
+            await scoped.EnsureReadyAsync(context.RequestAborted).ConfigureAwait(false);
+            var (schemaElement, _) = scoped.DescribePluginSettings(pluginId);
+            if (schemaElement is null)
+                throw new FrontendFailureException(
+                    FrontendErrors.NotFound, "No active plugin with a settingsSchema matches this id.");
+            PluginSettingsSchema schema;
+            try
+            {
+                schema = PluginSettingsSchema.Parse(schemaElement.Value);
+            }
+            catch (JsonException exception)
+            {
+                throw new FrontendFailureException("invalid_plugin_settings", exception.Message);
+            }
+
+            try
+            {
+                await _providerConfig.UpdatePluginSettingsAsync(
+                        pluginId, request.Settings, schema, context.RequestAborted)
+                    .ConfigureAwait(false);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+
+            var (updatedSchema, updatedSettings) = scoped.DescribePluginSettings(pluginId);
+            return Results.Json(
+                new FrontendPluginSettingsResponse(updatedSchema, updatedSettings),
+                FrontendPluginJsonContext.Default.FrontendPluginSettingsResponse);
+        }).ConfigureAwait(false);
+    }
 
     private Task HandlePluginSsrFragment(
         HttpContext context,

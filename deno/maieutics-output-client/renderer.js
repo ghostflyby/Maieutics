@@ -195,6 +195,12 @@ function toolLi(tool, t) {
         escapeHtml(JSON.stringify(tool.result, null, 2))
       }</pre>`
       : ""
+  }${
+    typeof tool.note === "string" && tool.note.length > 0
+      ? `<div class="detail-label">${escapeHtml(t(messages.toolNote))}</div><div class="note">${
+        escapeHtml(tool.note)
+      }</div>`
+      : ""
   }${diff !== null ? diffHtml(diff, t) : ""}${
     tool.detailsTruncated ? `<div class="note">${escapeHtml(t(messages.toolTruncated))}</div>` : ""
   }</li>`;

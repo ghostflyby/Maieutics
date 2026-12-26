@@ -78,7 +78,8 @@ internal sealed class FrontendConversationView(string sessionId)
                     }
                     if (!toolOnly && (text.Length > 0 || message.Parts.All(part => part.Kind is not ("tool_call" or "tool_result"))))
                         PutLocked($"{turn.RunId}:stored:{index}", turn.RunId,
-                            message.Role == "user" ? "input" : "message", text, "sealed", [],
+                            message.Role == "user" ? "input" :
+                            message.Role == "system" ? "continuation" : "message", text, "sealed", [],
                             message.Role == "assistant" ? new FrontendViewPresentation(1, turn.Truncated ? "markdown" : "assistant") :
                             message.Role == "user" ? null : new FrontendViewPresentation(1, "markdown"),
                             index == 0 ? targets?.GetValueOrDefault(turn.RunId) : null,
@@ -182,13 +183,29 @@ internal sealed class FrontendConversationView(string sessionId)
                     break;
                 case "tool.finished":
                     var finished = ReadTool(toolId);
-                    PutToolLocked(toolId, run, finished with { Status = ToolStatus(frame.Result), Result = frame.Result }, operations);
+                    PutToolLocked(toolId, run, finished with
+                    {
+                        Status = ToolStatus(frame.Result),
+                        Result = frame.Result,
+                        Note = frame.Note
+                    }, operations);
                     break;
                 case "tool.progress" when frame.Content is { } content:
                     var tool = _byId.GetValueOrDefault(toolId);
                     if (tool?.Truncated == true) break;
                     var progress = ReadTool(toolId);
                     PutToolLocked(toolId, run, progress with { Progress = content.Text ?? content.Value?.ToString() }, operations);
+                    break;
+                case "turn.continuation":
+                    var attempt = frame.ContinuationAttempt ?? 1;
+                    var continuationText = string.IsNullOrWhiteSpace(frame.Feedback)
+                        ? $"Continuation {attempt.ToString(CultureInfo.InvariantCulture)} requested."
+                        : $"Continuation {attempt.ToString(CultureInfo.InvariantCulture)}/{Math.Max(attempt, frame.MaxContinuations ?? attempt).ToString(CultureInfo.InvariantCulture)} requested: {frame.Feedback}";
+                    if (!string.IsNullOrWhiteSpace(frame.Reason))
+                        continuationText = $"{continuationText} ({frame.Reason})";
+                    PutLocked(
+                        $"{run}:continuation:{attempt.ToString(CultureInfo.InvariantCulture)}",
+                        run, "continuation", continuationText, "sealed", operations);
                     break;
                 case "run.failed":
                     PutLocked($"{run}:failure", run, "diagnostic", $"{frame.Code}: {frame.Message}", "sealed", operations);
@@ -491,7 +508,10 @@ internal sealed class FrontendConversationView(string sessionId)
             }
             return;
         }
-        PutLocked(id, run, "tool", $"{tool.Tool}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}",
+        var text = string.IsNullOrWhiteSpace(tool.Note)
+            ? $"{tool.Tool}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}"
+            : $"{tool.Tool}\n{tool.Note}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}";
+        PutLocked(id, run, "tool", text,
             tool.Status == "running" ? "open" : "sealed", operations,
             new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool)),
             fetch: ReadFetchDiagnostics(tool));

@@ -1138,7 +1138,7 @@ export class BrowserApplication {
     signal: AbortSignal,
   ): Promise<ComposerContextCatalog> {
     if (!session.structured || !this.connection) {
-      return { skills: [], prompts: [] };
+      return { skills: [], prompts: [], templates: [] };
     }
     const query = `?sessionId=${encodeURIComponent(session.state.info.id)}`;
     const [skills, prompts] = await Promise.all([
@@ -1151,7 +1151,7 @@ export class BrowserApplication {
         signal,
       ),
     ]);
-    return { skills: skills.skills, prompts: prompts.prompts };
+    return { skills: skills.skills, prompts: prompts.prompts, templates: prompts.templates ?? [] };
   }
   private async pickContext(
     session: BrowserSession,

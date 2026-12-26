@@ -1,11 +1,85 @@
 using System.Globalization;
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Frontend;
 
 namespace Maieutics.Product.Tests;
 
 public sealed class FrontendConversationViewTests
 {
+    [Fact]
+    public void TurnContinuationMapsToDedicatedFrameAndPublishesDistinctLiveIndicator()
+    {
+        var continuation = new AgentTurnContinuationRequested(
+            AgentRunId.Create(), 4, 2, 3, "Please add a regression test.", "missing coverage");
+        var frame = AgentEventFrameMapper.Render(continuation);
+        Assert.NotNull(frame);
+        Assert.Equal("turn.continuation", frame.Type);
+        Assert.Equal(2, frame.ContinuationAttempt);
+        Assert.Equal(3, frame.MaxContinuations);
+        Assert.Equal("Please add a regression test.", frame.Feedback);
+        Assert.Equal("missing coverage", frame.Reason);
+
+        var view = new FrontendConversationView("session");
+        view.Start(continuation.RunId.Value.ToString("N"), "question");
+        view.Publish(frame);
+        view.Publish(frame);
+        var page = view.Page(null, 80, null);
+        var row = Assert.Single(page.Entries, entry => entry.Kind == "continuation");
+        Assert.Equal("sealed", row.State);
+        var text = view.Content(row.Id, row.ContentRevision, page.Epoch).Text;
+        Assert.Contains("2/3", text);
+        Assert.Contains("Please add a regression test.", text);
+        Assert.Contains("missing coverage", text);
+
+        var serialized = JsonSerializer.SerializeToElement(
+            new FrontendEventFrame("turn.continuation", RunId: "run", ContinuationAttempt: 2,
+                MaxContinuations: 3, Feedback: "feedback", Reason: "reason"),
+            FrontendEventJsonContext.Default.FrontendEventFrame);
+        Assert.Equal(2, serialized.GetProperty("continuationAttempt").GetInt32());
+        Assert.Equal(3, serialized.GetProperty("maxContinuations").GetInt32());
+        Assert.Equal("feedback", serialized.GetProperty("feedback").GetString());
+        Assert.Equal("reason", serialized.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void SeededContinuationFeedbackReplaysAsContinuationRow()
+    {
+        var view = new FrontendConversationView("session");
+        view.Seed(new FrontendTranscript("session", 1,
+        [
+            new FrontendTranscriptTurn("run", false, null,
+            [
+                new FrontendMessage("user", [new FrontendMessagePart("text", "question")]),
+                new FrontendMessage("system", [new FrontendMessagePart("text", "Please verify.")]),
+                new FrontendMessage("assistant", [new FrontendMessagePart("text", "answer")])
+            ])
+        ]));
+        var page = view.Page(null, 80, null);
+        var continuation = Assert.Single(page.Entries, entry => entry.Kind == "continuation");
+        Assert.Equal("Please verify.", view.Content(continuation.Id, continuation.ContentRevision, page.Epoch).Text);
+    }
+
+    [Fact]
+    public void ToolFinishedNoteSurvivesProjectionWithoutEnteringTheResultEnvelope()
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("run", "question");
+        view.Publish(new FrontendEventFrame("tool.started", RunId: "run", CallId: "call", Tool: "read"));
+        using var result = JsonDocument.Parse("""{"status":"ok","value":"redacted"}""");
+        view.Publish(new FrontendEventFrame("tool.finished", RunId: "run", CallId: "call",
+            Result: result.RootElement, Note: "Removed personal data."));
+        var page = view.Page(null, 80, null);
+        var row = Assert.Single(page.Entries, entry => entry.Kind == "tool");
+        var content = view.Content(row.Id, row.ContentRevision, page.Epoch);
+        Assert.Contains("Removed personal data.", content.Text);
+        var tool = Assert.IsType<FrontendViewTool>(
+            content.Presentation?.Value?.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool));
+        Assert.Equal("Removed personal data.", tool.Note);
+        Assert.Equal("redacted", tool.Result?.GetProperty("value").GetString());
+        Assert.DoesNotContain("Removed personal data.", tool.Result?.GetRawText() ?? "");
+    }
+
     [Fact]
     public void MessageTextJoinsEveryTextPartForDisplayAndSearch()
     {

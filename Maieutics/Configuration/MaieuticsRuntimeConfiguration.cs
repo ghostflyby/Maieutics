@@ -463,7 +463,11 @@ internal sealed class MaieuticsRuntimeConfiguration(
                 .Append(contributor.Phase).Append('\0')
                 .Append(contributor.Priority).Append('\0')
                 .Append(contributor.MaxCharacters).Append('\0')
+                .Append(contributor.RawSourceOptions?.GetRawText()).Append('\0')
                 .Append(contributor.RawOptions?.GetRawText()).Append('\n');
+            foreach (var (path, value) in contributor.OverrideOptions.OrderBy(
+                         static pair => pair.Key, StringComparer.Ordinal))
+                builder.Append("override:").Append(path).Append('\0').Append(value).Append('\n');
         }
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
@@ -660,6 +664,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
                         throw new InvalidOperationException(
                             $"Prompt contributor '{id}' Options must be a JSON object.");
                     options.RawOptions = parsed;
+                    CollectFlattenedLeaves(child, [], options.OverrideOptions);
                 }
             }
             else
@@ -670,6 +675,27 @@ internal sealed class MaieuticsRuntimeConfiguration(
         }
 
         contributors[id] = options;
+    }
+
+    private static void CollectFlattenedLeaves(
+        IConfigurationSection section,
+        List<string> path,
+        Dictionary<string, string> leaves)
+    {
+        var children = section.GetChildren().ToArray();
+        if (children.Length == 0)
+        {
+            if (section.Value is { } value && path.Count > 0)
+                leaves[string.Join(':', path)] = value;
+            return;
+        }
+
+        foreach (var child in children)
+        {
+            path.Add(child.Key);
+            CollectFlattenedLeaves(child, path, leaves);
+            path.RemoveAt(path.Count - 1);
+        }
     }
 
     private static JsonElement SerializeSection(IConfigurationSection section)
@@ -946,6 +972,24 @@ internal sealed class MaieuticsRuntimeConfiguration(
         return null;
     }
 
+    private static Dictionary<string, string>? FindLegacyPromptOverrides(
+        MaieuticsPromptsOptions prompts,
+        string pluginId)
+    {
+        MaieuticsPromptContributorOptions? options = null;
+        if (!prompts.Contributors.TryGetValue(pluginId, out options))
+        {
+            foreach (var (id, candidate) in prompts.Contributors)
+            {
+                if (!string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase)) continue;
+                options = candidate;
+                break;
+            }
+        }
+
+        return options is { OverrideOptions.Count: > 0 } ? options.OverrideOptions : null;
+    }
+
     public JsonElement? ResolvePluginSettings(string pluginId, PluginSettingsSchema? schema = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
@@ -956,15 +1000,21 @@ internal sealed class MaieuticsRuntimeConfiguration(
             var snapshot = CurrentLocked;
             var raw = FindRawPluginSettings(snapshot.Options.Plugins, pluginId);
             var legacy = FindLegacyPromptOptions(snapshot.Options.Prompts, pluginId);
+            var legacyOverrides = FindLegacyPromptOverrides(snapshot.Options.Prompts, pluginId);
             var overrides = FindPluginSettingOverrides(snapshot.Options.Plugins, pluginId);
             if (schema is not null)
             {
                 effective = schema.Resolve(raw, legacy, diagnostics);
+                if (legacyOverrides is { Count: > 0 })
+                    effective = ApplyTypedSettingOverrides(
+                        schema, legacy, effective, legacyOverrides, diagnostics);
                 effective = ApplyTypedSettingOverrides(schema, raw, effective, overrides, diagnostics);
             }
             else
             {
                 effective = MergeRawSettings(raw, legacy);
+                if (legacyOverrides is { Count: > 0 })
+                    effective = ApplyUntypedSettingOverrides(effective, legacy, legacyOverrides);
                 effective = ApplyUntypedSettingOverrides(effective, raw, overrides);
             }
         }

@@ -429,7 +429,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate)
         {
             return _descriptors.Any(descriptor =>
-                descriptor.Id == pluginId && descriptor.InspectionsContentReadAll &&
+                descriptor.Id == pluginId && descriptor.ContentAccess.CanReadToolContent &&
                 IsPluginActiveLock(descriptor.Id));
         }
     }

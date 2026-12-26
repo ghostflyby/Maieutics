@@ -653,6 +653,16 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
               arguments: [{ name: "title", required: true }],
             },
           ],
+          templates: [{
+            name: "review-pr",
+            description: "Review a branch",
+            arguments: [{
+              name: "base",
+              description: "Target branch",
+              required: false,
+              default: "main",
+            }],
+          }],
         }),
       selectPrompt: (prompt) => {
         prompted.push(`${prompt.serverId}/${prompt.name}`);
@@ -751,6 +761,48 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
     await waitFor(
       () => prompted.length === 2 && view.draft === "",
       "confirming prompt selection did not strip the trigger token",
+    );
+
+    editor.value = "/rev";
+    editor.setSelectionRange(4, 4);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () =>
+        Array.from(root.querySelectorAll(".mui-completions button")).some((button) =>
+          button.querySelector(".mui-completion-label")?.textContent === "/review-pr"
+        ),
+      "prompt template completion did not appear",
+    );
+    const templateButton = Array.from(
+      root.querySelectorAll<HTMLButtonElement>(".mui-completions button"),
+    )
+      .find((button) =>
+        button.querySelector(".mui-completion-label")?.textContent === "/review-pr"
+      );
+    assert(templateButton, "prompt template completion button missing");
+    templateButton.click();
+    await waitFor(
+      () => !!root.querySelector(".mui-template-picker input"),
+      "selecting a prompt template did not open the argument picker",
+    );
+    const templateArgument = root.querySelector<HTMLInputElement>(".mui-template-picker input");
+    assert(templateArgument, "prompt template argument input missing");
+    equal(templateArgument.value, "main", "prompt template default argument was not prefilled");
+    templateArgument.value = "release";
+    templateArgument.dispatchEvent(new Event("input", { bubbles: true }));
+    const insertTemplate = root.querySelector<HTMLButtonElement>(
+      ".mui-template-picker-actions .mui-primary",
+    );
+    assert(insertTemplate, "prompt template insert button missing");
+    insertTemplate.click();
+    await waitFor(
+      () => view.draft === "/review-pr base=release ",
+      "confirming template arguments did not insert the slash invocation",
+    );
+    equal(
+      view.input.items.some((item) => item.kind === "prompt"),
+      false,
+      "a prompt template was selected as a structured prompt context",
     );
 
     const fileTransfer = new DataTransfer();

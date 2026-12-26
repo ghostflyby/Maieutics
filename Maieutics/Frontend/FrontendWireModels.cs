@@ -231,6 +231,9 @@ internal sealed record FrontendPluginApprovalRequest([property: JsonRequired] st
 internal sealed record FrontendPluginEnabledRequest(
     [property: JsonRequired] bool Enabled,
     string? WorkspaceRoot = null);
+internal sealed record FrontendPluginSettingsUpdate(
+    [property: JsonRequired] JsonElement Settings);
+internal sealed record FrontendPluginSettingsResponse(JsonElement? Schema, JsonElement? Settings);
 internal sealed record FrontendFileChange(string Id, string RunId, string Path, string BeforeRevision,
     string AfterRevision, bool CanRevert, bool Reverted);
 internal sealed record FrontendFileReview(FrontendFileChange File, string? Diff, bool DiffTruncated,
@@ -417,7 +420,7 @@ internal sealed record FrontendViewPresentation(int Version, string Kind, JsonEl
 
 /// <summary>Structured tool activity, shared across revisions without flattening arguments or results.</summary>
 internal sealed record FrontendViewTool(string CallId, string Tool, string Status, JsonElement? Arguments = null,
-    JsonElement? Result = null, string? Progress = null);
+    JsonElement? Result = null, string? Progress = null, string? Note = null);
 
 /// <summary>One operation in an ordered projection transaction: a full metadata replacement,
 /// a contiguous text append to an open block, or a removal.</summary>
@@ -1013,7 +1016,11 @@ internal sealed record FrontendEventFrame(
     FrontendInputRequest[]? Requests = null,
     bool? Scoped = null,
     FrontendImageAttachment[]? Images = null,
-    FrontendHistoryEvent? History = null)
+    FrontendHistoryEvent? History = null,
+    [property: JsonPropertyName("continuationAttempt")] int? ContinuationAttempt = null,
+    [property: JsonPropertyName("maxContinuations")] int? MaxContinuations = null,
+    [property: JsonPropertyName("feedback")] string? Feedback = null,
+    [property: JsonPropertyName("note")] string? Note = null)
 {
     internal bool SupportsImageDelivery { get; init; }
     internal int? TranscriptIndex { get; init; }

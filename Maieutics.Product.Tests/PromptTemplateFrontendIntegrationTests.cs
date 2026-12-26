@@ -105,6 +105,16 @@ public sealed class PromptTemplateFrontendIntegrationTests
             Assert.Equal("review-pr", template.GetProperty("name").GetString());
             Assert.Equal("base", Assert.Single(template.GetProperty("arguments").EnumerateArray())
                 .GetProperty("name").GetString());
+            using (var completionResponse = await harness.Client.PostAsJsonAsync(
+                       "/v1/agent/complete",
+                       new { text = "/review-pr", cursor = "/review-pr".Length, sessionId },
+                       token))
+            {
+                completionResponse.EnsureSuccessStatusCode();
+                var completion = await completionResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+                Assert.DoesNotContain(completion.GetProperty("matches").EnumerateArray()
+                    .Select(static item => item.GetString()), static value => value == "/review-pr");
+            }
 
             var management = await harness.Client.GetFromJsonAsync<JsonElement>(
                 $"/v1/agent/sessions/{sessionId}/management", token);

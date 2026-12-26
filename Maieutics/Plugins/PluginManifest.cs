@@ -149,6 +149,13 @@ internal sealed record PluginDescriptor(
 
     internal bool InspectionsToolResultTransform { get; init; }
 
+    /// <summary>The unified content-access inspection matrix applied by every content consumer.</summary>
+    internal PluginContentAccessInspections ContentAccess => new(
+        InspectionsContentReadAll,
+        InspectionsUserInputRead,
+        InspectionsAssistantOutputRead,
+        InspectionsToolResultTransform);
+
     internal string ToolResultTransformFailurePolicy { get; init; } = "failOpen";
 
     internal PluginSettingsSchema? SettingsSchema { get; init; }
@@ -163,6 +170,21 @@ internal sealed record PluginDescriptor(
 }
 
 internal sealed record AgentHookGrant(string ExportName, string Point);
+
+internal readonly record struct PluginContentAccessInspections(
+    bool ContentReadAll,
+    bool UserInputRead,
+    bool AssistantOutputRead,
+    bool ToolResultTransform)
+{
+    internal bool CanReadToolContent => ContentReadAll;
+
+    internal bool CanReadUserInput => UserInputRead || ContentReadAll;
+
+    internal bool CanReadAssistantOutput => AssistantOutputRead || ContentReadAll;
+
+    internal bool CanTransformToolResult => ContentReadAll && ToolResultTransform;
+}
 
 /// <summary>One named SSR module inside the plugin root exposed through the host.</summary>
 internal sealed record PluginSsrFragmentDescriptor(string Name, string EntryUrl);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { pluginApprovalActive, pluginPagePath } from "../../maieutics-frontend/pluginPage.ts";
 import { onScopeDispose, ref, shallowRef, watch } from "vue";
-import { UiIcon } from "../../maieutics-ui/mod.ts";
+import { type ConversationLocalizer, PluginSettingsForm, UiIcon } from "../../maieutics-ui/mod.ts";
 import {
   type ApprovalEntry,
   type CheckpointReview,
@@ -33,6 +33,7 @@ const props = defineProps<{
   runId?: string;
   onFork?: (id: string) => void;
   localize?: Localizer;
+  localizeShared?: ConversationLocalizer;
 }>();
 
 const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
@@ -198,6 +199,12 @@ const openPlugin = (id: string) => {
     plugin.value = undefined;
     plugin.value = await activeClient.declaration(id);
   });
+};
+
+const savePluginSettings = async (pluginId: string, settings: Record<string, unknown>) => {
+  const activeClient = client();
+  await activeClient.updatePluginSettings(pluginId, settings);
+  snapshot.value = await activeClient.status();
 };
 
 const approvePlugin = (selected: PluginDeclaration) => {
@@ -542,6 +549,19 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
               :disabled="busy"
               @click="revokePlugin(entry.id, entry.name)"
             >{{ t("revokePluginApproval") }}</button>
+            <details
+              v-if="entry.state === 'Approved' && entry.settingsSchema"
+              class="mweb-plugin-settings"
+            >
+              <summary>{{ t("pluginSettings") }}</summary>
+              <PluginSettingsForm
+                :schema="entry.settingsSchema"
+                :settings="entry.settings ?? {}"
+                :busy="busy"
+                :localize="localizeShared"
+                :on-submit="(settings) => savePluginSettings(entry.id, settings)"
+              />
+            </details>
           </li>
         </ul>
       </section>

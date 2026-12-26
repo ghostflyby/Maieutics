@@ -440,6 +440,14 @@
     color: var(--mui-muted);
     font-size: 12.5px;
   }
+  .mui-continuation {
+    padding: 8px 12px;
+    border-inline-start: 3px solid var(--mui-accent);
+    background: var(--mui-surface-subtle);
+    border-radius: var(--mui-control-radius);
+    color: var(--mui-muted);
+    font-size: 12.5px;
+  }
   .mui-expand {
     font-size: 11.5px;
     min-block-size: 24px;
@@ -754,6 +762,50 @@
 }
 
 @layer maieutics {
+  .mui-template-picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mui-space-2);
+    padding: var(--mui-space-3);
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-surface-elevated);
+  }
+  .mui-template-picker-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .mui-template-picker-header small,
+  .mui-template-argument small {
+    color: var(--mui-muted);
+    font-size: 12px;
+  }
+  .mui-template-argument {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12.5px;
+  }
+  .mui-template-argument-input {
+    min-block-size: var(--mui-control-height);
+    padding: 4px 8px;
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-input-surface);
+    color: var(--mui-text);
+    font: inherit;
+  }
+  .mui-template-notice {
+    margin: 0;
+    color: var(--mui-warning);
+    font-size: 12px;
+  }
+  .mui-template-picker-actions {
+    display: flex;
+    gap: var(--mui-space-2);
+    justify-content: flex-end;
+  }
   .mui-context,
   .mui-completions {
     list-style: none;
@@ -1963,5 +2015,82 @@
     gap: var(--mui-space-2);
     padding-block-start: var(--mui-space-2);
     border-block-start: 1px solid var(--mui-border-subtle);
+  }
+  .mui-plugin-settings,
+  .mui-settings-object,
+  .mui-settings-array {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mui-space-2);
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-inline-size: 0;
+  }
+  .mui-settings-object,
+  .mui-settings-array {
+    padding: var(--mui-space-2);
+    border: 1px solid var(--mui-border-subtle);
+    border-radius: var(--mui-control-radius);
+  }
+  .mui-settings-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .mui-settings-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--mui-text);
+  }
+  .mui-settings-description {
+    color: var(--mui-muted);
+    font-size: 12px;
+  }
+  .mui-settings-input {
+    min-block-size: var(--mui-control-height);
+    padding: 4px 8px;
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-input-surface);
+    color: var(--mui-text);
+    font: inherit;
+  }
+  .mui-settings-input:focus-visible {
+    outline: 2px solid var(--mui-focus);
+    outline-offset: 1px;
+  }
+  .mui-settings-checkbox {
+    align-self: flex-start;
+    inline-size: 16px;
+    block-size: 16px;
+  }
+  .mui-settings-json {
+    min-block-size: 80px;
+    font-family: var(--mui-font-family-mono);
+    font-size: 12px;
+  }
+  .mui-settings-items {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--mui-space-2);
+  }
+  .mui-settings-items > li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--mui-space-2);
+  }
+  .mui-settings-items > li > .mui-settings-field,
+  .mui-settings-items > li > .mui-settings-object,
+  .mui-settings-items > li > .mui-settings-array {
+    flex: 1 1 180px;
+  }
+  .mui-settings-actions {
+    display: flex;
+    justify-content: flex-end;
   }
 }

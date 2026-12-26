@@ -762,7 +762,7 @@ public sealed class FrontendOutputRendererTests
             string fragmentName,
             string? workspaceRoot,
             CancellationToken cancellationToken) =>
-            Task.FromResult<FrontendPluginSsrFragmentGrant?>(new FrontendPluginSsrFragmentGrant("test-grant", source));
+            Task.FromResult<FrontendPluginSsrFragmentGrant?>(new FrontendPluginSsrFragmentGrant("test-grant", source, "test-render"));
 
         public ValueTask PublishUiFormAsync(
             string pluginId,

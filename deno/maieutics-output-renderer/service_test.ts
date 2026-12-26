@@ -219,6 +219,7 @@ Deno.test("plugin-scoped Vue render gets an actor access closure backed by the h
     url: URL;
     authorization: string | null;
     grant: string | null;
+    render: string | null;
     call: ActorCall;
   }> = [];
   const fetchImpl: typeof fetch = (input, init) => {
@@ -230,6 +231,7 @@ Deno.test("plugin-scoped Vue render gets an actor access closure backed by the h
       url,
       authorization: new Headers(init?.headers).get("authorization"),
       grant: new Headers(init?.headers).get("x-maieutics-actor-grant"),
+      render: new Headers(init?.headers).get("x-maieutics-actor-render"),
       call,
     });
     return Promise.resolve(actorValueResult(84));
@@ -257,6 +259,8 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
+        actorWorkspaceRoot: "/workspace/demo",
         replyId: "reply-actor",
         replyOnce: [],
       }),
@@ -268,8 +272,10 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
   assertEquals(payload.replyOnce, ["load"]);
   assertEquals(calls.length, 1);
   assertEquals(calls[0].url.pathname, "/v1/plugins/demo/actor-calls");
+  assertEquals(calls[0].url.searchParams.get("workspaceRoot"), "/workspace/demo");
   assertEquals(calls[0].authorization, "Bearer host-token");
   assertEquals(calls[0].grant, "test-grant");
+  assertEquals(calls[0].render, "test-render");
   assertEquals(calls[0].call.header.specifier, "@acme/demo");
   assertEquals(calls[0].call.header.actor, "ui");
   assertEquals(calls[0].call.header.method, "double");
@@ -286,6 +292,7 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-actor",
         replyOnce: ["load"],
       }),
@@ -296,6 +303,42 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
   assertStringIncludes(repeatedPayload.html, "waiting");
   assertEquals(repeatedPayload.replyOnce, undefined);
   assertEquals(calls.length, 1);
+});
+
+Deno.test("invalid Actor binding fields are rejected before rendering", async () => {
+  using renderer = await createOutputRenderer();
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: () => Promise.resolve(actorVoidResult()),
+  });
+  const source = "<template><p>passive</p></template>";
+  const request = (overrides: Record<string, unknown>) =>
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "actor-binding",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        actorGrant: "test-grant",
+        actorRenderId: "test-render",
+        ...overrides,
+      }),
+    });
+  for (
+    const overrides of [
+      { actorRenderId: undefined },
+      { actorRenderId: "bad/id" },
+      { actorWorkspaceRoot: "/workspace/demo\0bad" },
+      { actorPluginId: undefined },
+      { actorPluginId: "-bad" },
+    ]
+  ) {
+    assertEquals((await handler(request(overrides))).status, 400);
+  }
 });
 
 Deno.test("completed reply hooks are reported when template rendering fails", async () => {
@@ -328,6 +371,7 @@ onReplyServerOnce('load', async () => { await ui.double(21); count.value++; });
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-failure",
         replyOnce,
       }),
@@ -375,6 +419,7 @@ onReplyServerOnce('load', async () => {
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-error-code",
         replyOnce: [],
       }),
@@ -443,6 +488,7 @@ onReplyServerOnce('load', async () => {
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-values",
         replyOnce: [],
       }),
@@ -488,6 +534,7 @@ onReplyServerOnce('overflow', async () => { count.value++; });
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-capacity",
         replyOnce: completed,
       }),
@@ -534,6 +581,7 @@ const Child = defineComponent({
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-nested",
         replyOnce,
       }),
@@ -586,6 +634,7 @@ ${hang ? "onServerPrefetch(() => new Promise(() => {}));" : ""}
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-timeout",
         replyOnce,
       }),
@@ -638,6 +687,7 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.hold()); }
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
         actorGrant: "test-grant",
+        actorRenderId: "test-render",
         replyId: "reply-actor-timeout",
         replyOnce: [],
       }),

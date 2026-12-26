@@ -126,13 +126,21 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid render context.");
         if (pluginContext is { } trusted &&
             (trusted.PluginId is not { Length: > 0 and <= 128 } ||
+             !char.IsAsciiLetterOrDigit(trusted.PluginId[0]) ||
              trusted.PluginId.Any(character =>
                  !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-') ||
+             trusted.RenderId is not { Length: > 0 and <= 128 } ||
+             trusted.RenderId.Any(character =>
+                 !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_') ||
              trusted.GrantToken is not { Length: > 0 and <= 256 } ||
              trusted.GrantToken.Any(character =>
-                 !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')))
+                 !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_') ||
+             trusted.WorkspaceRoot is { } workspaceRoot &&
+             (workspaceRoot.Length is 0 or > 4096 || workspaceRoot.Contains('\0') ||
+              string.IsNullOrWhiteSpace(workspaceRoot))))
             throw new FrontendFailureException("invalid_request", "Invalid actor access grant.");
-        if (request.ActorPluginId is not null || request.ActorGrant is not null)
+        if (request.ActorPluginId is not null || request.ActorGrant is not null ||
+            request.ActorRenderId is not null || request.ActorWorkspaceRoot is not null)
             throw new FrontendFailureException("invalid_request", "Invalid actor access scope.");
         var template = kind == FrontendRenderKind.Template;
         var vue = kind is FrontendRenderKind.Vue or FrontendRenderKind.PluginFragment;
@@ -204,7 +212,9 @@ internal sealed class FrontendOutputRenderer(
                 ? request with
                 {
                     ActorPluginId = trustedContext.PluginId,
-                    ActorGrant = trustedContext.GrantToken
+                    ActorGrant = trustedContext.GrantToken,
+                    ActorRenderId = trustedContext.RenderId,
+                    ActorWorkspaceRoot = trustedContext.WorkspaceRoot
                 }
                 : request;
             using var message = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/{endpoint}");

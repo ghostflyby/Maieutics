@@ -16,7 +16,7 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
 - **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `ssrFragments`, `actorRequester`, `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
 - **`deno.json`** (package metadata and Deno runtime permissions): declares `name`, `imports`, and `permissions.default` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`). Exports in `deno.json` never start workers; only `maieutics.json` entrypoints do.
 - **Namespace**: Third-party plugin directory names cannot use the reserved `builtin:` prefix. Built-in plugins materialized by the kernel carry `builtin:<id>` identifiers (`builtin:agents-md`, `builtin:output-target`, `builtin:compaction`, `builtin:session-title`, `builtin:subagent-profiles`).
-- **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any change to entrypoints, capabilities, extensions, inspections, settingsSchema, toolResultTransformFailurePolicy, MCP servers, or Deno permissions changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
+- **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any declaration change — including entrypoints, dependencies, isolation, `ssrFragments`, `actorRequester`, capabilities, extensions, inspections, `settingsSchema`, `toolResultTransformFailurePolicy`, triggers, MCP servers, and Deno permissions — changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
 
 ---
 
@@ -69,6 +69,7 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
   "ssrFragments": {
     "card": "./ui/card.vue"
   },
+  "actorRequester": "main",
   "isolation": "worker",
   "triggers": []
 }
@@ -243,8 +244,11 @@ component Actor calls retain a stable `Error.code` such as `actor_grant_invalid`
 Fragment rendering requires a short-lived kernel-issued grant bound to the approved plugin
 declaration, fragment, active plugin generation and permitted targets (the plugin's own workers and
 its approved direct dependencies). The grant stays in the renderer adapter; the
-`/v1/plugins/{pluginId}/actor-calls` route requires it in addition to frontend authentication. It
-is revoked when the render ends and becomes stale on reload, disablement or approval withdrawal.
+`/v1/plugins/{pluginId}/actor-calls` route requires it together with the render's kernel-issued
+render identifier in addition to frontend authentication. Workspace-scoped renders also carry
+their workspace root on the callback so the workspace overlay that issued the grant validates it.
+The grant is revoked when the render ends and becomes stale on reload, disablement or approval
+withdrawal.
 A single-worker plugin uses that worker as the requester. A multi-worker plugin selects one
 explicitly with `"actorRequester": "<workerName>"` in `maieutics.json`; the declaration is
 reviewed and fingerprinted with the rest of the plugin declaration. A multi-worker plugin without

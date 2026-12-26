@@ -52,10 +52,11 @@ public sealed class FrontendRouteAuthenticationTests
             string? workspaceRoot,
             CancellationToken cancellationToken) =>
             Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName && Fragment is { } fragment
-                ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Source)
+                ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Source, "test-render")
                 : null);
         public Task<FrontendPluginActorResult> InvokePluginActorAsync(
             string grantToken,
+            string renderId,
             string routePluginId,
             string specifier,
             string actor,
@@ -63,10 +64,12 @@ public sealed class FrontendRouteAuthenticationTests
             int argumentCount,
             byte[] argumentsGraph,
             string? workspaceRoot,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(grantToken == "test-grant" && routePluginId == "demo"
-                ? ActorResult
-                : new FrontendPluginActorResult("void", null));
+            CancellationToken cancellationToken)
+        {
+            if (grantToken != "test-grant" || renderId != "test-render" || routePluginId != "demo")
+                throw new FrontendFailureException("actor_grant_invalid", "Actor access grant is unavailable.");
+            return Task.FromResult(ActorResult);
+        }
         public ValueTask PublishUiFormAsync(string pluginId, string? workspaceRoot, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
@@ -120,6 +123,7 @@ public sealed class FrontendRouteAuthenticationTests
         using var client = fixture.Client;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
         client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorGrantHeader, "test-grant");
+        client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorRenderHeader, "test-render");
         using var content = ActorCallContent();
         using var response = await client.PostAsync(
             "/v1/plugins/demo/actor-calls", content, TestContext.Current.CancellationToken);
@@ -142,6 +146,7 @@ public sealed class FrontendRouteAuthenticationTests
         using var client = fixture.Client;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
         client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorGrantHeader, "test-grant");
+        client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorRenderHeader, "test-render");
         using var content = JsonContent.Create(new
         {
             specifier = "@acme/demo",
@@ -172,6 +177,26 @@ public sealed class FrontendRouteAuthenticationTests
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal(
             "actor_grant_required",
+            (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+            .GetProperty("code").GetString());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginActorRouteRejectsAGrantFromAnotherRender()
+    {
+        await using var fixture = await FrontendFixture.StartAsync(
+            TestContext.Current.CancellationToken,
+            new PageSurface("http://127.0.0.1:1/") { ActorResult = new("value", [1]) });
+        using var client = fixture.Client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorGrantHeader, "test-grant");
+        client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorRenderHeader, "other-render");
+        using var content = ActorCallContent();
+        using var response = await client.PostAsync(
+            "/v1/plugins/demo/actor-calls", content, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(
+            "actor_grant_invalid",
             (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
             .GetProperty("code").GetString());
     }

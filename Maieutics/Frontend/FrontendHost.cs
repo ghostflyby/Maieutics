@@ -789,8 +789,16 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 throw new FrontendFailureException(
                     "actor_grant_required",
                     "Actor access requires an active fragment grant.");
+            var renderId = context.Request.Headers[PluginFragmentRenderer.ActorRenderHeader].ToString();
+            if (renderId.Length is 0 or > 128 ||
+                renderId.Any(character =>
+                    !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+                throw new FrontendFailureException(
+                    "actor_grant_invalid",
+                    "Actor access requires an active fragment render.");
             var value = await _pluginSurface.InvokePluginActorAsync(
                 grant,
+                renderId,
                 pluginId,
                 specifier,
                 actor,

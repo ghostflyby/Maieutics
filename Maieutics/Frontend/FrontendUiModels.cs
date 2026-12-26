@@ -265,14 +265,16 @@ internal sealed record FrontendPluginSsrFragment(string Name, string Source);
 /// <summary>One kernel-issued render permit for an approved SSR fragment.</summary>
 internal sealed record FrontendPluginSsrFragmentGrant
 {
-    internal FrontendPluginSsrFragmentGrant(string token, string source)
+    internal FrontendPluginSsrFragmentGrant(string token, string source, string renderId)
     {
         Token = token;
         Source = source;
+        RenderId = renderId;
     }
 
     internal string Token { get; }
     internal string Source { get; }
+    internal string RenderId { get; }
 }
 
 /// <summary>One binary Actor result: void or a binary-graph encoded value.</summary>
@@ -354,6 +356,7 @@ internal interface IFrontendPluginSurface
     /// <summary>Performs one Actor value call under a fragment grant.</summary>
     Task<FrontendPluginActorResult> InvokePluginActorAsync(
         string grantToken,
+        string renderId,
         string routePluginId,
         string specifier,
         string actor,

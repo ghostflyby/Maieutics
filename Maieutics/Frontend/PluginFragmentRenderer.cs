@@ -6,19 +6,24 @@ internal sealed class PluginFragmentRenderer(
     FrontendOutputRenderer outputRenderer)
 {
     internal const string ActorGrantHeader = "X-Maieutics-Actor-Grant";
+    internal const string ActorRenderHeader = "X-Maieutics-Actor-Render";
 
     /// <summary>Kernel-issued Actor authority for one approved fragment render. The fragment
     /// renderer constructs it after resolving the declaration and receiving a live grant.</summary>
     internal sealed class TrustedPluginContext
     {
-        internal TrustedPluginContext(string pluginId, string grantToken)
+        internal TrustedPluginContext(string pluginId, string renderId, string grantToken, string? workspaceRoot)
         {
             PluginId = pluginId;
+            RenderId = renderId;
             GrantToken = grantToken;
+            WorkspaceRoot = workspaceRoot;
         }
 
         internal string PluginId { get; }
+        internal string RenderId { get; }
         internal string GrantToken { get; }
+        internal string? WorkspaceRoot { get; }
     }
 
     internal async Task<FrontendRenderedMarkdown> RenderAsync(
@@ -46,7 +51,7 @@ internal sealed class PluginFragmentRenderer(
                     ReplyId: replyId),
                 cancellationToken,
                 FrontendRenderKind.PluginFragment,
-                new TrustedPluginContext(pluginId, grant.Token)).ConfigureAwait(false);
+                new TrustedPluginContext(pluginId, grant.RenderId, grant.Token, workspaceRoot)).ConfigureAwait(false);
         }
         finally
         {

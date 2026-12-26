@@ -186,11 +186,10 @@ Markdown, assistant, template and Vue request shapes.
   dependencies. Check the active owner again after asynchronous startup. Reject the call
   if the original generation has retired, even if a replacement uses the same plugin ID.
 - Let the plugin host resolve the owner and enforce same-plugin or approved direct dependency
-  access at dispatch. Keep the kernel approval check. Move requester selection out of
-  `Workers.FirstOrDefault()`. Use the sole worker by default, require an explicit approved
-  requester for ambiguous multi-worker plugins, and support static rendering without any
-  worker. The multi-worker declaration is `"actorRequester": "<workerName>"` in `maieutics.json`;
-  it joins the declaration review and fingerprint.
+  access at dispatch. Keep the kernel approval check. Select the requester from
+  `"actorRequester": "<workerName>"` when declared, otherwise use the sole worker; never fall back
+  to an arbitrary worker of a multi-worker plugin. Support static rendering without any worker.
+  The requester declaration joins the declaration review and fingerprint.
 - Keep ordinary assistant output, restored snapshots and ungranted browser mounts free of
   plugin authority. A new browser mount needs its own grant. Never reuse an SSR grant.
 

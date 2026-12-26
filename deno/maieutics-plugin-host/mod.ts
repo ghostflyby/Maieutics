@@ -315,8 +315,11 @@ async function main(): Promise<void> {
           const actorErrorCode = payload.extensionPoint === "__maieuticsActorCall"
             ? error.name === "ActorArgumentError"
               ? "actor_invalid_argument"
-              : error.name === "ActorResultEncodingError"
+              : error.name === "ActorResultEncodingError" ||
+                  error.name === "ActorResultDecodingError"
               ? "actor_result_encoding"
+              : error.name === "ActorGrantInvalidError"
+              ? "actor_grant_invalid"
               : undefined
             : undefined;
           const code = typeof errorCode === "string" &&
@@ -426,12 +429,16 @@ async function main(): Promise<void> {
       const errorCode = (error as Error & { code?: unknown }).code;
       const code = typeof errorCode === "string" &&
           (KNOWN_CAPABILITY_ERROR_CODES.has(errorCode) ||
-            errorCode === "actor_invalid_argument" || errorCode === "actor_result_encoding")
+            errorCode === "actor_invalid_argument" || errorCode === "actor_result_encoding" ||
+            errorCode === "actor_grant_invalid")
         ? errorCode
         : error.name === "ActorArgumentError"
         ? "actor_invalid_argument"
-        : error.name === "ActorResultEncodingError"
+        : error.name === "ActorResultEncodingError" ||
+            error.name === "ActorResultDecodingError"
         ? "actor_result_encoding"
+        : error.name === "ActorGrantInvalidError"
+        ? "actor_grant_invalid"
         : "host_invoke_failed";
       sendActorInvokeError(correlationId, code, error.message);
     });

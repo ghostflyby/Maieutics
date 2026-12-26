@@ -209,6 +209,93 @@ Deno.test("cancelling an Actor bridge call aborts its pending dispatch", async (
   }
 });
 
+function fileExists(path: string): boolean {
+  try {
+    Deno.statSync(path);
+    return true;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return false;
+    throw error;
+  }
+}
+
+Deno.test("Actor bridge refuses dispatch when a reload retires its worker during startup", async () => {
+  const root = Deno.makeTempDirSync();
+  const plugin = writePlugin(
+    root,
+    "startup-retired",
+    `${sdkImport()}
+    export const card = defineActor({
+      touch() {
+        Deno.writeTextFileSync(${JSON.stringify(`${root}/dispatched`)}, "ran");
+        return 1;
+      },
+    });
+    `,
+  );
+  const config = pluginConfig(plugin);
+  config.permissions.write = [plugin.rootDir];
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [config],
+  });
+  try {
+    const pending = host.invoke(
+      "startup-retired",
+      "./main",
+      "__maieuticsActorCall",
+      actorBridgeRequest("@maieutics/startup-retired/main", "card", "touch", [], "retired-1"),
+    );
+    const stopped = host.stop("startup-retired", "./main");
+    const error = await assertRejects(() => pending, Error);
+    assertEquals(error.name, "ActorGrantInvalidError");
+    await stopped;
+    assertEquals(fileExists(`${root}/dispatched`), false);
+  } finally {
+    host.dispose();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("Actor bridge refuses dispatch when cancellation arrives before worker startup", async () => {
+  const root = Deno.makeTempDirSync();
+  const plugin = writePlugin(
+    root,
+    "startup-cancelled",
+    `${sdkImport()}
+    export const card = defineActor({
+      touch() {
+        Deno.writeTextFileSync(${JSON.stringify(`${root}/dispatched-cancel`)}, "ran");
+        return 1;
+      },
+    });
+    `,
+  );
+  const config = pluginConfig(plugin);
+  config.permissions.write = [plugin.rootDir];
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [config],
+  });
+  try {
+    const pending = host.invoke(
+      "startup-cancelled",
+      "./main",
+      "__maieuticsActorCall",
+      actorBridgeRequest("@maieutics/startup-cancelled/main", "card", "touch", [], "cancelled-1"),
+    );
+    host.cancelInvoke("startup-cancelled", "./main", "cancelled-1");
+    const error = await assertRejects(() => pending, Error);
+    assertEquals(fileExists(`${root}/dispatched-cancel`), false);
+    assert(error.name.length > 0);
+  } finally {
+    host.dispose();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
 Deno.test("Actor bridge reports void, null and unsupported result outcomes", async () => {
   const root = Deno.makeTempDirSync();
   const plugin = writePlugin(

@@ -14,8 +14,9 @@ internal sealed record PluginDeclarationReviewItem(string Kind, string Name, str
 /// <remarks>
 ///     The fingerprint covers declarations only — never module code — so editing an approved
 ///     plugin's source keeps its approval, while any change to entrypoints, permissions,
-///     dependencies, isolation, capabilities, extensions, data entries, MCP servers, triggers,
-///     or content observation revokes it. Canonicalization follows the
+///     dependencies, isolation, SSR fragments, actor requester, capabilities, extensions, data
+///     entries, MCP servers, triggers, settings schema, or content observation revokes it.
+///     Canonicalization follows the
 ///     <see cref="Mcp.McpServerDefinition.CreateGenerationKey" /> style (fixed field order,
 ///     Ordinal-sorted lists, length-prefixed UTF-8 into SHA-256), and embedded JSON data is
 ///     canonicalized recursively so formatting-only manifest edits do not revoke approval.

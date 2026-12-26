@@ -18,7 +18,8 @@ public sealed class PluginRegistryDiscoveryTests
         {
           "isolation": "auto",
           "dependencies": ["base"],
-          "entrypoints": { "main": ["./mod.ts"] }
+          "entrypoints": { "main": ["./mod.ts"] },
+          "actorRequester": "main"
         }
         """;
 
@@ -45,6 +46,7 @@ public sealed class PluginRegistryDiscoveryTests
         Assert.Equal("https://jsr.io/@acme/widget/1.0.0/mod.ts", item.EntryUrl);
         Assert.Equal("jsr:@std/bytes@1", Assert.Single(descriptor.Imports).Value);
         Assert.Equal(["./"], descriptor.Permissions.Read.Values);
+        Assert.Equal("main", descriptor.ActorRequester);
     }
 
     [Fact]
@@ -64,6 +66,25 @@ public sealed class PluginRegistryDiscoveryTests
         Assert.Equal(packageDir, descriptor.RootDirectory);
         Assert.StartsWith("file://", descriptor.Workers[0].EntryUrl);
         Assert.EndsWith("/mod.ts", descriptor.Workers[0].EntryUrl);
+        Assert.Equal("main", descriptor.ActorRequester);
+    }
+
+    [Fact]
+    public void RejectsAnUnknownRegistryActorRequester()
+    {
+        var packageDir = Path.Combine(Path.GetTempPath(), $"mc-npm-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(packageDir);
+        File.WriteAllText(Path.Combine(packageDir, "deno.json"), DenoJson);
+        File.WriteAllText(
+            Path.Combine(packageDir, "maieutics.json"),
+            """{ "entrypoints": { "main": ["./mod.ts"] }, "actorRequester": "other" }""");
+        var diagnostics = new List<string>();
+
+        var descriptor = PluginRegistryDiscovery.TryLoadFromPackageDir(
+            "@acme/widget", "npm:@acme/widget@1.0.0", packageDir, diagnostics);
+
+        Assert.Null(descriptor);
+        Assert.Contains("actorRequester", Assert.Single(diagnostics));
     }
 
     [Fact]

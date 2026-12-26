@@ -101,6 +101,9 @@ internal static class PluginRegistryDiscovery
                 return null;
             }
 
+            if (!TryReadActorRequester(
+                    pluginManifest.ActorRequester, workers, value, diagnostics, out var actorRequester))
+                return null;
             var resolvedVersion = ReadJsonField(denoJsonLocal, "version")?.Trim();
             var effectiveVersion = !string.IsNullOrWhiteSpace(resolvedVersion) ? resolvedVersion : version;
 
@@ -120,7 +123,8 @@ internal static class PluginRegistryDiscovery
                 [],
                 InspectionsContentReadAll: false)
             {
-                RegistryModuleIdentity = PluginModuleIdentity.ForJsr(packageName, effectiveVersion)
+                RegistryModuleIdentity = PluginModuleIdentity.ForJsr(packageName, effectiveVersion),
+                ActorRequester = actorRequester
             };
         }
         catch (Exception exception) when (exception is JsonException or IOException)
@@ -213,6 +217,9 @@ internal static class PluginRegistryDiscovery
                 return null;
             }
 
+            if (!TryReadActorRequester(
+                    pluginManifest.ActorRequester, workers, value, diagnostics, out var actorRequester))
+                return null;
             var version = resolvedVersion
                           ?? ReadJsonField(Path.Combine(packageDir, "package.json"), "version")
                           ?? ReadJsonField(denoJsonPath, "version");
@@ -232,7 +239,8 @@ internal static class PluginRegistryDiscovery
                 [],
                 InspectionsContentReadAll: false)
             {
-                RegistryModuleIdentity = registryIdentity
+                RegistryModuleIdentity = registryIdentity,
+                ActorRequester = actorRequester
             };
         }
         catch (Exception exception) when (exception is JsonException or IOException)
@@ -240,6 +248,23 @@ internal static class PluginRegistryDiscovery
             diagnostics.Add($"Registry discovery: '{value}' manifests are unreadable: {exception.Message}");
             return null;
         }
+    }
+
+    private static bool TryReadActorRequester(
+        string? declared,
+        IReadOnlyList<PluginWorkerDescriptor> workers,
+        string value,
+        List<string> diagnostics,
+        out string? actorRequester)
+    {
+        actorRequester = declared;
+        if (declared is null) return true;
+        if (workers.Any(worker => string.Equals(worker.ExportName, declared, StringComparison.Ordinal)))
+            return true;
+        diagnostics.Add(
+            $"Registry discovery: '{value}' declares an unknown actorRequester '{declared}'.");
+        actorRequester = null;
+        return false;
     }
 
     /// <summary>Registry packages have no root directory: relative read/write values

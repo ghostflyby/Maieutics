@@ -66,25 +66,43 @@ public sealed class PluginManifestTests
               "helper": ["./helper.ts"]
             } }
             """;
-        var baseline = LoadPlugin(deno, "{" + workers + "}");
-        var mainRequester = LoadPlugin(deno, "{" + workers + """, "actorRequester": "main" }""");
-        var helperRequester = LoadPlugin(deno, "{" + workers + """, "actorRequester": "helper" }""");
+        var directories = new List<string>();
+        try
+        {
+            PluginDescriptor Load(string maieuticsJson)
+            {
+                var directory = CreatePluginDirectory(deno, maieuticsJson);
+                directories.Add(directory);
+                Assert.True(PluginManifest.TryLoad(directory, out var descriptor, out var error), error);
+                return descriptor ?? throw new InvalidOperationException(error);
+            }
 
-        Assert.Null(baseline.ActorRequester);
-        Assert.Equal("main", mainRequester.ActorRequester);
-        Assert.Equal("helper", helperRequester.ActorRequester);
-        Assert.Contains(PluginDeclarationFingerprint.Describe(helperRequester),
-            item => item is { Kind: "actorRequester", Value: "helper" });
-        Assert.NotEqual(
-            PluginDeclarationFingerprint.Compute(baseline),
-            PluginDeclarationFingerprint.Compute(mainRequester));
-        Assert.NotEqual(
-            PluginDeclarationFingerprint.Compute(mainRequester),
-            PluginDeclarationFingerprint.Compute(helperRequester));
+            var baseline = Load("{" + workers + "}");
+            var mainRequester = Load("{" + workers + """, "actorRequester": "main" }""");
+            var helperRequester = Load("{" + workers + """, "actorRequester": "helper" }""");
 
-        var invalid = CreatePluginDirectory(deno, "{" + workers + """, "actorRequester": "missing" }""");
-        Assert.False(PluginManifest.TryLoad(invalid, out _, out var error));
-        Assert.Contains("actorRequester", error);
+            Assert.Null(baseline.ActorRequester);
+            Assert.Equal("main", mainRequester.ActorRequester);
+            Assert.Equal("helper", helperRequester.ActorRequester);
+            Assert.Contains(PluginDeclarationFingerprint.Describe(helperRequester),
+                item => item is { Kind: "actorRequester", Value: "helper" });
+            Assert.NotEqual(
+                PluginDeclarationFingerprint.Compute(baseline),
+                PluginDeclarationFingerprint.Compute(mainRequester));
+            Assert.NotEqual(
+                PluginDeclarationFingerprint.Compute(mainRequester),
+                PluginDeclarationFingerprint.Compute(helperRequester));
+
+            var invalid = CreatePluginDirectory(deno, "{" + workers + """, "actorRequester": "missing" }""");
+            directories.Add(invalid);
+            Assert.False(PluginManifest.TryLoad(invalid, out _, out var loadError));
+            Assert.Contains("actorRequester", loadError);
+        }
+        finally
+        {
+            foreach (var directory in directories)
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]

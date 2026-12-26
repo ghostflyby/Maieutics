@@ -103,6 +103,7 @@ public sealed class PluginHostInvokeTests
         deadline.CancelAfter(Deadline);
         var pluginsRoot = Path.Combine(Path.GetTempPath(), $"mc-actor-bridge-{Guid.NewGuid():N}");
         Directory.CreateDirectory(pluginsRoot);
+        string? approvalsPath = null;
         try
         {
             await File.WriteAllTextAsync(
@@ -132,10 +133,11 @@ public sealed class PluginHostInvokeTests
                 "<template><p>card</p></template>",
                 deadline.Token);
 
+            approvalsPath = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
             await using var harness = await CreateHarnessAsync(
                 pluginsRoot,
                 deadline.Token,
-                approvalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
+                approvalsPath: approvalsPath);
             var pluginId = Path.GetFileName(pluginsRoot);
             var fragment = await harness.Manager.GetSsrFragmentAsync(pluginId, "card", deadline.Token);
             Assert.NotNull(fragment);
@@ -159,6 +161,7 @@ public sealed class PluginHostInvokeTests
                 ReplControlJsonContext.Default.ReplEnvelope);
             var staleCall = harness.Manager.InvokeActorAsync(
                 staleGrant.Token,
+                staleGrant.RenderId,
                 pluginId,
                 "@maieutics/probe/main",
                 "math",
@@ -187,15 +190,27 @@ public sealed class PluginHostInvokeTests
             harness.Manager.HandleHostMessage(unrelatedRegistry);
             harness.Manager.RefreshPluginEnablement();
             var missingGrant = await harness.Manager.InvokeActorAsync(
-                "missing-grant", pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+                "missing-grant", "missing-render", pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             Assert.True(missingGrant.IsError);
             Assert.Equal("actor_grant_invalid", missingGrant.Code);
+            var wrongRender = await harness.Manager.InvokeActorAsync(
+                grant.Token, "other-render", pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+            Assert.True(wrongRender.IsError);
+            Assert.Equal("actor_grant_invalid", wrongRender.Code);
             var wrongTarget = await harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/other/main", "math", "double", 1, args, deadline.Token);
+                grant.Token, grant.RenderId, pluginId, "@maieutics/other/main", "math", "double", 1, args, deadline.Token);
             Assert.True(wrongTarget.IsError);
             Assert.Equal("actor_forbidden", wrongTarget.Code);
+            var otherGrant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
+            Assert.NotNull(otherGrant);
+            Assert.NotEqual(grant.RenderId, otherGrant.RenderId);
+            var substitutedGrant = await harness.Manager.InvokeActorAsync(
+                grant.Token, otherGrant.RenderId, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+            Assert.True(substitutedGrant.IsError);
+            Assert.Equal("actor_grant_invalid", substitutedGrant.Code);
             var call = harness.Manager.InvokeActorAsync(
                 grant.Token,
+                grant.RenderId,
                 pluginId,
                 "@maieutics/probe/main",
                 "math",
@@ -226,7 +241,7 @@ public sealed class PluginHostInvokeTests
             Assert.Equal("value", outcome.Kind);
             Assert.Equal(new byte[] { 42 }, outcome.ValueGraph);
             var nullCall = harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+                grant.Token, grant.RenderId, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             var (nullInvokeHeader, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
             QueueActorResult(
                 harness.Host,
@@ -238,7 +253,7 @@ public sealed class PluginHostInvokeTests
             Assert.Equal("value", nullOutcome.Kind);
             Assert.Equal(new byte[] { 0 }, nullOutcome.ValueGraph);
             var voidCall = harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+                grant.Token, grant.RenderId, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             var (voidInvokeHeader, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
             QueueActorResult(
                 harness.Host,
@@ -249,7 +264,7 @@ public sealed class PluginHostInvokeTests
             Assert.Equal("void", voidOutcome.Kind);
             Assert.Null(voidOutcome.ValueGraph);
             var malformedCall = harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+                grant.Token, grant.RenderId, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             var (malformedInvokeHeader, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
             QueueActorResult(
                 harness.Host,
@@ -260,13 +275,14 @@ public sealed class PluginHostInvokeTests
             Assert.Equal("actor_result_encoding", malformedOutcome.Code);
             harness.Manager.RevokeSsrFragmentGrant(grant.Token);
             var revoked = await harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+                grant.Token, grant.RenderId, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             Assert.True(revoked.IsError);
             Assert.Equal("actor_grant_invalid", revoked.Code);
         }
         finally
         {
             if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, recursive: true);
+            DeleteApprovalsFile(approvalsPath);
         }
     }
 
@@ -291,17 +307,20 @@ public sealed class PluginHostInvokeTests
             }
             """,
             deadline.Token);
+        string? approvalsPath = null;
         try
         {
+            approvalsPath = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
             await using var harness = await CreateHarnessAsync(
                 pluginsRoot,
                 deadline.Token,
-                approvalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
+                approvalsPath: approvalsPath);
             var pluginId = Path.GetFileName(pluginsRoot);
             var grant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
             Assert.NotNull(grant);
             var call = harness.Manager.InvokeActorAsync(
                 grant.Token,
+                grant.RenderId,
                 pluginId,
                 "@maieutics/probe/main",
                 "math",
@@ -320,10 +339,12 @@ public sealed class PluginHostInvokeTests
             var outcome = await call;
             Assert.False(outcome.IsError, outcome.Message);
             Assert.Equal("value", outcome.Kind);
+            Assert.Equal(new byte[] { 42 }, outcome.ValueGraph);
         }
         finally
         {
             if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, recursive: true);
+            DeleteApprovalsFile(approvalsPath);
         }
     }
 
@@ -347,12 +368,14 @@ public sealed class PluginHostInvokeTests
             }
             """,
             deadline.Token);
+        string? approvalsPath = null;
         try
         {
+            approvalsPath = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
             await using var harness = await CreateHarnessAsync(
                 pluginsRoot,
                 deadline.Token,
-                approvalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
+                approvalsPath: approvalsPath);
             var pluginId = Path.GetFileName(pluginsRoot);
             var fragment = await harness.Manager.GetSsrFragmentAsync(pluginId, "card", deadline.Token);
             Assert.NotNull(fragment);
@@ -361,6 +384,7 @@ public sealed class PluginHostInvokeTests
             Assert.NotNull(grant);
             var outcome = await harness.Manager.InvokeActorAsync(
                 grant.Token,
+                grant.RenderId,
                 pluginId,
                 "@maieutics/probe/main",
                 "math",
@@ -374,7 +398,14 @@ public sealed class PluginHostInvokeTests
         finally
         {
             if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, recursive: true);
+            DeleteApprovalsFile(approvalsPath);
         }
+    }
+
+    private static void DeleteApprovalsFile(string? approvalsPath)
+    {
+        if (!string.IsNullOrWhiteSpace(approvalsPath) && File.Exists(approvalsPath))
+            File.Delete(approvalsPath);
     }
 
     private static async Task<string> CreateActorPluginRootAsync(

@@ -8,30 +8,41 @@ internal static class MaieuticsCompatibilityConfiguration
         IReadOnlyList<string> args,
         string applicationBaseDirectory,
         string currentDirectory,
-        string applicationDataDirectory)
+        string applicationDataDirectory,
+        IReadOnlyDictionary<string, string?>? environmentVariables = null)
     {
+        var rawEnvironment = environmentVariables is null
+            ? MaieuticsConfigurationSources.ReadProcessEnvironment()
+            : new Dictionary<string, string?>(environmentVariables, StringComparer.OrdinalIgnoreCase);
+        Func<string, string?> getEnvironmentVariable = environmentVariables is null
+            ? Environment.GetEnvironmentVariable
+            : name => rawEnvironment.TryGetValue(name, out var value) ? value : null;
         var configurationFile = MaieuticsConfigurationFile.Resolve(
             args,
-            Environment.GetEnvironmentVariable,
+            getEnvironmentVariable,
             applicationBaseDirectory,
             currentDirectory,
             applicationDataDirectory);
         var builder = new ConfigurationBuilder();
-        if (configurationFile.Path is { } path)
-        {
-            if (!File.Exists(path))
+        MaieuticsConfigurationSources.AddSharedSources(
+            builder,
+            args,
+            configuration =>
             {
-                if (configurationFile.Required)
-                    throw new FileNotFoundException(
-                        "The selected Maieutics configuration file does not exist.", path);
-            }
-            else
-            {
-                builder.AddJsonFile(path, optional: false, reloadOnChange: false);
-            }
-        }
+                if (configurationFile.Path is not { } path) return;
+                if (!File.Exists(path))
+                {
+                    if (configurationFile.Required)
+                        throw new FileNotFoundException(
+                            "The selected Maieutics configuration file does not exist.", path);
+                    return;
+                }
 
-        builder.AddEnvironmentVariables();
+                configuration.AddJsonFile(path, optional: false, reloadOnChange: false);
+            },
+            getEnvironmentVariable,
+            configuration => configuration.AddInMemoryCollection(
+                MaieuticsConfigurationSources.NormalizeEnvironment(rawEnvironment)));
         var configuration = builder.Build();
         var options = new MaieuticsCompatibilityOptions();
         configuration.GetSection($"{MaieuticsOptions.SectionName}:Compatibility").Bind(options);

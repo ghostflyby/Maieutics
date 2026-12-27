@@ -1259,11 +1259,13 @@ public sealed class CompatibilityAdapterTests
             }
             """);
 
+        var environment = new Dictionary<string, string?>();
         var options = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
             ["install", "source", "--config", configPath],
             area.Path,
             area.Path,
-            Path.Combine(area.Path, "missing-app-data"));
+            Path.Combine(area.Path, "missing-app-data"),
+            environment);
         Assert.False(options.MarkdownAssets);
         Assert.False(options.ExternalPluginAdapters);
         Assert.True(options.ClaudeWorkspace.ReadOnlyAssets);
@@ -1272,9 +1274,71 @@ public sealed class CompatibilityAdapterTests
             ["install", "source"],
             Path.Combine(area.Path, "no-portable-config"),
             Path.Combine(area.Path, "no-portable-config"),
-            Path.Combine(area.Path, "missing-app-data"));
+            Path.Combine(area.Path, "missing-app-data"),
+            environment);
         Assert.True(defaults.MarkdownAssets);
         Assert.True(defaults.ExternalPluginAdapters);
+
+        var commandLineOverride = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+            ["--config", configPath, "--Maieutics:Compatibility:MarkdownAssets=true"],
+            area.Path,
+            area.Path,
+            Path.Combine(area.Path, "missing-app-data"),
+            environment);
+        Assert.True(commandLineOverride.MarkdownAssets);
+
+        var environmentOverride = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+            ["--config", configPath],
+            area.Path,
+            area.Path,
+            Path.Combine(area.Path, "missing-app-data"),
+            new Dictionary<string, string?>
+            {
+                ["Maieutics__Compatibility__MarkdownAssets"] = "true"
+            });
+        Assert.True(environmentOverride.MarkdownAssets);
+
+        var commandLineOverEnvironment = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+            ["--config", configPath, "--Maieutics:Compatibility:MarkdownAssets=false"],
+            area.Path,
+            area.Path,
+            Path.Combine(area.Path, "missing-app-data"),
+            new Dictionary<string, string?>
+            {
+                ["Maieutics__Compatibility__MarkdownAssets"] = "true"
+            });
+        Assert.False(commandLineOverEnvironment.MarkdownAssets);
+
+        var environmentSelectedFile = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+            ["update"],
+            Path.Combine(area.Path, "no-portable-config"),
+            Path.Combine(area.Path, "no-portable-config"),
+            Path.Combine(area.Path, "missing-app-data"),
+            new Dictionary<string, string?> { ["MAIEUTICS_CONFIG"] = configPath });
+        Assert.False(environmentSelectedFile.MarkdownAssets);
+    }
+
+    [Fact]
+    public void PluginCliInvocationSeparatesConfigurationOptions()
+    {
+        var update = PluginCliInvocation.Parse(["update", "--config", "/tmp/maieutics.json"]);
+        Assert.Equal("update", update.Command);
+        Assert.Empty(update.Positionals);
+        Assert.Equal(["--config", "/tmp/maieutics.json"], update.ConfigurationArguments);
+
+        var install = PluginCliInvocation.Parse(
+            ["install", "--config=/tmp/maieutics.json", "source", "--ref", "main"]);
+        Assert.Equal("install", install.Command);
+        Assert.Equal("source", Assert.Single(install.Positionals));
+        Assert.Equal("main", install.Reference);
+        Assert.Equal(["--config=/tmp/maieutics.json"], install.ConfigurationArguments);
+
+        var overrideInvocation = PluginCliInvocation.Parse(
+            ["update", "plugin-id", "--Maieutics:Compatibility:MarkdownAssets=true"]);
+        Assert.Equal("plugin-id", Assert.Single(overrideInvocation.Positionals));
+        Assert.Equal(
+            ["--Maieutics:Compatibility:MarkdownAssets=true"],
+            overrideInvocation.ConfigurationArguments);
     }
 
     [Fact]

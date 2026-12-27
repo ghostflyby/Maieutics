@@ -1112,15 +1112,78 @@ internal sealed class PluginInstallationManager
 internal sealed class PluginInstallException(string message, Exception? innerException = null)
     : Exception(message, innerException);
 
+internal sealed record PluginCliInvocation(
+    string Command,
+    IReadOnlyList<string> Positionals,
+    IReadOnlyList<string> ConfigurationArguments,
+    string? Reference)
+{
+    internal static PluginCliInvocation Parse(IReadOnlyList<string> args)
+    {
+        var positionals = new List<string>();
+        var configurationArguments = new List<string>();
+        string? reference = null;
+        for (var index = 0; index < args.Count; index++)
+        {
+            var argument = args[index];
+            if (Maieutics.Configuration.MaieuticsConfigurationSources.IsCommandLineOption(argument))
+            {
+                configurationArguments.Add(argument);
+                if (!argument.Contains('='))
+                {
+                    if (index + 1 >= args.Count)
+                        throw new PluginInstallException($"The option '{argument}' requires a value.");
+                    configurationArguments.Add(args[++index]);
+                }
+
+                continue;
+            }
+
+            if (argument == "--ref")
+            {
+                if (index + 1 >= args.Count)
+                    throw new PluginInstallException("The option '--ref' requires a value.");
+                reference = args[++index];
+                continue;
+            }
+
+            if (argument.StartsWith("--ref=", StringComparison.Ordinal))
+            {
+                reference = argument["--ref=".Length..];
+                continue;
+            }
+
+            positionals.Add(argument);
+        }
+
+        var command = positionals.Count > 0 ? positionals[0] : string.Empty;
+        var commandArgs = positionals.Count > 1 ? positionals.Skip(1).ToArray() : [];
+        return new PluginCliInvocation(command, commandArgs, configurationArguments, reference);
+    }
+}
+
 internal static class PluginCli
 {
+    private const string Usage =
+        "Usage: maieutics plugin <install <source> [--ref <ref>] | update [id] | remove <id>> [--config <path>]";
+
     internal static async Task<int> RunAsync(string[] args, CancellationToken cancellationToken)
     {
-        if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
+        PluginCliInvocation invocation;
+        try
         {
-            Console.Out.WriteLine(
-                "Usage: maieutics plugin <install <source> [--ref <ref>] | update [id] | remove <id>>");
-            return args.Length == 0 ? 2 : 0;
+            invocation = PluginCliInvocation.Parse(args);
+        }
+        catch (PluginInstallException exception)
+        {
+            Console.Error.WriteLine(exception.Message);
+            return 2;
+        }
+
+        if (invocation.Command.Length == 0 || invocation.Command is "help" or "--help" or "-h")
+        {
+            Console.Out.WriteLine(Usage);
+            return invocation.Command.Length == 0 ? 2 : 0;
         }
 
         var pluginsRoot = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGINS_ROOT") is
@@ -1141,7 +1204,7 @@ internal static class PluginCli
         try
         {
             compatibilityOptions = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
-                args,
+                invocation.ConfigurationArguments,
                 AppContext.BaseDirectory,
                 Directory.GetCurrentDirectory(),
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
@@ -1161,25 +1224,20 @@ internal static class PluginCli
             manifestVariables: manifestVariables);
         try
         {
-            switch (args[0])
+            switch (invocation.Command)
             {
-                case "install" when args.Length >= 2:
+                case "install" when invocation.Positionals.Count >= 1:
                 {
-                    string? reference = null;
-                    for (var index = 2; index < args.Length; index++)
-                    {
-                        if (args[index] == "--ref" && index + 1 < args.Length)
-                            reference = args[++index];
-                    }
-
-                    var result = await manager.InstallAsync(args[1], reference, cancellationToken).ConfigureAwait(false);
+                    var result = await manager.InstallAsync(
+                        invocation.Positionals[0], invocation.Reference, cancellationToken).ConfigureAwait(false);
                     Console.Out.WriteLine(result.Message);
                     return 0;
                 }
-                case "update":
+                case "update" when invocation.Positionals.Count <= 1:
                 {
-                    var results = await manager.UpdateAsync(args.Length >= 2 ? args[1] : null, cancellationToken)
-                        .ConfigureAwait(false);
+                    var results = await manager.UpdateAsync(
+                        invocation.Positionals.Count == 1 ? invocation.Positionals[0] : null,
+                        cancellationToken).ConfigureAwait(false);
                     foreach (var result in results)
                     {
                         Console.Out.WriteLine(result.Message);
@@ -1189,15 +1247,14 @@ internal static class PluginCli
 
                     return 0;
                 }
-                case "remove" when args.Length >= 2:
+                case "remove" when invocation.Positionals.Count == 1:
                 {
-                    var result = manager.Remove(args[1], cancellationToken);
+                    var result = manager.Remove(invocation.Positionals[0], cancellationToken);
                     Console.Out.WriteLine(result.Message);
                     return result.Removed ? 0 : 1;
                 }
                 default:
-                    Console.Error.WriteLine(
-                        "Usage: maieutics plugin <install <source> [--ref <ref>] | update [id] | remove <id>>");
+                    Console.Error.WriteLine(Usage);
                     return 2;
             }
         }

@@ -1,8 +1,9 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 
-namespace Maieutics.Plugins;
+namespace Maieutics.Compatibility;
 
 internal sealed record CompatibilityMarkdownCompilation(
     IReadOnlyList<PluginExtensionEntry> Extensions,
@@ -496,7 +497,7 @@ internal static class MarkdownAssetCompiler
             }
 
             if (document.Fields.ContainsKey("alwaysApply") &&
-                !document.Fields["alwaysApply"].TryGetBoolean(out var alwaysApply))
+                !document.Fields["alwaysApply"].TryGetBoolean(out _))
             {
                 diagnostics.Add($"{originFormat}: '{relativeFile}' alwaysApply must be a boolean; it was skipped.");
                 continue;

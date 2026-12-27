@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Maieutics.Plugins;
+namespace Maieutics.Compatibility;
 
 /// <summary>One parsed frontmatter value: a scalar, a boolean, or a sequence of scalars.</summary>
 internal sealed record FrontmatterValue(string? Scalar, IReadOnlyList<string>? Items)

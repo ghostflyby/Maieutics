@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Maieutics.Agent;
-using Maieutics.Configuration;
+using Maieutics.Compatibility;
 using Maieutics.Control;
 using Maieutics.Execution;
 using Maieutics.Permissions;
@@ -29,7 +29,6 @@ internal sealed partial class PluginHostManager
         string? FailureCode,
         string? Error,
         int? ExitCode,
-        bool TimedOut,
         string Stdout,
         string Stderr,
         JsonElement? Reply,
@@ -260,18 +259,6 @@ internal sealed partial class PluginHostManager
         return Directory.GetCurrentDirectory();
     }
 
-    private static bool TryResolveSessionId(Guid? value, out AgentSessionId sessionId)
-    {
-        if (value is { } guid && guid != Guid.Empty)
-        {
-            sessionId = new AgentSessionId(guid);
-            return true;
-        }
-
-        sessionId = default;
-        return false;
-    }
-
     private async Task<ExternalHookRunResult> RunExternalHookAsync(
         ExternalHookBinding binding,
         JsonElement payload,
@@ -280,7 +267,7 @@ internal sealed partial class PluginHostManager
         CancellationToken cancellationToken)
     {
         if (binding.Declaration.Type == "prompt")
-            return await RunExternalPromptHookAsync(binding, payload, workspaceRoot, cancellationToken)
+            return await RunExternalPromptHookAsync(binding, payload, cancellationToken)
                 .ConfigureAwait(false);
         return await RunExternalCommandHookAsync(binding, payload, workspaceRoot, sessionId, cancellationToken)
             .ConfigureAwait(false);
@@ -289,7 +276,6 @@ internal sealed partial class PluginHostManager
     private async Task<ExternalHookRunResult> RunExternalPromptHookAsync(
         ExternalHookBinding binding,
         JsonElement payload,
-        string workspaceRoot,
         CancellationToken cancellationToken)
     {
         var model = _modelCapabilities ??
@@ -324,8 +310,8 @@ internal sealed partial class PluginHostManager
                 : string.Empty;
             if (!TryParseJsonReply(text, out var reply, out var parseError))
                 return new ExternalHookRunResult(
-                    true, "prompt_hook_invalid_output", parseError, 0, false, text, string.Empty, null, true);
-            return new ExternalHookRunResult(false, null, null, 0, false, text, string.Empty, reply);
+                    true, "prompt_hook_invalid_output", parseError, 0, text, string.Empty, null, true);
+            return new ExternalHookRunResult(false, null, null, 0, text, string.Empty, reply);
         }
         catch (PluginCapabilityException exception)
         {
@@ -423,7 +409,7 @@ internal sealed partial class PluginHostManager
                 result.ExitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "timeout");
             if (result.TimedOut)
                 return new ExternalHookRunResult(
-                    true, "hook_timeout", "The external hook timed out.", null, true,
+                    true, "hook_timeout", "The external hook timed out.", null,
                     result.Stdout, result.Stderr, null);
             JsonElement? reply = null;
             var invalid = false;
@@ -434,7 +420,7 @@ internal sealed partial class PluginHostManager
             }
 
             return new ExternalHookRunResult(
-                false, null, null, result.ExitCode, false, result.Stdout, result.Stderr, reply, invalid);
+                false, null, null, result.ExitCode, result.Stdout, result.Stderr, reply, invalid);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -481,7 +467,7 @@ internal sealed partial class PluginHostManager
     }
 
     private static ExternalHookRunResult FailedExternalHook(string code, string error) =>
-        new(true, code, LimitText(error, 256), null, false, string.Empty, string.Empty, null);
+        new(true, code, LimitText(error, 256), null, string.Empty, string.Empty, null);
 
     private static bool TryParseJsonReply(string text, out JsonElement reply, out string error)
     {
@@ -525,7 +511,7 @@ internal sealed partial class PluginHostManager
     {
         if (run.Failed) return true;
         if (run.ExitCode == 2) return false;
-        return run.ReplyInvalid || run.ExitCode is int exitCode and not (0 or 2);
+        return run.ReplyInvalid || run.ExitCode is not (null or 0 or 2);
     }
 
     private static ExternalHookDecision ReadExternalDecision(ExternalHookRunResult run)

@@ -3,10 +3,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Maieutics.Execution;
+using Maieutics.Configuration;
 using Maieutics.Permissions;
+using Maieutics.Plugins;
 
-namespace Maieutics.Plugins;
+namespace Maieutics.Compatibility;
 
 internal sealed record PluginInstallResult(
     string PluginId,
@@ -15,7 +16,7 @@ internal sealed record PluginInstallResult(
     string? Fingerprint = null,
     bool Changed = true);
 
-internal sealed record PluginRemoveResult(string PluginId, string Message, bool Removed);
+internal sealed record PluginRemoveResult(string Message, bool Removed);
 
 /// <summary>Installs, updates, and removes managed plugins under the plugins root while
 /// maintaining the pinned <c>plugins.lock.json</c> under the Maieutics data root.</summary>
@@ -240,13 +241,12 @@ internal sealed class PluginInstallationManager
             if (oldEntry != initialEntry)
                 throw new PluginInstallException($"Plugin '{pluginId}' changed while it was being updated; retry.");
 
-            PluginDescriptor? oldDescriptor = null;
             string? oldFingerprint = null;
             PluginDeclarationReviewItem[] oldItems = [];
             if (Directory.Exists(target) &&
                 CompatibilityPluginAdapters.TryLoad(
                     target, _manifestVariables, _compatibilityOptions, allowStandalone: true,
-                    out _, out oldDescriptor, out _) && oldDescriptor is not null)
+                    out _, out var oldDescriptor, out _) && oldDescriptor is not null)
             {
                 oldFingerprint = PluginDeclarationFingerprint.Compute(oldDescriptor);
                 oldItems = PluginDeclarationFingerprint.Describe(oldDescriptor);
@@ -312,7 +312,7 @@ internal sealed class PluginInstallationManager
                 var message = changed
                     ? $"Updated plugin '{pluginId}'. Declarations changed; it is pending approval until re-approved with %plugin approve {pluginId}."
                     : $"Updated plugin '{pluginId}'. Declarations are unchanged; existing approval remains valid.";
-                return new PluginInstallResult(pluginId, message, diff, newFingerprint, true);
+                return new PluginInstallResult(pluginId, message, diff, newFingerprint);
             }
             catch
             {
@@ -333,7 +333,7 @@ internal sealed class PluginInstallationManager
         using var writeLock = AcquireWriteLock(cancellationToken);
         var lockFile = LoadLockFile(strict: true);
         if (!lockFile.Plugins.TryGetValue(pluginId, out var removed))
-            return new PluginRemoveResult(pluginId, $"No installed plugin matches '{pluginId}'.", false);
+            return new PluginRemoveResult($"No installed plugin matches '{pluginId}'.", false);
 
         var target = ManagedDirectory(pluginId);
         var identity = PluginModuleIdentity.ForLocalDirectory(target);
@@ -423,7 +423,7 @@ internal sealed class PluginInstallationManager
         }
 
         if (Directory.Exists(backup)) TryDeleteDirectory(backup);
-        return new PluginRemoveResult(pluginId, $"Removed plugin '{pluginId}' and revoked its approval.", true);
+        return new PluginRemoveResult($"Removed plugin '{pluginId}' and revoked its approval.", true);
     }
 
     private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(30);
@@ -584,7 +584,7 @@ internal sealed class PluginInstallationManager
 
     private SourceSpec ParseSource(string source, string? pinnedRef)
     {
-        var value = (source ?? string.Empty).Trim();
+        var value = source.Trim();
         if (value.Length == 0) throw new PluginInstallException("A plugin source is required.");
         if (value.StartsWith("jsr:", StringComparison.Ordinal))
         {
@@ -652,8 +652,8 @@ internal sealed class PluginInstallationManager
     private SourceSpec SourceFromLockedEntry(CompatibilityLockedPlugin entry)
     {
         if (entry.SourceUri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
-            Uri.TryCreate(entry.SourceUri, UriKind.Absolute, out var uri))
-            return new SourceSpec("local", entry.SourceUri, entry.PinnedRef) { };
+            Uri.TryCreate(entry.SourceUri, UriKind.Absolute, out _))
+            return new SourceSpec("local", entry.SourceUri, entry.PinnedRef);
         return ParseSource(entry.SourceUri, entry.PinnedRef);
     }
 
@@ -1128,7 +1128,7 @@ internal sealed record PluginCliInvocation(
         for (var index = 0; index < args.Count; index++)
         {
             var argument = args[index];
-            if (Maieutics.Configuration.MaieuticsConfigurationSources.IsCommandLineOption(argument))
+            if (MaieuticsConfigurationSources.IsCommandLineOption(argument))
             {
                 configurationArguments.Add(argument);
                 if (!argument.Contains('='))
@@ -1253,7 +1253,7 @@ internal static class PluginCli
         MaieuticsCompatibilityOptions compatibilityOptions;
         try
         {
-            compatibilityOptions = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+            compatibilityOptions = MaieuticsCompatibilityConfiguration.Resolve(
                 invocation.ConfigurationArguments,
                 AppContext.BaseDirectory,
                 Directory.GetCurrentDirectory(),

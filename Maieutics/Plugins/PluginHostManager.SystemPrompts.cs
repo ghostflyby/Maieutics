@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Compatibility;
 using Maieutics.Control;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;

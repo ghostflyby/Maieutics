@@ -1,4 +1,5 @@
 using Maieutics.Agent;
+using Maieutics.Compatibility;
 using Maieutics.Configuration;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;

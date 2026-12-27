@@ -1,8 +1,9 @@
 using System.Collections.Immutable;
-using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Maieutics.Agent;
+using Maieutics.Compatibility;
 using Maieutics.Configuration;
 using Maieutics.Execution;
 using Maieutics.Permissions;
@@ -10,6 +11,7 @@ using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
 using Maieutics.Prompts;
+using Maieutics.Testing;
 using Microsoft.Extensions.AI;
 using static Maieutics.Product.Tests.PluginProviderFixture;
 
@@ -54,7 +56,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task ClaudePluginAdapterCompilesAllAssetsDeterministically()
     {
-        using var area = Maieutics.Testing.TempArea.Create("claude-adapter");
+        using var area = TempArea.Create("claude-adapter");
         var root = area.Path;
         Directory.CreateDirectory(Path.Combine(root, ".claude-plugin"));
         Directory.CreateDirectory(Path.Combine(root, "commands"));
@@ -174,7 +176,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task UnmappableDenyListAndMatcherInvalidateDeclarations()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-fail-closed");
+        using var area = TempArea.Create("compat-fail-closed");
         var root = area.Path;
         Directory.CreateDirectory(Path.Combine(root, ".claude-plugin"));
         Directory.CreateDirectory(Path.Combine(root, "agents"));
@@ -223,7 +225,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task WorkspaceMarkdownAssetsCompileRulesGlobsAndPromptTemplate()
     {
-        using var area = Maieutics.Testing.TempArea.Create("workspace-assets");
+        using var area = TempArea.Create("workspace-assets");
         var root = area.Path;
         Directory.CreateDirectory(Path.Combine(root, ".agents", "commands"));
         Directory.CreateDirectory(Path.Combine(root, ".agents", "agents"));
@@ -335,7 +337,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task PluginInstallerInstallsUpdatesDiffsAndRemovesLocalPlugin()
     {
-        using var area = Maieutics.Testing.TempArea.Create("plugin-install");
+        using var area = TempArea.Create("plugin-install");
         var source = Path.Combine(area.Path, "source");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
@@ -386,8 +388,8 @@ public sealed class CompatibilityAdapterTests
     public async Task ExternalCommandHookRequiresSandboxAndFiltersContent()
     {
         RequireSimulatedHost();
-        using var pluginArea = Maieutics.Testing.TempArea.Create("external-hook-plugin");
-        using var workspaceArea = Maieutics.Testing.TempArea.Create("external-hook-workspace");
+        using var pluginArea = TempArea.Create("external-hook-plugin");
+        using var workspaceArea = TempArea.Create("external-hook-workspace");
         var sessionId = AgentSessionId.Create();
         var workspace = workspaceArea.Path;
         var pluginRoot = pluginArea.Path;
@@ -448,8 +450,8 @@ public sealed class CompatibilityAdapterTests
     public async Task UnsandboxedPlanningIsRefusedClosedForExternalHooks()
     {
         RequireSimulatedHost();
-        using var pluginArea = Maieutics.Testing.TempArea.Create("external-hook-unsandboxed");
-        using var workspaceArea = Maieutics.Testing.TempArea.Create("external-hook-unsandboxed-workspace");
+        using var pluginArea = TempArea.Create("external-hook-unsandboxed");
+        using var workspaceArea = TempArea.Create("external-hook-unsandboxed-workspace");
         var sessionId = AgentSessionId.Create();
         var pluginRoot = pluginArea.Path;
         await File.WriteAllTextAsync(Path.Combine(pluginRoot, "maieutics.json"),
@@ -559,7 +561,7 @@ public sealed class CompatibilityAdapterTests
     public async Task ForeignPluginRemainsInertUntilApprovedAndPromptHookRunsModelComplete()
     {
         RequireSimulatedHost();
-        using var pluginArea = Maieutics.Testing.TempArea.Create("compat-prompt-hook");
+        using var pluginArea = TempArea.Create("compat-prompt-hook");
         var root = pluginArea.Path;
         Directory.CreateDirectory(Path.Combine(root, ".claude-plugin"));
         Directory.CreateDirectory(Path.Combine(root, "hooks"));
@@ -597,7 +599,7 @@ public sealed class CompatibilityAdapterTests
         Assert.True(blocked.Allowed);
         var review = await harness.Manager.ForWorkspace(null).ReviewDeclarationAsync(pluginId, TestContext.Current.CancellationToken);
         Assert.NotNull(review);
-        Assert.Contains(review!.Proposed, static item => item.Kind == "compatibility" && item.Value == "claude-plugin");
+        Assert.Contains(review.Proposed, static item => item.Kind == "compatibility" && item.Value == "claude-plugin");
         Assert.Contains(review.Proposed, static item => item.Kind == "observation" && item.Name == "userInputRead");
         Assert.Contains(review.Proposed, static item => item.Kind == "capability" && item.Name == "model.complete");
         await harness.Manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken);
@@ -617,7 +619,7 @@ public sealed class CompatibilityAdapterTests
     public async Task WorkspaceAssetsFeedPromptTemplatesRulesAndSubagentProfiles()
     {
         RequireSimulatedHost();
-        using var workspaceArea = Maieutics.Testing.TempArea.Create("compat-workspace-manager");
+        using var workspaceArea = TempArea.Create("compat-workspace-manager");
         var workspace = workspaceArea.Path;
         Directory.CreateDirectory(Path.Combine(workspace, ".agents", "commands"));
         Directory.CreateDirectory(Path.Combine(workspace, ".agents", "agents"));
@@ -663,7 +665,8 @@ public sealed class CompatibilityAdapterTests
         var prompts = await harness.Manager.GetSystemPromptsAsync(
             context, (JsonElement?)null, TestContext.Current.CancellationToken);
         Assert.Contains(prompts, static prompt => prompt.Name == "style" && prompt.Content.Contains("Always use tabs."));
-        var registry = new SubagentProfileRegistry(() => harness.Manager);
+        var hostManager = harness.Manager;
+        var registry = new SubagentProfileRegistry(() => hostManager);
         Assert.Contains(registry.Snapshot(workspace),
             static profile => profile.Name == "reviewer" && profile.Source == "workspace:.agents");
     }
@@ -671,7 +674,7 @@ public sealed class CompatibilityAdapterTests
     [Fact]
     public void PromptPathExtractionNormalizesWorkspaceUrisAndLineSuffixes()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-paths");
+        using var area = TempArea.Create("compat-paths");
         var request = new AgentPromptComposeRequest(
             AgentSessionId.Create(), AgentRunKind.Root, [], AgentModelCapabilities.StreamingText, null, null)
         {
@@ -691,7 +694,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task FailedInstallAndUpdateLeavePreviousPluginStateIntact()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-install-rollback");
+        using var area = TempArea.Create("compat-install-rollback");
         var source = Path.Combine(area.Path, "source");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
@@ -745,14 +748,14 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task InstallerOwnsOnlyImportsItCreated()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-import-ownership");
+        using var area = TempArea.Create("compat-import-ownership");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
         var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
         Directory.CreateDirectory(pluginsRoot);
         var denoPath = Path.Combine(pluginsRoot, "deno.json");
         var hexKey = "@maieutics/jsr-" +
-                     Convert.ToHexStringLower(System.Text.Encoding.UTF8.GetBytes("@a/b"));
+                     Convert.ToHexStringLower(Encoding.UTF8.GetBytes("@a/b"));
         await File.WriteAllTextAsync(denoPath,
             new JsonObject
             {
@@ -789,7 +792,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task LegacyJsrLockfileRemovalCleansOnlyMatchingImport()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-legacy-jsr");
+        using var area = TempArea.Create("compat-legacy-jsr");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
         var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
@@ -835,7 +838,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task JsrImportsAreUnambiguousAndRemovalKeepsUserAliases()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-jsr");
+        using var area = TempArea.Create("compat-jsr");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var manager = new PluginInstallationManager(
             pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"),
@@ -868,7 +871,7 @@ public sealed class CompatibilityAdapterTests
     [Fact]
     public void WorkspaceAssetCacheScopesExtensionsAndRefreshesRecommendations()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-cache");
+        using var area = TempArea.Create("compat-cache");
         var workspace = area.Path;
         var rules = Path.Combine(workspace, ".agents", "rules");
         Directory.CreateDirectory(rules);
@@ -892,7 +895,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task ConcurrentInstallsPreserveBothLockEntries()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-concurrent-install");
+        using var area = TempArea.Create("compat-concurrent-install");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
         var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
@@ -951,7 +954,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task ConcurrentUpdatesRejectStaleCommit()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-concurrent-update");
+        using var area = TempArea.Create("compat-concurrent-update");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
         var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
@@ -1031,7 +1034,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task McpVariableInterpolationFingerprintMatchesDiscovery()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-mcp-variables");
+        using var area = TempArea.Create("compat-mcp-variables");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var source = Path.Combine(area.Path, "demo");
         Directory.CreateDirectory(Path.Combine(source, ".claude-plugin"));
@@ -1067,7 +1070,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task RemoveRejectsUnusableApprovalStore()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-remove-approvals");
+        using var area = TempArea.Create("compat-remove-approvals");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
         var source = Path.Combine(area.Path, "alpha");
@@ -1088,7 +1091,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task PermanentLockErrorFailsWithoutRetrying()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-lock-permanent");
+        using var area = TempArea.Create("compat-lock-permanent");
         var fileAsParent = Path.Combine(area.Path, "not-a-directory");
         await File.WriteAllTextAsync(fileAsParent, "x", TestContext.Current.CancellationToken);
         var manager = new PluginInstallationManager(
@@ -1105,7 +1108,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task LockWaitHonorsCancellation()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-lock-cancel");
+        using var area = TempArea.Create("compat-lock-cancel");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         Directory.CreateDirectory(pluginsRoot);
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
@@ -1123,7 +1126,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task FailedInstallDoesNotRollbackAnotherInstall()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-rollback-other-install");
+        using var area = TempArea.Create("compat-rollback-other-install");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
         var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
@@ -1154,7 +1157,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task InstallFingerprintMatchesDiscoveredDescriptor()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-install-fingerprint");
+        using var area = TempArea.Create("compat-install-fingerprint");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var source = Path.Combine(area.Path, "native");
         await WriteNativePluginAsync(source, "export const version = 1;", TestContext.Current.CancellationToken);
@@ -1174,7 +1177,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task WorkerCodeOnlyUpdatePreservesDeclarationFingerprint()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-update-fingerprint");
+        using var area = TempArea.Create("compat-update-fingerprint");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var source = Path.Combine(area.Path, "native");
         await WriteNativePluginAsync(source, "export const version = 1;", TestContext.Current.CancellationToken);
@@ -1210,7 +1213,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task FailedRemovalLeavesRetryableStateAndReportsFailure()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-remove-failure");
+        using var area = TempArea.Create("compat-remove-failure");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var source = Path.Combine(area.Path, "alpha");
         await WriteNativePluginAsync(source, "export const alpha = 1;", TestContext.Current.CancellationToken);
@@ -1244,7 +1247,7 @@ public sealed class CompatibilityAdapterTests
     [Fact]
     public void CompatibilityConfigurationResolvesHostSources()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-config-resolution");
+        using var area = TempArea.Create("compat-config-resolution");
         var configPath = Path.Combine(area.Path, "maieutics.json");
         File.WriteAllText(configPath,
             """
@@ -1259,8 +1262,8 @@ public sealed class CompatibilityAdapterTests
             }
             """);
 
-        var environment = new Dictionary<string, string?>();
-        var options = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+        var environment = ImmutableDictionary<string, string?>.Empty;
+        var options = MaieuticsCompatibilityConfiguration.Resolve(
             ["install", "source", "--config", configPath],
             area.Path,
             area.Path,
@@ -1270,7 +1273,7 @@ public sealed class CompatibilityAdapterTests
         Assert.False(options.ExternalPluginAdapters);
         Assert.True(options.ClaudeWorkspace.ReadOnlyAssets);
 
-        var defaults = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+        var defaults = MaieuticsCompatibilityConfiguration.Resolve(
             ["install", "source"],
             Path.Combine(area.Path, "no-portable-config"),
             Path.Combine(area.Path, "no-portable-config"),
@@ -1279,7 +1282,7 @@ public sealed class CompatibilityAdapterTests
         Assert.True(defaults.MarkdownAssets);
         Assert.True(defaults.ExternalPluginAdapters);
 
-        var commandLineOverride = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+        var commandLineOverride = MaieuticsCompatibilityConfiguration.Resolve(
             ["--config", configPath, "--Maieutics:Compatibility:MarkdownAssets=true"],
             area.Path,
             area.Path,
@@ -1287,7 +1290,7 @@ public sealed class CompatibilityAdapterTests
             environment);
         Assert.True(commandLineOverride.MarkdownAssets);
 
-        var environmentOverride = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+        var environmentOverride = MaieuticsCompatibilityConfiguration.Resolve(
             ["--config", configPath],
             area.Path,
             area.Path,
@@ -1298,7 +1301,7 @@ public sealed class CompatibilityAdapterTests
             });
         Assert.True(environmentOverride.MarkdownAssets);
 
-        var commandLineOverEnvironment = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+        var commandLineOverEnvironment = MaieuticsCompatibilityConfiguration.Resolve(
             ["--config", configPath, "--Maieutics:Compatibility:MarkdownAssets=false"],
             area.Path,
             area.Path,
@@ -1309,7 +1312,7 @@ public sealed class CompatibilityAdapterTests
             });
         Assert.False(commandLineOverEnvironment.MarkdownAssets);
 
-        var environmentSelectedFile = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+        var environmentSelectedFile = MaieuticsCompatibilityConfiguration.Resolve(
             ["update"],
             Path.Combine(area.Path, "no-portable-config"),
             Path.Combine(area.Path, "no-portable-config"),
@@ -1344,7 +1347,7 @@ public sealed class CompatibilityAdapterTests
     [Fact(Timeout = 60_000)]
     public async Task NonDefaultCompatibilityOptionsKeepMarkdownEditsOutOfFingerprint()
     {
-        using var area = Maieutics.Testing.TempArea.Create("compat-markdown-disabled");
+        using var area = TempArea.Create("compat-markdown-disabled");
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var source = Path.Combine(area.Path, "native");
         await WriteNativePluginAsync(source, "export const version = 1;", TestContext.Current.CancellationToken);

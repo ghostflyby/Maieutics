@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Maieutics.Plugins;
+namespace Maieutics.Compatibility;
 
 internal sealed record CompatibilityPromptArgument(
     string Name,

@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace Maieutics.Plugins;
+namespace Maieutics.Compatibility;
 
 /// <summary>The canonical Maieutics tool identities one foreign tool alias maps to.</summary>
 internal sealed record ToolAliasResolution(

@@ -1,8 +1,9 @@
-using System.Collections.Concurrent;
 using System.Text;
+using Maieutics.Execution;
+using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 
-namespace Maieutics.Plugins;
+namespace Maieutics.Compatibility;
 
 internal sealed record WorkspaceCompatibilityAssetSet(
     IReadOnlyList<PluginDescriptor> Descriptors,
@@ -38,7 +39,7 @@ internal static class WorkspaceCompatibilityAssets
         string normalizedRoot;
         try
         {
-            normalizedRoot = Maieutics.Execution.WorkspacePaths.Normalize(workspaceRoot);
+            normalizedRoot = WorkspacePaths.Normalize(workspaceRoot);
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -274,8 +275,8 @@ internal static class WorkspaceCompatibilityAssets
     internal const string ClaudeWorkspaceHooksPluginId = "workspace:.claude-hooks";
 
     internal static string WorkspaceHooksApprovalIdentity(string workspaceRoot) =>
-        "workspace-claude-hooks:" + Maieutics.Execution.WorkspacePaths.HashKey(
-            Maieutics.Execution.WorkspacePaths.Normalize(workspaceRoot));
+        "workspace-claude-hooks:" + WorkspacePaths.HashKey(
+            WorkspacePaths.Normalize(workspaceRoot));
 
     internal static IReadOnlyList<PluginRecommendation> ReadRecommendations(string? workspaceRoot)
     {

@@ -1,4 +1,5 @@
 using Maieutics;
+using Maieutics.Compatibility;
 using Maieutics.Plugins;
 
 if (args.Length > 0 && string.Equals(args[0], "plugin", StringComparison.Ordinal))

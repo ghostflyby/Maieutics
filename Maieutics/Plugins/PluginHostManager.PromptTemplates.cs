@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Compatibility;
 using Maieutics.Control;
 using Maieutics.Plugins.Contributions;
 using Microsoft.Extensions.Logging;

@@ -1,3 +1,4 @@
+using Maieutics.Compatibility;
 using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;

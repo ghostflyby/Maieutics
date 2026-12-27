@@ -1,11 +1,11 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Maieutics.Control;
 using Maieutics.Mcp;
 using Maieutics.Permissions;
+using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 
-namespace Maieutics.Plugins;
+namespace Maieutics.Compatibility;
 
 internal enum PluginManifestFormat
 {

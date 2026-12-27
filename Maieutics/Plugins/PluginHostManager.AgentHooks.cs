@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Agent;
+using Maieutics.Compatibility;
 using Maieutics.Control;
 using Microsoft.Extensions.Logging;
 

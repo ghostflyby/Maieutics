@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
 using Maieutics.Agent;
+using Maieutics.Compatibility;
 using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.DenoExecution;

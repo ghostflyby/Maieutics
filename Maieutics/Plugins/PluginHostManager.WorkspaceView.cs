@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Compatibility;
 using Maieutics.Control;
+using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Plugins.Contributions;
 using Microsoft.Extensions.AI;
@@ -283,7 +285,7 @@ internal sealed partial class PluginHostManager
                         ? Path.GetFullPath(Path.Combine(workspaceRoot, recommendation.Source))
                         : null;
                 return entryPath is not null && recommendationPath is not null &&
-                       Maieutics.Execution.WorkspacePaths.Equals(entryPath, recommendationPath);
+                       WorkspacePaths.Equals(entryPath, recommendationPath);
             }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or
                 PathTooLongException or UriFormatException)

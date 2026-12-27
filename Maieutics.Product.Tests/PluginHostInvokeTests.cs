@@ -1,9 +1,12 @@
 using System.Net.WebSockets;
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
+using Maieutics.Permissions;
 using Maieutics.Plugins;
+using Maieutics.Processes;
 using Microsoft.Extensions.Logging.Abstractions;
 using FakeHostWebSocket = Maieutics.Testing.TestWebSocket;
 
@@ -849,10 +852,10 @@ public sealed class PluginHostInvokeTests
         PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false,
         PluginCapabilityExecutor? capabilityExecutor = null, PluginUiFrameSink? uiFrameSink = null,
         Func<string, JsonElement?>? settingsResolver = null, Func<string, bool>? pluginEnabledResolver = null,
-        Maieutics.Processes.IProcessSandboxPolicy? processSandboxPolicy = null,
-        Func<Maieutics.Agent.AgentSessionId, string?>? sessionWorkspaceRootResolver = null,
+        IProcessSandboxPolicy? processSandboxPolicy = null,
+        Func<AgentSessionId, string?>? sessionWorkspaceRootResolver = null,
         PluginModelCapabilities? modelCapabilities = null,
-        Maieutics.Permissions.PermissionPolicyAcquirer? permissionAcquirer = null)
+        PermissionPolicyAcquirer? permissionAcquirer = null)
     {
         var clock = timeProvider ?? TimeProvider.System;
         var manager = new PluginHostManager(

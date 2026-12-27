@@ -546,11 +546,14 @@ internal sealed class PluginToolAIFunction(
 /// a failed pass keeps the previous definition and retries on the next registry frame.
 /// The coordinator owns one single-flight drain; passes never hold the coordinator's gate
 /// across a host invoke.</summary>
-internal sealed class PluginToolCoordinator : IAsyncDisposable
+internal sealed class PluginToolCoordinator(
+    Func<string, string, string, JsonElement?, CancellationToken, TimeSpan?, string?, Task<ExtensionCallOutcome>> invoke,
+    Func<IReadOnlySet<string>> reservedToolNames,
+    ILogger logger) : IAsyncDisposable
 {
-    private readonly Func<string, string, string, JsonElement?, CancellationToken, TimeSpan?, string?, Task<ExtensionCallOutcome>> _invoke;
-    private readonly Func<IReadOnlySet<string>> _reservedToolNames;
-    private readonly ILogger _logger;
+    private readonly Func<string, string, string, JsonElement?, CancellationToken, TimeSpan?, string?, Task<ExtensionCallOutcome>> _invoke = invoke;
+    private readonly Func<IReadOnlySet<string>> _reservedToolNames = reservedToolNames;
+    private readonly ILogger _logger = logger;
     private readonly Lock _gate = new();
 
     private readonly Dictionary<(string PluginId, string ExportName), PluginToolDefinition> _definitions =
@@ -572,16 +575,6 @@ internal sealed class PluginToolCoordinator : IAsyncDisposable
     private TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _flight;
     private int _disposed;
-
-    internal PluginToolCoordinator(
-        Func<string, string, string, JsonElement?, CancellationToken, TimeSpan?, string?, Task<ExtensionCallOutcome>> invoke,
-        Func<IReadOnlySet<string>> reservedToolNames,
-        ILogger logger)
-    {
-        _invoke = invoke ?? throw new ArgumentNullException(nameof(invoke));
-        _reservedToolNames = reservedToolNames ?? throw new ArgumentNullException(nameof(reservedToolNames));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
 
     /// <summary>Completes when no describe pass is running or queued. Tests await this to
     /// observe a registry frame's reconciliation deterministically.</summary>

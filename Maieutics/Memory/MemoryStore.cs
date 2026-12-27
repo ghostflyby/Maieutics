@@ -42,16 +42,19 @@ internal sealed record MemoryWriteOutcome(MemoryNote? Note, MemoryWriteStatus St
 ///     small. Reads and writes are serialized behind one lock; no lock is held across I/O
 ///     initiated by another owner.
 /// </summary>
-internal sealed class MemoryStore
+internal sealed class MemoryStore(
+    string path,
+    Func<AgentSessionId?, string?> projectAccessor,
+    bool requireProjectWorkspace = false)
 {
     internal const int MaximumNotesPerScope = 256;
     internal const int MaximumNoteCharacters = 4_000;
     internal const int MaximumPromptCharacters = 8_000;
 
     private readonly Lock _gate = new();
-    private readonly string _path;
-    private readonly Func<AgentSessionId?, string?> _projectAccessor;
-    private readonly bool _requireProjectWorkspace;
+    private readonly string _path = path;
+    private readonly Func<AgentSessionId?, string?> _projectAccessor = projectAccessor;
+    private readonly bool _requireProjectWorkspace = requireProjectWorkspace;
     private readonly Dictionary<string, List<MemoryNote>> _scopes = new(StringComparer.Ordinal);
     private bool _loaded;
 
@@ -64,19 +67,8 @@ internal sealed class MemoryStore
     }
 
     internal MemoryStore(string path, Func<string?> projectAccessor)
-        : this(path, _ => projectAccessor(), requireProjectWorkspace: false)
+        : this(path, _ => projectAccessor())
     {
-    }
-
-    internal MemoryStore(
-        string path,
-        Func<AgentSessionId?, string?> projectAccessor,
-        bool requireProjectWorkspace = false)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        _path = path;
-        _projectAccessor = projectAccessor;
-        _requireProjectWorkspace = requireProjectWorkspace;
     }
 
     internal string? ResolveProjectWorkspaceRoot(AgentSessionId? sessionId)

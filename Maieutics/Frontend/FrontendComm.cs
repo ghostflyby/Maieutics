@@ -237,28 +237,22 @@ internal interface IFrontendKernelCommOwner
 ///     namespace never references <c>Control</c> directly. Kernel-owned comms (ADR 0038
 ///     stage 2) route their uplink to the registered owner instead of the child.
 /// </summary>
-internal sealed class FrontendCommRouter
+internal sealed class FrontendCommRouter(IFrontendCommUplink uplink)
 {
     /// <summary>The comm protocol version advertised in capabilities.</summary>
     internal const int Version = 1;
 
     private const int RetainedSessionPlanes = 4;
 
-    private readonly IFrontendCommUplink _uplink;
+    private readonly IFrontendCommUplink _uplink = uplink;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, FrontendCommStream> _planes = new(StringComparer.Ordinal);
     private readonly Queue<string> _planeOrder = [];
     private readonly Dictionary<(string SessionId, string CommId), IFrontendKernelCommOwner> _kernelOwners = new();
 
     internal FrontendCommRouter(Func<string, ReplCommMessage, CancellationToken, ValueTask> pushToChild)
+        : this(new DelegateUplink(pushToChild))
     {
-        ArgumentNullException.ThrowIfNull(pushToChild);
-        _uplink = new DelegateUplink(pushToChild);
-    }
-
-    public FrontendCommRouter(IFrontendCommUplink uplink)
-    {
-        _uplink = uplink ?? throw new ArgumentNullException(nameof(uplink));
     }
 
     /// <summary>Downlink: a REPL comm frame arrived for a session. Widget state belongs to

@@ -133,7 +133,16 @@ internal sealed record McpServerDefinition(
     }
 }
 
-internal sealed class McpServerGeneration
+internal sealed class McpServerGeneration(
+    McpServerDefinition definition,
+    ILoggerFactory loggerFactory,
+    TimeProvider timeProvider,
+    McpClientTransportFactory transportFactory,
+    IReadOnlySet<string>? reservedToolNames,
+    IMcpWorkspaceRootsSource? rootsSource,
+    McpElicitationCoordinator? elicitationCoordinator,
+    McpServerGeneration.McpConnectionGeneration connection,
+    IMcpToolSurfaceAdjuster? toolSurfaceAdjuster = null)
 {
     /// <summary>First reconnect wait after the live connection drops; each failed attempt
     /// doubles it up to <see cref="MaximumReconnectDelay"/>. Internal so tests advancing a
@@ -142,19 +151,19 @@ internal sealed class McpServerGeneration
 
     private static readonly TimeSpan MaximumReconnectDelay = TimeSpan.FromSeconds(30);
 
-    private readonly McpServerDefinition _definition;
+    private readonly McpServerDefinition _definition = definition;
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger _logger;
-    private readonly ILoggerFactory _loggerFactory;
-    private readonly IReadOnlySet<string>? _reservedToolNames;
+    private readonly ILogger _logger = loggerFactory.CreateLogger($"Maieutics.Mcp.{definition.Id}");
+    private readonly ILoggerFactory _loggerFactory = loggerFactory;
+    private readonly IReadOnlySet<string>? _reservedToolNames = reservedToolNames;
     private readonly List<Task> _retiredConnections = [];
-    private readonly TimeProvider _timeProvider;
-    private readonly McpClientTransportFactory _transportFactory;
-    private readonly IMcpWorkspaceRootsSource? _rootsSource;
-    private readonly McpElicitationCoordinator? _elicitationCoordinator;
-    private readonly IMcpToolSurfaceAdjuster? _toolSurfaceAdjuster;
-    private McpConnectionGeneration? _current;
+    private readonly TimeProvider _timeProvider = timeProvider;
+    private readonly McpClientTransportFactory _transportFactory = transportFactory;
+    private readonly IMcpWorkspaceRootsSource? _rootsSource = rootsSource;
+    private readonly McpElicitationCoordinator? _elicitationCoordinator = elicitationCoordinator;
+    private readonly IMcpToolSurfaceAdjuster? _toolSurfaceAdjuster = toolSurfaceAdjuster;
+    private McpConnectionGeneration? _current = connection;
     private TimeSpan? _nextReconnectDelay;
     private Task? _retirement;
     private Task _supervisor = Task.CompletedTask;
@@ -207,29 +216,6 @@ internal sealed class McpServerGeneration
                 return _reconnected.Task;
             }
         }
-    }
-
-    private McpServerGeneration(
-        McpServerDefinition definition,
-        ILoggerFactory loggerFactory,
-        TimeProvider timeProvider,
-        McpClientTransportFactory transportFactory,
-        IReadOnlySet<string>? reservedToolNames,
-        IMcpWorkspaceRootsSource? rootsSource,
-        McpElicitationCoordinator? elicitationCoordinator,
-        McpConnectionGeneration connection,
-        IMcpToolSurfaceAdjuster? toolSurfaceAdjuster = null)
-    {
-        _definition = definition;
-        _loggerFactory = loggerFactory;
-        _timeProvider = timeProvider;
-        _transportFactory = transportFactory;
-        _reservedToolNames = reservedToolNames;
-        _rootsSource = rootsSource;
-        _elicitationCoordinator = elicitationCoordinator;
-        _logger = loggerFactory.CreateLogger($"Maieutics.Mcp.{definition.Id}");
-        _toolSurfaceAdjuster = toolSurfaceAdjuster;
-        _current = connection;
     }
 
     internal string Id => _definition.Id;

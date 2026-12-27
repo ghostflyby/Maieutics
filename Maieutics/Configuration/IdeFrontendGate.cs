@@ -25,20 +25,12 @@ internal interface IIdeFrontendGate
 ///     tools as plain <see cref="AIFunction" />s plus the gate that decides whether a run's
 ///     profile includes them.
 /// </summary>
-internal sealed class IdeToolFamily
+internal sealed class IdeToolFamily(
+    IdeFunctions ideFunctions,
+    IdeDebugTools ideDebugTools,
+    IIdeFrontendGate gate)
 {
-    public IdeToolFamily(IdeFunctions ideFunctions, IdeDebugTools ideDebugTools, IIdeFrontendGate gate)
-        : this([.. ideFunctions.Functions, .. ideDebugTools.Functions], gate)
-    {
-    }
+    public IReadOnlyList<AIFunction> Tools { get; } = [.. ideFunctions.Functions, .. ideDebugTools.Functions];
 
-    internal IdeToolFamily(IReadOnlyList<AIFunction> tools, IIdeFrontendGate gate)
-    {
-        Tools = tools;
-        Gate = gate;
-    }
-
-    public IReadOnlyList<AIFunction> Tools { get; }
-
-    public IIdeFrontendGate Gate { get; }
+    public IIdeFrontendGate Gate { get; } = gate;
 }

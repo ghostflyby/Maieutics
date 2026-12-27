@@ -42,11 +42,10 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
         }
     }
 
-    private sealed class Run : IAgentRun
+    private sealed class Run(IAgentRun inner) : IAgentRun
     {
-        private readonly IAgentRun _inner;
+        private readonly IAgentRun _inner = inner;
         private Task<AgentRunResult>? _completion;
-        private Run(IAgentRun inner) { _inner = inner; }
         internal static Run Start(TitledAgentSession owner, IAgentRun inner, MaieuticsAgentSessionManager sessions,
             SessionTitleState captured, IAgentRunProfileLease? namingLease)
         {

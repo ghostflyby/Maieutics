@@ -71,17 +71,23 @@ internal sealed record PluginMcpDiscoveryResult(
 ///     view-only: the persisted contributions stay raw, so an adjuster that reverts (or re-judges)
 ///     a drop restores the server on the next revision without re-running discovery.
 /// </summary>
-internal sealed class PluginMcpCoordinator : IAsyncDisposable
+internal sealed class PluginMcpCoordinator(
+    PluginMcpDiscovery discovery,
+    PluginScopedMcpGenerationFactory generationFactory,
+    ILogger logger,
+    McpAdjustmentChain? adjustments = null,
+    Func<string, string?>? getPluginWorkspaceRoot = null,
+    bool perWorkspaceRoots = false) : IAsyncDisposable
 {
-    private readonly PluginMcpDiscovery _discovery;
+    private readonly PluginMcpDiscovery _discovery = discovery;
     private readonly Lock _gate = new();
-    private readonly PluginScopedMcpGenerationFactory _generationFactory;
-    private readonly McpAdjustmentChain? _adjustments;
-    private readonly Func<string, string?>? _getPluginWorkspaceRoot;
-    private readonly bool _perWorkspaceRoots;
+    private readonly PluginScopedMcpGenerationFactory _generationFactory = generationFactory;
+    private readonly McpAdjustmentChain? _adjustments = adjustments;
+    private readonly Func<string, string?>? _getPluginWorkspaceRoot = getPluginWorkspaceRoot;
+    private readonly bool _perWorkspaceRoots = perWorkspaceRoots;
 
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger _logger;
+    private readonly ILogger _logger = logger;
     private readonly List<Task> _retirementObservers = [];
 
     private readonly Channel<byte> _revisionSignals = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
@@ -123,26 +129,8 @@ internal sealed class PluginMcpCoordinator : IAsyncDisposable
             discovery,
             (definition, _, cancellationToken) => generationFactory(definition, cancellationToken),
             logger,
-            adjustments,
-            getPluginWorkspaceRoot: null,
-            perWorkspaceRoots: false)
+            adjustments)
     {
-    }
-
-    internal PluginMcpCoordinator(
-        PluginMcpDiscovery discovery,
-        PluginScopedMcpGenerationFactory generationFactory,
-        ILogger logger,
-        McpAdjustmentChain? adjustments = null,
-        Func<string, string?>? getPluginWorkspaceRoot = null,
-        bool perWorkspaceRoots = false)
-    {
-        _discovery = discovery;
-        _generationFactory = generationFactory;
-        _logger = logger;
-        _adjustments = adjustments;
-        _getPluginWorkspaceRoot = getPluginWorkspaceRoot;
-        _perWorkspaceRoots = perWorkspaceRoots;
     }
 
     internal void Start()

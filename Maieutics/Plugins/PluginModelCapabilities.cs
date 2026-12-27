@@ -8,7 +8,9 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Plugins;
 
 /// <summary>Bounded, tool-free auxiliary model completion for approved plugins.</summary>
-internal sealed class PluginModelCapabilities
+internal sealed class PluginModelCapabilities(
+    Func<PluginModelCompleteSettings> settingsAccessor,
+    Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> leaseAcquirer)
 {
     private const int MaximumInputCharacters = 32_768;
     private const int MaximumSystemPromptCharacters = 8_192;
@@ -16,8 +18,8 @@ internal sealed class PluginModelCapabilities
     private const int DefaultMaxOutputTokens = 256;
     private const int HardMaximumOutputTokens = 2_048;
 
-    private readonly Func<PluginModelCompleteSettings> _settingsAccessor;
-    private readonly Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> _leaseAcquirer;
+    private readonly Func<PluginModelCompleteSettings> _settingsAccessor = settingsAccessor;
+    private readonly Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> _leaseAcquirer = leaseAcquirer;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _inFlight = new(StringComparer.Ordinal);
 
@@ -53,14 +55,6 @@ internal sealed class PluginModelCapabilities
                 return lease is null ? null : (lease.Profile.ChatClient, lease.Profile.ModelIdentity, lease);
             })
     {
-    }
-
-    internal PluginModelCapabilities(
-        Func<PluginModelCompleteSettings> settingsAccessor,
-        Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> leaseAcquirer)
-    {
-        _settingsAccessor = settingsAccessor;
-        _leaseAcquirer = leaseAcquirer;
     }
 
     internal async Task<JsonElement> ExecuteAsync(

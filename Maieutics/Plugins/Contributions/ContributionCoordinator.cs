@@ -67,7 +67,7 @@ internal interface IContributionDelivery
 /// and per-plugin reconciliation. Callers update snapshots under the host gate
 /// and dispatch the resulting frames after releasing it. A separate gate protects
 /// in-flight deliveries.</summary>
-internal sealed partial class ContributionCoordinator
+internal sealed partial class ContributionCoordinator(ILogger logger)
 {
     internal sealed record Export(PluginRegistration Registration, PluginDescriptor Descriptor, int Epoch);
 
@@ -105,7 +105,7 @@ internal sealed partial class ContributionCoordinator
         _active = next;
     }
 
-    private readonly ILogger _logger;
+    private readonly ILogger _logger = logger;
     private readonly Lock _flightGate = new();
 
     private readonly Dictionary<(string KindName, string PluginId), ReconcileFlight> _flights =
@@ -141,11 +141,6 @@ internal sealed partial class ContributionCoordinator
                 return _flights.Count == 0 ? Task.CompletedTask : _flightIdle.Task;
             }
         }
-    }
-
-    public ContributionCoordinator(ILogger logger)
-    {
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     /// <summary>One-time wiring of the delivery endpoints, after the coordinator and

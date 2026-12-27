@@ -8,24 +8,18 @@ namespace Maieutics.Plugins.Contributions;
 /// consumer engines keep owning their value shapes. The framework never serializes
 /// this type (source-generated JSON contexts stay on the closed domain records), so
 /// the abstraction is NativeAOT safe.</summary>
-internal abstract class ContributionDescriptor
+internal abstract class ContributionDescriptor(string identityKey, string? diagnostic)
 {
-    protected ContributionDescriptor(string identityKey, string? diagnostic)
-    {
-        IdentityKey = identityKey;
-        Diagnostic = diagnostic;
-    }
-
     /// <summary>The identity key the diff and equality use: MCP = server id (Ordinal);
     /// Skills = skill name (Ordinal).</summary>
-    public string IdentityKey { get; }
+    public string IdentityKey { get; } = identityKey;
 
     /// <summary>Non-null marks an inert entry: it stays visible in its list but never
     /// reaches the consumption face (the skills inert-diagnostic precedent). Consumers
     /// currently read the marker through the wrapped domain records; the descriptor
     /// carries it so the framework's shape stays uniform.</summary>
     // ReSharper disable once UnusedAutoPropertyAccessor.Global
-    public string? Diagnostic { get; }
+    public string? Diagnostic { get; } = diagnostic;
 }
 
 /// <summary>Closed concrete view of one discovered MCP server definition.</summary>

@@ -9,29 +9,23 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Plugins;
 
 /// <summary>Bounded read-only session metadata and committed-turn excerpts.</summary>
-internal sealed class PluginSessionCapabilities
+internal sealed class PluginSessionCapabilities(
+    Func<MaieuticsAgentSessionManager?> sessionsAccessor,
+    Func<IMaieuticsModelProfileController?>? modelProfilesAccessor = null)
 {
     private const int DefaultMaxTurns = 6;
     private const int MaximumMaxTurns = 16;
     private const int DefaultMaxCharacters = 16_384;
     private const int MaximumMaxCharacters = 32_768;
 
-    private readonly Func<MaieuticsAgentSessionManager?> _sessionsAccessor;
-    private readonly Func<IMaieuticsModelProfileController?>? _modelProfilesAccessor;
+    private readonly Func<MaieuticsAgentSessionManager?> _sessionsAccessor = sessionsAccessor;
+    private readonly Func<IMaieuticsModelProfileController?>? _modelProfilesAccessor = modelProfilesAccessor;
 
     public PluginSessionCapabilities(
         MaieuticsAgentSessionManager sessions,
         IMaieuticsModelProfileController modelProfiles)
         : this(() => sessions, () => modelProfiles)
     {
-    }
-
-    internal PluginSessionCapabilities(
-        Func<MaieuticsAgentSessionManager?> sessionsAccessor,
-        Func<IMaieuticsModelProfileController?>? modelProfilesAccessor = null)
-    {
-        _sessionsAccessor = sessionsAccessor;
-        _modelProfilesAccessor = modelProfilesAccessor;
     }
 
     internal JsonElement Execute(

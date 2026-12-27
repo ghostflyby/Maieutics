@@ -30,11 +30,14 @@ internal sealed record SubagentProfileOverride(
 
 /// <summary>Resolves plugin-declared subagent profiles against configuration overrides with
 /// deterministic precedence: configuration &gt; built-in plugin &gt; external plugin ID.</summary>
-internal sealed class SubagentProfileRegistry
+internal sealed class SubagentProfileRegistry(
+    Func<PluginHostManager?> pluginsAccessor,
+    Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
+    ILogger<SubagentProfileRegistry>? logger = null)
 {
-    private readonly Func<PluginHostManager?> _pluginsAccessor;
-    private readonly Func<IMaieuticsRuntimeConfiguration?>? _runtimeAccessor;
-    private readonly ILogger<SubagentProfileRegistry>? _logger;
+    private readonly Func<PluginHostManager?> _pluginsAccessor = pluginsAccessor;
+    private readonly Func<IMaieuticsRuntimeConfiguration?>? _runtimeAccessor = runtimeAccessor;
+    private readonly ILogger<SubagentProfileRegistry>? _logger = logger;
 
     public SubagentProfileRegistry(
         PluginHostManager plugins,
@@ -42,16 +45,6 @@ internal sealed class SubagentProfileRegistry
         ILogger<SubagentProfileRegistry> logger)
         : this(() => plugins, () => runtime, logger)
     {
-    }
-
-    internal SubagentProfileRegistry(
-        Func<PluginHostManager?> pluginsAccessor,
-        Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
-        ILogger<SubagentProfileRegistry>? logger = null)
-    {
-        _pluginsAccessor = pluginsAccessor;
-        _runtimeAccessor = runtimeAccessor;
-        _logger = logger;
     }
 
     internal SubagentProfileDefinition? Resolve(string name, string? workspaceRoot = null)

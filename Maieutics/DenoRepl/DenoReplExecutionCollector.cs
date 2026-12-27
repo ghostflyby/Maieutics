@@ -17,7 +17,16 @@ internal interface IReplDisplayObjectStore
     string Store(ReadOnlySpan<byte> content, string mime);
 }
 
-internal sealed class DenoReplExecutionCollector
+internal sealed class DenoReplExecutionCollector(
+    string sessionId,
+    int generation,
+    DenoReplOptions options,
+    IDenoReplPresentationSink presentation,
+    Dictionary<string, ReplDisplayId> displayIds,
+    string executionId,
+    ReplOutputRateLimiter? rateLimiter = null,
+    IReplDisplayObjectStore? displayObjectStore = null,
+    ILogger? logger = null)
 {
     private const int ModelItemOverheadBytes = 64;
     private const int DigestOverheadBytes = 64;
@@ -30,21 +39,21 @@ internal sealed class DenoReplExecutionCollector
 
     private readonly Dictionary<string, int> _digestIndexByDisplayId = new(StringComparer.Ordinal);
     private readonly List<DenoReplDisplayDigest> _digests = [];
-    private readonly Dictionary<string, ReplDisplayId> _displayIds;
-    private readonly string _executionId;
-    private readonly int _generation;
-    private readonly DenoReplOptions _options;
+    private readonly Dictionary<string, ReplDisplayId> _displayIds = displayIds;
+    private readonly string _executionId = executionId;
+    private readonly int _generation = generation;
+    private readonly DenoReplOptions _options = options;
     private readonly List<DenoReplOutputItem> _outputs = [];
-    private readonly IDenoReplPresentationSink _presentation;
-    private readonly ReplOutputRateLimiter _rateLimiter;
-    private readonly string _sessionId;
+    private readonly IDenoReplPresentationSink _presentation = presentation;
+    private readonly ReplOutputRateLimiter _rateLimiter = rateLimiter ?? new ReplOutputRateLimiter(options);
+    private readonly string _sessionId = sessionId;
     private int _bundleSkippedCount;
     private int _clearCount;
     private int _digestBytes;
     private bool _digestTruncated;
     private int _displayCount;
     private int _displaySkippedCount;
-    private readonly ILogger? _logger;
+    private readonly ILogger? _logger = logger;
     private int _modelBytes;
     private int _omittedBytes;
     private bool _presentationBudgetWarned;
@@ -55,29 +64,7 @@ internal sealed class DenoReplExecutionCollector
     private bool _truncated;
     private int _updateCount;
 
-    internal DenoReplExecutionCollector(
-        string sessionId,
-        int generation,
-        DenoReplOptions options,
-        IDenoReplPresentationSink presentation,
-        Dictionary<string, ReplDisplayId> displayIds,
-        string executionId,
-        ReplOutputRateLimiter? rateLimiter = null,
-        IReplDisplayObjectStore? displayObjectStore = null,
-        ILogger? logger = null)
-    {
-        _sessionId = sessionId;
-        _generation = generation;
-        _options = options;
-        _presentation = presentation;
-        _displayIds = displayIds;
-        _executionId = executionId;
-        _rateLimiter = rateLimiter ?? new ReplOutputRateLimiter(options);
-        _displayObjectStore = displayObjectStore;
-        _logger = logger;
-    }
-
-    private readonly IReplDisplayObjectStore? _displayObjectStore;
+    private readonly IReplDisplayObjectStore? _displayObjectStore = displayObjectStore;
 
     internal async Task<DenoReplExecutionResult> ConsumeAsync(
         IDenoReplConnection connection,

@@ -15,7 +15,13 @@ namespace Maieutics.Frontend;
 ///     <c>run.missing</c> frame). The pump disposes the run exactly once when the terminal
 ///     frame is published.
 /// </summary>
-internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentationTarget
+internal sealed class FrontendRunStream(
+    AgentSessionId sessionId,
+    IAgentRun run,
+    FrontendDenoReplPresentationRouter? presentationRouter,
+    IAsyncDisposable? presentationScope,
+    ILogger logger,
+    TimeProvider? timeProvider) : IAsyncDisposable, IFrontendPresentationTarget
 {
     internal const int ReplayRetention = 4096;
     internal const int SubscriberQueueCapacity = 1024;
@@ -25,12 +31,12 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     private readonly Queue<FrontendEventFrame> _replay = new(ReplayRetention);
     private readonly List<Subscriber> _subscribers = [];
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly AgentSessionId _sessionId;
-    private readonly string _ownRunId;
-    private readonly IAgentRun _run;
-    private readonly FrontendDenoReplPresentationRouter? _presentationRouter;
-    private readonly ILogger _logger;
-    private readonly TimeProvider _timeProvider;
+    private readonly AgentSessionId _sessionId = sessionId;
+    private readonly string _ownRunId = run.Id.Value.ToString("N");
+    private readonly IAgentRun _run = run;
+    private readonly FrontendDenoReplPresentationRouter? _presentationRouter = presentationRouter;
+    private readonly ILogger _logger = logger;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private Action<FrontendEventFrame>? _viewPublisher;
     private Func<FrontendBranchTarget?>? _committedTarget;
     private Action<FrontendEventFrame, FrontendBranchTarget?>? _terminalViewPublisher;
@@ -88,7 +94,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         _replayAppended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private IAsyncDisposable? _presentationScope;
+    private IAsyncDisposable? _presentationScope = presentationScope;
     private long _oldestSequence;
     private long _latestSequence;
     private int _startState;
@@ -96,23 +102,6 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     private int _disposeState;
     private bool _completed;
     private bool _publishClosed;
-
-    private FrontendRunStream(
-        AgentSessionId sessionId,
-        IAgentRun run,
-        FrontendDenoReplPresentationRouter? presentationRouter,
-        IAsyncDisposable? presentationScope,
-        ILogger logger,
-        TimeProvider? timeProvider)
-    {
-        _sessionId = sessionId;
-        _run = run;
-        _ownRunId = run.Id.Value.ToString("N");
-        _presentationRouter = presentationRouter;
-        _presentationScope = presentationScope;
-        _logger = logger;
-        _timeProvider = timeProvider ?? TimeProvider.System;
-    }
 
     /// <summary>Creates the stream for a run without starting its pump, so the presentation
     /// scope can attach to it before events flow.</summary>

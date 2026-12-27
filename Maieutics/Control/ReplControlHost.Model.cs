@@ -44,7 +44,14 @@ internal sealed class AgentSubagentSettings(
 /// session registry, the Deno-process-to-owner-session resolver, the session-level subagent
 /// configuration and tool set for detached spawns, and the permission registry that scopes
 /// spawned children under their owning session.</summary>
-internal sealed class ModelOrchestrationSurface
+internal sealed class ModelOrchestrationSurface(
+    MaieuticsAgentSessionManager agentSessions,
+    Func<string, AgentSessionId?> resolveOwnerSession,
+    AgentSessionOptions? baseSessionOptions,
+    IReadOnlyList<AIFunction> tools,
+    TaskResourceProvider taskResources,
+    PermissionOverrideRegistry? permissions = null,
+    SubagentProfileRegistry? profiles = null)
 {
     public ModelOrchestrationSurface(
         MaieuticsAgentSessionManager agentSessions,
@@ -74,37 +81,19 @@ internal sealed class ModelOrchestrationSurface
     {
     }
 
-    internal ModelOrchestrationSurface(
-        MaieuticsAgentSessionManager agentSessions,
-        Func<string, AgentSessionId?> resolveOwnerSession,
-        AgentSessionOptions? baseSessionOptions,
-        IReadOnlyList<AIFunction> tools,
-        TaskResourceProvider taskResources,
-        PermissionOverrideRegistry? permissions = null,
-        SubagentProfileRegistry? profiles = null)
-    {
-        AgentSessions = agentSessions;
-        ResolveOwnerSession = resolveOwnerSession;
-        BaseSessionOptions = baseSessionOptions;
-        Tools = tools;
-        TaskResources = taskResources;
-        Permissions = permissions;
-        Profiles = profiles;
-    }
+    internal MaieuticsAgentSessionManager AgentSessions { get; } = agentSessions;
 
-    internal MaieuticsAgentSessionManager AgentSessions { get; }
+    internal Func<string, AgentSessionId?> ResolveOwnerSession { get; } = resolveOwnerSession;
 
-    internal Func<string, AgentSessionId?> ResolveOwnerSession { get; }
+    internal AgentSessionOptions? BaseSessionOptions { get; } = baseSessionOptions;
 
-    internal AgentSessionOptions? BaseSessionOptions { get; }
+    internal IReadOnlyList<AIFunction> Tools { get; } = tools;
 
-    internal IReadOnlyList<AIFunction> Tools { get; }
+    internal TaskResourceProvider TaskResources { get; } = taskResources;
 
-    internal TaskResourceProvider TaskResources { get; }
+    internal PermissionOverrideRegistry? Permissions { get; } = permissions;
 
-    internal PermissionOverrideRegistry? Permissions { get; }
-
-    internal SubagentProfileRegistry? Profiles { get; }
+    internal SubagentProfileRegistry? Profiles { get; } = profiles;
 }
 
 internal sealed partial class ReplControlHost

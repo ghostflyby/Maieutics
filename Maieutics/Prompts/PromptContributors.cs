@@ -10,21 +10,21 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Prompts;
 
 /// <summary>The skill catalog, paired with the <c>read_text</c> tool it points into.</summary>
-internal sealed class SkillsPromptContributor : IPromptContributor
+internal sealed class SkillsPromptContributor(
+    Func<AgentSessionId?, SkillCatalog> catalogs,
+    AIFunction? readText) : IPromptContributor
 {
-    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs;
-    private readonly AIFunction? _readText;
+    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs = catalogs;
+    private readonly AIFunction? _readText = readText;
 
     internal SkillsPromptContributor(SessionWorkspaceRouter workspaces, AIFunction? readText)
+        : this(workspaces.ResolveSkillCatalog, readText)
     {
-        _catalogs = workspaces.ResolveSkillCatalog;
-        _readText = readText;
     }
 
     internal SkillsPromptContributor(SkillCatalog skills, AIFunction? readText)
+        : this(_ => skills, readText)
     {
-        _catalogs = _ => skills;
-        _readText = readText;
     }
 
     public string Id => "builtin:skills";

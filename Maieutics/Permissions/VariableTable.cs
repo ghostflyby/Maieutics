@@ -11,7 +11,12 @@ namespace Maieutics.Permissions;
 /// (ADR 0018 §4). The <c>var.*</c> namespace is reserved for Maieutics-internal paths and is
 /// intentionally separate from <c>env.*</c>: a path grant can never depend on a user-set
 /// environment variable expanding differently on another machine.</summary>
-internal sealed class VariableTable
+internal sealed class VariableTable(
+    IPermissionVariableSource source,
+    IReadOnlyDictionary<string, string>? fixedVariables = null,
+    Func<string, string?>? getEnvironmentVariable = null,
+    bool passthrough = false,
+    AgentSessionId? sessionId = null)
 {
     /// <summary>A table whose patterns are already expanded: <see cref="Expand"/> returns each
     /// pattern verbatim, for composing layers whose values came out of an earlier build (a
@@ -19,26 +24,13 @@ internal sealed class VariableTable
     /// <c>${</c> in them as a token.</summary>
     internal static VariableTable Expanded { get; } = new(new NullVariableSource(), passthrough: true);
 
-    private readonly IPermissionVariableSource _source;
-    private readonly IReadOnlyDictionary<string, string> _fixedVariables;
-    private readonly Func<string, string?> _getEnvironmentVariable;
-    private readonly bool _passthrough;
-    private readonly AgentSessionId? _sessionId;
-
-    internal VariableTable(
-        IPermissionVariableSource source,
-        IReadOnlyDictionary<string, string>? fixedVariables = null,
-        Func<string, string?>? getEnvironmentVariable = null,
-        bool passthrough = false,
-        AgentSessionId? sessionId = null)
-    {
-        ArgumentNullException.ThrowIfNull(source);
-        _source = source;
-        _fixedVariables = fixedVariables ?? new Dictionary<string, string>(StringComparer.Ordinal);
-        _getEnvironmentVariable = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
-        _passthrough = passthrough;
-        _sessionId = sessionId;
-    }
+    private readonly IPermissionVariableSource _source = source;
+    private readonly IReadOnlyDictionary<string, string> _fixedVariables =
+        fixedVariables ?? new Dictionary<string, string>(StringComparer.Ordinal);
+    private readonly Func<string, string?> _getEnvironmentVariable =
+        getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+    private readonly bool _passthrough = passthrough;
+    private readonly AgentSessionId? _sessionId = sessionId;
 
     /// <summary>Returns a derived table whose <c>${var.workspace}</c> expands to
     /// <paramref name="workspaceRoot" /> while preserving all other fixed variables.</summary>

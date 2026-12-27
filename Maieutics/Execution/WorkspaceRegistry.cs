@@ -17,25 +17,19 @@ internal sealed record WorkspaceListing(
 ///     Delegates directory layout to <see cref="WorkspaceLayout" /> and disk persistence to
 ///     <see cref="WorkspaceStore" />.
 /// </summary>
-internal sealed class WorkspaceRegistry
+internal sealed class WorkspaceRegistry(ApplicationPaths paths)
 {
     private static StringComparer PathComparer => WorkspacePaths.PathComparer;
 
     private readonly Lock _gate = new();
-    private readonly WorkspaceLayout _layout;
-    private readonly WorkspaceStore _store;
+    private readonly WorkspaceLayout _layout = new(paths);
+    private readonly WorkspaceStore _store = new(new WorkspaceLayout(paths));
     private readonly Dictionary<string, Workspace> _loadedWorkspaces = new(PathComparer);
     private readonly Dictionary<string, WorkspaceMetadata> _metadataByRoot = new(PathComparer);
     private readonly HashSet<string> _externalRoots = new(PathComparer);
 
     private bool _externalLocationsLoaded;
     private bool _initialized;
-
-    public WorkspaceRegistry(ApplicationPaths paths)
-    {
-        _layout = new WorkspaceLayout(paths);
-        _store = new WorkspaceStore(_layout);
-    }
 
     internal string ManagedRoot => _layout.ManagedRoot;
 

@@ -31,7 +31,10 @@ internal sealed record WorkspaceLinkRegistryState(
 /// <summary>The authoritative record of managed workspace links. Physical links
 /// are derived state repaired against this registry at startup; resolution validates every
 /// managed traversal against it.</summary>
-internal sealed class WorkspaceLinkRegistry
+internal sealed class WorkspaceLinkRegistry(
+    string path,
+    List<WorkspaceLinkRecord> links,
+    List<WorkspaceRetiredLink> retired)
 {
     internal const int FormatVersion = 1;
     private const int HashCharacters = 6;
@@ -46,19 +49,9 @@ internal sealed class WorkspaceLinkRegistry
     };
 
     private readonly Lock _gate = new();
-    private readonly string _path;
-    private readonly List<WorkspaceLinkRecord> _links;
-    private readonly List<WorkspaceRetiredLink> _retired;
-
-    private WorkspaceLinkRegistry(
-        string path,
-        List<WorkspaceLinkRecord> links,
-        List<WorkspaceRetiredLink> retired)
-    {
-        _path = path;
-        _links = links;
-        _retired = retired;
-    }
+    private readonly string _path = path;
+    private readonly List<WorkspaceLinkRecord> _links = links;
+    private readonly List<WorkspaceRetiredLink> _retired = retired;
 
     /// <summary>Loads the registry from the workspace home's <c>.maieutics/registry.json</c>
     /// or starts a fresh one.</summary>

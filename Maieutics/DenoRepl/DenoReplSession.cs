@@ -3,7 +3,16 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.DenoRepl;
 
-internal sealed class DenoReplSession : IAsyncDisposable
+internal sealed class DenoReplSession(
+    AgentSessionId ownerSessionId,
+    string sessionId,
+    bool isDefault,
+    string workingDirectory,
+    DenoReplOptions options,
+    IDenoReplSessionFactory factory,
+    IDenoReplPresentationRouter presentationRouter,
+    ILogger<DenoReplSession> logger,
+    IReplDisplayObjectStore? displayObjectStore = null) : IAsyncDisposable
 {
     private readonly TaskCompletionSource _disposalCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -12,19 +21,19 @@ internal sealed class DenoReplSession : IAsyncDisposable
         new(StringComparer.Ordinal);
 
     private readonly SemaphoreSlim _executionGate = new(1, 1);
-    private readonly IDenoReplSessionFactory _factory;
+    private readonly IDenoReplSessionFactory _factory = factory;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger<DenoReplSession> _logger;
-    private readonly DenoReplOptions _options;
-    private readonly IDenoReplPresentationRouter _presentationRouter;
-    private readonly IReplDisplayObjectStore? _displayObjectStore;
+    private readonly ILogger<DenoReplSession> _logger = logger;
+    private readonly DenoReplOptions _options = options;
+    private readonly IDenoReplPresentationRouter _presentationRouter = presentationRouter;
+    private readonly IReplDisplayObjectStore? _displayObjectStore = displayObjectStore;
 
     /// <summary>Session-lifetime display rate limiter, shared by every execution so the sliding
     /// budget accumulates across turns (aligned with jupyter_server's global iopub rate limit).
     /// A restart intentionally keeps the window: it is not a new frontend, and the window prunes
     /// stale samples within <see cref="DenoReplOptions.DisplayRateLimitWindow"/>.</summary>
-    private readonly ReplOutputRateLimiter _rateLimiter;
+    private readonly ReplOutputRateLimiter _rateLimiter = new(options);
 
     private readonly Lock _stateGate = new();
     private int _disposeState;
@@ -34,36 +43,13 @@ internal sealed class DenoReplSession : IAsyncDisposable
     private IDenoReplGeneration? _runtime;
     private DenoReplSessionState _state = DenoReplSessionState.Created;
 
-    internal DenoReplSession(
-        AgentSessionId ownerSessionId,
-        string sessionId,
-        bool isDefault,
-        string workingDirectory,
-        DenoReplOptions options,
-        IDenoReplSessionFactory factory,
-        IDenoReplPresentationRouter presentationRouter,
-        ILogger<DenoReplSession> logger,
-        IReplDisplayObjectStore? displayObjectStore = null)
-    {
-        OwnerSessionId = ownerSessionId;
-        SessionId = sessionId;
-        IsDefault = isDefault;
-        WorkingDirectory = workingDirectory;
-        _options = options;
-        _factory = factory;
-        _presentationRouter = presentationRouter;
-        _logger = logger;
-        _displayObjectStore = displayObjectStore;
-        _rateLimiter = new ReplOutputRateLimiter(options);
-    }
+    internal AgentSessionId OwnerSessionId { get; } = ownerSessionId;
 
-    internal AgentSessionId OwnerSessionId { get; }
+    internal string SessionId { get; } = sessionId;
 
-    internal string SessionId { get; }
+    internal bool IsDefault { get; } = isDefault;
 
-    internal bool IsDefault { get; }
-
-    internal string WorkingDirectory { get; }
+    internal string WorkingDirectory { get; } = workingDirectory;
 
     public async ValueTask DisposeAsync()
     {

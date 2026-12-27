@@ -44,30 +44,21 @@ internal interface IPermissionLayerSource
 /// layers in invariant-20 order (app-wide defaults, workspace profile, session override; denials
 /// win). The variable table expands every pattern at build time so a malformed token fails the
 /// acquisition loudly before any launch instead of silently widening a grant.</summary>
-internal sealed class PermissionPolicyAcquirer
+internal sealed class PermissionPolicyAcquirer(
+    Func<IPermissionLayerSource> layers,
+    IPermissionVariableSource variables,
+    Func<PermissionPreset>? preset = null)
 {
-    private readonly Func<IPermissionLayerSource> _layers;
-    private readonly IPermissionVariableSource _variables;
-    private readonly Func<PermissionPreset>? _preset;
-
-    internal PermissionPolicyAcquirer(
-        Func<IPermissionLayerSource> layers,
-        IPermissionVariableSource variables,
-        Func<PermissionPreset>? preset = null)
-    {
-        _layers = layers ?? throw new ArgumentNullException(nameof(layers));
-        _variables = variables ?? throw new ArgumentNullException(nameof(variables));
-        _preset = preset;
-    }
+    private readonly Func<IPermissionLayerSource> _layers = layers;
+    private readonly IPermissionVariableSource _variables = variables;
+    private readonly Func<PermissionPreset>? _preset = preset;
 
     public PermissionPolicyAcquirer(
         IPermissionLayerSource layers,
         IPermissionVariableSource variables,
         PermissionPresetSource preset)
+        : this(() => layers, variables, () => preset.Current)
     {
-        _layers = () => layers;
-        _variables = variables;
-        _preset = () => preset.Current;
     }
 
     /// <summary>The workspace access tier the next acquisition should apply. The optional

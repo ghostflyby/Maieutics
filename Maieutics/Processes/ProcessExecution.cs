@@ -19,21 +19,12 @@ internal interface IProcessExecutionApproval
 }
 
 /// <summary>Resolves the shared launch policy before either process owner starts a child.</summary>
-internal sealed class ProcessExecution
+internal sealed class ProcessExecution(
+    IProcessSandboxPolicy sandbox,
+    IProcessExecutionApproval? approval = null)
 {
-    private readonly IProcessSandboxPolicy _sandbox;
-    private readonly IProcessExecutionApproval? _approval;
-
-    public ProcessExecution(IProcessSandboxPolicy sandbox, IProcessExecutionApproval approval)
-    {
-        _sandbox = sandbox;
-        _approval = approval;
-    }
-
-    internal ProcessExecution(IProcessSandboxPolicy sandbox)
-    {
-        _sandbox = sandbox;
-    }
+    private readonly IProcessSandboxPolicy _sandbox = sandbox;
+    private readonly IProcessExecutionApproval? _approval = approval;
     internal const string SingleUseApprovalReason = "This command can only be approved once.";
 
     private static readonly JsonWriterOptions ApprovalJson = new()

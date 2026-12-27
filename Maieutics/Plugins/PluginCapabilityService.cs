@@ -8,11 +8,14 @@ namespace Maieutics.Plugins;
 ///     <see cref="PluginHostManager" /> and dispatches them against the kernel's higher-level
 ///     capability services without introducing upward dependencies into the plugin host.
 /// </summary>
-internal sealed class PluginCapabilityService : IHostedService, IAsyncDisposable
+internal sealed class PluginCapabilityService(
+    PluginHostManager pluginHosts,
+    PluginCapabilityDispatcher dispatcher,
+    TimeProvider timeProvider) : IHostedService, IAsyncDisposable
 {
-    private readonly PluginHostManager _pluginHosts;
-    private readonly PluginCapabilityDispatcher _dispatcher;
-    private readonly TimeProvider _timeProvider;
+    private readonly PluginHostManager _pluginHosts = pluginHosts;
+    private readonly PluginCapabilityDispatcher _dispatcher = dispatcher;
+    private readonly TimeProvider _timeProvider = timeProvider;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Lock _gate = new();
     private Task? _pump;
@@ -40,16 +43,6 @@ internal sealed class PluginCapabilityService : IHostedService, IAsyncDisposable
                 uiPublisher.PublishAsync),
             timeProvider)
     {
-    }
-
-    internal PluginCapabilityService(
-        PluginHostManager pluginHosts,
-        PluginCapabilityDispatcher dispatcher,
-        TimeProvider timeProvider)
-    {
-        _pluginHosts = pluginHosts;
-        _dispatcher = dispatcher;
-        _timeProvider = timeProvider;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)

@@ -9,25 +9,14 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Providers.Gemini;
 
-internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
+internal sealed class GeminiChatClientFactory(
+    EndpointProbeStore? probes = null,
+    ILoggerFactory? loggerFactory = null,
+    ApiKeySecretStore? apiKeySecrets = null) : IConfiguredChatClientFactory
 {
-    private readonly EndpointProbeStore? _probes;
-    private readonly ILogger? _logger;
-    private readonly ApiKeySecretStore? _apiKeySecrets;
-
-    public GeminiChatClientFactory(
-        EndpointProbeStore probes,
-        ILoggerFactory loggerFactory,
-        ApiKeySecretStore apiKeySecrets)
-    {
-        _probes = probes;
-        _logger = loggerFactory.CreateLogger("Maieutics.Providers.Gemini");
-        _apiKeySecrets = apiKeySecrets;
-    }
-
-    internal GeminiChatClientFactory()
-    {
-    }
+    private readonly EndpointProbeStore? _probes = probes;
+    private readonly ILogger? _logger = loggerFactory?.CreateLogger("Maieutics.Providers.Gemini");
+    private readonly ApiKeySecretStore? _apiKeySecrets = apiKeySecrets;
 
     public string ProviderName => "Google";
 

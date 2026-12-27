@@ -11,12 +11,17 @@ using Microsoft.Extensions.Logging;
 namespace Maieutics.Commands;
 
 /// <summary>Owns title policy, staged run proposals, revision notifications, and initial jobs.</summary>
-internal sealed class SessionTitleService : IAsyncDisposable
+internal sealed class SessionTitleService(
+    MaieuticsAgentSessionManager sessions,
+    string defaultMode,
+    ILogger logger,
+    ISessionTitleSource? titleSource = null,
+    IMaieuticsRuntimeConfiguration? runtime = null) : IAsyncDisposable
 {
-    private readonly MaieuticsAgentSessionManager _sessions;
-    private readonly ILogger _logger;
-    private readonly ISessionTitleSource? _titleSource;
-    private readonly IMaieuticsRuntimeConfiguration? _runtime;
+    private readonly MaieuticsAgentSessionManager _sessions = sessions;
+    private readonly ILogger _logger = logger;
+    private readonly ISessionTitleSource? _titleSource = titleSource;
+    private readonly IMaieuticsRuntimeConfiguration? _runtime = runtime;
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Channel<Job> _queue = Channel.CreateBounded<Job>(64);
@@ -30,21 +35,7 @@ internal sealed class SessionTitleService : IAsyncDisposable
     private TaskCompletionSource _changed = Signal();
     private Task? _dispose;
 
-    internal SessionTitleService(
-        MaieuticsAgentSessionManager sessions,
-        string defaultMode,
-        ILogger logger,
-        ISessionTitleSource? titleSource = null,
-        IMaieuticsRuntimeConfiguration? runtime = null)
-    {
-        _sessions = sessions;
-        _titleSource = titleSource;
-        _runtime = runtime;
-        DefaultMode = ValidateMode(defaultMode);
-        _logger = logger;
-    }
-
-    internal string DefaultMode { get; }
+    internal string DefaultMode { get; } = ValidateMode(defaultMode);
     internal string Mode(SessionTitleState state) => state.Mode ?? DefaultMode;
     internal static string ValidateMode(string mode) => MaieuticsTitleOptions.NormalizeMode(mode);
 

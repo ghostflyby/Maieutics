@@ -20,33 +20,24 @@ internal sealed record PluginRemoveResult(string Message, bool Removed);
 
 /// <summary>Installs, updates, and removes managed plugins under the plugins root while
 /// maintaining the pinned <c>plugins.lock.json</c> under the Maieutics data root.</summary>
-internal sealed class PluginInstallationManager
+internal sealed class PluginInstallationManager(
+    string pluginsRoot,
+    string lockFilePath,
+    string pluginApprovalsPath,
+    TimeProvider? timeProvider = null,
+    Func<string, string, string?, IReadOnlyList<string>, CancellationToken, Task<PluginInstallationManager.ProcessResult>>? runProcess = null,
+    MaieuticsCompatibilityOptions? compatibilityOptions = null,
+    VariableTable? manifestVariables = null)
 {
-    private readonly string _pluginsRoot;
-    private readonly string _lockFilePath;
-    private readonly string _pluginApprovalsPath;
-    private readonly TimeProvider _timeProvider;
-    private readonly Func<string, string, string?, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> _runProcess;
-    private readonly MaieuticsCompatibilityOptions _compatibilityOptions;
-    private readonly VariableTable? _manifestVariables;
-
-    internal PluginInstallationManager(
-        string pluginsRoot,
-        string lockFilePath,
-        string pluginApprovalsPath,
-        TimeProvider? timeProvider = null,
-        Func<string, string, string?, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>>? runProcess = null,
-        MaieuticsCompatibilityOptions? compatibilityOptions = null,
-        VariableTable? manifestVariables = null)
-    {
-        _pluginsRoot = Path.GetFullPath(pluginsRoot);
-        _lockFilePath = Path.GetFullPath(lockFilePath);
-        _pluginApprovalsPath = Path.GetFullPath(pluginApprovalsPath);
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _runProcess = runProcess ?? RunProcessAsync;
-        _compatibilityOptions = compatibilityOptions ?? new MaieuticsCompatibilityOptions();
-        _manifestVariables = manifestVariables;
-    }
+    private readonly string _pluginsRoot = Path.GetFullPath(pluginsRoot);
+    private readonly string _lockFilePath = Path.GetFullPath(lockFilePath);
+    private readonly string _pluginApprovalsPath = Path.GetFullPath(pluginApprovalsPath);
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly Func<string, string, string?, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> _runProcess =
+        runProcess ?? RunProcessAsync;
+    private readonly MaieuticsCompatibilityOptions _compatibilityOptions =
+        compatibilityOptions ?? new MaieuticsCompatibilityOptions();
+    private readonly VariableTable? _manifestVariables = manifestVariables;
 
     internal sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
 

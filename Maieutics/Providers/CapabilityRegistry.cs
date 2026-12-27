@@ -14,7 +14,9 @@ namespace Maieutics.Providers;
 ///     endpoint profiles always add on top, and an explicit vendor declaration can withhold a
 ///     local kernel capability by omission.
 /// </summary>
-internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
+internal sealed class CapabilityRegistry(
+    IReadOnlyDictionary<string, EndpointCapabilityProfile> endpointProfiles,
+    IReadOnlyDictionary<string, VendorCapabilityProfile> vendorProfiles) : IEquatable<CapabilityRegistry>
 {
     /// <summary>
     ///     The provider-neutral capability names with known canonical spelling. Unknown names are not
@@ -91,16 +93,8 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
             ["Google"] = "generativelanguage.googleapis.com"
         };
 
-    private readonly IReadOnlyDictionary<string, EndpointCapabilityProfile> _endpointProfiles;
-    private readonly IReadOnlyDictionary<string, VendorCapabilityProfile> _vendorProfiles;
-
-    private CapabilityRegistry(
-        IReadOnlyDictionary<string, EndpointCapabilityProfile> endpointProfiles,
-        IReadOnlyDictionary<string, VendorCapabilityProfile> vendorProfiles)
-    {
-        _endpointProfiles = endpointProfiles;
-        _vendorProfiles = vendorProfiles;
-    }
+    private readonly IReadOnlyDictionary<string, EndpointCapabilityProfile> _endpointProfiles = endpointProfiles;
+    private readonly IReadOnlyDictionary<string, VendorCapabilityProfile> _vendorProfiles = vendorProfiles;
 
     /// <summary>
     ///     Resolves the compatibility surface for one model source and model. Returns the vendor

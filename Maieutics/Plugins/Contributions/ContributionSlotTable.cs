@@ -37,9 +37,9 @@ internal sealed class SlotSourceKeyComparer : IEqualityComparer<SlotSourceKey>
 /// including the re-insertion effect of a removal) → published. The bag is iterated in
 /// first-write order, never key-sorted, because the skill catalog resolves in-plugin
 /// name shadows by first occurrence — key sorting would flip the winner.</summary>
-internal sealed class ContributionSlotTable
+internal sealed class ContributionSlotTable(string kindName)
 {
-    private readonly string _kindName;
+    private readonly string _kindName = kindName;
 
     /// <summary>Sticky generated parts keyed by the full registration triple. Iteration
     /// order is first-write order (Dictionary semantics); a generated part may outlive
@@ -51,11 +51,6 @@ internal sealed class ContributionSlotTable
 
     /// <summary>Declared and published parts plus slot presence, per plugin id.</summary>
     private readonly Dictionary<string, SlotParts> _slots = new(StringComparer.Ordinal);
-
-    public ContributionSlotTable(string kindName)
-    {
-        _kindName = kindName;
-    }
 
     public string KindName => _kindName;
 

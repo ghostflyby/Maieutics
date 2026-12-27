@@ -18,41 +18,26 @@ namespace Maieutics.Commands;
 ///     Unavailable subsystems and expected failures surface as
 ///     <see cref="MaieuticsCommandException" />.
 /// </summary>
-internal sealed class MaieuticsCommandExecutor
+internal sealed class MaieuticsCommandExecutor(
+    MaieuticsAgentSessionManager? sessionManager,
+    IMaieuticsModelProfileController? runtimeConfiguration,
+    SessionWorkspaceRouter? workspaces,
+    MaieuticsStatusProvider? statusProvider,
+    IMaieuticsMcpController? mcpController,
+    PluginHostManager? pluginHosts,
+    PermissionOverrideRegistry? permissionOverrides,
+    PermissionPolicyAcquirer? permissionAcquirer,
+    ChatGptAuthService? chatGptAuth)
 {
-    private readonly MaieuticsAgentSessionManager? _sessionManager;
-    private readonly IMaieuticsModelProfileController? _runtimeConfiguration;
-    private readonly SessionWorkspaceRouter? _workspaces;
-    private readonly MaieuticsStatusProvider? _statusProvider;
-    private readonly IMaieuticsMcpController? _mcpController;
-    private readonly PluginHostManager? _pluginHosts;
-    private readonly PermissionOverrideRegistry? _permissionOverrides;
-    private readonly PermissionPolicyAcquirer? _permissionAcquirer;
-    private readonly ChatGptAuthService? _chatGptAuth;
-
-    public MaieuticsCommandExecutor(
-        MaieuticsAgentSessionManager sessionManager,
-        IMaieuticsModelProfileController runtimeConfiguration,
-        SessionWorkspaceRouter workspaces,
-        MaieuticsStatusProvider statusProvider,
-        IMaieuticsMcpController mcpController,
-        PluginHostManager pluginHosts,
-        PermissionOverrideRegistry permissionOverrides,
-        PermissionPolicyAcquirer permissionAcquirer,
-        ChatGptAuthService chatGptAuth)
-        : this(
-            sessionManager,
-            runtimeConfiguration,
-            workspaces,
-            statusProvider,
-            mcpController,
-            pluginHosts,
-            permissionOverrides,
-            permissionAcquirer,
-            chatGptAuth,
-            testing: false)
-    {
-    }
+    private readonly MaieuticsAgentSessionManager? _sessionManager = sessionManager;
+    private readonly IMaieuticsModelProfileController? _runtimeConfiguration = runtimeConfiguration;
+    private readonly SessionWorkspaceRouter? _workspaces = workspaces;
+    private readonly MaieuticsStatusProvider? _statusProvider = statusProvider;
+    private readonly IMaieuticsMcpController? _mcpController = mcpController;
+    private readonly PluginHostManager? _pluginHosts = pluginHosts;
+    private readonly PermissionOverrideRegistry? _permissionOverrides = permissionOverrides;
+    private readonly PermissionPolicyAcquirer? _permissionAcquirer = permissionAcquirer;
+    private readonly ChatGptAuthService? _chatGptAuth = chatGptAuth;
 
     internal static MaieuticsCommandExecutor CreateForTesting(
         MaieuticsAgentSessionManager? sessionManager = null,
@@ -73,32 +58,7 @@ internal sealed class MaieuticsCommandExecutor
             pluginHosts,
             permissionOverrides,
             permissionAcquirer,
-            chatGptAuth,
-            testing: true);
-
-    private MaieuticsCommandExecutor(
-        MaieuticsAgentSessionManager? sessionManager,
-        IMaieuticsModelProfileController? runtimeConfiguration,
-        SessionWorkspaceRouter? workspaces,
-        MaieuticsStatusProvider? statusProvider,
-        IMaieuticsMcpController? mcpController,
-        PluginHostManager? pluginHosts,
-        PermissionOverrideRegistry? permissionOverrides,
-        PermissionPolicyAcquirer? permissionAcquirer,
-        ChatGptAuthService? chatGptAuth,
-        bool testing)
-    {
-        _ = testing;
-        _sessionManager = sessionManager;
-        _runtimeConfiguration = runtimeConfiguration;
-        _workspaces = workspaces;
-        _statusProvider = statusProvider;
-        _mcpController = mcpController;
-        _pluginHosts = pluginHosts;
-        _permissionOverrides = permissionOverrides;
-        _permissionAcquirer = permissionAcquirer;
-        _chatGptAuth = chatGptAuth;
-    }
+            chatGptAuth);
     internal PluginHostManager? Plugins => _pluginHosts;
 
     private string? ResolveWorkspaceRoot(AgentSessionId? session) =>

@@ -77,24 +77,17 @@ internal sealed record FrontendFormHandlers(
 ///     uplink events, and closes deterministically. State lives kernel-side; the
 ///     announcement embeds the display-time snapshot for snapshot restores.
 /// </summary>
-internal sealed class FrontendFormModel : IFrontendKernelCommOwner, IAsyncDisposable
+internal sealed class FrontendFormModel(
+    FrontendCommRouter router,
+    AgentSessionId sessionId,
+    FrontendFormHandlers handlers) : IFrontendKernelCommOwner, IAsyncDisposable
 {
-    private readonly FrontendCommRouter _router;
-    private readonly AgentSessionId _sessionId;
-    private readonly FrontendFormHandlers _handlers;
+    private readonly FrontendCommRouter _router = router;
+    private readonly AgentSessionId _sessionId = sessionId;
+    private readonly FrontendFormHandlers _handlers = handlers;
     private readonly string _commId = Guid.NewGuid().ToString("N");
     private readonly Lock _gate = new();
     private bool _disposed;
-
-    private FrontendFormModel(
-        FrontendCommRouter router,
-        AgentSessionId sessionId,
-        FrontendFormHandlers handlers)
-    {
-        _router = router;
-        _sessionId = sessionId;
-        _handlers = handlers;
-    }
 
     internal string CommId => _commId;
 

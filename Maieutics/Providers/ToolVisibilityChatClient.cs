@@ -13,21 +13,14 @@ namespace Maieutics.Providers;
 /// <see cref="AgentChatOptionKeys.DisableApplyPatch" /> on its one retry, which
 /// switches the hidden set to the fallback so the standard edit functions reach
 /// the model instead of the rejected native tool.</summary>
-internal sealed class ToolVisibilityChatClient : IChatClient
+internal sealed class ToolVisibilityChatClient(
+    IChatClient inner,
+    IReadOnlySet<string> hiddenToolNames,
+    IReadOnlySet<string>? fallbackHiddenToolNames = null) : IChatClient
 {
-    private readonly IChatClient _inner;
-    private readonly IReadOnlySet<string> _hiddenToolNames;
-    private readonly IReadOnlySet<string> _fallbackHiddenToolNames;
-
-    public ToolVisibilityChatClient(
-        IChatClient inner,
-        IReadOnlySet<string> hiddenToolNames,
-        IReadOnlySet<string>? fallbackHiddenToolNames = null)
-    {
-        _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-        _hiddenToolNames = hiddenToolNames ?? throw new ArgumentNullException(nameof(hiddenToolNames));
-        _fallbackHiddenToolNames = fallbackHiddenToolNames ?? hiddenToolNames;
-    }
+    private readonly IChatClient _inner = inner;
+    private readonly IReadOnlySet<string> _hiddenToolNames = hiddenToolNames;
+    private readonly IReadOnlySet<string> _fallbackHiddenToolNames = fallbackHiddenToolNames ?? hiddenToolNames;
 
     public async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,

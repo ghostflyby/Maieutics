@@ -15,7 +15,7 @@ internal sealed record WorkspaceChange(
         ((Diff?.Unified.Length ?? 0) + BeforePreview.Length + AfterPreview.Length + Uri.Length + PhysicalPath.Length);
 }
 
-internal sealed class WorkspaceChangeJournal
+internal sealed class WorkspaceChangeJournal(WorkspaceCheckpointStore? checkpoints = null)
 {
     private const int MaximumEntries = 256;
     private const int MaximumBytes = 16 * 1024 * 1024;
@@ -24,12 +24,7 @@ internal sealed class WorkspaceChangeJournal
     private readonly LinkedList<WorkspaceChange> _entries = [];
     private int _bytes;
 
-    internal WorkspaceChangeJournal(WorkspaceCheckpointStore? checkpoints = null)
-    {
-        Checkpoints = checkpoints ?? new WorkspaceCheckpointStore();
-    }
-
-    internal WorkspaceCheckpointStore Checkpoints { get; }
+    internal WorkspaceCheckpointStore Checkpoints { get; } = checkpoints ?? new WorkspaceCheckpointStore(null, null);
 
     internal static string Revision(byte[]? bytes) =>
         bytes is null ? "missing" : Convert.ToHexStringLower(SHA256.HashData(bytes));

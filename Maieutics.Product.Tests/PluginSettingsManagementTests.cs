@@ -78,9 +78,9 @@ public sealed class PluginSettingsManagementTests
             await File.WriteAllTextAsync(Path.Combine(pluginRoot, "mod.ts"), "export {};", token);
             approvalsPath = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
             Environment.SetEnvironmentVariable("MAIEUTICS_PLUGIN_APPROVALS", approvalsPath);
-            var provider = new Maieutics.Testing.GatedModelProvider(
-                Maieutics.Testing.ModelApiFlavor.ChatCompletions,
-                Maieutics.Testing.ProviderGateMode.Scripted,
+            var provider = new GatedModelProvider(
+                ModelApiFlavor.ChatCompletions,
+                ProviderGateMode.Scripted,
                 answer: "settings-answer");
             harness = await Harness.StartAsync(token, provider, hanging: false, transformConfiguration: body =>
             {
@@ -298,7 +298,8 @@ public sealed class PluginSettingsManagementTests
     {
         var root = JsonNode.Parse(await File.ReadAllTextAsync(configurationFile, token))?.AsObject() ??
                    throw new InvalidOperationException("Missing configuration object.");
-        return root["Maieutics"]?["Plugins"]?["Settings"]?[pluginId]?.AsObject()?.Deserialize<JsonElement>() ??
-               throw new InvalidOperationException("Missing plugin settings.");
+        if (root["Maieutics"]?["Plugins"]?["Settings"]?[pluginId] is not JsonObject settings)
+            throw new InvalidOperationException("Missing plugin settings.");
+        return settings.Deserialize<JsonElement>();
     }
 }

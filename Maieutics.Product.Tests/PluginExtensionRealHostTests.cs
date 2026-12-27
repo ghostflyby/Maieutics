@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Maieutics.Agent;
 using Maieutics.Control;
@@ -104,9 +103,9 @@ public sealed class PluginExtensionRealHostTests
                 """, token);
             approvalsPath = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
             Environment.SetEnvironmentVariable("MAIEUTICS_PLUGIN_APPROVALS", approvalsPath);
-            var provider = new Maieutics.Testing.GatedModelProvider(
-                Maieutics.Testing.ModelApiFlavor.ChatCompletions,
-                Maieutics.Testing.ProviderGateMode.Scripted,
+            var provider = new GatedModelProvider(
+                ModelApiFlavor.ChatCompletions,
+                ProviderGateMode.Scripted,
                 answer: "real-host-answer");
             harness = await Harness.StartAsync(
                 token,

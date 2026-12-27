@@ -1008,18 +1008,15 @@ internal sealed class MaieuticsRuntimeConfiguration(
         MaieuticsPromptsOptions prompts,
         string pluginId)
     {
-        MaieuticsPromptContributorOptions? options = null;
-        if (!prompts.Contributors.TryGetValue(pluginId, out options))
+        if (prompts.Contributors.TryGetValue(pluginId, out var exact))
+            return exact.OverrideOptions.Count > 0 ? exact.OverrideOptions : null;
+        foreach (var (id, candidate) in prompts.Contributors)
         {
-            foreach (var (id, candidate) in prompts.Contributors)
-            {
-                if (!string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase)) continue;
-                options = candidate;
-                break;
-            }
+            if (!string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase)) continue;
+            return candidate.OverrideOptions.Count > 0 ? candidate.OverrideOptions : null;
         }
 
-        return options is { OverrideOptions.Count: > 0 } ? options.OverrideOptions : null;
+        return null;
     }
 
     public JsonElement? ResolvePluginSettings(string pluginId, PluginSettingsSchema? schema = null)
@@ -1286,7 +1283,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
                 while (array.Count <= arrayIndex) array.Add(null);
                 if (array[arrayIndex] is not (JsonObject or JsonArray))
                     array[arrayIndex] = nextIsArray ? new JsonArray() : new JsonObject();
-                if (array[arrayIndex] is not JsonNode nextArrayValue) return;
+                var nextArrayValue = array[arrayIndex];
+                if (nextArrayValue is null) return;
                 current = nextArrayValue;
                 continue;
             }

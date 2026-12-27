@@ -67,7 +67,10 @@ internal sealed record CompatibilityLockedPlugin(
     string ContentHash,
     string? CompatibilityFormat,
     DateTimeOffset InstalledAt,
-    string? ImportKey = null);
+    string? ImportKey = null)
+{
+    public bool? ImportOwned { get; init; }
+}
 
 internal sealed record CompatibilityPluginRecommendationFile(
     IReadOnlyList<CompatibilityPluginRecommendation>? Plugins = null,

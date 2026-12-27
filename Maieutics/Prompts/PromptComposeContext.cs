@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Mcp;
 using Microsoft.Extensions.AI;
 
@@ -71,13 +72,21 @@ internal sealed record PromptComposeContext(
                     token.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
                     token.Contains('\n') || token.Contains('\r') || token.Contains('\0'))
                     continue;
-                if (token.StartsWith("workspace://local/", StringComparison.OrdinalIgnoreCase))
+                token = token.TrimEnd('.', ',', ';', '!', '?');
+                if (token.StartsWith("workspace:", StringComparison.OrdinalIgnoreCase))
                 {
-                    token = Uri.UnescapeDataString(token["workspace://local/".Length..]);
-                }
-                else if (token.StartsWith("workspace://local", StringComparison.OrdinalIgnoreCase))
-                {
-                    token = token["workspace://local".Length..].TrimStart('/');
+                    token = LineSuffix.Replace(token, string.Empty);
+                    if (!WorkspaceSnapshot.TryParseWorkspaceUri(token, out var segments) ||
+                        segments.Count == 0)
+                        continue;
+                    var workspaceRelative = string.Join('/', segments);
+                    if (seen.Add(workspaceRelative))
+                    {
+                        result.Add(workspaceRelative);
+                        if (result.Count >= 64) return result;
+                    }
+
+                    continue;
                 }
 
                 token = token.Split('?', '#')[0];
@@ -85,7 +94,6 @@ internal sealed record PromptComposeContext(
                 token = LineSuffix.Replace(token, string.Empty).TrimEnd('.', ',', ';', '!', '?');
                 while (token.StartsWith("./", StringComparison.Ordinal)) token = token[2..];
                 if (token.Length == 0 || token.Any(char.IsControl) || token.Contains(' ')) continue;
-                if (token.StartsWith("workspace:", StringComparison.OrdinalIgnoreCase)) continue;
                 var looksLikePath = token.Contains('/') ||
                                     (token.Contains('.') && token.IndexOf('.') > 0 &&
                                      token[(token.LastIndexOf('.') + 1)..].All(char.IsAsciiLetterOrDigit));

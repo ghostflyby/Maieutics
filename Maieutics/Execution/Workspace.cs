@@ -532,6 +532,20 @@ internal sealed partial record WorkspaceSnapshot(
         return current;
     }
 
+    internal static bool TryParseWorkspaceUri(string? uri, out IReadOnlyList<string> segments)
+    {
+        try
+        {
+            segments = ParseSegments(uri, allowRoot: false);
+            return true;
+        }
+        catch (WorkspaceException)
+        {
+            segments = [];
+            return false;
+        }
+    }
+
     private static IReadOnlyList<string> ParseSegments(string? uri, bool allowRoot)
     {
         if (uri is null)

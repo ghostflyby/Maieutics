@@ -84,32 +84,44 @@ internal sealed class PluginInstallationManager
             if (Directory.Exists(target) || File.Exists(target))
                 throw new PluginInstallException(
                     $"Managed plugin directory for '{descriptor.Id}' already exists; remove it manually or use update.");
-            Directory.Move(staging, target);
-            staging = string.Empty;
-            if (!CompatibilityPluginAdapters.TryLoad(
-                    target, null, _compatibilityOptions, allowStandalone: true,
-                    out _, out var installedDescriptor, out var installedError) || installedDescriptor is null)
+            var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
+            var hash = ComputeContentHash(staging);
+            var importKey = InstalledImportKey(descriptor.Id);
+            var importValue = InstalledImportValue(target);
+            var importPlan = PrepareImport(importKey, importValue, previouslyOwned: false);
+            var directoryMoved = false;
+            var importAttempted = false;
+            try
             {
-                TryDeleteDirectory(target);
-                throw new PluginInstallException($"The installed plugin could not be loaded: {installedError}");
+                Directory.Move(staging, target);
+                staging = string.Empty;
+                directoryMoved = true;
+                importAttempted = true;
+                ApplyImportPlan(importPlan);
+                lockFile.Plugins[descriptor.Id] = new CompatibilityLockedPlugin(
+                    descriptor.Id,
+                    spec.SourceUri,
+                    spec.PinnedRef,
+                    resolved.Commit,
+                    hash,
+                    descriptor.CompatibilityFormat ?? "native",
+                    _timeProvider.GetUtcNow(),
+                    importPlan.Key)
+                {
+                    ImportOwned = importPlan.Owned
+                };
+                SaveLockFile(lockFile);
+            }
+            catch
+            {
+                if (importAttempted) RollbackImportPlan(importPlan);
+                if (directoryMoved) TryDeleteDirectory(target);
+                throw;
             }
 
-            var fingerprint = PluginDeclarationFingerprint.Compute(installedDescriptor);
-            var importKey = AddImport(target);
-            var hash = ComputeContentHash(target);
-            lockFile.Plugins[descriptor.Id] = new CompatibilityLockedPlugin(
-                descriptor.Id,
-                spec.SourceUri,
-                spec.PinnedRef,
-                resolved.Commit,
-                hash,
-                installedDescriptor.CompatibilityFormat ?? "native",
-                _timeProvider.GetUtcNow(),
-                importKey);
-            SaveLockFile(lockFile);
             return new PluginInstallResult(
                 descriptor.Id,
-                $"Installed plugin '{descriptor.Id}' ({installedDescriptor.CompatibilityFormat ?? "native"}). " +
+                $"Installed plugin '{descriptor.Id}' ({descriptor.CompatibilityFormat ?? "native"}). " +
                 "Approve its declaration with %plugin approve before it becomes active.",
                 Fingerprint: fingerprint);
         }
@@ -129,18 +141,32 @@ internal sealed class PluginInstallationManager
         if (lockFile.Plugins.ContainsKey(id))
             throw new PluginInstallException($"Plugin '{id}' is already installed; use 'maieutics plugin update {id}'.");
         var importKey = JsrImportKey(packageName);
-        SetOwnedImport(importKey, spec.SourceUri);
+        var importPlan = PrepareImport(importKey, spec.SourceUri, previouslyOwned: false);
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(spec.SourceUri)));
-        lockFile.Plugins[id] = new CompatibilityLockedPlugin(
-            id,
-            spec.SourceUri,
-            version,
-            null,
-            hash,
-            "registry",
-            _timeProvider.GetUtcNow(),
-            importKey);
-        SaveLockFile(lockFile);
+        var importAttempted = false;
+        try
+        {
+            importAttempted = true;
+            ApplyImportPlan(importPlan);
+            lockFile.Plugins[id] = new CompatibilityLockedPlugin(
+                id,
+                spec.SourceUri,
+                version,
+                null,
+                hash,
+                "registry",
+                _timeProvider.GetUtcNow(),
+                importPlan.Key)
+            {
+                ImportOwned = importPlan.Owned
+            };
+            SaveLockFile(lockFile);
+        }
+        catch
+        {
+            if (importAttempted) RollbackImportPlan(importPlan);
+            throw;
+        }
         return new PluginInstallResult(
             id,
             $"Installed JSR plugin '{spec.SourceUri}'. The Deno toolchain resolves it on next host start; " +
@@ -215,6 +241,14 @@ internal sealed class PluginInstallationManager
                     Changed: false);
             }
 
+            var newFingerprint = PluginDeclarationFingerprint.Compute(newDescriptor);
+            var diff = DescribeDiff(oldItems, PluginDeclarationFingerprint.Describe(newDescriptor));
+            var importKey = InstalledImportKey(oldEntry.PluginId);
+            var importValue = InstalledImportValue(target);
+            var previouslyOwned = oldEntry.ImportOwned != false &&
+                                  (oldEntry.ImportKey is null ||
+                                   string.Equals(oldEntry.ImportKey, importKey, StringComparison.Ordinal));
+            var importPlan = PrepareImport(importKey, importValue, previouslyOwned);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             var hadOld = Directory.Exists(target);
             if (hadOld) Directory.Move(target, backup);
@@ -225,33 +259,37 @@ internal sealed class PluginInstallationManager
             }
             catch
             {
-                if (hadOld && Directory.Exists(backup) && !Directory.Exists(target))
-                    Directory.Move(backup, target);
+                RestorePreviousDirectory(target, backup, hadOld);
                 throw;
             }
 
-            var importKey = AddImport(target);
-            if (!CompatibilityPluginAdapters.TryLoad(
-                    target, null, _compatibilityOptions, allowStandalone: true,
-                    out _, out var installedDescriptor, out var installedError) || installedDescriptor is null)
+            var importAttempted = false;
+            try
             {
-                if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
-                if (hadOld && Directory.Exists(backup)) Directory.Move(backup, target);
-                throw new PluginInstallException($"The updated plugin could not be loaded: {installedError}");
+                importAttempted = true;
+                ApplyImportPlan(importPlan);
+                lockFile.Plugins[oldEntry.PluginId] = new CompatibilityLockedPlugin(
+                    oldEntry.PluginId,
+                    spec.SourceUri,
+                    spec.PinnedRef,
+                    resolved.Commit,
+                    newHash,
+                    newDescriptor.CompatibilityFormat ?? "native",
+                    _timeProvider.GetUtcNow(),
+                    importPlan.Key)
+                {
+                    ImportOwned = importPlan.Owned
+                };
+                SaveLockFile(lockFile);
+            }
+            catch
+            {
+                if (importAttempted) RollbackImportPlan(importPlan);
+                RestorePreviousDirectory(target, backup, hadOld);
+                throw;
             }
 
-            var newFingerprint = PluginDeclarationFingerprint.Compute(installedDescriptor);
-            var diff = DescribeDiff(oldItems, PluginDeclarationFingerprint.Describe(installedDescriptor));
-            lockFile.Plugins[oldEntry.PluginId] = new CompatibilityLockedPlugin(
-                oldEntry.PluginId,
-                spec.SourceUri,
-                spec.PinnedRef,
-                resolved.Commit,
-                newHash,
-                installedDescriptor.CompatibilityFormat ?? "native",
-                _timeProvider.GetUtcNow(),
-                importKey);
-            SaveLockFile(lockFile);
+            if (Directory.Exists(backup)) TryDeleteDirectory(backup);
             var changed = !string.Equals(oldFingerprint, newFingerprint, StringComparison.Ordinal);
             var message = changed
                 ? $"Updated plugin '{oldEntry.PluginId}'. Declarations changed; it is pending approval until re-approved with %plugin approve {oldEntry.PluginId}."
@@ -262,7 +300,6 @@ internal sealed class PluginInstallationManager
         {
             if (!string.IsNullOrEmpty(staging) && Directory.Exists(staging))
                 TryDeleteDirectory(staging);
-            if (Directory.Exists(backup)) TryDeleteDirectory(backup);
         }
     }
 
@@ -276,16 +313,30 @@ internal sealed class PluginInstallationManager
         var isRegistry = !string.IsNullOrEmpty(removed.SourceUri) &&
                          removed.SourceUri.StartsWith("jsr:", StringComparison.Ordinal);
         if (!isRegistry) TryDeleteDirectory(target);
-        var expectedValue = isRegistry
-            ? removed.SourceUri
-            : "./" + Path.GetRelativePath(_pluginsRoot, target).Replace('\\', '/');
-        var expectedKey = removed.ImportKey ??
-                          (isRegistry
-                              ? ParseSource(removed.SourceUri, null).JsrPackageName is { } packageName
-                                  ? JsrImportKey(packageName)
-                                  : null
-                              : $"@maieutics/installed-{pluginId}");
-        if (expectedKey is not null) RemoveManagedImport(expectedKey, expectedValue);
+        var expectedValue = isRegistry ? removed.SourceUri : InstalledImportValue(target);
+        if (removed.ImportOwned != false)
+        {
+            var keys = new List<string>();
+            if (!string.IsNullOrEmpty(removed.ImportKey))
+            {
+                keys.Add(removed.ImportKey);
+            }
+            else if (isRegistry)
+            {
+                if (ParseSource(removed.SourceUri, null).JsrPackageName is { } packageName)
+                {
+                    keys.Add(JsrImportKey(packageName));
+                    keys.Add(LegacyJsrImportKey(packageName));
+                }
+            }
+            else
+            {
+                keys.Add(InstalledImportKey(pluginId));
+            }
+
+            foreach (var key in keys.Distinct(StringComparer.Ordinal))
+                RemoveManagedImport(key, expectedValue);
+        }
         if (_lockFilePath.Length > 0)
         {
             try
@@ -551,37 +602,72 @@ internal sealed class PluginInstallationManager
         }
     }
 
-    private string AddImport(string target)
-    {
-        var relative = "./" + Path.GetRelativePath(_pluginsRoot, target).Replace('\\', '/');
-        var id = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
-        var key = $"@maieutics/installed-{id}";
-        SetOwnedImport(key, relative);
-        return key;
-    }
+    private sealed record ImportPlan(
+        string Key,
+        bool Owned,
+        string? OriginalContent,
+        string? PreparedContent);
+
+    private string InstalledImportKey(string pluginId) => $"@maieutics/installed-{pluginId}";
+
+    private string InstalledImportValue(string target) =>
+        "./" + Path.GetRelativePath(_pluginsRoot, target).Replace('\\', '/');
 
     private static string JsrImportKey(string packageName) =>
         "@maieutics/jsr-" + Convert.ToHexStringLower(Encoding.UTF8.GetBytes(packageName));
 
-    private void SetOwnedImport(string key, string value)
+    private static string LegacyJsrImportKey(string packageName) =>
+        "@maieutics/jsr-" + SanitizeId(packageName);
+
+    private ImportPlan PrepareImport(string key, string value, bool previouslyOwned)
     {
         var denoJsonPath = Path.Combine(_pluginsRoot, "deno.json");
+        string? original = null;
         JsonObject root;
-        try
+        if (File.Exists(denoJsonPath))
         {
-            root = File.Exists(denoJsonPath)
-                ? JsonNode.Parse(File.ReadAllText(denoJsonPath)) as JsonObject ?? new JsonObject()
-                : new JsonObject();
+            try
+            {
+                original = File.ReadAllText(denoJsonPath);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                throw new PluginInstallException(
+                    $"The plugins deno.json could not be read: {exception.Message}");
+            }
+
+            JsonNode? parsed;
+            try
+            {
+                parsed = JsonNode.Parse(original);
+            }
+            catch (JsonException exception)
+            {
+                throw new PluginInstallException($"The plugins deno.json is invalid: {exception.Message}");
+            }
+
+            if (parsed is not JsonObject parsedObject)
+                throw new PluginInstallException("The plugins deno.json must contain a JSON object.");
+            root = parsedObject;
         }
-        catch (JsonException exception)
+        else
         {
-            throw new PluginInstallException($"The plugins deno.json is invalid: {exception.Message}");
+            root = new JsonObject();
         }
 
-        if (root["imports"] is not JsonObject imports)
+        JsonObject imports;
+        if (!root.TryGetPropertyValue("imports", out var importsNode))
         {
             imports = new JsonObject();
             root["imports"] = imports;
+        }
+        else if (importsNode is JsonObject existingImports)
+        {
+            imports = existingImports;
+        }
+        else
+        {
+            throw new PluginInstallException("The plugins deno.json 'imports' must be a JSON object.");
         }
 
         if (imports.TryGetPropertyValue(key, out var existingNode))
@@ -592,10 +678,49 @@ internal sealed class PluginInstallationManager
             if (!sameValue)
                 throw new PluginInstallException(
                     $"The plugin import key '{key}' is already owned by a different import.");
+            return new ImportPlan(key, previouslyOwned, original, null);
         }
 
         imports[key] = value;
-        File.WriteAllText(denoJsonPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return new ImportPlan(
+            key,
+            Owned: true,
+            original,
+            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private void ApplyImportPlan(ImportPlan plan)
+    {
+        if (plan.PreparedContent is null) return;
+        try
+        {
+            File.WriteAllText(Path.Combine(_pluginsRoot, "deno.json"), plan.PreparedContent);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PluginInstallException(
+                $"The plugins deno.json could not be written: {exception.Message}");
+        }
+    }
+
+    private void RollbackImportPlan(ImportPlan plan)
+    {
+        if (plan.PreparedContent is null) return;
+        var denoJsonPath = Path.Combine(_pluginsRoot, "deno.json");
+        try
+        {
+            if (plan.OriginalContent is null)
+            {
+                if (File.Exists(denoJsonPath)) File.Delete(denoJsonPath);
+            }
+            else
+            {
+                File.WriteAllText(denoJsonPath, plan.OriginalContent);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private void RemoveManagedImport(string key, string expectedValue)
@@ -704,6 +829,25 @@ internal sealed class PluginInstallationManager
             var target = Path.Combine(destination, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, overwrite: true);
+        }
+    }
+
+    private static void RestorePreviousDirectory(string target, string backup, bool hadOld)
+    {
+        if (!hadOld)
+        {
+            TryDeleteDirectory(target);
+            return;
+        }
+
+        if (!Directory.Exists(backup)) return;
+        try
+        {
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            Directory.Move(backup, target);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
         }
     }
 

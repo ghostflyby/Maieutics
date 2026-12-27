@@ -675,11 +675,161 @@ public sealed class CompatibilityAdapterTests
         var request = new AgentPromptComposeRequest(
             AgentSessionId.Create(), AgentRunKind.Root, [], AgentModelCapabilities.StreamingText, null, null)
         {
-            InputTexts = ["Please update workspace://local/src/main.py:12 and tests/test_app.py:3."]
+            InputTexts =
+            [
+                "Please update workspace://local/src/main.py:12 and tests/test_app.py:3.",
+                "Also workspace://local/src/my%20file.py and workspace://local/src/a%23b.py."
+            ]
         };
         var context = PromptComposeContext.Create(request, area.Path);
         Assert.Contains("src/main.py", context.WorkspaceFilePaths!);
         Assert.Contains("tests/test_app.py", context.WorkspaceFilePaths!);
+        Assert.Contains("src/my file.py", context.WorkspaceFilePaths!);
+        Assert.Contains("src/a#b.py", context.WorkspaceFilePaths!);
+    }
+
+    [Fact]
+    public async Task FailedInstallAndUpdateLeavePreviousPluginStateIntact()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-install-rollback");
+        var source = Path.Combine(area.Path, "source");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var lockPath = Path.Combine(area.Path, "plugins.lock.json");
+        var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
+        Directory.CreateDirectory(Path.Combine(source, ".claude-plugin"));
+        Directory.CreateDirectory(Path.Combine(source, "commands"));
+        await File.WriteAllTextAsync(Path.Combine(source, ".claude-plugin", "plugin.json"),
+            """{"name":"rollback"}""", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(source, "commands", "one.md"),
+            "---\ndescription: One\n---\nVersion one.", TestContext.Current.CancellationToken);
+
+        Directory.CreateDirectory(pluginsRoot);
+        var denoPath = Path.Combine(pluginsRoot, "deno.json");
+        var conflictingDeno =
+            """{"imports":{"@maieutics/installed-rollback":"./installed/elsewhere"}}""";
+        await File.WriteAllTextAsync(denoPath, conflictingDeno, TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+        await Assert.ThrowsAsync<PluginInstallException>(() =>
+            manager.InstallAsync(source, null, TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(Path.Combine(pluginsRoot, "installed", "rollback")));
+        Assert.Empty(manager.LoadLockFile().Plugins);
+        Assert.Equal(conflictingDeno, await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken));
+
+        await File.WriteAllTextAsync(denoPath,
+            """{"imports":{"@maieutics/installed-rollback":"./installed/rollback"}}""",
+            TestContext.Current.CancellationToken);
+        await manager.InstallAsync(source, null, TestContext.Current.CancellationToken);
+        var installedRoot = Path.Combine(pluginsRoot, "installed", "rollback");
+        var installedCommand = Path.Combine(installedRoot, "commands", "one.md");
+        await File.WriteAllTextAsync(installedCommand,
+            "---\ndescription: One\n---\nVersion one in managed directory.",
+            TestContext.Current.CancellationToken);
+        var hashBefore = manager.LoadLockFile().Plugins["rollback"].ContentHash;
+        await File.WriteAllTextAsync(Path.Combine(source, "commands", "one.md"),
+            "---\ndescription: One\n---\nVersion two.", TestContext.Current.CancellationToken);
+        var conflictingUpdate =
+            """{"imports":{"@maieutics/installed-rollback":"./installed/other"}}""";
+        await File.WriteAllTextAsync(denoPath, conflictingUpdate, TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<PluginInstallException>(() =>
+            manager.UpdateAsync("rollback", TestContext.Current.CancellationToken));
+        Assert.Contains("Version one in managed directory.",
+            await File.ReadAllTextAsync(installedCommand, TestContext.Current.CancellationToken));
+        Assert.Equal(hashBefore, manager.LoadLockFile().Plugins["rollback"].ContentHash);
+        Assert.Equal(conflictingUpdate, await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken));
+        var stagingRoot = Path.Combine(pluginsRoot, ".installing");
+        if (Directory.Exists(stagingRoot))
+            Assert.Empty(Directory.EnumerateDirectories(stagingRoot));
+    }
+
+    [Fact]
+    public async Task InstallerOwnsOnlyImportsItCreated()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-import-ownership");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var lockPath = Path.Combine(area.Path, "plugins.lock.json");
+        var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
+        Directory.CreateDirectory(pluginsRoot);
+        var denoPath = Path.Combine(pluginsRoot, "deno.json");
+        var hexKey = "@maieutics/jsr-" +
+                     Convert.ToHexStringLower(System.Text.Encoding.UTF8.GetBytes("@a/b"));
+        await File.WriteAllTextAsync(denoPath,
+            new JsonObject
+            {
+                ["imports"] = new JsonObject
+                {
+                    [hexKey] = "jsr:@a/b@1.0.0",
+                    ["user-alias"] = "jsr:@a/b@1.0.0"
+                }
+            }.ToJsonString(), TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+
+        await manager.InstallAsync("jsr:@a/b@1.0.0", null, TestContext.Current.CancellationToken);
+        Assert.False(manager.LoadLockFile().Plugins["@a/b"].ImportOwned ?? true);
+        var removed = manager.Remove("@a/b");
+        Assert.True(removed.Removed);
+        var imports = JsonDocument.Parse(
+                await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
+            .RootElement.GetProperty("imports");
+        Assert.Equal("jsr:@a/b@1.0.0", imports.GetProperty(hexKey).GetString());
+        Assert.Equal("jsr:@a/b@1.0.0", imports.GetProperty("user-alias").GetString());
+
+        var arrayPluginsRoot = Path.Combine(area.Path, "plugins-array");
+        Directory.CreateDirectory(arrayPluginsRoot);
+        var arrayDenoPath = Path.Combine(arrayPluginsRoot, "deno.json");
+        await File.WriteAllTextAsync(arrayDenoPath, "[]", TestContext.Current.CancellationToken);
+        var arrayManager = new PluginInstallationManager(
+            arrayPluginsRoot, Path.Combine(area.Path, "array.lock.json"), approvalsPath);
+        await Assert.ThrowsAsync<PluginInstallException>(() =>
+            arrayManager.InstallAsync("jsr:@a/b@1.0.0", null, TestContext.Current.CancellationToken));
+        Assert.Equal("[]", await File.ReadAllTextAsync(arrayDenoPath, TestContext.Current.CancellationToken));
+        Assert.Empty(arrayManager.LoadLockFile().Plugins);
+    }
+
+    [Fact]
+    public async Task LegacyJsrLockfileRemovalCleansOnlyMatchingImport()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-legacy-jsr");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var lockPath = Path.Combine(area.Path, "plugins.lock.json");
+        var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
+        Directory.CreateDirectory(pluginsRoot);
+        var denoPath = Path.Combine(pluginsRoot, "deno.json");
+        await File.WriteAllTextAsync(denoPath,
+            """
+            {"imports":{
+              "@maieutics/jsr-a-b-c":"jsr:@a/b-c@1.0.0",
+              "user-alias":"jsr:@a/b-c@1.0.0"
+            }}
+            """, TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(lockPath,
+            """
+            {
+              "version":1,
+              "plugins":{
+                "@a/b-c":{
+                  "pluginId":"@a/b-c",
+                  "sourceUri":"jsr:@a/b-c@1.0.0",
+                  "pinnedRef":"1.0.0",
+                  "resolvedCommit":null,
+                  "contentHash":"legacy",
+                  "compatibilityFormat":"registry",
+                  "installedAt":"2026-01-01T00:00:00Z"
+                }
+              }
+            }
+            """, TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+        Assert.NotEqual(false, manager.LoadLockFile().Plugins["@a/b-c"].ImportOwned);
+
+        var removed = manager.Remove("@a/b-c");
+        Assert.True(removed.Removed);
+        var imports = JsonDocument.Parse(
+                await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
+            .RootElement.GetProperty("imports");
+        Assert.False(imports.TryGetProperty("@maieutics/jsr-a-b-c", out _));
+        Assert.Equal("jsr:@a/b-c@1.0.0", imports.GetProperty("user-alias").GetString());
+        Assert.Empty(manager.LoadLockFile().Plugins);
     }
 
     [Fact]
@@ -724,16 +874,19 @@ public sealed class CompatibilityAdapterTests
         Directory.CreateDirectory(rules);
         for (var index = 0; index < 129; index++)
             File.WriteAllText(Path.Combine(rules, $"note-{index:D3}.txt"), "ignored");
-        var options = new MaieuticsCompatibilityOptions { MarkdownAssets = false };
-        var before = WorkspaceCompatibilityAssets.Load(workspace, options);
-        Assert.Empty(before.Recommendations);
-        File.WriteAllText(Path.Combine(workspace, ".agents", "plugins.json"),
-            """{"plugins":[{"name":"suggested","source":"https://example.invalid/p.git"}]}""");
-        Assert.Single(WorkspaceCompatibilityAssets.Load(workspace, options).Recommendations);
+        var markdownOptions = new MaieuticsCompatibilityOptions();
+        var before = WorkspaceCompatibilityAssets.Load(workspace, markdownOptions);
+        Assert.Empty(before.Descriptors);
         File.WriteAllText(Path.Combine(rules, "z.md"), "---\ndescription: New\n---\nNew rule.");
         Assert.Contains(
-            WorkspaceCompatibilityAssets.Load(workspace, new MaieuticsCompatibilityOptions()).Descriptors,
+            WorkspaceCompatibilityAssets.Load(workspace, markdownOptions).Descriptors,
             static descriptor => descriptor.Extensions.Any(static entry => entry.Kind == "SystemPrompt"));
+
+        var recommendationOptions = new MaieuticsCompatibilityOptions { MarkdownAssets = false };
+        Assert.Empty(WorkspaceCompatibilityAssets.Load(workspace, recommendationOptions).Recommendations);
+        File.WriteAllText(Path.Combine(workspace, ".agents", "plugins.json"),
+            """{"plugins":[{"name":"suggested","source":"https://example.invalid/p.git"}]}""");
+        Assert.Single(WorkspaceCompatibilityAssets.Load(workspace, recommendationOptions).Recommendations);
     }
 
     private sealed class NoopDisposable : IAsyncDisposable

@@ -13,7 +13,16 @@ internal sealed record SystemPromptContribution(
     PromptApplicability? AppliesTo = null,
     PromptPhase? Phase = null,
     int? Priority = null,
-    bool Truncated = false);
+    bool Truncated = false,
+    IReadOnlyList<string>? PathGlobs = null)
+{
+    internal bool MatchesPaths(IReadOnlyCollection<string>? paths)
+    {
+        if (PathGlobs is not { Count: > 0 } globs) return true;
+        if (paths is null || paths.Count == 0) return false;
+        return globs.Any(glob => paths.Any(path => PathGlobMatcher.Matches(glob, path)));
+    }
+}
 
 /// <summary>Captures instructions for one run; acquired profiles retain their immutable copy.</summary>
 internal interface ISystemPromptSource
@@ -83,6 +92,7 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
             PromptPhase? phase = null;
             int? priority = null;
             var truncated = false;
+            IReadOnlyList<string>? globs = null;
             foreach (var property in entry.EnumerateObject())
             {
                 if (!fields.Add(property.Name)) return false;
@@ -108,6 +118,20 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
                         if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
                         truncated = property.Value.GetBoolean();
                         break;
+                    case "globs":
+                        if (property.Value.ValueKind != JsonValueKind.Array ||
+                            property.Value.GetArrayLength() is 0 or > 32) return false;
+                        var parsedGlobs = new List<string>();
+                        foreach (var item in property.Value.EnumerateArray())
+                        {
+                            if (item.ValueKind != JsonValueKind.String ||
+                                item.GetString() is not { Length: > 0 and <= 256 } glob ||
+                                string.IsNullOrWhiteSpace(glob)) return false;
+                            parsedGlobs.Add(glob);
+                        }
+
+                        globs = parsedGlobs;
+                        break;
                     default:
                         return false;
                 }
@@ -117,7 +141,7 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
             if (characters > MaximumSourceCharacters) return false;
             result.Add(new(source, name, content, PromptApplicability.Combine(appliesTo, defaultApplicability),
                 phase ?? defaultPhase, priority ?? defaultPriority,
-                truncated));
+                truncated, globs));
         }
         entries = result.ToArray();
         error = null;

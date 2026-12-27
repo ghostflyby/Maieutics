@@ -13,7 +13,16 @@ internal sealed record PromptSegmentCandidate(
     string? Source = null,
     PromptSourceKind? SourceKind = null,
     PromptEntryStatus? Status = null,
-    string? Reason = null);
+    string? Reason = null,
+    IReadOnlyList<string>? PathGlobs = null)
+{
+    internal bool MatchesPaths(IReadOnlyCollection<string>? paths)
+    {
+        if (PathGlobs is not { Count: > 0 } globs) return true;
+        if (paths is null || paths.Count == 0) return false;
+        return globs.Any(glob => paths.Any(path => PathGlobMatcher.Matches(glob, path)));
+    }
+}
 
 /// <summary>Resolved per-contributor configuration from the active configuration snapshot.</summary>
 internal sealed record PromptContributorConfig

@@ -1,3 +1,4 @@
+using Maieutics.Compatibility;
 using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;
@@ -20,8 +21,12 @@ internal sealed class PluginWatcherReloadCoordinator(
     Func<Task?> startGeneration,
     string? overlayWorkspaceRoot = null,
     string? overlayWorkspacePluginsRoot = null,
-    Func<CancellationToken, Task>? onGlobalApprovalsReloaded = null)
+    Func<CancellationToken, Task>? onGlobalApprovalsReloaded = null,
+    Func<MaieuticsCompatibilityOptions>? compatibilityOptions = null)
 {
+    private MaieuticsCompatibilityOptions CompatibilityOptions =>
+        compatibilityOptions?.Invoke() ?? new MaieuticsCompatibilityOptions();
+
     private CancellationToken _generation;
     internal Task? Restart { get; private set; }
 
@@ -440,7 +445,9 @@ internal sealed class PluginWatcherReloadCoordinator(
         Action<string>? onOutOfRoot = rejectReparsePoints ? null : WarnOutOfRootImportTargetOnce;
         foreach (var directory in PluginDiscovery.EnumeratePluginTreeDirectories(treeRoot, rejectReparsePoints, onOutOfRoot))
         {
-            if (!PluginManifest.TryLoad(directory, effectiveVariables, out var descriptor, out _)) continue;
+            if (!CompatibilityPluginAdapters.TryLoad(
+                    directory, effectiveVariables, CompatibilityOptions, allowStandalone: true,
+                    out _, out var descriptor, out _) || descriptor is null) continue;
             roots.Add(directory);
             workers |= descriptor.Workers.Count > 0;
             if (PluginHostManager.RequiresProcessIsolation(descriptor)) processIsolatedRoots.Add(directory);

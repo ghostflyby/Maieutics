@@ -393,6 +393,34 @@ internal sealed class PluginApprovalCoordinator(
         }
     }
 
+    internal PluginApprovalRecord? FindIdentity(string identity)
+    {
+        EnsureApprovalStoreLoaded();
+        lock (gate)
+        {
+            _approvalStore.TryGet(identity, out var record);
+            return record;
+        }
+    }
+
+    internal void SetIdentity(string identity, PluginApprovalRecord record)
+    {
+        EnsureApprovalStoreLoaded();
+        lock (gate)
+        {
+            _approvalStore.Set(identity, record);
+        }
+    }
+
+    internal bool RemoveIdentity(string identity)
+    {
+        EnsureApprovalStoreLoaded();
+        lock (gate)
+        {
+            return _approvalStore.Remove(identity);
+        }
+    }
+
     internal PluginDeclarationReview? ReviewDeclaration(string pluginId)
     {
         EnsureApprovalStoreLoaded();

@@ -31,6 +31,19 @@ internal static class PluginDeclarationFingerprint
             "entrypoint", worker.ExportName, SafeAddress(worker.EntryUrl))));
         if (descriptor.ActorRequester is { } actorRequester)
             items.Add(new("actorRequester", "worker", actorRequester));
+        if (descriptor.CompatibilityFormat is { Length: > 0 } format)
+            items.Add(new("compatibility", "format", format));
+        foreach (var hookEntry in descriptor.Extensions.Where(static entry =>
+                     entry.Kind == Contributions.ExternalHookCommandContributionKind.ExtensionKind))
+        {
+            var hook = Contributions.ExternalHookCommandContributionKind.Parse(hookEntry.Data);
+            var detail = hook.Type == "command"
+                ? $"{hook.Event} matcher={hook.Matcher ?? "*"} timeoutMs={hook.TimeoutMs} sandbox=require command={hook.Command}"
+                : $"{hook.Event} matcher={hook.Matcher ?? "*"} timeoutMs={hook.TimeoutMs} type=prompt";
+            items.Add(new("externalHookCommand", hook.Name, detail));
+        }
+        foreach (var diagnostic in descriptor.CompatibilityDiagnostics)
+            items.Add(new("compatibilityDiagnostic", descriptor.CompatibilityFormat ?? "compatibility", diagnostic));
         items.AddRange(descriptor.Dependencies.Select(name => new PluginDeclarationReviewItem("dependency", name)));
         items.AddRange(descriptor.SsrFragments
             .OrderBy(fragment => fragment.Name, StringComparer.Ordinal)
@@ -181,6 +194,12 @@ internal static class PluginDeclarationFingerprint
             Add(actorRequester);
         }
 
+        if (descriptor.CompatibilityFormat is { Length: > 0 } compatibilityFormat)
+        {
+            Add("compatibilityFormat");
+            Add(compatibilityFormat);
+        }
+
         if (descriptor.SsrFragments.Count > 0)
         {
             Add("ssrFragments");
@@ -283,7 +302,8 @@ internal static class PluginDeclarationFingerprint
     public static bool IsApprovalExempt(PluginDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
-        return descriptor.Workers.Count == 0 &&
+        return descriptor.CompatibilityFormat is null &&
+               descriptor.Workers.Count == 0 &&
                descriptor.SsrFragments.Count == 0 &&
                descriptor.DataEntries.Count == 0 &&
                descriptor.Capabilities.Count == 0 &&

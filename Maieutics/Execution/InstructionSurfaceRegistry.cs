@@ -56,11 +56,23 @@ internal sealed class InstructionSurfaceRegistry
     internal static bool IsCoreInstructionSurface(string normalized)
     {
         if (normalized.EndsWith("/AGENTS.md", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(normalized, "AGENTS.md", StringComparison.OrdinalIgnoreCase))
+            string.Equals(normalized, "AGENTS.md", StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith("/CLAUDE.md", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalized, "CLAUDE.md", StringComparison.OrdinalIgnoreCase))
             return true;
 
         return normalized.StartsWith(".agents/", StringComparison.Ordinal) ||
-               normalized.Contains("/.agents/", StringComparison.Ordinal);
+               normalized.Contains("/.agents/", StringComparison.Ordinal) ||
+               normalized.StartsWith(".claude/rules/", StringComparison.Ordinal) ||
+               normalized.Contains("/.claude/rules/", StringComparison.Ordinal) ||
+               normalized.StartsWith(".claude/commands/", StringComparison.Ordinal) ||
+               normalized.Contains("/.claude/commands/", StringComparison.Ordinal) ||
+               normalized.StartsWith(".claude/agents/", StringComparison.Ordinal) ||
+               normalized.Contains("/.claude/agents/", StringComparison.Ordinal) ||
+               normalized.StartsWith(".claude/skills/", StringComparison.Ordinal) ||
+               normalized.Contains("/.claude/skills/", StringComparison.Ordinal) ||
+               normalized.StartsWith(".cursor/rules/", StringComparison.Ordinal) ||
+               normalized.Contains("/.cursor/rules/", StringComparison.Ordinal);
     }
 
     private static Regex Compile(string pattern)

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Compatibility;
 using Maieutics.Control;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;
@@ -253,15 +254,66 @@ internal sealed partial class PluginHostManager
             result.Add((descriptor, entries.ToArray()));
         }
         cancellationToken.ThrowIfCancellationRequested();
+        var workspaceEntries = CollectWorkspaceSystemPrompts(context);
         // Linearize acquisition against approval, descriptor reload/removal and host stop.
         // No lock is held while invoking workers. A replaced descriptor cannot publish stale text.
         lock (_lifecycleGate)
         {
             if (generation.IsCancellationRequested || _externallyStopped || _stopping is not null) return [];
             lock (_gate)
-                return result.Where(source => _invocations.IsCurrent(source.Descriptor))
-                    .SelectMany(source => source.Entries).ToArray();
+                return
+                [
+                    .. result.Where(source => _invocations.IsCurrent(source.Descriptor))
+                        .SelectMany(source => source.Entries),
+                    .. workspaceEntries
+                ];
         }
+    }
+
+    private List<SystemPromptContribution> CollectWorkspaceSystemPrompts(PromptComposeContext? context)
+    {
+        var result = new List<SystemPromptContribution>();
+        if (context?.WorkspaceRoot is not { Length: > 0 } workspaceRoot) return result;
+        var assets = WorkspaceCompatibilityAssets.Load(
+            workspaceRoot,
+            _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions());
+        foreach (var descriptor in assets.Descriptors)
+        {
+            foreach (var diagnostic in descriptor.CompatibilityDiagnostics)
+                _logger.LogWarning("Workspace compatibility asset: {Diagnostic}", diagnostic);
+            var declarations = descriptor.Extensions
+                .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
+                .ToArray();
+            if (declarations.Length > SystemPromptContributionKind.MaximumEntries) continue;
+            var entries = new List<SystemPromptContribution>();
+            var valid = true;
+            foreach (var declaration in declarations)
+            {
+                using var declared = JsonDocument.Parse($"[{declaration.Data.GetRawText()}]");
+                if (!SystemPromptContributionKind.TryRead(
+                        declared.RootElement,
+                        descriptor.Id,
+                        out var parsed,
+                        out var error,
+                        PromptPhase.Workspace))
+                {
+                    _logger.LogWarning(
+                        "Workspace SystemPrompt declaration rejected: {Reason}", error);
+                    valid = false;
+                    break;
+                }
+
+                entries.AddRange(parsed);
+            }
+
+            if (!valid || entries.Count == 0 ||
+                entries.Sum(static entry => (long)entry.Content.Length) > SystemPromptContributionKind.MaximumSourceCharacters ||
+                entries.Select(static entry => entry.Name).Distinct(StringComparer.Ordinal).Count() != entries.Count)
+                continue;
+            result.AddRange(entries);
+        }
+
+        return result;
     }
 
     private SystemPromptInvokePayload CreateSystemPromptPayload(PromptComposeContext? context, JsonElement? options)

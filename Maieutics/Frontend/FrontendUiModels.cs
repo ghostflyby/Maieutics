@@ -381,6 +381,9 @@ internal interface IFrontendPluginSurface
 internal interface IFrontendPluginManagement
 {
     Task<FrontendPluginStatus[]> GetStatusAsync(string? workspaceRoot, CancellationToken cancellationToken);
+
+    Task<FrontendPluginRecommendation[]> GetRecommendationsAsync(string? workspaceRoot, CancellationToken cancellationToken) =>
+        Task.FromResult<FrontendPluginRecommendation[]>([]);
     Task<FrontendPluginDeclaration?> ReviewAsync(string pluginId, string? workspaceRoot, CancellationToken cancellationToken);
     Task ApproveAsync(string pluginId, string fingerprint, string? workspaceRoot, CancellationToken cancellationToken);
     Task RevokeAsync(string pluginId, string? workspaceRoot, CancellationToken cancellationToken);

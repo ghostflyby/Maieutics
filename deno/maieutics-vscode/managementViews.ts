@@ -29,6 +29,15 @@ export function managementSummary(state: ManagementSnapshot): string {
     ...state.plugins.map((plugin) =>
       `Plugin ${plugin.name} · ${plugin.state} · ${plugin.workers} workers`
     ),
+    ...(state.pluginRecommendations ?? []).map((recommendation) =>
+      `Recommended plugin ${recommendation.name} · ${recommendation.source}${
+        recommendation.ref ? ` @ ${recommendation.ref}` : ""
+      } · ${
+        recommendation.installed
+          ? recommendation.approved ? "installed and approved" : "installed, pending approval"
+          : "not installed"
+      }${recommendation.rationale ? ` · ${recommendation.rationale}` : ""}`
+    ),
     ...(state.prompts ? promptSummary(state.prompts) : []),
     ...(state.subagentProfiles?.length
       ? [

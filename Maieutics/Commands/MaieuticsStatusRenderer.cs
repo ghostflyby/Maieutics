@@ -132,6 +132,24 @@ internal static class MaieuticsStatusRenderer
                 .AppendLine(")");
         }
 
+        if (snapshot.PluginRecommendations is { Count: > 0 } recommendations)
+        {
+            var notInstalled = recommendations.Count(static item => !item.Installed);
+            var pendingApproval = recommendations.Count(static item => item.Installed && !item.Approved);
+            output.Append("- Plugin recommendations: ")
+                .Append(MarkdownText.CodeSpan(recommendations.Count.ToString()))
+                .Append(" (")
+                .Append(MarkdownText.CodeSpan(notInstalled.ToString()))
+                .Append(" not installed");
+            if (pendingApproval > 0)
+                output.Append(", ")
+                    .Append(MarkdownText.CodeSpan(pendingApproval.ToString()))
+                    .Append(" pending approval");
+            output.Append("; ")
+                .Append(MarkdownText.CodeSpan("%plugin list"))
+                .AppendLine(")");
+        }
+
         if (snapshot.Prompts is { } prompts)
         {
             output.Append("- Prompts: ")

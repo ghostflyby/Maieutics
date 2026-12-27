@@ -30,6 +30,7 @@ export interface ManagementSnapshot {
   }[];
   pluginHostState: string;
   plugins: PluginStatus[];
+  pluginRecommendations?: PluginRecommendation[];
   sandbox?: SandboxStatus;
   prompts?: PromptOrchestration;
   subagentProfiles?: {
@@ -38,6 +39,16 @@ export interface ManagementSnapshot {
     isBuiltIn: boolean;
     enabled: boolean;
   }[];
+}
+
+export interface PluginRecommendation {
+  name: string;
+  source: string;
+  ref?: string;
+  rationale?: string;
+  pluginId?: string;
+  installed: boolean;
+  approved: boolean;
 }
 
 export interface PromptOrchestration {

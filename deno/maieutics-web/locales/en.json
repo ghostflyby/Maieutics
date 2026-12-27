@@ -410,5 +410,9 @@
   "openWorkspacePathPrompt": "Enter an existing absolute directory path for this workspace:",
   "openWorkspacePathPlaceholder": "/path/to/workspace",
   "confirmWorkspaceAction": "Confirm",
-  "cancelWorkspaceAction": "Cancel"
+  "cancelWorkspaceAction": "Cancel",
+  "recommendedPlugins": "Recommended plugins",
+  "installedApproved": "installed and approved",
+  "installedPendingApproval": "installed, pending approval",
+  "notInstalled": "not installed"
 }

@@ -161,6 +161,17 @@ internal sealed class MaieuticsRuntimeConfiguration(
         }
     }
 
+    public MaieuticsCompatibilityOptions CompatibilityOptions
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return CurrentLocked.Options.Compatibility;
+            }
+        }
+    }
+
     public PromptContributorConfig? ResolvePromptContributor(string contributorId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
@@ -480,6 +491,11 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         var builder = new StringBuilder();
         builder.Append(options.SessionTitle.Provider).Append('\0');
+        builder.Append(options.Compatibility.ExternalPluginAdapters).Append('\0')
+            .Append(options.Compatibility.MarkdownAssets).Append('\0')
+            .Append(options.Compatibility.ClaudeWorkspace.ReadOnlyAssets).Append('\0')
+            .Append(options.Compatibility.ClaudeWorkspace.ExternalHooks).Append('\0')
+            .Append(string.Join('\n', options.Compatibility.ExternalPluginRoots ?? [])).Append('\0');
         builder.Append(options.Plugins.ModelComplete.MaxConcurrentPerPlugin).Append('\0')
             .Append(options.Plugins.ModelComplete.MaxOutputTokens).Append('\0')
             .Append(options.Plugins.ModelComplete.TimeoutSeconds).Append('\0');

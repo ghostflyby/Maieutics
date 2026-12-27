@@ -1,3 +1,4 @@
+using Maieutics.Configuration;
 using Maieutics.Skills;
 using Microsoft.Extensions.Logging;
 
@@ -10,7 +11,8 @@ namespace Maieutics.Execution;
 internal sealed class WorkspaceSkillCatalogRegistry(
     SkillsOptions skillsOptions,
     TimeProvider timeProvider,
-    ILogger<SkillCatalog> logger) : IAsyncDisposable, IPluginSkillSink
+    ILogger<SkillCatalog> logger,
+    IMaieuticsRuntimeConfiguration? runtimeConfiguration = null) : IAsyncDisposable, IPluginSkillSink
 {
     private static StringComparer PathComparer => WorkspacePaths.PathComparer;
 
@@ -227,7 +229,11 @@ internal sealed class WorkspaceSkillCatalogRegistry(
         if (_skillsOptions.WorkspaceRoot is { Length: > 0 } configuredWorkspace)
             yield return (SkillSource.Workspace, configuredWorkspace);
         else if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
             yield return (SkillSource.Workspace, Path.Combine(workspaceRoot, ".agents", "skills"));
+            if (runtimeConfiguration?.CompatibilityOptions.ClaudeWorkspace.ReadOnlyAssets == true)
+                yield return (SkillSource.Workspace, Path.Combine(workspaceRoot, ".claude", "skills"));
+        }
 
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (_skillsOptions.UserRoot is { Length: > 0 } userConfigured)

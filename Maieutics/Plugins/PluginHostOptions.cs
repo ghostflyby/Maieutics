@@ -20,13 +20,40 @@ internal sealed class PluginManifestVariables(
     ApplicationPaths paths,
     PluginHostOptions options)
 {
-    internal VariableTable Table { get; } = new(
-        variables ?? throw new ArgumentNullException(nameof(variables)),
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["var.dataDir"] = (paths ?? throw new ArgumentNullException(nameof(paths))).DataRoot,
-            ["var.pluginsDir"] = (options ?? throw new ArgumentNullException(nameof(options))).PluginsRoot
-        });
+    internal VariableTable Table { get; } = CreateTable(options, paths, variables);
+
+    internal static VariableTable CreateTable(
+        string pluginsRoot,
+        ApplicationPaths paths,
+        IPermissionVariableSource? variables = null) =>
+        CreateTable(
+            new PluginHostOptions(pluginsRoot, string.Empty, string.Empty),
+            paths,
+            variables ?? EmptyVariableSource.Instance);
+
+    private static VariableTable CreateTable(
+        PluginHostOptions options,
+        ApplicationPaths paths,
+        IPermissionVariableSource variables)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(variables);
+        return new VariableTable(
+            variables,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["dataDir"] = paths.DataRoot,
+                ["pluginsDir"] = options.PluginsRoot
+            });
+    }
+
+    private sealed class EmptyVariableSource : IPermissionVariableSource
+    {
+        internal static EmptyVariableSource Instance { get; } = new();
+
+        public string? GetVariable(string name) => null;
+    }
 }
 
 /// <summary>One incoming <c>capability.invoke</c> envelope queued by <see cref="PluginHostManager" />

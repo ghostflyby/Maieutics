@@ -167,6 +167,14 @@ internal sealed record PluginDescriptor(
 
     /// <summary>Worker export that performs fragment Actor calls for a multi-worker plugin.</summary>
     internal string? ActorRequester { get; init; }
+
+    /// <summary>The foreign package format this descriptor was compiled from, or null for a
+    /// native Maieutics manifest.</summary>
+    internal string? CompatibilityFormat { get; init; }
+
+    /// <summary>Fail-closed provenance and rejection diagnostics produced by the compatibility
+    /// adapter that compiled this descriptor.</summary>
+    internal IReadOnlyList<string> CompatibilityDiagnostics { get; init; } = [];
 }
 
 internal sealed record AgentHookGrant(string ExportName, string Point);
@@ -545,6 +553,15 @@ internal static class PluginManifest
         catch (JsonException exception)
         {
             error = $"Invalid 'extensions' section: {exception.Message}";
+            return false;
+        }
+
+        if (extensions.Any(static entry =>
+                entry.Kind == Contributions.ExternalHookCommandContributionKind.ExtensionKind &&
+                Contributions.ExternalHookCommandContributionKind.Parse(entry.Data).Type == "prompt") &&
+            !capabilities.Contains(ReplCapabilityName.ModelComplete, StringComparer.Ordinal))
+        {
+            error = "Prompt-based ExternalHookCommand declarations require the model.complete capability.";
             return false;
         }
 
@@ -1013,6 +1030,15 @@ internal static class PluginManifest
                         throw new JsonException(
                             $"A plugin can declare up to {Contributions.InstructionSurfaceContributionKind.MaximumPatterns} instruction-surface patterns.");
                     _ = Contributions.InstructionSurfaceContributionKind.ParsePattern(entry);
+                }
+
+                if (extensionContract is Contributions.ExternalHookCommandContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.ExternalHookCommandContributionKind.MaximumHooks)
+                        throw new JsonException(
+                            $"A plugin can declare at most {Contributions.ExternalHookCommandContributionKind.MaximumHooks} external hooks.");
+                    _ = Contributions.ExternalHookCommandContributionKind.Parse(entry);
                 }
 
                 if (extensionContract is Contributions.SubagentProfileContributionKind)

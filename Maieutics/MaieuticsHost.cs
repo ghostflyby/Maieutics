@@ -65,45 +65,41 @@ public static partial class MaieuticsHost
         builder.Logging.ClearProviders();
         var fileErrors = new MaieuticsConfigurationFileErrors();
         var fileProvider = MaieuticsConfigurationFileProvider.Create(configurationFile.Path);
-        builder.Configuration.AddJsonFile(source =>
-        {
-            source.FileProvider = fileProvider.Provider;
-            source.Path = fileProvider.RelativePath;
-            source.Optional = !configurationFile.Required;
-            source.ReloadOnChange = true;
-            source.OnLoadException = context =>
+        MaieuticsConfigurationSources.AddSharedSources(
+            builder.Configuration,
+            args,
+            configuration =>
             {
-                fileErrors.Record(context.Exception);
-                context.Ignore = true;
-            };
-        });
-        // permissions.json is a change trigger only: its Deno-shaped content is parsed by
-        // PermissionProfileLoader in the reload pipeline, where an invalid file rejects the
-        // reload and keeps the last-known-good snapshot (ADR 0018 Phase 5).
-        builder.Configuration.AddJsonFile(source =>
-        {
-            source.FileProvider = fileProvider.Provider;
-            source.Path = "permissions.json";
-            source.Optional = true;
-            source.ReloadOnChange = true;
-            source.OnLoadException = context =>
-            {
-                fileErrors.Record(context.Exception);
-                context.Ignore = true;
-            };
-        });
-        builder.Configuration
-            .AddInMemoryCollection(GetEnvironmentAliases())
-            .AddEnvironmentVariables()
-            .AddCommandLine(args, new Dictionary<string, string>
-            {
-                ["--config"] = "Maieutics:ConfigurationFile",
-                ["--frontend-discovery"] = "Maieutics:Frontend:DiscoveryFile",
-                ["--profile"] = "Maieutics:DefaultProfile",
-                ["--provider"] = "Maieutics:Model:Provider",
-                ["--model"] = "Maieutics:Model:Name",
-                ["--openai-api"] = "Maieutics:Sources:openai:ApiFlavor"
-            });
+                configuration.AddJsonFile(source =>
+                {
+                    source.FileProvider = fileProvider.Provider;
+                    source.Path = fileProvider.RelativePath;
+                    source.Optional = !configurationFile.Required;
+                    source.ReloadOnChange = true;
+                    source.OnLoadException = context =>
+                    {
+                        fileErrors.Record(context.Exception);
+                        context.Ignore = true;
+                    };
+                });
+                // permissions.json is a change trigger only: its Deno-shaped content is parsed by
+                // PermissionProfileLoader in the reload pipeline, where an invalid file rejects the
+                // reload and keeps the last-known-good snapshot (ADR 0018 Phase 5).
+                configuration.AddJsonFile(source =>
+                {
+                    source.FileProvider = fileProvider.Provider;
+                    source.Path = "permissions.json";
+                    source.Optional = true;
+                    source.ReloadOnChange = true;
+                    source.OnLoadException = context =>
+                    {
+                        fileErrors.Record(context.Exception);
+                        context.Ignore = true;
+                    };
+                });
+            },
+            Environment.GetEnvironmentVariable,
+            configuration => configuration.AddEnvironmentVariables());
 
         // Safe defaults ahead of configuration so unconfigured hosts are not flooded by
         // framework diagnostics; rules added by AddConfiguration (file, environment, or
@@ -441,26 +437,6 @@ public static partial class MaieuticsHost
                 value.Equals("true", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static IReadOnlyDictionary<string, string?> GetEnvironmentAliases()
-    {
-        var aliases = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        AddAlias(aliases, "MAIEUTICS_PROFILE", "Maieutics:DefaultProfile");
-        AddAlias(aliases, "MAIEUTICS_PROVIDER", "Maieutics:Model:Provider");
-        AddAlias(aliases, "MAIEUTICS_MODEL", "Maieutics:Model:Name");
-        AddAlias(aliases, "MAIEUTICS_OPENAI_API", "Maieutics:Sources:openai:ApiFlavor");
-        AddAlias(aliases, "OPENAI_API_KEY", "Maieutics:Sources:openai:ApiKey");
-        AddAlias(aliases, "OPENAI_BASE_URL", "Maieutics:Sources:openai:Endpoint");
-        AddAlias(aliases, "ANTHROPIC_API_KEY", "Maieutics:Sources:anthropic:ApiKey");
-        AddAlias(aliases, "ANTHROPIC_BASE_URL", "Maieutics:Sources:anthropic:Endpoint");
-        return aliases;
-    }
-
-    private static void AddAlias(IDictionary<string, string?> aliases, string environmentVariable, string key)
-    {
-        var value = Environment.GetEnvironmentVariable(environmentVariable);
-        if (!string.IsNullOrWhiteSpace(value)) aliases.Add(key, value);
-    }
-
     private static void ValidateInitialConfigurationFile(
         MaieuticsConfigurationFile configurationFile)
     {
@@ -539,6 +515,23 @@ internal sealed class FrontendPluginManagement(
                     },
                     plugin.WorkspaceRoot);
             })
+            .ToArray();
+    }
+
+    public async Task<FrontendPluginRecommendation[]> GetRecommendationsAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken)
+    {
+        await manager.ForWorkspace(workspaceRoot).EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+        return manager.ForWorkspace(workspaceRoot).GetPluginRecommendations()
+            .Select(static recommendation => new FrontendPluginRecommendation(
+                recommendation.Name,
+                recommendation.Source,
+                recommendation.Ref,
+                recommendation.Rationale,
+                recommendation.PluginId,
+                recommendation.Installed,
+                recommendation.Approved))
             .ToArray();
     }
 

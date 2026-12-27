@@ -121,6 +121,16 @@ internal sealed class PromptOrchestrator
                     continue;
                 }
 
+                if (!candidate.MatchesPaths(context.WorkspaceFilePaths))
+                {
+                    composed.Add(new ComposedSegment(
+                        Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
+                            PromptEntryStatus.Filtered, "no workspace path matches the rule globs", 0, false,
+                            candidateSource, candidateSourceKind),
+                        null));
+                    continue;
+                }
+
                 if (string.IsNullOrWhiteSpace(candidate.Content))
                 {
                     composed.Add(new ComposedSegment(

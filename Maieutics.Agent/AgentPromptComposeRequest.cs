@@ -22,4 +22,8 @@ internal sealed record AgentPromptComposeRequest(
     IReadOnlyList<AIFunction> Tools,
     AgentModelCapabilities Capabilities,
     AgentOutputTarget? OutputTarget,
-    string? TaskInstructions);
+    string? TaskInstructions)
+{
+    /// <summary>Raw text inputs submitted for the turn, forwarded to host prompt orchestration.</summary>
+    internal IReadOnlyList<string> InputTexts { get; init; } = [];
+}

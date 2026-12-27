@@ -55,7 +55,7 @@ internal sealed class PluginModelCapabilities
     {
     }
 
-    private PluginModelCapabilities(
+    internal PluginModelCapabilities(
         Func<PluginModelCompleteSettings> settingsAccessor,
         Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> leaseAcquirer)
     {

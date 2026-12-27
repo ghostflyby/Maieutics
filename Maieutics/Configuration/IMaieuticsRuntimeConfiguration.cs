@@ -35,6 +35,9 @@ internal interface IMaieuticsRuntimeConfiguration : IPromptConfigurationSource
 
     MaieuticsProcessSandboxOptions ProcessSandboxOptions { get; }
 
+    /// <summary>The active compatibility-adapter configuration.</summary>
+    MaieuticsCompatibilityOptions CompatibilityOptions { get; }
+
     /// <summary>Resolves one contributor's live prompt configuration from the active snapshot.</summary>
     PromptContributorConfig? ResolvePromptContributor(string contributorId);
 

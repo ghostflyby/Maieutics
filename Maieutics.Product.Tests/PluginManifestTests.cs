@@ -754,6 +754,7 @@ public sealed class PluginManifestTests
             $"known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
             $"SystemPrompt, {PromptTemplateContributionKind.ExtensionKind}, {CompactionPromptContributionKind.ExtensionKind}, " +
             $"{SessionTitleContributionKind.ExtensionKind}, {InstructionSurfaceContributionKind.ExtensionKind}, " +
+            $"{ExternalHookCommandContributionKind.ExtensionKind}, " +
             $"{ModelProviderContributionKind.Instance.KindName}, {SubagentProfileContributionKind.ExtensionKind}, " +
             "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile",
             diagnostic);
@@ -767,6 +768,7 @@ public sealed class PluginManifestTests
             $"(known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
             $"SystemPrompt, {PromptTemplateContributionKind.ExtensionKind}, {CompactionPromptContributionKind.ExtensionKind}, " +
             $"{SessionTitleContributionKind.ExtensionKind}, {InstructionSurfaceContributionKind.ExtensionKind}, " +
+            $"{ExternalHookCommandContributionKind.ExtensionKind}, " +
             $"{ModelProviderContributionKind.Instance.KindName}, {SubagentProfileContributionKind.ExtensionKind}, " +
             "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile).",
             diagnostic);

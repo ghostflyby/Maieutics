@@ -405,6 +405,27 @@ internal sealed class MaieuticsCommandExecutor
                     output.Append("  - inspections: ")
                         .Append(MarkdownText.PlainText(string.Join(", ", observations)))
                         .AppendLine();
+                foreach (var diagnostic in review.Proposed.Where(static item =>
+                             item.Kind == "compatibilityDiagnostic"))
+                    output.Append("  - diagnostic: ")
+                        .Append(MarkdownText.PlainText(diagnostic.Value ?? diagnostic.Name))
+                        .AppendLine();
+            }
+            if (scoped.GetPluginRecommendations() is { Count: > 0 } recommendations)
+            {
+                foreach (var recommendation in recommendations)
+                    output.Append("  - recommended: ")
+                        .Append(MarkdownText.CodeSpan(recommendation.Name))
+                        .Append(" (")
+                        .Append(MarkdownText.CodeSpan(recommendation.Source))
+                        .Append(recommendation.Ref is { Length: > 0 } reference
+                            ? ", pinned " + MarkdownText.CodeSpan(reference)
+                            : string.Empty)
+                        .Append(") — ")
+                        .Append(recommendation.Installed
+                            ? recommendation.Approved ? "installed and approved" : "installed, pending approval"
+                            : "not installed")
+                        .AppendLine();
             }
 
             switch (plugin.State)

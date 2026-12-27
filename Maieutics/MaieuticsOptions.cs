@@ -48,6 +48,9 @@ public sealed class MaieuticsOptions
     /// <summary>Platform secret storage configuration.</summary>
     public MaieuticsSecretsOptions Secrets { get; set; } = new();
 
+    /// <summary>Foreign coding-agent plugin and Markdown asset compatibility adapters.</summary>
+    public MaieuticsCompatibilityOptions Compatibility { get; set; } = new();
+
     internal void ValidateCommon()
     {
         Agent.Validate();
@@ -59,6 +62,67 @@ public sealed class MaieuticsOptions
         Compaction.Validate();
         SessionTitle.Validate();
         Secrets.Validate();
+        Compatibility.Validate();
+    }
+}
+
+/// <summary>Compatibility adapter configuration (<c>Maieutics:Compatibility</c>).</summary>
+public sealed class MaieuticsCompatibilityOptions
+{
+    /// <summary>Enables discovery of Claude Code plugin packages and standalone external
+    /// plugin roots (compiled into standard Maieutics descriptors).</summary>
+    public bool ExternalPluginAdapters { get; set; } = true;
+
+    /// <summary>Enables zero-code Markdown assets (commands, agents, rules) inside plugins
+    /// and workspace <c>.agents/</c> trees.</summary>
+    public bool MarkdownAssets { get; set; } = true;
+
+    /// <summary>Workspace-level Claude Code asset discovery and opt-in external hooks.</summary>
+    public MaieuticsClaudeWorkspaceCompatibilityOptions ClaudeWorkspace { get; set; } = new();
+
+    /// <summary>Additional explicitly configured external plugin root directories scanned
+    /// for standalone Markdown asset folders or Claude plugin packages.</summary>
+    public string[]? ExternalPluginRoots { get; set; }
+
+    internal void Validate()
+    {
+        var roots = ExternalPluginRoots ?? [];
+        if (roots.Length > 32)
+            throw new ArgumentException("Compatibility.ExternalPluginRoots must contain at most 32 roots.");
+        foreach (var root in roots)
+            if (string.IsNullOrWhiteSpace(root))
+                throw new ArgumentException("Compatibility.ExternalPluginRoots cannot contain blank paths.");
+        ClaudeWorkspace.Validate();
+    }
+
+    internal IReadOnlyList<string> NormalizedExternalRoots()
+    {
+        var roots = ExternalPluginRoots ?? [];
+        var result = new List<string>(roots.Length);
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            result.Add(Path.GetFullPath(root));
+        }
+
+        return result;
+    }
+}
+
+/// <summary>Workspace Claude Code compatibility discovery controls.</summary>
+public sealed class MaieuticsClaudeWorkspaceCompatibilityOptions
+{
+    /// <summary>Discovers workspace <c>.claude/skills</c>, <c>.claude/commands</c>,
+    /// <c>.claude/agents</c>, <c>.claude/rules</c>, and <c>CLAUDE.md</c> as read-only
+    /// non-executable assets.</summary>
+    public bool ReadOnlyAssets { get; set; }
+
+    /// <summary>Enables workspace <c>.claude/settings.json</c> hook discovery. Every
+    /// discovered hook still requires explicit per-fingerprint approval.</summary>
+    public bool ExternalHooks { get; set; }
+
+    internal void Validate()
+    {
     }
 }
 

@@ -848,7 +848,10 @@ public sealed class PluginHostInvokeTests
         string? approvalsPath = null, TimeProvider? timeProvider = null,
         PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false,
         PluginCapabilityExecutor? capabilityExecutor = null, PluginUiFrameSink? uiFrameSink = null,
-        Func<string, JsonElement?>? settingsResolver = null, Func<string, bool>? pluginEnabledResolver = null)
+        Func<string, JsonElement?>? settingsResolver = null, Func<string, bool>? pluginEnabledResolver = null,
+        Maieutics.Processes.IProcessSandboxPolicy? processSandboxPolicy = null,
+        Func<Maieutics.Agent.AgentSessionId, string?>? sessionWorkspaceRootResolver = null,
+        PluginModelCapabilities? modelCapabilities = null)
     {
         var clock = timeProvider ?? TimeProvider.System;
         var manager = new PluginHostManager(
@@ -864,7 +867,10 @@ public sealed class PluginHostInvokeTests
             pluginApprovalsPath: approvalsPath,
             includeBuiltInPlugins: includeBuiltInPlugins,
             settingsResolver: settingsResolver,
-            pluginEnabledResolver: pluginEnabledResolver);
+            pluginEnabledResolver: pluginEnabledResolver,
+            sessionWorkspaceRootResolver: sessionWorkspaceRootResolver,
+            processSandboxPolicy: processSandboxPolicy,
+            modelCapabilities: modelCapabilities);
         var capabilities = new PluginCapabilityService(
             manager,
             new PluginCapabilityDispatcher(

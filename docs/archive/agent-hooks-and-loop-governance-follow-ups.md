@@ -23,7 +23,7 @@ The kernel exposes active static and provider `PromptTemplate` metadata via `GET
 
 `inspections.contentReadAll`, `inspections.userInputRead`, `inspections.assistantOutputRead`, and `inspections.toolResultTransform` enter `PluginDeclarationFingerprint`, `%plugin review`, and `%plugin list`, and are enforced across `AgentToolPreInvoke`, `AgentToolPostInvoke`, `UserPromptSubmit`, and `TurnStop`. The shared `PluginContentAccessInspections` matrix is the single permission interpretation used by existing hook consumers.
 
-- Reuse the exact `inspections` matrix for external agent hook adapters in [External Agent Plugin and Declarative Asset Compatibility](../external-agent-plugin-compatibility.md).
+- Reuse the exact `inspections` matrix for external agent hook adapters in [External Agent Plugin and Declarative Asset Compatibility](external-agent-plugin-compatibility.md).
 - Reuse `contentReadAll` (external `ToolPresenter`) and `assistantOutputRead` (`ArtifactPresenter`) in [Inline Tool Presenters and Assistant Artifact Rendering](../inline-tool-and-artifact-rendering.md).
 
 These downstream adapters and presenters remain tracked in those subsequent design documents.

@@ -20,7 +20,13 @@ internal sealed partial class PluginHostManager
                     ReplExtensionPointName.SessionLifecycle)
                 .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
                 .ToArray();
-            if (hooks.Length == 0) return null;
+            var externalHooks = new List<ExternalHookBinding>();
+            foreach (var hookEvent in new[]
+                     {
+                         "PostToolUse", "SubagentStart", "SubagentStop", "PreCompact", "SessionStart"
+                     })
+                externalHooks.AddRange(CaptureExternalHooksLock(workspaceRoot, hookEvent));
+            if (hooks.Length == 0 && externalHooks.Count == 0) return null;
 
             return async (notification, cancellationToken) =>
             {
@@ -68,6 +74,53 @@ internal sealed partial class PluginHostManager
                     }
                 }
 
+                var foreignEvent = notification.Event switch
+                {
+                    "tool.after" => "PostToolUse",
+                    "subagent.started" => "SubagentStart",
+                    "subagent.settled" => "SubagentStop",
+                    "compaction.before" => "PreCompact",
+                    "created" or "resumed" => "SessionStart",
+                    _ => null
+                };
+                if (foreignEvent is not null)
+                {
+                    AgentSessionId? sessionId = notification.SessionId == Guid.Empty
+                        ? null
+                        : new AgentSessionId(notification.SessionId);
+                    foreach (var binding in externalHooks)
+                    {
+                        if (!string.Equals(binding.Declaration.Event, foreignEvent, StringComparison.Ordinal))
+                            continue;
+                        if (foreignEvent == "PostToolUse" && binding.Matcher is not null &&
+                            (string.IsNullOrWhiteSpace(notification.Tool) ||
+                             !ToolAliasCatalog.MatchesTool(binding.Matcher, notification.Tool)))
+                            continue;
+                        var resolvedRoot = ResolveExternalHookWorkspaceRoot(binding, sessionId);
+                        var payload = BuildExternalEventPayload(binding, notification, foreignEvent, resolvedRoot);
+                        try
+                        {
+                            var run = await RunExternalHookAsync(
+                                binding, payload, resolvedRoot, sessionId, cancellationToken).ConfigureAwait(false);
+                            if (run.Failed)
+                                _logger.LogWarning(
+                                    "External hook '{Hook}' failed for plugin '{PluginId}' ({Code}).",
+                                    binding.Declaration.Name, binding.Descriptor.Id,
+                                    run.FailureCode ?? "hook_failed");
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception exception) when (exception is not OutOfMemoryException)
+                        {
+                            _logger.LogWarning(
+                                "External hook '{Hook}' unavailable for plugin '{PluginId}'.",
+                                binding.Declaration.Name, binding.Descriptor.Id);
+                        }
+                    }
+                }
+
                 return true;
             };
         }
@@ -83,7 +136,8 @@ internal sealed partial class PluginHostManager
             var hooks = _contributions.ExportsFor(ReplExtensionPointName.TurnStop)
                 .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
                 .ToArray();
-            if (hooks.Length == 0) return null;
+            var externalHooks = CaptureExternalHooksLock(workspaceRoot, "Stop");
+            if (hooks.Length == 0 && externalHooks.Count == 0) return null;
 
             return async (request, cancellationToken) =>
             {
@@ -161,6 +215,48 @@ internal sealed partial class PluginHostManager
                             "Agent hook {Point} unavailable for plugin {PluginId}.",
                             ReplExtensionPointName.TurnStop, id);
                         if (timeout.IsCancellationRequested) break;
+                    }
+                }
+
+                foreach (var binding in externalHooks)
+                {
+                    var resolvedRoot = resolvedWorkspaceRoot ?? _overlayWorkspaceRoot ??
+                                       binding.Descriptor.WorkspaceRoot ?? Directory.GetCurrentDirectory();
+                    var payload = BuildTurnStopPayload(binding, request, resolvedRoot);
+                    try
+                    {
+                        var run = await RunExternalHookAsync(
+                            binding, payload, resolvedRoot, request.SessionId, cancellationToken).ConfigureAwait(false);
+                        var decision = ReadExternalDecision(run);
+                        if (decision.Kind is ExternalHookDecisionKind.Allow)
+                            continue;
+                        var feedback = decision.Reason ?? "The external stop hook requested continuation.";
+                        if (!string.IsNullOrWhiteSpace(decision.Reason))
+                            reasons.Add(BoundHookText(SanitizeHookReason(decision.Reason), 256));
+                        if (feedbacks.Count < 4 && remaining > 0)
+                        {
+                            var separator = feedbacks.Count == 0 ? 0 : 2;
+                            var allowance = Math.Min(2_048, remaining - separator);
+                            if (allowance > 0)
+                            {
+                                var bounded = BoundHookText(feedback, allowance);
+                                if (bounded.Length > 0)
+                                {
+                                    feedbacks.Add(bounded);
+                                    remaining -= bounded.Length + separator;
+                                }
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception) when (exception is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(
+                            "External hook '{Hook}' unavailable for plugin '{PluginId}'.",
+                            binding.Declaration.Name, binding.Descriptor.Id);
                     }
                 }
 
@@ -390,7 +486,8 @@ internal sealed partial class PluginHostManager
             var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPreInvoke)
                 .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
                 .ToArray();
-            if (hooks.Length == 0) return null;
+            var externalHooks = CaptureExternalHooksLock(workspaceRoot, "PreToolUse");
+            if (hooks.Length == 0 && externalHooks.Count == 0) return null;
 
             return async (notification, cancellationToken) =>
             {
@@ -445,6 +542,44 @@ internal sealed partial class PluginHostManager
                             timeout.IsCancellationRequested
                                 ? "A tool policy hook timed out; the call was denied."
                                 : "A tool policy hook failed; the call was denied.");
+                    }
+                }
+
+                foreach (var binding in externalHooks)
+                {
+                    var tool = notification.Tool;
+                    if (binding.Matcher is not null &&
+                        (string.IsNullOrWhiteSpace(tool) || !ToolAliasCatalog.MatchesTool(binding.Matcher, tool)))
+                        continue;
+                    AgentSessionId? sessionId = notification.SessionId == Guid.Empty
+                        ? null
+                        : new AgentSessionId(notification.SessionId);
+                    var resolvedRoot = ResolveExternalHookWorkspaceRoot(binding, sessionId);
+                    var payload = BuildExternalEventPayload(binding, notification, "PreToolUse", resolvedRoot);
+                    try
+                    {
+                        var run = await RunExternalHookAsync(
+                            binding, payload, resolvedRoot, sessionId, cancellationToken).ConfigureAwait(false);
+                        var decision = ReadExternalDecision(run);
+                        if (decision.Kind == ExternalHookDecisionKind.Deny)
+                            return AgentToolPreInvokeDecision.Deny(decision.Reason);
+                        if (decision.Kind == ExternalHookDecisionKind.RequireApproval)
+                        {
+                            requireApproval = true;
+                            approvalReason ??= decision.Reason;
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception) when (exception is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(
+                            "External hook '{Hook}' unavailable for plugin '{PluginId}'.",
+                            binding.Declaration.Name, binding.Descriptor.Id);
+                        return AgentToolPreInvokeDecision.Deny(
+                            "An external tool policy hook failed; the call was denied.");
                     }
                 }
 

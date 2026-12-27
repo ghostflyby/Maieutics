@@ -81,6 +81,28 @@ internal sealed class SubagentProfileRegistry
             declared[profile.Declaration.Name] = profile;
         }
 
+        var workspaceSeen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var profile in _pluginsAccessor()?.ForWorkspace(workspaceRoot).SnapshotWorkspaceSubagentProfiles() ?? [])
+        {
+            var name = profile.Declaration.Name;
+            if (!workspaceSeen.Add(name))
+            {
+                _logger?.LogWarning(
+                    "Workspace subagent profile '{Name}' from '{Source}' is shadowed by a higher-precedence workspace asset.",
+                    name, profile.PluginId);
+                continue;
+            }
+
+            if (declared.TryGetValue(name, out var existing))
+            {
+                _logger?.LogWarning(
+                    "Subagent profile '{Name}' from plugin '{PluginId}' is shadowed by workspace asset '{Source}'.",
+                    name, existing.PluginId, profile.PluginId);
+            }
+
+            declared[name] = profile;
+        }
+
         var overrides = new Dictionary<string, SubagentProfileOverride>(StringComparer.Ordinal);
         foreach (var profile in _runtimeAccessor?.Invoke()?.SnapshotSubagentProfileOverrides() ?? [])
             overrides[profile.Name] = profile;

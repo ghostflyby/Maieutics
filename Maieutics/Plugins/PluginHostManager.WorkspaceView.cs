@@ -76,8 +76,23 @@ internal sealed partial class PluginHostManager
         internal IReadOnlyList<PluginPromptTemplateInfo> SnapshotPromptTemplates() =>
             ActiveHost.SnapshotPromptTemplatesCore(WorkspaceRoot);
 
+        internal WorkspaceCompatibilityAssetSet LoadWorkspaceCompatibilityAssets() =>
+            WorkspaceCompatibilityAssets.Load(
+                WorkspaceRoot,
+                root._runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions());
+
         internal IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfiles() =>
             ActiveHost.SnapshotSubagentProfilesCore(WorkspaceRoot);
+
+        internal IReadOnlyList<PluginSubagentProfile> SnapshotWorkspaceSubagentProfiles() =>
+            LoadWorkspaceCompatibilityAssets().Descriptors
+                .SelectMany(descriptor => descriptor.Extensions
+                    .Where(static entry => entry.Kind == SubagentProfileContributionKind.ExtensionKind)
+                    .Select(entry => new PluginSubagentProfile(
+                        descriptor.Id,
+                        false,
+                        SubagentProfileContributionKind.Parse(entry.Data))))
+                .ToArray();
 
         internal SandboxRoots[] SnapshotSandboxProfiles() =>
             ActiveHost.SnapshotSandboxProfilesCore(WorkspaceRoot);
@@ -207,21 +222,54 @@ internal sealed partial class PluginHostManager
             ActiveHost.DescribeOwnPluginSettings(pluginId, WorkspaceRoot);
 
         internal IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() =>
-            ActiveHost.ListPluginApprovalsCore(WorkspaceRoot);
+            AppendWorkspaceHooks(ActiveHost.ListPluginApprovalsCore(WorkspaceRoot));
+
+        private IReadOnlyList<PluginApprovalInfo> AppendWorkspaceHooks(IReadOnlyList<PluginApprovalInfo> plugins)
+        {
+            if (root.WorkspaceHooksApprovalInfo(WorkspaceRoot) is not { } workspaceHooks) return plugins;
+            return [.. plugins.Where(plugin => plugin.PluginId != workspaceHooks.PluginId), workspaceHooks];
+        }
+
+        internal IReadOnlyList<PluginRecommendation> GetPluginRecommendations()
+        {
+            var assets = LoadWorkspaceCompatibilityAssets();
+            if (assets.Recommendations.Count == 0) return [];
+            var approvals = ListPluginApprovals();
+            return assets.Recommendations
+                .Select(recommendation =>
+                {
+                    var info = approvals.FirstOrDefault(item =>
+                        string.Equals(item.PluginId, recommendation.PluginId ?? recommendation.Name,
+                            StringComparison.Ordinal) ||
+                        string.Equals(item.Name, recommendation.Name, StringComparison.Ordinal));
+                    return recommendation with
+                    {
+                        Installed = info is not null,
+                        Approved = info?.State is PluginApprovalState.Approved or PluginApprovalState.BuiltIn
+                    };
+                })
+                .ToArray();
+        }
 
         internal async Task<IReadOnlyList<PluginApprovalInfo>> ListPluginApprovalsAsync(CancellationToken cancellationToken)
         {
             var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
-            return host.ListPluginApprovalsCore(WorkspaceRoot);
+            return AppendWorkspaceHooks(host.ListPluginApprovalsCore(WorkspaceRoot));
         }
 
         internal PluginDeclarationReview? ReviewDeclaration(string pluginId) =>
-            ActiveHost.ReviewOwnDeclaration(pluginId);
+            string.Equals(pluginId, WorkspaceCompatibilityAssets.ClaudeWorkspaceHooksPluginId, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(WorkspaceRoot)
+                ? root.WorkspaceHooksReview(WorkspaceRoot)
+                : ActiveHost.ReviewOwnDeclaration(pluginId);
 
         internal async Task<PluginDeclarationReview?> ReviewDeclarationAsync(
             string pluginId,
             CancellationToken cancellationToken)
         {
+            if (string.Equals(pluginId, WorkspaceCompatibilityAssets.ClaudeWorkspaceHooksPluginId, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(WorkspaceRoot))
+                return root.WorkspaceHooksReview(WorkspaceRoot);
             var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.ReviewOwnDeclaration(pluginId);
         }
@@ -230,12 +278,18 @@ internal sealed partial class PluginHostManager
             string pluginId,
             CancellationToken cancellationToken,
             string? reviewedFingerprint = null) =>
-            root.ApproveForWorkspaceAsync(pluginId, WorkspaceRoot, cancellationToken, reviewedFingerprint);
+            string.Equals(pluginId, WorkspaceCompatibilityAssets.ClaudeWorkspaceHooksPluginId, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(WorkspaceRoot)
+                ? Task.FromResult(root.ApproveWorkspaceHooks(WorkspaceRoot, reviewedFingerprint))
+                : root.ApproveForWorkspaceAsync(pluginId, WorkspaceRoot, cancellationToken, reviewedFingerprint);
 
         internal Task<string> RevokeAsync(
             string pluginId,
             CancellationToken cancellationToken) =>
-            root.RevokeForWorkspaceAsync(pluginId, WorkspaceRoot, cancellationToken);
+            string.Equals(pluginId, WorkspaceCompatibilityAssets.ClaudeWorkspaceHooksPluginId, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(WorkspaceRoot)
+                ? Task.FromResult(root.RevokeWorkspaceHooks(WorkspaceRoot))
+                : root.RevokeForWorkspaceAsync(pluginId, WorkspaceRoot, cancellationToken);
 
         internal PluginHostStatus GetStatus() =>
             ActiveHost.GetStatusCore(WorkspaceRoot);

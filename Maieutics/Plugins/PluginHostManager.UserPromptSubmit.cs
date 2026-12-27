@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Microsoft.Extensions.Logging;
 
@@ -26,15 +27,17 @@ internal sealed partial class PluginHostManager
     {
         cancellationToken.ThrowIfCancellationRequested();
         Contributions.ContributionCoordinator.Export[] hooks;
+        List<ExternalHookBinding> externalHooks;
         lock (_gate)
         {
             if (!IsContributionsEnabledLock(request.WorkspaceRoot)) return new UserPromptSubmitEvaluation(true);
             hooks = _contributions.ExportsFor(ReplExtensionPointName.UserPromptSubmit)
                 .Where(hook => IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, request.WorkspaceRoot))
                 .ToArray();
+            externalHooks = CaptureExternalHooksLock(request.WorkspaceRoot, "UserPromptSubmit");
         }
 
-        if (hooks.Length == 0) return new UserPromptSubmitEvaluation(true);
+        if (hooks.Length == 0 && externalHooks.Count == 0) return new UserPromptSubmitEvaluation(true);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5), _timeProvider);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var additional = new List<string>();
@@ -91,6 +94,49 @@ internal sealed partial class PluginHostManager
                     timeout.IsCancellationRequested
                         ? "A user submission policy hook timed out; the submission was denied."
                         : "A user submission policy hook failed; the submission was denied.");
+            }
+        }
+
+        AgentSessionId? submitSession = null;
+        if (AgentSessionId.TryParse(request.SessionId, out var parsedSession))
+            submitSession = parsedSession;
+        foreach (var binding in externalHooks)
+        {
+            var resolvedRoot = request.WorkspaceRoot ?? binding.WorkspaceRoot ??
+                               _overlayWorkspaceRoot ?? binding.Descriptor.WorkspaceRoot ??
+                               Directory.GetCurrentDirectory();
+            var payload = BuildUserPromptPayload(binding, request);
+            try
+            {
+                var run = await RunExternalHookAsync(
+                    binding, payload, resolvedRoot, submitSession, cancellationToken).ConfigureAwait(false);
+                var decision = ReadExternalDecision(run);
+                if (decision.Kind != ExternalHookDecisionKind.Allow)
+                {
+                    var reason = decision.Kind == ExternalHookDecisionKind.Deny
+                        ? decision.Reason
+                        : "The external submission policy hook requires approval.";
+                    return new UserPromptSubmitEvaluation(
+                        false,
+                        string.IsNullOrWhiteSpace(reason)
+                            ? "The submission was denied by an external hook."
+                            : reason);
+                }
+
+                if (!string.IsNullOrWhiteSpace(decision.AdditionalContext))
+                    additional.Add(decision.AdditionalContext);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                _logger.LogWarning(
+                    "External hook '{Hook}' unavailable for plugin '{PluginId}'.",
+                    binding.Declaration.Name, binding.Descriptor.Id);
+                return new UserPromptSubmitEvaluation(
+                    false, "An external submission policy hook failed; the submission was denied.");
             }
         }
 

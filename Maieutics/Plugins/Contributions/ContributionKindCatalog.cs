@@ -26,6 +26,7 @@ internal static class ContributionKindCatalog
         SessionTitleContributionKind.Instance,
         UiContributionKind.Instance,
         InstructionSurfaceContributionKind.Instance,
+        ExternalHookCommandContributionKind.Instance,
         ModelProviderContributionKind.Instance,
         SubagentProfileContributionKind.Instance,
         new WorkerProviderKind(Control.ReplExtensionPointName.Command),

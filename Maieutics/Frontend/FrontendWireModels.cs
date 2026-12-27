@@ -140,13 +140,23 @@ internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, str
     FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
     FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins,
     FrontendSandboxStatus? Sandbox = null, FrontendPromptOrchestration? Prompts = null,
-    FrontendSubagentProfile[]? SubagentProfiles = null);
+    FrontendSubagentProfile[]? SubagentProfiles = null,
+    FrontendPluginRecommendation[]? PluginRecommendations = null);
 
 internal sealed record FrontendSubagentProfile(
     string Name,
     string Source,
     bool IsBuiltIn,
     bool Enabled);
+
+internal sealed record FrontendPluginRecommendation(
+    string Name,
+    string Source,
+    string? Ref,
+    string? Rationale,
+    string? PluginId,
+    bool Installed,
+    bool Approved);
 internal sealed record FrontendSandboxStatus(string Mode, bool LauncherAvailable, string? Launcher, string Detail)
 {
     public string? ReadMode { get; init; }

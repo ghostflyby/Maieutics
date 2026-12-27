@@ -602,6 +602,38 @@ internal sealed class AgentSubagentHost(
         AgentSubagentSpec spec)
     {
         IReadOnlyList<AIFunction> result = tools;
+        if (spec.Tools is { } callerAllowed)
+        {
+            var names = callerAllowed.ToHashSet(StringComparer.Ordinal);
+            result = [.. result.Where(tool => names.Contains(tool.Name))];
+        }
+
+        if (spec.AllowedTools is { } allowed)
+        {
+            var names = allowed.ToHashSet(StringComparer.Ordinal);
+            result = [.. result.Where(tool => names.Contains(tool.Name))];
+        }
+
+        if (spec.ExcludeTools is { } excluded)
+        {
+            var names = excluded.ToHashSet(StringComparer.Ordinal);
+            result = [.. result.Where(tool => !names.Contains(tool.Name))];
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<AITool> ApplyHostedToolFilters(
+        IReadOnlyList<AITool> tools,
+        AgentSubagentSpec spec)
+    {
+        IReadOnlyList<AITool> result = tools;
+        if (spec.Tools is { } callerAllowed)
+        {
+            var names = callerAllowed.ToHashSet(StringComparer.Ordinal);
+            result = [.. result.Where(tool => names.Contains(tool.Name))];
+        }
+
         if (spec.AllowedTools is { } allowed)
         {
             var names = allowed.ToHashSet(StringComparer.Ordinal);
@@ -1101,7 +1133,8 @@ internal sealed class AgentSubagentHost(
                     }
                 };
                 var adjusted = new AgentRunProfile(profile.ChatClient, options, profile.ModelIdentity,
-                    profile.Capabilities, profile.HostedCapabilities, tools, profile.HostedTools,
+                    profile.Capabilities, profile.HostedCapabilities, tools,
+                    ApplyHostedToolFilters(profile.HostedTools, spec),
                     profile.ContextWindow);
                 return new ChildLease(lease, adjusted);
             }

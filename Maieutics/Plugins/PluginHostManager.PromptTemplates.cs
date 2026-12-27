@@ -40,7 +40,7 @@ internal sealed partial class PluginHostManager
         return SelectPromptTemplateCandidates(workspaceRoot)
             .Select(static candidate => new PluginPromptTemplateInfo(
                 candidate.Descriptor.Id,
-                candidate.Descriptor.IsBuiltIn ? "builtin" : "plugin",
+                candidate.Descriptor.CompatibilityFormat is not null ? "workspace" : candidate.Descriptor.IsBuiltIn ? "builtin" : "plugin",
                 candidate.Name,
                 candidate.Description,
                 candidate.Arguments,
@@ -52,7 +52,18 @@ internal sealed partial class PluginHostManager
     private IReadOnlyList<PromptTemplateCandidate> SelectPromptTemplateCandidates(string? workspaceRoot)
     {
         var candidates = new List<PromptTemplateCandidate>();
-        foreach (var descriptor in ActiveTemplateDescriptors(workspaceRoot))
+        var descriptors = ActiveTemplateDescriptors(workspaceRoot).ToList();
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var assets = WorkspaceCompatibilityAssets.Load(
+                workspaceRoot,
+                _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions());
+            descriptors.InsertRange(0, assets.Descriptors);
+            foreach (var diagnostic in assets.Descriptors.SelectMany(static descriptor => descriptor.CompatibilityDiagnostics))
+                _logger.LogWarning("Workspace compatibility asset: {Diagnostic}", diagnostic);
+        }
+
+        foreach (var descriptor in descriptors)
         {
             foreach (var entry in descriptor.Extensions)
             {
@@ -103,7 +114,8 @@ internal sealed partial class PluginHostManager
         var selected = new Dictionary<string, PromptTemplateCandidate>(StringComparer.Ordinal);
         foreach (var candidate in candidates
                      .OrderBy(static candidate => candidate.Name, StringComparer.Ordinal)
-                     .ThenBy(static candidate => candidate.Descriptor.IsBuiltIn ? 1 : 0)
+                     .ThenBy(static candidate => candidate.Descriptor.CompatibilityFormat is not null ? 0 :
+                         candidate.Descriptor.IsBuiltIn ? 2 : 1)
                      .ThenBy(static candidate => candidate.Descriptor.Id, StringComparer.Ordinal))
         {
             if (selected.TryGetValue(candidate.Name, out var existing))

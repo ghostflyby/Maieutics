@@ -232,12 +232,13 @@ internal sealed class ProcessSpawnFunctions
     /// timeout or cancellation, deletes the per-spawn temporary directory when the child
     /// settles, and decodes strictly. The launch vector is trusted kernel-planned argv
     /// (positional, no shell), so no quoting rules apply.</summary>
-    private static async Task<ProcessSpawnResult> RunAsync(
+    internal static async Task<ProcessSpawnResult> RunAsync(
         ProcessLaunchPlan.LaunchPlan launch,
         byte[] stdinBytes,
         TimeSpan timeout,
         string workingDirectory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maximumOutputBytesPerStream = MaximumOutputBytesPerStream)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -290,8 +291,8 @@ internal sealed class ProcessSpawnFunctions
             // The reads carry the kill token so an orphaned descendant holding the pipe
             // write-ends cannot outlive the timeout: the captured prefix returns as
             // truncated instead of hanging the tool.
-            var stdout = CaptureAsync(process.StandardOutput.BaseStream, killToken);
-            var stderr = CaptureAsync(process.StandardError.BaseStream, killToken);
+            var stdout = CaptureAsync(process.StandardOutput.BaseStream, killToken, maximumOutputBytesPerStream);
+            var stderr = CaptureAsync(process.StandardError.BaseStream, killToken, maximumOutputBytesPerStream);
             var exitTask = WaitForExitAsync(process, killToken);
 
             if (stdinBytes.Length > 0)
@@ -396,7 +397,8 @@ internal sealed class ProcessSpawnFunctions
     /// the pipe cannot outlive the timeout.</summary>
     private static async Task<(byte[] Buffer, bool Truncated)> CaptureAsync(
         Stream stream,
-        CancellationToken killToken)
+        CancellationToken killToken,
+        int maximumOutputBytesPerStream)
     {
         var buffer = new MemoryStream();
         var chunk = new byte[8_192];
@@ -408,7 +410,7 @@ internal sealed class ProcessSpawnFunctions
                 var read = await stream.ReadAsync(chunk.AsMemory(0, chunk.Length), killToken)
                     .ConfigureAwait(false);
                 if (read == 0) return (buffer.ToArray(), truncated);
-                if (truncated || buffer.Length + read > MaximumOutputBytesPerStream)
+                if (truncated || buffer.Length + read > maximumOutputBytesPerStream)
                 {
                     // Past the cap the capture stays bounded: keep draining so the child is
                     // never blocked on a full pipe, without buffering more.

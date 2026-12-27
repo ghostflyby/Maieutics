@@ -47,6 +47,7 @@ internal sealed class MaieuticsStatusProvider(
                 profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
             .ToArray();
 
+        var pluginRecommendations = pluginHosts.ForWorkspace(workspaceRoot).GetPluginRecommendations();
         var runtimeStatus = new MaieuticsRuntimeStatus(
             runtimeConfiguration.Version,
             modelCatalog.GetModelProfileSelection(),
@@ -68,7 +69,10 @@ internal sealed class MaieuticsStatusProvider(
                 skills.Count(SkillSource.User),
                 skills.Diagnostics.Length),
             prompts,
-            profiles);
+            profiles)
+        {
+            PluginRecommendations = pluginRecommendations
+        };
     }
 }
 
@@ -100,4 +104,7 @@ internal sealed record MaieuticsStatusSnapshot(
     DenoReplListResult Repls,
     SkillCatalogStatus? Skills = null,
     PromptStatus? Prompts = null,
-    SubagentProfileStatus[]? SubagentProfiles = null);
+    SubagentProfileStatus[]? SubagentProfiles = null)
+{
+    internal IReadOnlyList<PluginRecommendation> PluginRecommendations { get; init; } = [];
+}

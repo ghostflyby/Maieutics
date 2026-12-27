@@ -131,6 +131,8 @@ internal sealed class FrontendManagement(
         var snapshot = await status.CaptureAsync(id, cancellationToken).ConfigureAwait(false);
         var pluginStatuses = await plugins.GetStatusAsync(workspaceSnapshot.RootPath, cancellationToken)
             .ConfigureAwait(false);
+        var pluginRecommendations = await plugins.GetRecommendationsAsync(workspaceSnapshot.RootPath, cancellationToken)
+            .ConfigureAwait(false);
         var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspaceSnapshot, permissions.Preset), id);
         var projects = workspaceSnapshot.Links;
         return new(
@@ -154,7 +156,8 @@ internal sealed class FrontendManagement(
             snapshot.SubagentProfiles?
                 .Select(static profile => new FrontendSubagentProfile(
                     profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
-                .ToArray());
+                .ToArray(),
+            pluginRecommendations);
     }
 
     private static FrontendPromptOrchestration ToPromptOrchestration(
@@ -218,7 +221,7 @@ internal sealed class FrontendManagement(
         var review = await plugins.ReviewAsync(pluginId, workspaceRoot, cancellationToken).ConfigureAwait(false) ??
             throw new FrontendFailureException(FrontendErrors.NotFound, "No discovered plugin matches this id.");
         if (review.Proposed.Length > 512 || review.Approved is { Length: > 512 } ||
-            review.Proposed.Concat(review.Approved ?? []).Any(item => item.Name.Length + (item.Value?.Length ?? 0) > 2048))
+            review.Proposed.Concat(review.Approved ?? []).Any(item => item.Name.Length + (item.Value?.Length ?? 0) > 8192))
             throw new FrontendFailureException("plugin_declaration_too_large", "This declaration exceeds the review limit.");
         return review;
     }

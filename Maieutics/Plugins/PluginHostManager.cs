@@ -174,6 +174,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, bool> _workspaceContributionsEnabled =
         new(WorkspacePaths.PathComparer);
     private readonly IMaieuticsRuntimeConfiguration? _runtimeConfiguration;
+    private readonly IServiceProvider? _services;
+    private readonly IProcessSandboxPolicy? _processSandboxPolicy;
+    private readonly PluginModelCapabilities? _modelCapabilities;
     private readonly Func<string, JsonElement?>? _settingsResolver;
     private readonly Func<string, bool>? _pluginEnabledResolver;
     private readonly IReadOnlySet<string> _reservedToolNames;
@@ -200,7 +203,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         IMcpWorkspaceRootsSource workspaceRootsSource,
         IMcpElicitationPresenter elicitationPresenter,
         DenoPermissionBroker broker,
-        IWindowsPipeBootstrap windowsPipeBootstrap)
+        IWindowsPipeBootstrap windowsPipeBootstrap,
+        IServiceProvider? services = null)
         : this(
             options.PluginsRoot,
             applicationPaths.PluginDataRoot,
@@ -221,7 +225,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             windowsPipeBootstrap,
             runtimeConfiguration,
             sessionWorkspaceRootResolver: workspaces.TryGetWorkspaceRoot,
-            workspaceRegistry: workspaces.Registry)
+            workspaceRegistry: workspaces.Registry,
+            services: services)
     {
     }
 
@@ -249,7 +254,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         Func<string, bool>? pluginEnabledResolver = null,
         Func<AgentSessionId, string?>? sessionWorkspaceRootResolver = null,
         WorkspaceRegistry? workspaceRegistry = null,
-        PluginHostOverlayConfig? overlay = null)
+        PluginHostOverlayConfig? overlay = null,
+        IServiceProvider? services = null,
+        IProcessSandboxPolicy? processSandboxPolicy = null,
+        PluginModelCapabilities? modelCapabilities = null)
     {
         _logger = logger;
         _loggerFactory = loggerFactory;
@@ -270,13 +278,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _parentApprovalChanged = overlay?.ParentApprovalChanged;
         _parentEpochChanged = overlay?.OnEpochChanged;
         _onWorkspacePluginsEmptied = overlay?.OnWorkspacePluginsEmptied;
+        _runtimeConfiguration = runtimeConfiguration;
+        _services = services;
+        _processSandboxPolicy = processSandboxPolicy;
+        _modelCapabilities = modelCapabilities;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
-            manifestVariables, logger, _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot);
+            manifestVariables, logger, _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot,
+            () => _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions());
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
         _sessionRegistry = sessionRegistry;
         _broker = broker;
         _timeProvider = timeProvider;
-        _runtimeConfiguration = runtimeConfiguration;
         _settingsResolver = settingsResolver;
         _pluginEnabledResolver = pluginEnabledResolver;
         _sessionWorkspaceRootResolver = sessionWorkspaceRootResolver;

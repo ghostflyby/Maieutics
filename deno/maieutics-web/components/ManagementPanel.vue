@@ -565,6 +565,29 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
           </li>
         </ul>
       </section>
+
+      <section
+        v-if="snapshot.pluginRecommendations?.length"
+        class="mweb-management-group"
+      >
+        <h3>{{ t("recommendedPlugins") }}</h3>
+        <ul>
+          <li
+            v-for="recommendation in snapshot.pluginRecommendations"
+            :key="`${recommendation.pluginId ?? recommendation.name}:${recommendation.source}`"
+          >
+            {{ recommendation.name }} ·
+            <code>{{ recommendation.source }}</code>
+            <template v-if="recommendation.ref"> @ {{ recommendation.ref }}</template>
+            · {{
+              recommendation.installed
+                ? (recommendation.approved ? t("installedApproved") : t("installedPendingApproval"))
+                : t("notInstalled")
+            }}
+            <template v-if="recommendation.rationale"> · {{ recommendation.rationale }}</template>
+          </li>
+        </ul>
+      </section>
     </template>
 
     <section v-if="plugin" class="mweb-management-review"

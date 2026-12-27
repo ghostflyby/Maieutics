@@ -542,6 +542,23 @@ internal sealed class FrontendPluginManagement(
             .ToArray();
     }
 
+    public async Task<FrontendPluginRecommendation[]> GetRecommendationsAsync(
+        string? workspaceRoot,
+        CancellationToken cancellationToken)
+    {
+        await manager.ForWorkspace(workspaceRoot).EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+        return manager.ForWorkspace(workspaceRoot).GetPluginRecommendations()
+            .Select(static recommendation => new FrontendPluginRecommendation(
+                recommendation.Name,
+                recommendation.Source,
+                recommendation.Ref,
+                recommendation.Rationale,
+                recommendation.PluginId,
+                recommendation.Installed,
+                recommendation.Approved))
+            .ToArray();
+    }
+
     public async Task<FrontendPluginDeclaration?> ReviewAsync(
         string pluginId,
         string? workspaceRoot,

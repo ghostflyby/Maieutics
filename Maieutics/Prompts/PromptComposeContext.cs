@@ -20,13 +20,15 @@ internal sealed record PromptComposeContext(
     IReadOnlySet<string> CapabilityNames,
     AgentOutputTarget? OutputTarget,
     string? TaskInstructions,
-    IReadOnlyDictionary<string, object?> HostState)
+    IReadOnlyDictionary<string, object?> HostState,
+    IReadOnlyCollection<string>? WorkspaceFilePaths = null)
 {
     internal static PromptComposeContext Create(
         AgentPromptComposeRequest request,
         string? workspaceRoot,
         IReadOnlySet<string>? activeExtensionPoints = null,
-        IReadOnlyDictionary<string, object?>? hostState = null)
+        IReadOnlyDictionary<string, object?>? hostState = null,
+        IReadOnlyCollection<string>? workspaceFilePaths = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var tools = request.Tools.ToImmutableArray();
@@ -44,7 +46,8 @@ internal sealed record PromptComposeContext(
             PromptCapabilityNames.From(request.Capabilities),
             request.OutputTarget,
             request.TaskInstructions,
-            hostState ?? ImmutableDictionary<string, object?>.Empty);
+            hostState ?? ImmutableDictionary<string, object?>.Empty,
+            workspaceFilePaths ?? PathGlobMatcher.EnumerateWorkspacePathsIfRulesPresent(workspaceRoot));
     }
 }
 

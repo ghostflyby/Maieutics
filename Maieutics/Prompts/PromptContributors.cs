@@ -241,7 +241,7 @@ internal sealed class PluginPromptContributor(
             {
                 candidates.Add(new PromptSegmentCandidate(
                     entry.Name, string.Empty, phase, priority, entry.AppliesTo, false, entry.Source, sourceKind,
-                    PromptEntryStatus.Disabled, "disabled by configuration"));
+                    PromptEntryStatus.Disabled, "disabled by configuration", entry.PathGlobs));
                 continue;
             }
 
@@ -255,7 +255,8 @@ internal sealed class PluginPromptContributor(
                 {
                     candidates.Add(new PromptSegmentCandidate(
                         entry.Name, string.Empty, phase, priority, entry.AppliesTo, false, entry.Source,
-                        sourceKind, PromptEntryStatus.BudgetExceeded, "plugin character budget exhausted"));
+                        sourceKind, PromptEntryStatus.BudgetExceeded, "plugin character budget exhausted",
+                        entry.PathGlobs));
                     continue;
                 }
 
@@ -282,7 +283,8 @@ internal sealed class PluginPromptContributor(
                 entry.AppliesTo,
                 truncated,
                 entry.Source,
-                sourceKind));
+                sourceKind,
+                PathGlobs: entry.PathGlobs));
         }
 
         return candidates;

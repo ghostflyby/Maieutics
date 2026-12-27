@@ -12,8 +12,12 @@ internal sealed class PluginDiscovery(
     VariableTable? manifestVariables,
     ILogger logger,
     string? overlayWorkspaceRoot = null,
-    string? overlayWorkspacePluginsRoot = null)
+    string? overlayWorkspacePluginsRoot = null,
+    Func<MaieuticsCompatibilityOptions>? compatibilityOptions = null)
 {
+    private MaieuticsCompatibilityOptions CompatibilityOptions =>
+        compatibilityOptions?.Invoke() ?? new MaieuticsCompatibilityOptions();
+
     /// <summary>The plugin set discovery resolved, ready to publish. Discovery shells out to
     /// the Deno toolchain and the npm/jsr registries, so it is deliberately separate from
     /// host startup: it runs outside both the lifecycle gate and the state gate, and
@@ -38,6 +42,10 @@ internal sealed class PluginDiscovery(
         var localRoots = watcher.ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
         var builtIn = ScanBuiltInPlugins();
         var user = await ScanPluginsAsync(cancellationToken).ConfigureAwait(false);
+        var knownUserIds = user.Select(static descriptor => descriptor.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var external in ScanExternalCompatibilityPlugins())
+            if (knownUserIds.Add(external.Id))
+                user.Add(external);
         var workspace = await ScanOverlayWorkspacePluginsAsync(cancellationToken).ConfigureAwait(false);
         var overlaidUserRoots = new Dictionary<string, string>(StringComparer.Ordinal);
         var overlaid = OverlayDescriptors(builtIn, user, workspace, logger, overlaidUserRoots);
@@ -215,27 +223,89 @@ internal sealed class PluginDiscovery(
     private List<PluginDescriptor> ScanProject(string projectDirectory)
     {
         var result = new List<PluginDescriptor>();
-        AddScannedDescriptor(result, projectDirectory);
+        AddScannedDescriptor(result, projectDirectory, allowStandalone: false);
 
         foreach (var importTarget in PluginManifest.ReadLocalImportTargets(projectDirectory))
         {
             var packageDirectory = Path.GetDirectoryName(importTarget);
             if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
-            AddScannedDescriptor(result, packageDirectory);
+            AddScannedDescriptor(result, packageDirectory, allowStandalone: true);
         }
         return result;
     }
+
+    private List<PluginDescriptor> ScanExternalCompatibilityPlugins()
+    {
+        var result = new List<PluginDescriptor>();
+        var options = CompatibilityOptions;
+        if (!options.ExternalPluginAdapters) return result;
+        foreach (var root in options.NormalizedExternalRoots())
+        {
+            if (!Directory.Exists(root) || WorkspacePaths.IsReparsePoint(root))
+            {
+                logger.LogWarning(
+                    "Configured external plugin root '{Directory}' does not exist or is a linked directory and is skipped.",
+                    root);
+                continue;
+            }
+
+            if (HasExplicitManifest(root))
+            {
+                AddScannedDescriptor(result, root, allowStandalone: true);
+                continue;
+            }
+
+            string[] children;
+            try
+            {
+                children = Directory.EnumerateDirectories(root)
+                    .OrderBy(static path => path, StringComparer.Ordinal).ToArray();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(
+                    "Configured external plugin root '{Directory}' cannot be enumerated: {Failure}.",
+                    root, exception.Message);
+                continue;
+            }
+
+            foreach (var child in children.Take(128))
+            {
+                if (WorkspacePaths.IsReparsePoint(child)) continue;
+                AddScannedDescriptor(result, child, allowStandalone: true);
+            }
+        }
+
+        return result;
+    }
+
+    private static bool HasExplicitManifest(string directory) =>
+        File.Exists(Path.Combine(directory, "maieutics.json")) ||
+        File.Exists(Path.Combine(directory, ".claude-plugin", "plugin.json")) ||
+        CompatibilityPluginAdapters.HasStandaloneAssets(directory);
 
     /// <summary>Adds one scanned plugin directory when it loads and does not require
     /// process isolation. A directory that carries declarations (maieutics.json or an
     /// mcp.json data file) but fails to load is an authoring error, so it degrades
     /// visibly instead of silently disappearing from the plugin set.</summary>
-    private void AddScannedDescriptor(List<PluginDescriptor> result, string directory)
+    private void AddScannedDescriptor(
+        List<PluginDescriptor> result,
+        string directory,
+        bool allowStandalone = true)
     {
-        if (!PluginManifest.TryLoad(directory, manifestVariables, out var descriptor, out var error))
+        if (!CompatibilityPluginAdapters.TryLoad(
+                directory,
+                manifestVariables,
+                CompatibilityOptions,
+                allowStandalone,
+                out var format,
+                out var descriptor,
+                out var error))
         {
-            if (File.Exists(Path.Combine(directory, "maieutics.json")) ||
-                File.Exists(Path.Combine(directory, "mcp.json")))
+            if (format != PluginManifestFormat.Native ||
+                File.Exists(Path.Combine(directory, "maieutics.json")) ||
+                File.Exists(Path.Combine(directory, "mcp.json")) ||
+                File.Exists(Path.Combine(directory, ".claude-plugin", "plugin.json")))
                 logger.LogWarning(
                     "Plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
                     directory,
@@ -243,7 +313,8 @@ internal sealed class PluginDiscovery(
             return;
         }
 
-        if (!PluginHostManager.RequiresProcessIsolation(descriptor)) result.Add(descriptor);
+        if (descriptor is not null && !PluginHostManager.RequiresProcessIsolation(descriptor))
+            result.Add(descriptor);
     }
 
     /// <summary>Combines built-in, user, and optional workspace plugin descriptors into one
@@ -477,10 +548,20 @@ internal sealed class PluginDiscovery(
                 var maieuticsJson = Path.Combine(candidateDir, "maieutics.json");
                 var mcpJson = Path.Combine(candidateDir, "mcp.json");
                 var denoLock = Path.Combine(candidateDir, "deno.lock");
+                var claudeManifest = Path.Combine(candidateDir, ".claude-plugin", "plugin.json");
+                var claudeMcp = Path.Combine(candidateDir, ".mcp.json");
+                var claudeHooks = Path.Combine(candidateDir, "hooks", "hooks.json");
                 if (AppendFileStamp(builder, maieuticsJson)) hasPlugins = true;
                 if (AppendFileStamp(builder, mcpJson)) hasPlugins = true;
+                if (AppendFileStamp(builder, claudeManifest)) hasPlugins = true;
+                if (AppendFileStamp(builder, claudeMcp)) hasPlugins = true;
+                AppendFileStamp(builder, claudeHooks);
                 AppendFileStamp(builder, denoJson);
                 AppendFileStamp(builder, denoLock);
+                if (Directory.Exists(Path.Combine(candidateDir, "commands")) ||
+                    Directory.Exists(Path.Combine(candidateDir, "agents")) ||
+                    Directory.Exists(Path.Combine(candidateDir, "skills")))
+                    hasPlugins = true;
             }
 
             if (!hasPlugins && RegistryImports(normalized).Length > 0)
@@ -560,10 +641,19 @@ internal sealed class PluginDiscovery(
 
         foreach (var candidateDir in EnumeratePluginTreeDirectories(workspacePluginsRoot, rejectReparsePoints: true))
         {
-            if (!PluginManifest.TryLoad(candidateDir, workspaceVariables, out var descriptor, out var error))
+            if (!CompatibilityPluginAdapters.TryLoad(
+                    candidateDir,
+                    workspaceVariables,
+                    CompatibilityOptions,
+                    allowStandalone: true,
+                    out var format,
+                    out var descriptor,
+                    out var error) || descriptor is null)
             {
-                if (File.Exists(Path.Combine(candidateDir, "maieutics.json")) ||
-                    File.Exists(Path.Combine(candidateDir, "mcp.json")))
+                if (format != PluginManifestFormat.Native ||
+                    File.Exists(Path.Combine(candidateDir, "maieutics.json")) ||
+                    File.Exists(Path.Combine(candidateDir, "mcp.json")) ||
+                    File.Exists(Path.Combine(candidateDir, ".claude-plugin", "plugin.json")))
                     logger.LogWarning(
                         "Workspace plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
                         LogText.Escape(candidateDir),

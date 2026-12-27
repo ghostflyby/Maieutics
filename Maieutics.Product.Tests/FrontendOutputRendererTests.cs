@@ -770,7 +770,7 @@ public sealed class FrontendOutputRendererTests
         var workspaceRoot = Path.Combine(Path.GetTempPath(), "maieutics-plugin-context");
         var surface = new FragmentSurface(
             "<template><p>unused</p></template>",
-            renderId: "invalid/render");
+            renderId: new string('a', 129));
 
         var failure = await Assert.ThrowsAsync<FrontendFailureException>(() =>
             new PluginFragmentRenderer(surface, harness.OutputRenderer)

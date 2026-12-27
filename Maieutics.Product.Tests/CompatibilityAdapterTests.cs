@@ -51,7 +51,7 @@ public sealed class CompatibilityAdapterTests
         Assert.True(ToolAliasCatalog.TryCompileMatcher("mcp__.*", "hook", diagnostics, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task ClaudePluginAdapterCompilesAllAssetsDeterministically()
     {
         using var area = Maieutics.Testing.TempArea.Create("claude-adapter");
@@ -171,7 +171,7 @@ public sealed class CompatibilityAdapterTests
             PluginDeclarationFingerprint.Compute(second!));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task UnmappableDenyListAndMatcherInvalidateDeclarations()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-fail-closed");
@@ -220,7 +220,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Contains(descriptor.CompatibilityDiagnostics, static item => item.Contains("UnknownTool"));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task WorkspaceMarkdownAssetsCompileRulesGlobsAndPromptTemplate()
     {
         using var area = Maieutics.Testing.TempArea.Create("workspace-assets");
@@ -332,7 +332,7 @@ public sealed class CompatibilityAdapterTests
         Assert.True(registry.IsInstructionSurface("CLAUDE.md"));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task PluginInstallerInstallsUpdatesDiffsAndRemovesLocalPlugin()
     {
         using var area = Maieutics.Testing.TempArea.Create("plugin-install");
@@ -688,7 +688,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Contains("src/a#b.py", context.WorkspaceFilePaths!);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task FailedInstallAndUpdateLeavePreviousPluginStateIntact()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-install-rollback");
@@ -742,7 +742,7 @@ public sealed class CompatibilityAdapterTests
             Assert.Empty(Directory.EnumerateDirectories(stagingRoot));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task InstallerOwnsOnlyImportsItCreated()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-import-ownership");
@@ -786,7 +786,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Empty(arrayManager.LoadLockFile().Plugins);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task LegacyJsrLockfileRemovalCleansOnlyMatchingImport()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-legacy-jsr");
@@ -832,7 +832,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Empty(manager.LoadLockFile().Plugins);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task JsrImportsAreUnambiguousAndRemovalKeepsUserAliases()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-jsr");
@@ -889,7 +889,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Single(WorkspaceCompatibilityAssets.Load(workspace, recommendationOptions).Recommendations);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task ConcurrentInstallsPreserveBothLockEntries()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-concurrent-install");
@@ -948,7 +948,7 @@ public sealed class CompatibilityAdapterTests
         Assert.True(Directory.Exists(Path.Combine(pluginsRoot, "installed", "beta")));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task ConcurrentUpdatesRejectStaleCommit()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-concurrent-update");
@@ -1028,7 +1028,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Equal("commit-3", installer.LoadLockFile().Plugins["native"].ResolvedCommit);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task McpVariableInterpolationFingerprintMatchesDiscovery()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-mcp-variables");
@@ -1064,7 +1064,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Equal(PluginDeclarationFingerprint.Compute(descriptor), installed.Fingerprint);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task RemoveRejectsUnusableApprovalStore()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-remove-approvals");
@@ -1085,7 +1085,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Equal("{ broken", await File.ReadAllTextAsync(approvalsPath, TestContext.Current.CancellationToken));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task PermanentLockErrorFailsWithoutRetrying()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-lock-permanent");
@@ -1102,7 +1102,7 @@ public sealed class CompatibilityAdapterTests
             manager.InstallAsync("jsr:@a/b@1.0.0", null, timeout.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task LockWaitHonorsCancellation()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-lock-cancel");
@@ -1120,7 +1120,7 @@ public sealed class CompatibilityAdapterTests
             manager.InstallAsync("jsr:@a/b@1.0.0", null, timeout.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task FailedInstallDoesNotRollbackAnotherInstall()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-rollback-other-install");
@@ -1151,7 +1151,7 @@ public sealed class CompatibilityAdapterTests
         Assert.False(Directory.Exists(Path.Combine(pluginsRoot, "installed", "alpha")));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task InstallFingerprintMatchesDiscoveredDescriptor()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-install-fingerprint");
@@ -1171,7 +1171,7 @@ public sealed class CompatibilityAdapterTests
         Assert.Equal(PluginDeclarationFingerprint.Compute(descriptor), installed.Fingerprint);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task WorkerCodeOnlyUpdatePreservesDeclarationFingerprint()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-update-fingerprint");
@@ -1207,7 +1207,7 @@ public sealed class CompatibilityAdapterTests
             Path.Combine(installedRoot, "mod.ts"), TestContext.Current.CancellationToken));
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task FailedRemovalLeavesRetryableStateAndReportsFailure()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-remove-failure");
@@ -1341,7 +1341,7 @@ public sealed class CompatibilityAdapterTests
             overrideInvocation.ConfigurationArguments);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task NonDefaultCompatibilityOptionsKeepMarkdownEditsOutOfFingerprint()
     {
         using var area = Maieutics.Testing.TempArea.Create("compat-markdown-disabled");

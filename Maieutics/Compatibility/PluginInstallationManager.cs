@@ -427,6 +427,7 @@ internal sealed class PluginInstallationManager
     }
 
     private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LockRetryInterval = TimeSpan.FromMilliseconds(25);
 
     private sealed class WriteLock(FileStream stream) : IDisposable
     {
@@ -458,7 +459,7 @@ internal sealed class PluginInstallationManager
     {
         var lockPath = LockFilePath;
         EnsureLockDirectory(lockPath);
-        var deadline = _timeProvider.GetUtcNow() + LockWaitTimeout;
+        var started = _timeProvider.GetTimestamp();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -478,12 +479,12 @@ internal sealed class PluginInstallationManager
                     throw new PluginInstallException(
                         $"The plugin write lock '{lockPath}' could not be acquired: {exception.Message}",
                         exception);
-                if (_timeProvider.GetUtcNow() >= deadline)
+                if (_timeProvider.GetElapsedTime(started) >= LockWaitTimeout)
                     throw new PluginInstallException(
                         $"Timed out waiting for the plugin write lock '{lockPath}'.");
             }
 
-            await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(LockRetryInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -491,7 +492,7 @@ internal sealed class PluginInstallationManager
     {
         var lockPath = LockFilePath;
         EnsureLockDirectory(lockPath);
-        var deadline = _timeProvider.GetUtcNow() + LockWaitTimeout;
+        var started = _timeProvider.GetTimestamp();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -511,12 +512,12 @@ internal sealed class PluginInstallationManager
                     throw new PluginInstallException(
                         $"The plugin write lock '{lockPath}' could not be acquired: {exception.Message}",
                         exception);
-                if (_timeProvider.GetUtcNow() >= deadline)
+                if (_timeProvider.GetElapsedTime(started) >= LockWaitTimeout)
                     throw new PluginInstallException(
                         $"Timed out waiting for the plugin write lock '{lockPath}'.");
             }
 
-            Thread.Sleep(25);
+            Thread.Sleep(LockRetryInterval);
         }
     }
 
@@ -1136,8 +1137,28 @@ internal static class PluginCli
             : applicationPaths.PluginApprovalsPath;
         var lockPath = Path.Combine(applicationPaths.DataRoot, "plugins.lock.json");
         var manifestVariables = PluginManifestVariables.CreateTable(pluginsRoot, applicationPaths);
+        MaieuticsCompatibilityOptions compatibilityOptions;
+        try
+        {
+            compatibilityOptions = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+                args,
+                AppContext.BaseDirectory,
+                Directory.GetCurrentDirectory(),
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or JsonException or FormatException or
+                InvalidDataException or InvalidOperationException or ArgumentException)
+        {
+            Console.Error.WriteLine(
+                $"The Maieutics compatibility configuration could not be loaded: {exception.Message}");
+            return 1;
+        }
+
         var manager = new PluginInstallationManager(
-            pluginsRoot, lockPath, approvalsPath, manifestVariables: manifestVariables);
+            pluginsRoot, lockPath, approvalsPath,
+            compatibilityOptions: compatibilityOptions,
+            manifestVariables: manifestVariables);
         try
         {
             switch (args[0])

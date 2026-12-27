@@ -121,7 +121,7 @@ public sealed class CompatibilityAdapterTests
             out var format, out var descriptor, out var error), error);
         Assert.Equal(PluginManifestFormat.ClaudePlugin, format);
         Assert.NotNull(descriptor);
-        Assert.Equal("fixture-plugin", descriptor!.Id);
+        Assert.Equal("fixture-plugin", descriptor.Id);
         Assert.Equal("claude-plugin", descriptor.CompatibilityFormat);
         Assert.False(PluginDeclarationFingerprint.IsApprovalExempt(descriptor));
         Assert.True(descriptor.InspectionsContentReadAll);
@@ -209,7 +209,7 @@ public sealed class CompatibilityAdapterTests
             root, null, new MaieuticsCompatibilityOptions(), allowStandalone: true,
             out _, out var descriptor, out var error), error);
         Assert.NotNull(descriptor);
-        var profiles = descriptor!.Extensions
+        var profiles = descriptor.Extensions
             .Where(static entry => entry.Kind == "SubagentProfile")
             .Select(static entry => SubagentProfileContributionKind.Parse(entry.Data))
             .ToArray();
@@ -1060,7 +1060,7 @@ public sealed class CompatibilityAdapterTests
             installedRoot, variables, new MaieuticsCompatibilityOptions(), allowStandalone: true,
             out _, out var descriptor, out var error), error);
         Assert.NotNull(descriptor);
-        Assert.Single(descriptor!.McpServers);
+        Assert.Single(descriptor.McpServers);
         Assert.Equal(PluginDeclarationFingerprint.Compute(descriptor), installed.Fingerprint);
     }
 
@@ -1168,7 +1168,7 @@ public sealed class CompatibilityAdapterTests
             installedRoot, null, new MaieuticsCompatibilityOptions(), allowStandalone: true,
             out _, out var descriptor, out var error), error);
         Assert.NotNull(descriptor);
-        Assert.Equal(PluginDeclarationFingerprint.Compute(descriptor!), installed.Fingerprint);
+        Assert.Equal(PluginDeclarationFingerprint.Compute(descriptor), installed.Fingerprint);
     }
 
     [Fact]
@@ -1239,6 +1239,82 @@ public sealed class CompatibilityAdapterTests
                 await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
             .RootElement.GetProperty("imports");
         Assert.False(imports.TryGetProperty("@maieutics/installed-alpha", out _));
+    }
+
+    [Fact]
+    public void CompatibilityConfigurationResolvesHostSources()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-config-resolution");
+        var configPath = Path.Combine(area.Path, "maieutics.json");
+        File.WriteAllText(configPath,
+            """
+            {
+              "Maieutics": {
+                "Compatibility": {
+                  "MarkdownAssets": false,
+                  "ExternalPluginAdapters": false,
+                  "ClaudeWorkspace": { "ReadOnlyAssets": true }
+                }
+              }
+            }
+            """);
+
+        var options = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+            ["install", "source", "--config", configPath],
+            area.Path,
+            area.Path,
+            Path.Combine(area.Path, "missing-app-data"));
+        Assert.False(options.MarkdownAssets);
+        Assert.False(options.ExternalPluginAdapters);
+        Assert.True(options.ClaudeWorkspace.ReadOnlyAssets);
+
+        var defaults = Maieutics.Configuration.MaieuticsCompatibilityConfiguration.Resolve(
+            ["install", "source"],
+            Path.Combine(area.Path, "no-portable-config"),
+            Path.Combine(area.Path, "no-portable-config"),
+            Path.Combine(area.Path, "missing-app-data"));
+        Assert.True(defaults.MarkdownAssets);
+        Assert.True(defaults.ExternalPluginAdapters);
+    }
+
+    [Fact]
+    public async Task NonDefaultCompatibilityOptionsKeepMarkdownEditsOutOfFingerprint()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-markdown-disabled");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var source = Path.Combine(area.Path, "native");
+        await WriteNativePluginAsync(source, "export const version = 1;", TestContext.Current.CancellationToken);
+        Directory.CreateDirectory(Path.Combine(source, "commands"));
+        await File.WriteAllTextAsync(
+            Path.Combine(source, "commands", "one.md"),
+            "---\ndescription: One\n---\nFirst command.", TestContext.Current.CancellationToken);
+        var compatibilityOptions = new MaieuticsCompatibilityOptions { MarkdownAssets = false };
+        var manager = new PluginInstallationManager(
+            pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"),
+            Path.Combine(area.Path, "plugin-approvals.json"),
+            compatibilityOptions: compatibilityOptions);
+
+        var installed = await manager.InstallAsync(source, null, TestContext.Current.CancellationToken);
+        var installedRoot = Path.Combine(pluginsRoot, "installed", "native");
+        Assert.True(CompatibilityPluginAdapters.TryLoad(
+            installedRoot, null, compatibilityOptions, allowStandalone: true,
+            out _, out var descriptor, out var error), error);
+        Assert.NotNull(descriptor);
+        Assert.DoesNotContain(descriptor.Extensions, static entry => entry.Kind == "PromptTemplate");
+        var beforeFingerprint = PluginDeclarationFingerprint.Compute(descriptor);
+        Assert.Equal(beforeFingerprint, installed.Fingerprint);
+
+        await File.WriteAllTextAsync(
+            Path.Combine(source, "commands", "one.md"),
+            "---\ndescription: One\n---\nChanged command.", TestContext.Current.CancellationToken);
+        var updated = Assert.Single(await manager.UpdateAsync("native", TestContext.Current.CancellationToken));
+
+        Assert.True(updated.Changed);
+        Assert.True(string.IsNullOrEmpty(updated.DeclarationDiff));
+        Assert.Equal(beforeFingerprint, updated.Fingerprint);
+        Assert.Contains("Declarations are unchanged", updated.Message, StringComparison.Ordinal);
+        Assert.Contains("Changed command.", await File.ReadAllTextAsync(
+            Path.Combine(installedRoot, "commands", "one.md"), TestContext.Current.CancellationToken));
     }
 
     private static async Task WriteNativePluginAsync(

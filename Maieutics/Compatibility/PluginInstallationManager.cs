@@ -1,10 +1,10 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Maieutics.Execution;
+using Maieutics.Permissions;
 
 namespace Maieutics.Plugins;
 
@@ -27,6 +27,7 @@ internal sealed class PluginInstallationManager
     private readonly TimeProvider _timeProvider;
     private readonly Func<string, string, string?, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> _runProcess;
     private readonly MaieuticsCompatibilityOptions _compatibilityOptions;
+    private readonly VariableTable? _manifestVariables;
 
     internal PluginInstallationManager(
         string pluginsRoot,
@@ -34,7 +35,8 @@ internal sealed class PluginInstallationManager
         string pluginApprovalsPath,
         TimeProvider? timeProvider = null,
         Func<string, string, string?, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>>? runProcess = null,
-        MaieuticsCompatibilityOptions? compatibilityOptions = null)
+        MaieuticsCompatibilityOptions? compatibilityOptions = null,
+        VariableTable? manifestVariables = null)
     {
         _pluginsRoot = Path.GetFullPath(pluginsRoot);
         _lockFilePath = Path.GetFullPath(lockFilePath);
@@ -42,6 +44,7 @@ internal sealed class PluginInstallationManager
         _timeProvider = timeProvider ?? TimeProvider.System;
         _runProcess = runProcess ?? RunProcessAsync;
         _compatibilityOptions = compatibilityOptions ?? new MaieuticsCompatibilityOptions();
+        _manifestVariables = manifestVariables;
     }
 
     internal sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
@@ -72,7 +75,7 @@ internal sealed class PluginInstallationManager
             var resolved = await FetchAsync(spec, staging, cancellationToken).ConfigureAwait(false);
             if (!CompatibilityPluginAdapters.TryLoad(
                     staging,
-                    variables: null,
+                    _manifestVariables,
                     _compatibilityOptions,
                     allowStandalone: true,
                     out _,
@@ -107,7 +110,7 @@ internal sealed class PluginInstallationManager
                 importAttempted = true;
                 ApplyImportPlan(importPlan);
                 if (!CompatibilityPluginAdapters.TryLoad(
-                        target, null, _compatibilityOptions, allowStandalone: true,
+                        target, _manifestVariables, _compatibilityOptions, allowStandalone: true,
                         out _, out var installedDescriptor, out var installedError) ||
                     installedDescriptor is null)
                     throw new PluginInstallException($"The installed plugin could not be loaded: {installedError}");
@@ -221,7 +224,7 @@ internal sealed class PluginInstallationManager
         {
             var resolved = await FetchAsync(spec, staging, cancellationToken).ConfigureAwait(false);
             if (!CompatibilityPluginAdapters.TryLoad(
-                    staging, null, _compatibilityOptions, allowStandalone: true,
+                    staging, _manifestVariables, _compatibilityOptions, allowStandalone: true,
                     out _, out var newDescriptor, out var error,
                     identityHint: pluginId) || newDescriptor is null)
                 throw new PluginInstallException($"The updated source is not a valid plugin: {error}");
@@ -234,8 +237,7 @@ internal sealed class PluginInstallationManager
             var lockFile = LoadLockFile(strict: true);
             if (!lockFile.Plugins.TryGetValue(pluginId, out var oldEntry))
                 throw new PluginInstallException($"No installed plugin matches '{pluginId}'.");
-            if (!string.Equals(oldEntry.SourceUri, initialEntry.SourceUri, StringComparison.Ordinal) ||
-                !string.Equals(oldEntry.PinnedRef, initialEntry.PinnedRef, StringComparison.Ordinal))
+            if (oldEntry != initialEntry)
                 throw new PluginInstallException($"Plugin '{pluginId}' changed while it was being updated; retry.");
 
             PluginDescriptor? oldDescriptor = null;
@@ -243,7 +245,7 @@ internal sealed class PluginInstallationManager
             PluginDeclarationReviewItem[] oldItems = [];
             if (Directory.Exists(target) &&
                 CompatibilityPluginAdapters.TryLoad(
-                    target, null, _compatibilityOptions, allowStandalone: true,
+                    target, _manifestVariables, _compatibilityOptions, allowStandalone: true,
                     out _, out oldDescriptor, out _) && oldDescriptor is not null)
             {
                 oldFingerprint = PluginDeclarationFingerprint.Compute(oldDescriptor);
@@ -285,7 +287,7 @@ internal sealed class PluginInstallationManager
             {
                 ApplyImportPlan(importPlan);
                 if (!CompatibilityPluginAdapters.TryLoad(
-                        target, null, _compatibilityOptions, allowStandalone: true,
+                        target, _manifestVariables, _compatibilityOptions, allowStandalone: true,
                         out _, out var installedDescriptor, out var installedError) ||
                     installedDescriptor is null)
                     throw new PluginInstallException(
@@ -326,9 +328,9 @@ internal sealed class PluginInstallationManager
         }
     }
 
-    internal PluginRemoveResult Remove(string pluginId)
+    internal PluginRemoveResult Remove(string pluginId, CancellationToken cancellationToken = default)
     {
-        using var writeLock = AcquireWriteLock();
+        using var writeLock = AcquireWriteLock(cancellationToken);
         var lockFile = LoadLockFile(strict: true);
         if (!lockFile.Plugins.TryGetValue(pluginId, out var removed))
             return new PluginRemoveResult(pluginId, $"No installed plugin matches '{pluginId}'.", false);
@@ -350,14 +352,15 @@ internal sealed class PluginInstallationManager
         var priorApprovals = new List<(string Key, PluginApprovalRecord Record)>();
         if (_lockFilePath.Length > 0)
         {
-            approvals = PluginApprovalStore.Load(_pluginApprovalsPath, out _);
-            if (approvals.IsUsable)
+            approvals = PluginApprovalStore.Load(_pluginApprovalsPath, out var approvalError);
+            if (!approvals.IsUsable)
+                throw new PluginInstallException(
+                    $"The plugin approval store '{_pluginApprovalsPath}' is unavailable; " +
+                    $"plugin '{pluginId}' was not removed: {approvalError}");
+            foreach (var key in approvalKeys)
             {
-                foreach (var key in approvalKeys)
-                {
-                    if (approvals.TryGet(key, out var record) && record is not null)
-                        priorApprovals.Add((key, record));
-                }
+                if (approvals.TryGet(key, out var record) && record is not null)
+                    priorApprovals.Add((key, record));
             }
         }
 
@@ -423,62 +426,99 @@ internal sealed class PluginInstallationManager
         return new PluginRemoveResult(pluginId, $"Removed plugin '{pluginId}' and revoked its approval.", true);
     }
 
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProcessWriteLocks =
-        new(StringComparer.Ordinal);
+    private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(30);
 
-    private sealed class WriteLock(FileStream stream, SemaphoreSlim gate) : IDisposable
+    private sealed class WriteLock(FileStream stream) : IDisposable
     {
-        private bool _disposed;
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            stream.Dispose();
-            gate.Release();
-        }
+        public void Dispose() => stream.Dispose();
     }
 
     private string LockFilePath => _lockFilePath + ".lock";
 
-    private WriteLock AcquireWriteLock(CancellationToken cancellationToken = default)
+    private static bool IsLockContention(Exception exception) =>
+        exception is IOException &&
+        (exception.HResult & 0xFFFF) is 11 or 32 or 35;
+
+    private static void EnsureLockDirectory(string lockPath)
     {
-        var lockPath = LockFilePath;
-        var gate = ProcessWriteLocks.GetOrAdd(lockPath, static _ => new SemaphoreSlim(1, 1));
-        gate.Wait(cancellationToken);
+        var directory = Path.GetDirectoryName(lockPath);
+        if (string.IsNullOrEmpty(directory)) return;
         try
         {
-            var directory = Path.GetDirectoryName(lockPath);
-            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    var stream = new FileStream(
-                        lockPath,
-                        FileMode.OpenOrCreate,
-                        FileAccess.ReadWrite,
-                        FileShare.None,
-                        bufferSize: 1,
-                        FileOptions.None);
-                    return new WriteLock(stream, gate);
-                }
-                catch (IOException)
-                {
-                    Thread.Sleep(25);
-                }
-            }
+            Directory.CreateDirectory(directory);
         }
-        catch
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            gate.Release();
-            throw;
+            throw new PluginInstallException(
+                $"The plugin write lock '{lockPath}' could not be prepared: {exception.Message}", exception);
         }
     }
 
-    private ValueTask<WriteLock> AcquireWriteLockAsync(CancellationToken cancellationToken) =>
-        new(AcquireWriteLock(cancellationToken));
+    private async ValueTask<WriteLock> AcquireWriteLockAsync(CancellationToken cancellationToken)
+    {
+        var lockPath = LockFilePath;
+        EnsureLockDirectory(lockPath);
+        var deadline = _timeProvider.GetUtcNow() + LockWaitTimeout;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new WriteLock(new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    bufferSize: 1,
+                    FileOptions.None));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                if (!IsLockContention(exception))
+                    throw new PluginInstallException(
+                        $"The plugin write lock '{lockPath}' could not be acquired: {exception.Message}",
+                        exception);
+                if (_timeProvider.GetUtcNow() >= deadline)
+                    throw new PluginInstallException(
+                        $"Timed out waiting for the plugin write lock '{lockPath}'.");
+            }
+
+            await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private WriteLock AcquireWriteLock(CancellationToken cancellationToken = default)
+    {
+        var lockPath = LockFilePath;
+        EnsureLockDirectory(lockPath);
+        var deadline = _timeProvider.GetUtcNow() + LockWaitTimeout;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new WriteLock(new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    bufferSize: 1,
+                    FileOptions.None));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                if (!IsLockContention(exception))
+                    throw new PluginInstallException(
+                        $"The plugin write lock '{lockPath}' could not be acquired: {exception.Message}",
+                        exception);
+                if (_timeProvider.GetUtcNow() >= deadline)
+                    throw new PluginInstallException(
+                        $"Timed out waiting for the plugin write lock '{lockPath}'.");
+            }
+
+            Thread.Sleep(25);
+        }
+    }
 
     internal CompatibilityPluginLockFile LoadLockFile(bool strict = true)
     {
@@ -1095,7 +1135,9 @@ internal static class PluginCli
             ? Path.GetFullPath(configuredApprovals)
             : applicationPaths.PluginApprovalsPath;
         var lockPath = Path.Combine(applicationPaths.DataRoot, "plugins.lock.json");
-        var manager = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+        var manifestVariables = PluginManifestVariables.CreateTable(pluginsRoot, applicationPaths);
+        var manager = new PluginInstallationManager(
+            pluginsRoot, lockPath, approvalsPath, manifestVariables: manifestVariables);
         try
         {
             switch (args[0])
@@ -1128,7 +1170,7 @@ internal static class PluginCli
                 }
                 case "remove" when args.Length >= 2:
                 {
-                    var result = manager.Remove(args[1]);
+                    var result = manager.Remove(args[1], cancellationToken);
                     Console.Out.WriteLine(result.Message);
                     return result.Removed ? 0 : 1;
                 }

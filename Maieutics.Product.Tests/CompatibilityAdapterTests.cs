@@ -376,7 +376,7 @@ public sealed class CompatibilityAdapterTests
             Path.Combine(installedRoot, "commands", "one.md")));
         Assert.NotEqual(entry.ContentHash, manager.LoadLockFile().Plugins["installable"].ContentHash);
 
-        var removed = manager.Remove("installable");
+        var removed = manager.Remove("installable", TestContext.Current.CancellationToken);
         Assert.True(removed.Removed);
         Assert.False(Directory.Exists(installedRoot));
         Assert.Empty(manager.LoadLockFile().Plugins);
@@ -766,7 +766,7 @@ public sealed class CompatibilityAdapterTests
 
         await manager.InstallAsync("jsr:@a/b@1.0.0", null, TestContext.Current.CancellationToken);
         Assert.False(manager.LoadLockFile().Plugins["@a/b"].ImportOwned ?? true);
-        var removed = manager.Remove("@a/b");
+        var removed = manager.Remove("@a/b", TestContext.Current.CancellationToken);
         Assert.True(removed.Removed);
         var imports = JsonDocument.Parse(
                 await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
@@ -822,7 +822,7 @@ public sealed class CompatibilityAdapterTests
         var manager = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
         Assert.NotEqual(false, manager.LoadLockFile().Plugins["@a/b-c"].ImportOwned);
 
-        var removed = manager.Remove("@a/b-c");
+        var removed = manager.Remove("@a/b-c", TestContext.Current.CancellationToken);
         Assert.True(removed.Removed);
         var imports = JsonDocument.Parse(
                 await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
@@ -857,7 +857,7 @@ public sealed class CompatibilityAdapterTests
             .AsObject();
         root["imports"]!["user-alias"] = "jsr:@a/b-c@1.0.0";
         await File.WriteAllTextAsync(denoPath, root.ToJsonString(), TestContext.Current.CancellationToken);
-        var removed = manager.Remove("@a/b-c");
+        var removed = manager.Remove("@a/b-c", TestContext.Current.CancellationToken);
         Assert.True(removed.Removed);
         var after = JsonDocument.Parse(await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
             .RootElement.GetProperty("imports");
@@ -896,16 +896,44 @@ public sealed class CompatibilityAdapterTests
         var pluginsRoot = Path.Combine(area.Path, "plugins");
         var lockPath = Path.Combine(area.Path, "plugins.lock.json");
         var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
-        var sourceA = Path.Combine(area.Path, "alpha");
-        var sourceB = Path.Combine(area.Path, "beta");
-        await WriteNativePluginAsync(sourceA, "export const alpha = 1;", TestContext.Current.CancellationToken);
-        await WriteNativePluginAsync(sourceB, "export const beta = 1;", TestContext.Current.CancellationToken);
-        var managerA = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
-        var managerB = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+        var arrived = 0;
+        var bothFetched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<PluginInstallationManager.ProcessResult> Run(
+            string executable,
+            string workingDirectory,
+            string? _,
+            IReadOnlyList<string> arguments,
+            CancellationToken cancellationToken)
+        {
+            if (arguments[0] == "clone")
+            {
+                var staging = arguments[^1];
+                var source = new Uri(arguments[^2]);
+                var name = Path.GetFileNameWithoutExtension(source.AbsolutePath);
+                Directory.CreateDirectory(staging);
+                await File.WriteAllTextAsync(
+                    Path.Combine(staging, "maieutics.json"),
+                    """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", cancellationToken);
+                await File.WriteAllTextAsync(
+                    Path.Combine(staging, "mod.ts"), $"export const name = '{name}';", cancellationToken);
+                if (Interlocked.Increment(ref arrived) == 2) bothFetched.SetResult();
+                await bothFetched.Task.WaitAsync(cancellationToken);
+                return new PluginInstallationManager.ProcessResult(0, string.Empty, string.Empty);
+            }
+
+            if (arguments[0] == "rev-parse")
+                return new PluginInstallationManager.ProcessResult(0, "commit", string.Empty);
+            return new PluginInstallationManager.ProcessResult(1, string.Empty, "unexpected command");
+        }
+
+        var managerA = new PluginInstallationManager(
+            pluginsRoot, lockPath, approvalsPath, runProcess: Run);
+        var managerB = new PluginInstallationManager(
+            pluginsRoot, lockPath, approvalsPath, runProcess: Run);
 
         var results = await Task.WhenAll(
-            managerA.InstallAsync(sourceA, null, TestContext.Current.CancellationToken),
-            managerB.InstallAsync(sourceB, null, TestContext.Current.CancellationToken));
+            managerA.InstallAsync("https://example.invalid/alpha.git", null, TestContext.Current.CancellationToken),
+            managerB.InstallAsync("https://example.invalid/beta.git", null, TestContext.Current.CancellationToken));
 
         Assert.Equal(["alpha", "beta"], results.Select(static result => result.PluginId).Order().ToArray());
         var lockFile = managerA.LoadLockFile();
@@ -918,6 +946,178 @@ public sealed class CompatibilityAdapterTests
         Assert.Equal("./installed/beta", imports.GetProperty("@maieutics/installed-beta").GetString());
         Assert.True(Directory.Exists(Path.Combine(pluginsRoot, "installed", "alpha")));
         Assert.True(Directory.Exists(Path.Combine(pluginsRoot, "installed", "beta")));
+    }
+
+    [Fact]
+    public async Task ConcurrentUpdatesRejectStaleCommit()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-concurrent-update");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var lockPath = Path.Combine(area.Path, "plugins.lock.json");
+        var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
+        async Task<PluginInstallationManager.ProcessResult> WriteModuleCloneAsync(
+            IReadOnlyList<string> arguments,
+            string version,
+            string commit,
+            CancellationToken cancellationToken)
+        {
+            if (arguments[0] == "clone")
+            {
+                var staging = arguments[^1];
+                Directory.CreateDirectory(staging);
+                await File.WriteAllTextAsync(
+                    Path.Combine(staging, "maieutics.json"),
+                    """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", cancellationToken);
+                await File.WriteAllTextAsync(
+                    Path.Combine(staging, "mod.ts"), $"export const version = '{version}';", cancellationToken);
+                return new PluginInstallationManager.ProcessResult(0, string.Empty, string.Empty);
+            }
+
+            if (arguments[0] == "rev-parse")
+                return new PluginInstallationManager.ProcessResult(0, commit, string.Empty);
+            return new PluginInstallationManager.ProcessResult(1, string.Empty, "unexpected command");
+        }
+
+        var installer = new PluginInstallationManager(
+            pluginsRoot, lockPath, approvalsPath,
+            runProcess: (_, _, _, arguments, cancellationToken) =>
+                WriteModuleCloneAsync(arguments, "v1", "commit-1", cancellationToken));
+        await installer.InstallAsync(
+            "https://example.invalid/native.git", null, TestContext.Current.CancellationToken);
+
+        var fetchedV2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseV2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowManager = new PluginInstallationManager(
+            pluginsRoot, lockPath, approvalsPath,
+            runProcess: async (_, _, _, arguments, cancellationToken) =>
+            {
+                if (arguments[0] == "clone")
+                {
+                    var staging = arguments[^1];
+                    Directory.CreateDirectory(staging);
+                    await File.WriteAllTextAsync(
+                        Path.Combine(staging, "maieutics.json"),
+                        """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", cancellationToken);
+                    await File.WriteAllTextAsync(
+                        Path.Combine(staging, "mod.ts"), "export const version = 'v2';", cancellationToken);
+                    fetchedV2.SetResult();
+                    await releaseV2.Task.WaitAsync(cancellationToken);
+                    return new PluginInstallationManager.ProcessResult(0, string.Empty, string.Empty);
+                }
+
+                if (arguments[0] == "rev-parse")
+                    return new PluginInstallationManager.ProcessResult(0, "commit-2", string.Empty);
+                return new PluginInstallationManager.ProcessResult(1, string.Empty, "unexpected command");
+            });
+        var fastManager = new PluginInstallationManager(
+            pluginsRoot, lockPath, approvalsPath,
+            runProcess: (_, _, _, arguments, cancellationToken) =>
+                WriteModuleCloneAsync(arguments, "v3", "commit-3", cancellationToken));
+
+        var slowUpdate = slowManager.UpdateAsync("native", TestContext.Current.CancellationToken);
+        await fetchedV2.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var fastResult = Assert.Single(
+            await fastManager.UpdateAsync("native", TestContext.Current.CancellationToken));
+        Assert.True(fastResult.Changed);
+        releaseV2.SetResult();
+        await Assert.ThrowsAsync<PluginInstallException>(async () => await slowUpdate);
+
+        var installedRoot = Path.Combine(pluginsRoot, "installed", "native");
+        Assert.Contains("version = 'v3'", await File.ReadAllTextAsync(
+            Path.Combine(installedRoot, "mod.ts"), TestContext.Current.CancellationToken));
+        Assert.Equal("commit-3", installer.LoadLockFile().Plugins["native"].ResolvedCommit);
+    }
+
+    [Fact]
+    public async Task McpVariableInterpolationFingerprintMatchesDiscovery()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-mcp-variables");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var source = Path.Combine(area.Path, "demo");
+        Directory.CreateDirectory(Path.Combine(source, ".claude-plugin"));
+        await File.WriteAllTextAsync(
+            Path.Combine(source, ".claude-plugin", "plugin.json"),
+            """
+            {
+              "name":"demo",
+              "mcpServers":{"demo":{"command":"echo","args":["${var.pluginsDir}"]}}
+            }
+            """, TestContext.Current.CancellationToken);
+        var paths = new ApplicationPaths(
+            Path.Combine(area.Path, "data"),
+            Path.Combine(area.Path, "cache"),
+            null,
+            Path.Combine(area.Path, "temp"));
+        var variables = PluginManifestVariables.CreateTable(pluginsRoot, paths);
+        var manager = new PluginInstallationManager(
+            pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"),
+            Path.Combine(area.Path, "plugin-approvals.json"),
+            manifestVariables: variables);
+
+        var installed = await manager.InstallAsync(source, null, TestContext.Current.CancellationToken);
+        var installedRoot = Path.Combine(pluginsRoot, "installed", "demo");
+        Assert.True(CompatibilityPluginAdapters.TryLoad(
+            installedRoot, variables, new MaieuticsCompatibilityOptions(), allowStandalone: true,
+            out _, out var descriptor, out var error), error);
+        Assert.NotNull(descriptor);
+        Assert.Single(descriptor!.McpServers);
+        Assert.Equal(PluginDeclarationFingerprint.Compute(descriptor), installed.Fingerprint);
+    }
+
+    [Fact]
+    public async Task RemoveRejectsUnusableApprovalStore()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-remove-approvals");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
+        var source = Path.Combine(area.Path, "alpha");
+        await WriteNativePluginAsync(source, "export const alpha = 1;", TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(
+            pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"), approvalsPath);
+        await manager.InstallAsync(source, null, TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(approvalsPath, "{ broken", TestContext.Current.CancellationToken);
+
+        Assert.Throws<PluginInstallException>(() =>
+            manager.Remove("alpha", TestContext.Current.CancellationToken));
+
+        Assert.Contains("alpha", manager.LoadLockFile().Plugins.Keys);
+        Assert.True(Directory.Exists(Path.Combine(pluginsRoot, "installed", "alpha")));
+        Assert.Equal("{ broken", await File.ReadAllTextAsync(approvalsPath, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task PermanentLockErrorFailsWithoutRetrying()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-lock-permanent");
+        var fileAsParent = Path.Combine(area.Path, "not-a-directory");
+        await File.WriteAllTextAsync(fileAsParent, "x", TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(
+            Path.Combine(area.Path, "plugins"),
+            Path.Combine(fileAsParent, "plugins.lock.json"),
+            Path.Combine(area.Path, "plugin-approvals.json"));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+
+        await Assert.ThrowsAsync<PluginInstallException>(() =>
+            manager.InstallAsync("jsr:@a/b@1.0.0", null, timeout.Token));
+    }
+
+    [Fact]
+    public async Task LockWaitHonorsCancellation()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-lock-cancel");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        Directory.CreateDirectory(pluginsRoot);
+        var lockPath = Path.Combine(area.Path, "plugins.lock.json");
+        await using var held = new FileStream(
+            lockPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var manager = new PluginInstallationManager(
+            pluginsRoot, lockPath, Path.Combine(area.Path, "plugin-approvals.json"));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            manager.InstallAsync("jsr:@a/b@1.0.0", null, timeout.Token));
     }
 
     [Fact]
@@ -1023,14 +1223,15 @@ public sealed class CompatibilityAdapterTests
         var installedRoot = Path.Combine(pluginsRoot, "installed", "alpha");
         await File.WriteAllTextAsync(denoPath, "{ invalid", TestContext.Current.CancellationToken);
 
-        Assert.Throws<PluginInstallException>(() => manager.Remove("alpha"));
+        Assert.Throws<PluginInstallException>(() =>
+            manager.Remove("alpha", TestContext.Current.CancellationToken));
 
         Assert.Contains("alpha", manager.LoadLockFile().Plugins.Keys);
         Assert.True(Directory.Exists(installedRoot));
         Assert.Equal("{ invalid", await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken));
 
         await File.WriteAllTextAsync(denoPath, validDeno, TestContext.Current.CancellationToken);
-        var removed = manager.Remove("alpha");
+        var removed = manager.Remove("alpha", TestContext.Current.CancellationToken);
         Assert.True(removed.Removed);
         Assert.Empty(manager.LoadLockFile().Plugins);
         Assert.False(Directory.Exists(installedRoot));

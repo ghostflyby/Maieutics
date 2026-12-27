@@ -66,7 +66,8 @@ internal sealed record CompatibilityLockedPlugin(
     string? ResolvedCommit,
     string ContentHash,
     string? CompatibilityFormat,
-    DateTimeOffset InstalledAt);
+    DateTimeOffset InstalledAt,
+    string? ImportKey = null);
 
 internal sealed record CompatibilityPluginRecommendationFile(
     IReadOnlyList<CompatibilityPluginRecommendation>? Plugins = null,

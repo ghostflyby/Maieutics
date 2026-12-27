@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
+using System.Text.RegularExpressions;
 using Maieutics.Agent;
 using Maieutics.Mcp;
 using Microsoft.Extensions.AI;
@@ -47,7 +48,54 @@ internal sealed record PromptComposeContext(
             request.OutputTarget,
             request.TaskInstructions,
             hostState ?? ImmutableDictionary<string, object?>.Empty,
-            workspaceFilePaths ?? request.ReferencedPaths);
+            workspaceFilePaths ?? ExtractReferencedPaths(request.InputTexts));
+    }
+
+    private static readonly Regex LineSuffix = new(
+        @":\d+(?::\d+)?$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    private static IReadOnlyList<string> ExtractReferencedPaths(IReadOnlyList<string> inputTexts)
+    {
+        if (inputTexts.Count == 0) return [];
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var input in inputTexts)
+        {
+            if (string.IsNullOrEmpty(input)) continue;
+            foreach (var raw in input.Split(
+                         (char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var token = raw.Trim('"', '\'', '`', ',', ';', ':', ')', ']', '}', '<', '>', '(', '[', '{');
+                if (token.Length is 0 or > 512 ||
+                    token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                    token.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                    token.Contains('\n') || token.Contains('\r') || token.Contains('\0'))
+                    continue;
+                if (token.StartsWith("workspace://local/", StringComparison.OrdinalIgnoreCase))
+                {
+                    token = Uri.UnescapeDataString(token["workspace://local/".Length..]);
+                }
+                else if (token.StartsWith("workspace://local", StringComparison.OrdinalIgnoreCase))
+                {
+                    token = token["workspace://local".Length..].TrimStart('/');
+                }
+
+                token = token.Split('?', '#')[0];
+                token = token.Replace('\\', '/').TrimEnd('.', ',', ';', '!', '?');
+                token = LineSuffix.Replace(token, string.Empty).TrimEnd('.', ',', ';', '!', '?');
+                while (token.StartsWith("./", StringComparison.Ordinal)) token = token[2..];
+                if (token.Length == 0 || token.Any(char.IsControl) || token.Contains(' ')) continue;
+                if (token.StartsWith("workspace:", StringComparison.OrdinalIgnoreCase)) continue;
+                var looksLikePath = token.Contains('/') ||
+                                    (token.Contains('.') && token.IndexOf('.') > 0 &&
+                                     token[(token.LastIndexOf('.') + 1)..].All(char.IsAsciiLetterOrDigit));
+                if (!looksLikePath || !seen.Add(token)) continue;
+                result.Add(token);
+                if (result.Count >= 64) return result;
+            }
+        }
+
+        return result;
     }
 }
 

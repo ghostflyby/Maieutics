@@ -358,7 +358,10 @@ public sealed class AgentSession : IAgentSession
                     options.OutputTarget,
                     options.TaskInstructions)
                 {
-                    ReferencedPaths = AgentPromptComposeRequest.ExtractReferencedPaths(turn)
+                    InputTexts = turn.Contents.OfType<TextContent>()
+                        .Select(static content => content.Text)
+                        .Where(static text => !string.IsNullOrEmpty(text))
+                        .ToArray()
                 };
                 var sections = await compose(request, cancellationToken).ConfigureAwait(false);
                 options = options with { SystemInstructions = options.SystemInstructions.AddRange(sections) };

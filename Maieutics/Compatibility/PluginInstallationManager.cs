@@ -95,7 +95,7 @@ internal sealed class PluginInstallationManager
             }
 
             var fingerprint = PluginDeclarationFingerprint.Compute(installedDescriptor);
-            AddImport(target);
+            var importKey = AddImport(target);
             var hash = ComputeContentHash(target);
             lockFile.Plugins[descriptor.Id] = new CompatibilityLockedPlugin(
                 descriptor.Id,
@@ -104,7 +104,8 @@ internal sealed class PluginInstallationManager
                 resolved.Commit,
                 hash,
                 installedDescriptor.CompatibilityFormat ?? "native",
-                _timeProvider.GetUtcNow());
+                _timeProvider.GetUtcNow(),
+                importKey);
             SaveLockFile(lockFile);
             return new PluginInstallResult(
                 descriptor.Id,
@@ -123,12 +124,12 @@ internal sealed class PluginInstallationManager
     {
         var packageName = spec.JsrPackageName ?? throw new PluginInstallException("A JSR package name is required.");
         var version = spec.JsrVersion ?? throw new PluginInstallException("A JSR plugin install requires an exact @version.");
-        var sanitized = SanitizeId(packageName);
         var id = packageName;
         var lockFile = LoadLockFile();
         if (lockFile.Plugins.ContainsKey(id))
             throw new PluginInstallException($"Plugin '{id}' is already installed; use 'maieutics plugin update {id}'.");
-        SetRootImport($"@maieutics/jsr-{sanitized}", spec.SourceUri);
+        var importKey = JsrImportKey(packageName);
+        SetOwnedImport(importKey, spec.SourceUri);
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(spec.SourceUri)));
         lockFile.Plugins[id] = new CompatibilityLockedPlugin(
             id,
@@ -137,7 +138,8 @@ internal sealed class PluginInstallationManager
             null,
             hash,
             "registry",
-            _timeProvider.GetUtcNow());
+            _timeProvider.GetUtcNow(),
+            importKey);
         SaveLockFile(lockFile);
         return new PluginInstallResult(
             id,
@@ -228,7 +230,7 @@ internal sealed class PluginInstallationManager
                 throw;
             }
 
-            AddImport(target);
+            var importKey = AddImport(target);
             if (!CompatibilityPluginAdapters.TryLoad(
                     target, null, _compatibilityOptions, allowStandalone: true,
                     out _, out var installedDescriptor, out var installedError) || installedDescriptor is null)
@@ -247,7 +249,8 @@ internal sealed class PluginInstallationManager
                 resolved.Commit,
                 newHash,
                 installedDescriptor.CompatibilityFormat ?? "native",
-                _timeProvider.GetUtcNow());
+                _timeProvider.GetUtcNow(),
+                importKey);
             SaveLockFile(lockFile);
             var changed = !string.Equals(oldFingerprint, newFingerprint, StringComparison.Ordinal);
             var message = changed
@@ -273,8 +276,16 @@ internal sealed class PluginInstallationManager
         var isRegistry = !string.IsNullOrEmpty(removed.SourceUri) &&
                          removed.SourceUri.StartsWith("jsr:", StringComparison.Ordinal);
         if (!isRegistry) TryDeleteDirectory(target);
-        if (isRegistry) RemoveImportValue(removed.SourceUri);
-        else RemoveImport(target);
+        var expectedValue = isRegistry
+            ? removed.SourceUri
+            : "./" + Path.GetRelativePath(_pluginsRoot, target).Replace('\\', '/');
+        var expectedKey = removed.ImportKey ??
+                          (isRegistry
+                              ? ParseSource(removed.SourceUri, null).JsrPackageName is { } packageName
+                                  ? JsrImportKey(packageName)
+                                  : null
+                              : $"@maieutics/installed-{pluginId}");
+        if (expectedKey is not null) RemoveManagedImport(expectedKey, expectedValue);
         if (_lockFilePath.Length > 0)
         {
             try
@@ -540,14 +551,19 @@ internal sealed class PluginInstallationManager
         }
     }
 
-    private void AddImport(string target)
+    private string AddImport(string target)
     {
         var relative = "./" + Path.GetRelativePath(_pluginsRoot, target).Replace('\\', '/');
         var id = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
-        SetRootImport($"@maieutics/installed-{id}", relative);
+        var key = $"@maieutics/installed-{id}";
+        SetOwnedImport(key, relative);
+        return key;
     }
 
-    private void SetRootImport(string key, string value)
+    private static string JsrImportKey(string packageName) =>
+        "@maieutics/jsr-" + Convert.ToHexStringLower(Encoding.UTF8.GetBytes(packageName));
+
+    private void SetOwnedImport(string key, string value)
     {
         var denoJsonPath = Path.Combine(_pluginsRoot, "deno.json");
         JsonObject root;
@@ -557,9 +573,9 @@ internal sealed class PluginInstallationManager
                 ? JsonNode.Parse(File.ReadAllText(denoJsonPath)) as JsonObject ?? new JsonObject()
                 : new JsonObject();
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
-            root = new JsonObject();
+            throw new PluginInstallException($"The plugins deno.json is invalid: {exception.Message}");
         }
 
         if (root["imports"] is not JsonObject imports)
@@ -568,20 +584,21 @@ internal sealed class PluginInstallationManager
             root["imports"] = imports;
         }
 
-        foreach (var existing in imports.Select(static pair => pair.Key).ToArray())
+        if (imports.TryGetPropertyValue(key, out var existingNode))
         {
-            if (existing.StartsWith("@maieutics/installed-", StringComparison.Ordinal) &&
-                imports[existing] is JsonValue existingValue &&
-                existingValue.TryGetValue<string>(out var existingText) &&
-                string.Equals(existingText, value, StringComparison.Ordinal))
-                imports.Remove(existing);
+            var sameValue = existingNode is JsonValue existingValue &&
+                            existingValue.TryGetValue<string>(out var existingText) &&
+                            string.Equals(existingText, value, StringComparison.Ordinal);
+            if (!sameValue)
+                throw new PluginInstallException(
+                    $"The plugin import key '{key}' is already owned by a different import.");
         }
 
         imports[key] = value;
         File.WriteAllText(denoJsonPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    private void RemoveImportValue(string valueToRemove)
+    private void RemoveManagedImport(string key, string expectedValue)
     {
         var denoJsonPath = Path.Combine(_pluginsRoot, "deno.json");
         if (!File.Exists(denoJsonPath)) return;
@@ -589,49 +606,13 @@ internal sealed class PluginInstallationManager
         {
             if (JsonNode.Parse(File.ReadAllText(denoJsonPath)) is not JsonObject root ||
                 root["imports"] is not JsonObject imports) return;
-            var changed = false;
-            foreach (var property in imports.ToArray())
-            {
-                if (property.Value is JsonValue value && value.TryGetValue<string>(out var text) &&
-                    string.Equals(text, valueToRemove, StringComparison.Ordinal))
-                {
-                    imports.Remove(property.Key);
-                    changed = true;
-                }
-            }
-
-            if (changed)
-                File.WriteAllText(denoJsonPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private void RemoveImport(string target)
-    {
-        var denoJsonPath = Path.Combine(_pluginsRoot, "deno.json");
-        if (!File.Exists(denoJsonPath)) return;
-        try
-        {
-            if (JsonNode.Parse(File.ReadAllText(denoJsonPath)) is not JsonObject root ||
-                root["imports"] is not JsonObject imports) return;
-            var relative = "./" + Path.GetRelativePath(_pluginsRoot, target).Replace('\\', '/');
-            var changed = false;
-            foreach (var property in imports.ToArray())
-            {
-                if (property.Value is JsonValue value && value.TryGetValue<string>(out var text) &&
-                    (string.Equals(text, relative, StringComparison.Ordinal) ||
-                     text.StartsWith("jsr:", StringComparison.Ordinal) &&
-                     string.Equals(property.Key, "@maieutics/jsr-" + Path.GetFileName(target), StringComparison.Ordinal)))
-                {
-                    imports.Remove(property.Key);
-                    changed = true;
-                }
-            }
-
-            if (changed)
-                File.WriteAllText(denoJsonPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            if (!imports.TryGetPropertyValue(key, out var value) ||
+                value is not JsonValue scalar ||
+                !scalar.TryGetValue<string>(out var text) ||
+                !string.Equals(text, expectedValue, StringComparison.Ordinal))
+                return;
+            imports.Remove(key);
+            File.WriteAllText(denoJsonPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {

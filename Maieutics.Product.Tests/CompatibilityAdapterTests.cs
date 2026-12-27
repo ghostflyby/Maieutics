@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Execution;
@@ -665,6 +666,74 @@ public sealed class CompatibilityAdapterTests
         var registry = new SubagentProfileRegistry(() => harness.Manager);
         Assert.Contains(registry.Snapshot(workspace),
             static profile => profile.Name == "reviewer" && profile.Source == "workspace:.agents");
+    }
+
+    [Fact]
+    public void PromptPathExtractionNormalizesWorkspaceUrisAndLineSuffixes()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-paths");
+        var request = new AgentPromptComposeRequest(
+            AgentSessionId.Create(), AgentRunKind.Root, [], AgentModelCapabilities.StreamingText, null, null)
+        {
+            InputTexts = ["Please update workspace://local/src/main.py:12 and tests/test_app.py:3."]
+        };
+        var context = PromptComposeContext.Create(request, area.Path);
+        Assert.Contains("src/main.py", context.WorkspaceFilePaths!);
+        Assert.Contains("tests/test_app.py", context.WorkspaceFilePaths!);
+    }
+
+    [Fact]
+    public async Task JsrImportsAreUnambiguousAndRemovalKeepsUserAliases()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-jsr");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var manager = new PluginInstallationManager(
+            pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"),
+            Path.Combine(area.Path, "approvals.json"));
+        await manager.InstallAsync("jsr:@a-b/c@1.0.0", null, TestContext.Current.CancellationToken);
+        await manager.InstallAsync("jsr:@a/b-c@1.0.0", null, TestContext.Current.CancellationToken);
+        var denoPath = Path.Combine(pluginsRoot, "deno.json");
+        var imports = JsonDocument.Parse(await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
+            .RootElement.GetProperty("imports");
+        var pluginImports = imports.EnumerateObject()
+            .Where(static item => item.Name.StartsWith("@maieutics/jsr-", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(2, pluginImports.Length);
+        var keys = pluginImports.Select(static item => item.Name).ToArray();
+        Assert.Equal(2, keys.Distinct(StringComparer.Ordinal).Count());
+        var lockFile = manager.LoadLockFile();
+        Assert.Equal(2, lockFile.Plugins.Count);
+        var root = JsonNode.Parse(await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))!
+            .AsObject();
+        root["imports"]!["user-alias"] = "jsr:@a/b-c@1.0.0";
+        await File.WriteAllTextAsync(denoPath, root.ToJsonString(), TestContext.Current.CancellationToken);
+        var removed = manager.Remove("@a/b-c");
+        Assert.True(removed.Removed);
+        var after = JsonDocument.Parse(await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
+            .RootElement.GetProperty("imports");
+        Assert.Equal("jsr:@a/b-c@1.0.0", after.GetProperty("user-alias").GetString());
+        Assert.False(after.TryGetProperty(lockFile.Plugins["@a/b-c"].ImportKey!, out _));
+    }
+
+    [Fact]
+    public void WorkspaceAssetCacheScopesExtensionsAndRefreshesRecommendations()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-cache");
+        var workspace = area.Path;
+        var rules = Path.Combine(workspace, ".agents", "rules");
+        Directory.CreateDirectory(rules);
+        for (var index = 0; index < 129; index++)
+            File.WriteAllText(Path.Combine(rules, $"note-{index:D3}.txt"), "ignored");
+        var options = new MaieuticsCompatibilityOptions { MarkdownAssets = false };
+        var before = WorkspaceCompatibilityAssets.Load(workspace, options);
+        Assert.Empty(before.Recommendations);
+        File.WriteAllText(Path.Combine(workspace, ".agents", "plugins.json"),
+            """{"plugins":[{"name":"suggested","source":"https://example.invalid/p.git"}]}""");
+        Assert.Single(WorkspaceCompatibilityAssets.Load(workspace, options).Recommendations);
+        File.WriteAllText(Path.Combine(rules, "z.md"), "---\ndescription: New\n---\nNew rule.");
+        Assert.Contains(
+            WorkspaceCompatibilityAssets.Load(workspace, new MaieuticsCompatibilityOptions()).Descriptors,
+            static descriptor => descriptor.Extensions.Any(static entry => entry.Kind == "SystemPrompt"));
     }
 
     private sealed class NoopDisposable : IAsyncDisposable

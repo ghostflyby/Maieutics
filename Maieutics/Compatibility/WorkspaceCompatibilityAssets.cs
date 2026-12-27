@@ -88,16 +88,17 @@ internal static class WorkspaceCompatibilityAssets
             }
         }
 
-        void AppendDirectory(string relative)
+        void AppendDirectory(string relative, string extension)
         {
             var path = Path.Combine(workspaceRoot, relative.Replace('/', Path.DirectorySeparatorChar));
             try
             {
                 if (!Directory.Exists(path) ||
                     (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
-                var files = Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly)
-                    .OrderBy(static item => item, StringComparer.Ordinal).Take(129);
-                foreach (var file in files)
+                var files = Directory.EnumerateFiles(path, "*" + extension, SearchOption.TopDirectoryOnly)
+                    .Where(file => string.Equals(Path.GetExtension(file), extension, StringComparison.Ordinal))
+                    .OrderBy(static item => item, StringComparer.Ordinal);
+                foreach (var file in files.Take(129))
                 {
                     var info = new FileInfo(file);
                     builder.Append(Path.GetRelativePath(workspaceRoot, file).Replace('\\', '/'))
@@ -113,18 +114,19 @@ internal static class WorkspaceCompatibilityAssets
 
         if (options.MarkdownAssets)
         {
-            AppendDirectory(".agents/commands");
-            AppendDirectory(".agents/agents");
-            AppendDirectory(".agents/rules");
-            AppendDirectory(".cursor/rules");
-            AppendFile(".agents/plugins.json");
+            AppendDirectory(".agents/commands", ".md");
+            AppendDirectory(".agents/agents", ".md");
+            AppendDirectory(".agents/rules", ".md");
+            AppendDirectory(".cursor/rules", ".mdc");
         }
+
+        AppendFile(".agents/plugins.json");
 
         if (options.ClaudeWorkspace.ReadOnlyAssets)
         {
-            AppendDirectory(".claude/commands");
-            AppendDirectory(".claude/agents");
-            AppendDirectory(".claude/rules");
+            AppendDirectory(".claude/commands", ".md");
+            AppendDirectory(".claude/agents", ".md");
+            AppendDirectory(".claude/rules", ".md");
             AppendFile("CLAUDE.md");
         }
 

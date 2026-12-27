@@ -235,13 +235,18 @@ internal sealed partial class PluginHostManager
             var assets = LoadWorkspaceCompatibilityAssets();
             if (assets.Recommendations.Count == 0) return [];
             var approvals = ListPluginApprovals();
+            var locked = root.ReadInstalledPluginLock().Plugins;
+            var workspaceRoot = WorkspaceRoot;
             return assets.Recommendations
                 .Select(recommendation =>
                 {
+                    var candidateId = recommendation.PluginId ?? recommendation.Name;
+                    if (!locked.TryGetValue(candidateId, out var entry) ||
+                        !RecommendationSourceMatches(entry, recommendation, workspaceRoot) ||
+                        !RecommendationRefMatches(entry, recommendation.Ref))
+                        return recommendation with { Installed = false, Approved = false };
                     var info = approvals.FirstOrDefault(item =>
-                        string.Equals(item.PluginId, recommendation.PluginId ?? recommendation.Name,
-                            StringComparison.Ordinal) ||
-                        string.Equals(item.Name, recommendation.Name, StringComparison.Ordinal));
+                        string.Equals(item.PluginId, entry.PluginId, StringComparison.Ordinal));
                     return recommendation with
                     {
                         Installed = info is not null,
@@ -249,6 +254,46 @@ internal sealed partial class PluginHostManager
                     };
                 })
                 .ToArray();
+        }
+
+        private static bool RecommendationSourceMatches(
+            CompatibilityLockedPlugin entry,
+            PluginRecommendation recommendation,
+            string? workspaceRoot)
+        {
+            if (string.Equals(entry.SourceUri, recommendation.Source, StringComparison.OrdinalIgnoreCase))
+                return true;
+            try
+            {
+                var entryPath = entry.SourceUri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+                                Uri.TryCreate(entry.SourceUri, UriKind.Absolute, out var entryUri)
+                    ? Path.GetFullPath(entryUri.LocalPath)
+                    : Path.IsPathRooted(entry.SourceUri)
+                        ? Path.GetFullPath(entry.SourceUri)
+                        : null;
+                var recommendationPath = Path.IsPathRooted(recommendation.Source)
+                    ? Path.GetFullPath(recommendation.Source)
+                    : !string.IsNullOrWhiteSpace(workspaceRoot) &&
+                      recommendation.Source.StartsWith('.')
+                        ? Path.GetFullPath(Path.Combine(workspaceRoot, recommendation.Source))
+                        : null;
+                return entryPath is not null && recommendationPath is not null &&
+                       Maieutics.Execution.WorkspacePaths.Equals(entryPath, recommendationPath);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or
+                PathTooLongException or UriFormatException)
+            {
+                return false;
+            }
+        }
+
+        private static bool RecommendationRefMatches(CompatibilityLockedPlugin entry, string? requestedRef)
+        {
+            if (string.IsNullOrWhiteSpace(requestedRef)) return true;
+            return (!string.IsNullOrWhiteSpace(entry.PinnedRef) &&
+                    string.Equals(entry.PinnedRef, requestedRef, StringComparison.Ordinal)) ||
+                   (!string.IsNullOrWhiteSpace(entry.ResolvedCommit) &&
+                    entry.ResolvedCommit.StartsWith(requestedRef, StringComparison.OrdinalIgnoreCase));
         }
 
         internal async Task<IReadOnlyList<PluginApprovalInfo>> ListPluginApprovalsAsync(CancellationToken cancellationToken)

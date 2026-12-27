@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text;
 using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Plugins;
@@ -23,12 +25,94 @@ internal sealed record PluginRecommendation(
 /// any executable code or approval bypass.</summary>
 internal static class WorkspaceCompatibilityAssets
 {
+    private sealed record CacheEntry(string Stamp, string OptionsStamp, WorkspaceCompatibilityAssetSet Value);
+    private static readonly Lock CacheGate = new();
+    private static readonly Dictionary<string, CacheEntry> Cache = new(StringComparer.Ordinal);
+
     internal static WorkspaceCompatibilityAssetSet Load(
         string? workspaceRoot,
         MaieuticsCompatibilityOptions options)
     {
         if (string.IsNullOrWhiteSpace(workspaceRoot) || !Directory.Exists(workspaceRoot))
             return WorkspaceCompatibilityAssetSet.Empty;
+        string normalizedRoot;
+        try
+        {
+            normalizedRoot = Maieutics.Execution.WorkspacePaths.Normalize(workspaceRoot);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            normalizedRoot = Path.GetFullPath(workspaceRoot);
+        }
+
+        var optionsStamp = string.Join('|',
+            options.ExternalPluginAdapters,
+            options.MarkdownAssets,
+            options.ClaudeWorkspace.ReadOnlyAssets,
+            options.ClaudeWorkspace.ExternalHooks);
+        var stamp = ComputeStamp(normalizedRoot);
+        lock (CacheGate)
+        {
+            if (Cache.TryGetValue(normalizedRoot, out var existing) &&
+                existing.OptionsStamp == optionsStamp &&
+                existing.Stamp == stamp)
+                return existing.Value;
+        }
+
+        var value = LoadCore(normalizedRoot, options);
+        lock (CacheGate)
+        {
+            if (Cache.Count >= 64) Cache.Clear();
+            Cache[normalizedRoot] = new CacheEntry(stamp, optionsStamp, value);
+        }
+
+        return value;
+    }
+
+    private static string ComputeStamp(string workspaceRoot)
+    {
+        var builder = new StringBuilder();
+        foreach (var relative in new[]
+                 {
+                     ".agents/commands", ".agents/agents", ".agents/rules",
+                     ".claude/commands", ".claude/agents", ".claude/rules", ".claude/settings.json",
+                     ".cursor/rules", "CLAUDE.md", ".agents/plugins.json"
+                 })
+        {
+            var path = Path.Combine(workspaceRoot, relative.Replace('/', Path.DirectorySeparatorChar));
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var info = new FileInfo(path);
+                    builder.Append(relative).Append('|').Append(info.Length).Append('|')
+                        .Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+                }
+                else if (Directory.Exists(path))
+                {
+                    foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
+                                 .OrderBy(static item => item, StringComparer.Ordinal))
+                    {
+                        var info = new FileInfo(file);
+                        builder.Append(Path.GetRelativePath(workspaceRoot, file).Replace('\\', '/'))
+                            .Append('|').Append(info.Length).Append('|')
+                            .Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                builder.Append(relative).Append("|unreadable\n");
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private static WorkspaceCompatibilityAssetSet LoadCore(
+        string workspaceRoot,
+        MaieuticsCompatibilityOptions options)
+    {
         var descriptors = new List<PluginDescriptor>();
         if (options.MarkdownAssets)
         {

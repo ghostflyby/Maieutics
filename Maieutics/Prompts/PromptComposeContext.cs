@@ -47,7 +47,7 @@ internal sealed record PromptComposeContext(
             request.OutputTarget,
             request.TaskInstructions,
             hostState ?? ImmutableDictionary<string, object?>.Empty,
-            workspaceFilePaths ?? PathGlobMatcher.EnumerateWorkspacePathsIfRulesPresent(workspaceRoot));
+            workspaceFilePaths);
     }
 }
 

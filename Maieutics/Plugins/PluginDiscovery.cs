@@ -227,11 +227,18 @@ internal sealed class PluginDiscovery(
 
         foreach (var importTarget in PluginManifest.ReadLocalImportTargets(projectDirectory))
         {
-            var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
+            var packageDirectory = ImportTargetDirectory(importTarget);
+            if (packageDirectory is null) continue;
             AddScannedDescriptor(result, packageDirectory, allowStandalone: true);
         }
         return result;
+    }
+
+    private static string? ImportTargetDirectory(string importTarget)
+    {
+        if (Directory.Exists(importTarget)) return importTarget;
+        var parent = Path.GetDirectoryName(importTarget);
+        return parent is not null && Directory.Exists(parent) ? parent : null;
     }
 
     private List<PluginDescriptor> ScanExternalCompatibilityPlugins()
@@ -695,8 +702,8 @@ internal sealed class PluginDiscovery(
         yield return normalizedRoot;
         foreach (var importTarget in PluginManifest.ReadLocalImportTargets(normalizedRoot))
         {
-            var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
+            var packageDirectory = ImportTargetDirectory(importTarget);
+            if (packageDirectory is null) continue;
             if (rejectReparsePoints && WorkspacePaths.IsReparsePoint(packageDirectory)) continue;
 
             var normalized = WorkspacePaths.Normalize(packageDirectory);

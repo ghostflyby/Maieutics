@@ -102,6 +102,7 @@ internal sealed partial class PluginHostManager
             submitSession = parsedSession;
         foreach (var binding in externalHooks)
         {
+            if (!IsExternalHookCurrent(binding, request.WorkspaceRoot)) continue;
             var resolvedRoot = request.WorkspaceRoot ?? binding.WorkspaceRoot ??
                                _overlayWorkspaceRoot ?? binding.Descriptor.WorkspaceRoot ??
                                Directory.GetCurrentDirectory();
@@ -109,7 +110,8 @@ internal sealed partial class PluginHostManager
             try
             {
                 var run = await RunExternalHookAsync(
-                    binding, payload, resolvedRoot, submitSession, cancellationToken).ConfigureAwait(false);
+                    binding, payload, resolvedRoot, submitSession, budget.Token).ConfigureAwait(false);
+                if (!IsExternalHookCurrent(binding, request.WorkspaceRoot)) continue;
                 var decision = ReadExternalDecision(run);
                 if (decision.Kind != ExternalHookDecisionKind.Allow)
                 {

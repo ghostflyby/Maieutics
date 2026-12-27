@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Control;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
@@ -64,6 +65,37 @@ internal sealed partial class PluginHostManager
         return result;
     }
 
+    private bool IsExternalHookCurrent(ExternalHookBinding binding, string? workspaceRoot)
+    {
+        var hooksRoot = workspaceRoot ?? binding.WorkspaceRoot ?? _overlayWorkspaceRoot;
+        if (binding.Descriptor.CompatibilityFormat == "claude-workspace-hooks")
+        {
+            if (string.IsNullOrWhiteSpace(hooksRoot)) return false;
+            var current = WorkspaceHooksDescriptor(hooksRoot);
+            return current is not null &&
+                   IsWorkspaceHooksApproved(current, hooksRoot) &&
+                   string.Equals(
+                       PluginDeclarationFingerprint.Compute(current),
+                       PluginDeclarationFingerprint.Compute(binding.Descriptor),
+                       StringComparison.Ordinal);
+        }
+
+        lock (_gate)
+        {
+            if (!IsContributionsEnabledLock(hooksRoot)) return false;
+            var current = TryGetDescriptorLock(binding.Descriptor.Id);
+            if (current is null ||
+                !IsPluginVisibleToWorkspaceLock(current.Id, hooksRoot) ||
+                !IsPluginActiveLock(current.Id) ||
+                _approvals.StateLock(current.Id) is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn))
+                return false;
+            return string.Equals(
+                PluginDeclarationFingerprint.Compute(current),
+                PluginDeclarationFingerprint.Compute(binding.Descriptor),
+                StringComparison.Ordinal);
+        }
+    }
+
     private void CollectExternalHookBindings(
         PluginDescriptor descriptor,
         string? workspaceRoot,
@@ -102,6 +134,30 @@ internal sealed partial class PluginHostManager
             }
 
             result.Add(new ExternalHookBinding(descriptor, declaration, workspaceRoot, matcher));
+        }
+    }
+
+    internal CompatibilityPluginLockFile ReadInstalledPluginLock()
+    {
+        if (string.IsNullOrWhiteSpace(_lockFilePath) || !File.Exists(_lockFilePath))
+            return new CompatibilityPluginLockFile(
+                1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
+        try
+        {
+            return CompatibilityJson.Deserialize(
+                       File.ReadAllText(_lockFilePath),
+                       CompatibilityJsonContext.Default.CompatibilityPluginLockFile)
+                   is { Version: 1, Plugins: not null } file
+                ? new CompatibilityPluginLockFile(
+                    1,
+                    new Dictionary<string, CompatibilityLockedPlugin>(file.Plugins, StringComparer.Ordinal))
+                : new CompatibilityPluginLockFile(
+                    1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new CompatibilityPluginLockFile(
+                1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
         }
     }
 
@@ -307,14 +363,7 @@ internal sealed partial class PluginHostManager
         if (!File.Exists(shell))
             return FailedExternalHook("sandbox_unavailable", "No POSIX shell is available for external hook commands.");
         var arguments = new List<string> { "-c", binding.Declaration.Command ?? string.Empty };
-        var policy = new EffectivePolicy(
-            new Dictionary<PermissionKind, PermissionKindRules>
-            {
-                [PermissionKind.Read] = new() { Allow = [workspaceRoot] },
-                [PermissionKind.Write] = new() { Allow = [workspaceRoot] },
-                [PermissionKind.Run] = new() { AllowAll = true }
-            },
-            VariableTable.Expanded);
+        var policy = AcquireExternalHookPolicy(workspaceRoot, sessionId);
         var plan = sandbox.Plan(
             policy,
             shell,
@@ -398,6 +447,44 @@ internal sealed partial class PluginHostManager
         {
             launch.ReleaseTemporaryDirectory();
         }
+    }
+
+    private EffectivePolicy AcquireExternalHookPolicy(string workspaceRoot, AgentSessionId? sessionId)
+    {
+        var acquirer = _permissionAcquirer ??
+                       _services?.GetService(typeof(PermissionPolicyAcquirer)) as PermissionPolicyAcquirer;
+        var workspaces = _workspaceRouter ??
+                         _services?.GetService(typeof(SessionWorkspaceRouter)) as SessionWorkspaceRouter;
+        if (acquirer is not null)
+        {
+            Workspace? workspace = sessionId is { } addressed ? workspaces?.TryResolve(addressed) : null;
+            if (workspace is null && workspaces is not null)
+            {
+                try
+                {
+                    workspace = workspaces.Registry.TryGetByPath(workspaceRoot);
+                }
+                catch (InvalidOperationException)
+                {
+                    // A fixed single-workspace router has no registry; construct the snapshot below.
+                }
+            }
+
+            workspace ??= Workspace.Create(workspaceRoot, Directory.GetCurrentDirectory());
+            var snapshot = workspace.Capture();
+            return acquirer.Acquire(
+                WorkspacePermissionSurface.ProcessBaseline(snapshot, acquirer.Preset),
+                sessionId);
+        }
+
+        return new EffectivePolicy(
+            new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Read] = new() { Allow = [workspaceRoot] },
+                [PermissionKind.Write] = new() { Allow = [workspaceRoot] },
+                [PermissionKind.Run] = new() { AllowAll = true }
+            },
+            VariableTable.Expanded);
     }
 
     private static ExternalHookRunResult FailedExternalHook(string code, string error) =>

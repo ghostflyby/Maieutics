@@ -26,7 +26,8 @@ internal static class CompatibilityPluginAdapters
         bool allowStandalone,
         out PluginManifestFormat format,
         out PluginDescriptor? descriptor,
-        out string error)
+        out string error,
+        string? identityHint = null)
     {
         descriptor = null;
         error = string.Empty;
@@ -34,6 +35,13 @@ internal static class CompatibilityPluginAdapters
         {
             format = PluginManifestFormat.Native;
             if (!PluginManifest.TryLoad(directory, variables, out var native, out error)) return false;
+            if (!string.IsNullOrWhiteSpace(identityHint))
+            {
+                var hinted = SanitizePluginId(identityHint, directory);
+                if (!string.Equals(hinted, native.Id, StringComparison.Ordinal))
+                    native = native with { Id = hinted };
+            }
+
             descriptor = AugmentNativeDescriptor(native, directory, options);
             return true;
         }
@@ -42,13 +50,17 @@ internal static class CompatibilityPluginAdapters
             File.Exists(Path.Combine(directory, ".claude-plugin", "plugin.json")))
         {
             format = PluginManifestFormat.ClaudePlugin;
-            return TryLoadAdapted(directory, "claude-plugin", claudePlugin: true, out descriptor, out error);
+            return TryLoadAdapted(
+                directory, "claude-plugin", claudePlugin: true, variables, options, identityHint,
+                out descriptor, out error);
         }
 
         if (options.ExternalPluginAdapters && allowStandalone && HasStandaloneAssets(directory))
         {
             format = PluginManifestFormat.DeclarativeAssets;
-            return TryLoadAdapted(directory, "declarative-assets", claudePlugin: false, out descriptor, out error);
+            return TryLoadAdapted(
+                directory, "declarative-assets", claudePlugin: false, variables, options, identityHint,
+                out descriptor, out error);
         }
 
         format = PluginManifestFormat.Native;
@@ -115,6 +127,9 @@ internal static class CompatibilityPluginAdapters
         string directory,
         string format,
         bool claudePlugin,
+        VariableTable? variables,
+        MaieuticsCompatibilityOptions options,
+        string? identityHint,
         out PluginDescriptor? descriptor,
         out string error)
     {
@@ -128,6 +143,7 @@ internal static class CompatibilityPluginAdapters
         string? description = null;
         var mcpServers = new List<McpServerDefinition>();
         string? mcpError = null;
+        JsonElement? inlineMcpServers = null;
 
         if (claudePlugin)
         {
@@ -151,11 +167,9 @@ internal static class CompatibilityPluginAdapters
                 var root = document.RootElement;
                 pluginName = ReadOptionalString(root, "name");
                 description = ReadOptionalString(root, "description");
-                if (root.TryGetProperty("mcpServers", out var inlineServers) &&
-                    inlineServers.ValueKind == JsonValueKind.Object)
-                {
-                    ParseInlineMcpServers(directory, inlineServers, diagnostics, format, ref mcpError, mcpServers);
-                }
+                if (root.TryGetProperty("mcpServers", out var inlineElement) &&
+                    inlineElement.ValueKind == JsonValueKind.Object)
+                    inlineMcpServers = inlineElement.Clone();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
@@ -166,14 +180,20 @@ internal static class CompatibilityPluginAdapters
 
         var id = !string.IsNullOrWhiteSpace(pluginName)
             ? SanitizePluginId(pluginName, directory)
-            : SanitizePluginId(Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)), directory);
+            : SanitizePluginId(
+                !string.IsNullOrWhiteSpace(identityHint)
+                    ? identityHint
+                    : Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)),
+                directory);
         if (PluginManifest.IsReservedPluginId(id))
         {
             error = "Adapted foreign plugins cannot use the reserved builtin:* plugin id namespace.";
             return false;
         }
 
-        var name = string.IsNullOrWhiteSpace(pluginName) ? id : pluginName.Trim();
+        var name = string.IsNullOrWhiteSpace(pluginName)
+            ? !string.IsNullOrWhiteSpace(identityHint) ? SanitizePluginId(identityHint, directory) : id
+            : pluginName.Trim();
         if (!claudePlugin)
         {
             var denoJson = Path.Combine(directory, "deno.json");
@@ -192,14 +212,17 @@ internal static class CompatibilityPluginAdapters
             }
         }
 
-        var compilation = MarkdownAssetCompiler.Compile(
-            directory,
-            format,
-            "commands",
-            "agents",
-            [("rules", "*.md")]);
-        extensions.AddRange(compilation.Extensions);
-        diagnostics.AddRange(compilation.Diagnostics);
+        if (options.MarkdownAssets)
+        {
+            var compilation = MarkdownAssetCompiler.Compile(
+                directory,
+                format,
+                "commands",
+                "agents",
+                [("rules", "*.md")]);
+            extensions.AddRange(compilation.Extensions);
+            diagnostics.AddRange(compilation.Diagnostics);
+        }
 
         var skillRoots = new List<string>();
         if (Directory.Exists(Path.Combine(directory, "skills"))) skillRoots.Add("./skills");
@@ -215,14 +238,20 @@ internal static class CompatibilityPluginAdapters
                 diagnostics.Add($"{format}: '{root.TrimStart('.', '/')}' -> Skills root '{root}'.");
         }
 
+        if (inlineMcpServers is { } inlineServers)
+            ParseInlineMcpServers(
+                directory, id, inlineServers, variables, diagnostics, format, ref mcpError, mcpServers);
+
         if (File.Exists(Path.Combine(directory, ".mcp.json")))
         {
             try
             {
                 using var document = JsonDocument.Parse(
                     File.ReadAllText(Path.Combine(directory, ".mcp.json")));
+                if (!TryInterpolateJson(document.RootElement, variables, out var expanded, out var expansionError))
+                    throw new InvalidDataException(expansionError);
                 mcpServers.AddRange(McpServerFile.ReadJson(
-                    document.RootElement.Clone(),
+                    expanded,
                     directory,
                     $"plugin:{id}::"));
                 diagnostics.Add($"{format}: '.mcp.json' -> {mcpServers.Count} MCP server(s).");
@@ -300,7 +329,9 @@ internal static class CompatibilityPluginAdapters
 
     private static void ParseInlineMcpServers(
         string directory,
+        string pluginId,
         JsonElement inlineServers,
+        VariableTable? variables,
         List<string> diagnostics,
         string format,
         ref string? mcpError,
@@ -308,12 +339,14 @@ internal static class CompatibilityPluginAdapters
     {
         try
         {
+            if (!TryInterpolateJson(inlineServers, variables, out var expanded, out var expansionError))
+                throw new InvalidDataException(expansionError);
             using var stream = new MemoryStream();
             using (var writer = new Utf8JsonWriter(stream))
             {
                 writer.WriteStartObject();
                 writer.WritePropertyName("mcpServers");
-                inlineServers.WriteTo(writer);
+                expanded.WriteTo(writer);
                 writer.WriteEndObject();
             }
 
@@ -321,7 +354,7 @@ internal static class CompatibilityPluginAdapters
             var servers = McpServerFile.ReadJson(
                 wrapper.RootElement.Clone(),
                 directory,
-                "plugin:inline::");
+                $"plugin:{pluginId}::");
             mcpServers.AddRange(servers);
             diagnostics.Add($"{format}: plugin.json mcpServers -> {servers.Count} MCP server(s).");
         }
@@ -329,6 +362,60 @@ internal static class CompatibilityPluginAdapters
         {
             mcpError = $"Invalid mcpServers in plugin.json: {exception.Message}";
             diagnostics.Add($"{format}: plugin.json mcpServers rejected: {mcpError}");
+        }
+    }
+
+    private static bool TryInterpolateJson(
+        JsonElement element,
+        VariableTable? variables,
+        out JsonElement result,
+        out string error)
+    {
+        result = default;
+        error = string.Empty;
+        try
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(stream))
+                WriteInterpolated(writer, element, variables);
+            using var document = JsonDocument.Parse(stream.ToArray());
+            result = document.RootElement.Clone();
+            return true;
+        }
+        catch (Exception exception) when (exception is JsonException or PermissionException)
+        {
+            error = exception.Message;
+            return false;
+        }
+    }
+
+    private static void WriteInterpolated(Utf8JsonWriter writer, JsonElement element, VariableTable? variables)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var property in element.EnumerateObject())
+                {
+                    writer.WritePropertyName(property.Name);
+                    WriteInterpolated(writer, property.Value, variables);
+                }
+
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                    WriteInterpolated(writer, item, variables);
+                writer.WriteEndArray();
+                break;
+            case JsonValueKind.String:
+                var value = element.GetString() ?? string.Empty;
+                writer.WriteStringValue(variables is null ? value : variables.Expand(value));
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
         }
     }
 

@@ -96,12 +96,14 @@ internal sealed partial class PluginHostManager
                             (string.IsNullOrWhiteSpace(notification.Tool) ||
                              !ToolAliasCatalog.MatchesTool(binding.Matcher, notification.Tool)))
                             continue;
+                        if (!IsExternalHookCurrent(binding, workspaceRoot)) continue;
                         var resolvedRoot = ResolveExternalHookWorkspaceRoot(binding, sessionId);
                         var payload = BuildExternalEventPayload(binding, notification, foreignEvent, resolvedRoot);
                         try
                         {
                             var run = await RunExternalHookAsync(
-                                binding, payload, resolvedRoot, sessionId, cancellationToken).ConfigureAwait(false);
+                                binding, payload, resolvedRoot, sessionId, budget.Token).ConfigureAwait(false);
+                            if (!IsExternalHookCurrent(binding, workspaceRoot)) continue;
                             if (run.Failed)
                                 _logger.LogWarning(
                                     "External hook '{Hook}' failed for plugin '{PluginId}' ({Code}).",
@@ -220,13 +222,25 @@ internal sealed partial class PluginHostManager
 
                 foreach (var binding in externalHooks)
                 {
+                    if (!IsExternalHookCurrent(binding, workspaceRoot)) continue;
                     var resolvedRoot = resolvedWorkspaceRoot ?? _overlayWorkspaceRoot ??
                                        binding.Descriptor.WorkspaceRoot ?? Directory.GetCurrentDirectory();
                     var payload = BuildTurnStopPayload(binding, request, resolvedRoot);
                     try
                     {
                         var run = await RunExternalHookAsync(
-                            binding, payload, resolvedRoot, request.SessionId, cancellationToken).ConfigureAwait(false);
+                            binding, payload, resolvedRoot, request.SessionId, budget.Token).ConfigureAwait(false);
+                        if (!IsExternalHookCurrent(binding, workspaceRoot)) continue;
+                        if (run.Failed || run.ReplyInvalid ||
+                            run.ExitCode is int exitCode and not (0 or 2))
+                        {
+                            _logger.LogWarning(
+                                "External Stop hook '{Hook}' failed for plugin '{PluginId}' ({Code}); ignoring it.",
+                                binding.Declaration.Name, binding.Descriptor.Id,
+                                run.FailureCode ?? "hook_failed");
+                            continue;
+                        }
+
                         var decision = ReadExternalDecision(run);
                         if (decision.Kind is ExternalHookDecisionKind.Allow)
                             continue;
@@ -554,12 +568,14 @@ internal sealed partial class PluginHostManager
                     AgentSessionId? sessionId = notification.SessionId == Guid.Empty
                         ? null
                         : new AgentSessionId(notification.SessionId);
+                    if (!IsExternalHookCurrent(binding, workspaceRoot)) continue;
                     var resolvedRoot = ResolveExternalHookWorkspaceRoot(binding, sessionId);
                     var payload = BuildExternalEventPayload(binding, notification, "PreToolUse", resolvedRoot);
                     try
                     {
                         var run = await RunExternalHookAsync(
-                            binding, payload, resolvedRoot, sessionId, cancellationToken).ConfigureAwait(false);
+                            binding, payload, resolvedRoot, sessionId, budget.Token).ConfigureAwait(false);
+                        if (!IsExternalHookCurrent(binding, workspaceRoot)) continue;
                         var decision = ReadExternalDecision(run);
                         if (decision.Kind == ExternalHookDecisionKind.Deny)
                             return AgentToolPreInvokeDecision.Deny(decision.Reason);

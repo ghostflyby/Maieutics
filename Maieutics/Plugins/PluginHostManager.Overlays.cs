@@ -240,7 +240,13 @@ internal sealed partial class PluginHostManager
             _pluginEnabledResolver,
             _sessionWorkspaceRootResolver,
             workspaceRegistry: null,
-            overlay: overlay);
+            overlay: overlay,
+            services: _services,
+            processSandboxPolicy: _processSandboxPolicy,
+            modelCapabilities: _modelCapabilities,
+            workspaceRouter: _workspaceRouter,
+            permissionAcquirer: _permissionAcquirer,
+            lockFilePath: _lockFilePath);
 
     private async Task StartOverlayHostAsync(PluginHostManager child, string workspaceRoot)
     {

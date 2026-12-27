@@ -63,6 +63,7 @@ internal sealed class PluginInstallationManager
         var staging = Path.Combine(stagingParent, Guid.NewGuid().ToString("N"));
         try
         {
+            var lockFile = LoadLockFile(strict: true);
             var resolved = await FetchAsync(spec, staging, cancellationToken).ConfigureAwait(false);
             if (!CompatibilityPluginAdapters.TryLoad(
                     staging,
@@ -71,20 +72,29 @@ internal sealed class PluginInstallationManager
                     allowStandalone: true,
                     out _,
                     out var descriptor,
-                    out var error) || descriptor is null)
+                    out var error,
+                    identityHint: SourceIdentity(spec)) || descriptor is null)
                 throw new PluginInstallException($"The source is not a Maieutics or compatible plugin: {error}");
-            var lockFile = LoadLockFile();
             if (lockFile.Plugins.ContainsKey(descriptor.Id))
                 throw new PluginInstallException(
                     $"Plugin '{descriptor.Id}' is already installed; use 'maieutics plugin update {descriptor.Id}'.");
 
-            var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
             var target = ManagedDirectory(descriptor.Id);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             if (Directory.Exists(target) || File.Exists(target))
-                Directory.Delete(target, recursive: true);
+                throw new PluginInstallException(
+                    $"Managed plugin directory for '{descriptor.Id}' already exists; remove it manually or use update.");
             Directory.Move(staging, target);
             staging = string.Empty;
+            if (!CompatibilityPluginAdapters.TryLoad(
+                    target, null, _compatibilityOptions, allowStandalone: true,
+                    out _, out var installedDescriptor, out var installedError) || installedDescriptor is null)
+            {
+                TryDeleteDirectory(target);
+                throw new PluginInstallException($"The installed plugin could not be loaded: {installedError}");
+            }
+
+            var fingerprint = PluginDeclarationFingerprint.Compute(installedDescriptor);
             AddImport(target);
             var hash = ComputeContentHash(target);
             lockFile.Plugins[descriptor.Id] = new CompatibilityLockedPlugin(
@@ -93,12 +103,12 @@ internal sealed class PluginInstallationManager
                 spec.PinnedRef,
                 resolved.Commit,
                 hash,
-                descriptor.CompatibilityFormat ?? "native",
+                installedDescriptor.CompatibilityFormat ?? "native",
                 _timeProvider.GetUtcNow());
             SaveLockFile(lockFile);
             return new PluginInstallResult(
                 descriptor.Id,
-                $"Installed plugin '{descriptor.Id}' ({descriptor.CompatibilityFormat ?? "native"}). " +
+                $"Installed plugin '{descriptor.Id}' ({installedDescriptor.CompatibilityFormat ?? "native"}). " +
                 "Approve its declaration with %plugin approve before it becomes active.",
                 Fingerprint: fingerprint);
         }
@@ -137,7 +147,7 @@ internal sealed class PluginInstallationManager
 
     internal async Task<IReadOnlyList<PluginInstallResult>> UpdateAsync(string? pluginId, CancellationToken cancellationToken)
     {
-        var lockFile = LoadLockFile();
+        var lockFile = LoadLockFile(strict: true);
         var ids = pluginId is null
             ? lockFile.Plugins.Keys.OrderBy(static id => id, StringComparer.Ordinal).ToArray()
             : [pluginId];
@@ -185,7 +195,8 @@ internal sealed class PluginInstallationManager
             var resolved = await FetchAsync(spec, staging, cancellationToken).ConfigureAwait(false);
             if (!CompatibilityPluginAdapters.TryLoad(
                     staging, null, _compatibilityOptions, allowStandalone: true,
-                    out _, out var newDescriptor, out var error) || newDescriptor is null)
+                    out _, out var newDescriptor, out var error,
+                    identityHint: oldEntry.PluginId) || newDescriptor is null)
                 throw new PluginInstallException($"The updated source is not a valid plugin: {error}");
             if (!string.Equals(newDescriptor.Id, oldEntry.PluginId, StringComparison.Ordinal))
                 throw new PluginInstallException(
@@ -254,7 +265,7 @@ internal sealed class PluginInstallationManager
 
     internal PluginRemoveResult Remove(string pluginId)
     {
-        var lockFile = LoadLockFile();
+        var lockFile = LoadLockFile(strict: true);
         if (!lockFile.Plugins.Remove(pluginId, out var removed))
             return new PluginRemoveResult(pluginId, $"No installed plugin matches '{pluginId}'.", false);
         var target = ManagedDirectory(pluginId);
@@ -283,7 +294,7 @@ internal sealed class PluginInstallationManager
         return new PluginRemoveResult(pluginId, $"Removed plugin '{pluginId}' and revoked its approval.", true);
     }
 
-    internal CompatibilityPluginLockFile LoadLockFile()
+    internal CompatibilityPluginLockFile LoadLockFile(bool strict = false)
     {
         if (!File.Exists(_lockFilePath))
             return new CompatibilityPluginLockFile(1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
@@ -298,9 +309,15 @@ internal sealed class PluginInstallationManager
                     1,
                     new Dictionary<string, CompatibilityLockedPlugin>(file.Plugins, StringComparer.Ordinal));
             }
+            if (strict)
+                throw new PluginInstallException(
+                    $"The plugin lockfile '{_lockFilePath}' has an unsupported format or version.");
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {
+            if (strict)
+                throw new PluginInstallException(
+                    $"The plugin lockfile '{_lockFilePath}' could not be read: {exception.Message}");
         }
 
         return new CompatibilityPluginLockFile(1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
@@ -419,7 +436,7 @@ internal sealed class PluginInstallationManager
         {
             var clone = await _runProcess(
                 "git",
-                staging,
+                _pluginsRoot,
                 null,
                 ["clone", "--quiet", spec.SourceUri, staging],
                 cancellationToken).ConfigureAwait(false);
@@ -589,6 +606,20 @@ internal sealed class PluginInstallationManager
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {
         }
+    }
+
+    private static string SourceIdentity(SourceSpec spec)
+    {
+        if (spec.Kind == "local" &&
+            Uri.TryCreate(spec.SourceUri, UriKind.Absolute, out var localUri))
+            return SanitizeId(Path.GetFileName(Path.TrimEndingDirectorySeparator(localUri.LocalPath)));
+        var uriText = spec.SourceUri.TrimEnd('/');
+        var segments = uriText.Split('/');
+        var lastSegment = segments[^1];
+        if (lastSegment.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+            lastSegment = lastSegment[..^4];
+        if (lastSegment.Contains(':')) lastSegment = lastSegment[(lastSegment.LastIndexOf(':') + 1)..];
+        return SanitizeId(lastSegment);
     }
 
     private static string SanitizeId(string raw)

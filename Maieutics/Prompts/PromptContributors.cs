@@ -245,6 +245,14 @@ internal sealed class PluginPromptContributor(
                 continue;
             }
 
+            if (!entry.MatchesPaths(context.WorkspaceFilePaths))
+            {
+                candidates.Add(new PromptSegmentCandidate(
+                    entry.Name, string.Empty, phase, priority, entry.AppliesTo, false, entry.Source, sourceKind,
+                    PromptEntryStatus.Filtered, "no workspace path matches the rule globs", entry.PathGlobs));
+                continue;
+            }
+
             var content = entry.Content;
             var truncated = entry.Truncated;
             if (pluginConfig?.MaxCharacters is { } pluginLimit)

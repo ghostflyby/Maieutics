@@ -161,7 +161,7 @@ internal static class ToolAliasCatalog
                 RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
                 TimeSpan.FromMilliseconds(100));
         }
-        catch (ArgumentException)
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
         {
             diagnostics.Add($"Foreign {owner} matcher '{matcher}' is not a valid regular expression; the declaration is rejected.");
             return false;
@@ -181,12 +181,24 @@ internal static class ToolAliasCatalog
 
     internal static bool MatchesTool(Regex matcher, string toolName)
     {
-        if (matcher.IsMatch(toolName)) return true;
+        if (MatchesSafe(matcher, toolName)) return true;
         if (!MatcherNamesByTool.TryGetValue(toolName, out var names)) return false;
         foreach (var name in names)
-            if (matcher.IsMatch(name))
+            if (MatchesSafe(matcher, name))
                 return true;
         return false;
+    }
+
+    private static bool MatchesSafe(Regex matcher, string value)
+    {
+        try
+        {
+            return matcher.IsMatch(value);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
     }
 
     private static bool LooksLikeRegularExpression(string value)

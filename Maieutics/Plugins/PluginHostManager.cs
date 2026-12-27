@@ -177,6 +177,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly IServiceProvider? _services;
     private readonly IProcessSandboxPolicy? _processSandboxPolicy;
     private readonly PluginModelCapabilities? _modelCapabilities;
+    private readonly SessionWorkspaceRouter? _workspaceRouter;
+    private readonly PermissionPolicyAcquirer? _permissionAcquirer;
+    private readonly string? _lockFilePath;
     private readonly Func<string, JsonElement?>? _settingsResolver;
     private readonly Func<string, bool>? _pluginEnabledResolver;
     private readonly IReadOnlySet<string> _reservedToolNames;
@@ -226,7 +229,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             runtimeConfiguration,
             sessionWorkspaceRootResolver: workspaces.TryGetWorkspaceRoot,
             workspaceRegistry: workspaces.Registry,
-            services: services)
+            services: services,
+            workspaceRouter: workspaces,
+            permissionAcquirer: services?.GetService(typeof(PermissionPolicyAcquirer)) as PermissionPolicyAcquirer,
+            lockFilePath: Path.Combine(applicationPaths.DataRoot, "plugins.lock.json"))
     {
     }
 
@@ -257,7 +263,10 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         PluginHostOverlayConfig? overlay = null,
         IServiceProvider? services = null,
         IProcessSandboxPolicy? processSandboxPolicy = null,
-        PluginModelCapabilities? modelCapabilities = null)
+        PluginModelCapabilities? modelCapabilities = null,
+        SessionWorkspaceRouter? workspaceRouter = null,
+        PermissionPolicyAcquirer? permissionAcquirer = null,
+        string? lockFilePath = null)
     {
         _logger = logger;
         _loggerFactory = loggerFactory;
@@ -282,6 +291,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _services = services;
         _processSandboxPolicy = processSandboxPolicy;
         _modelCapabilities = modelCapabilities;
+        _workspaceRouter = workspaceRouter;
+        _permissionAcquirer = permissionAcquirer;
+        _lockFilePath = lockFilePath;
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
             manifestVariables, logger, _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot,
             () => _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions());
@@ -316,7 +328,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
             () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock,
             _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot,
-            _overlayWorkspaceRoot is null ? ReloadAllOverlayApprovalsAsync : null);
+            _overlayWorkspaceRoot is null ? ReloadAllOverlayApprovalsAsync : null,
+            () => _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions());
         if (_workspaceRegistry is not null)
             _workspaceRegistry.WorkspacesChanged += OnWorkspacesChanged;
     }
@@ -1605,7 +1618,14 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                                  owner.WorkspaceRoot is { Length: > 0 } ownerWorkspaceRoot
             ? _manifestVariables?.WithWorkspace(ownerWorkspaceRoot)
             : _manifestVariables;
-        if (PluginManifest.TryLoad(owner.RootDirectory, effectiveVariables, out var rawReloaded, out var loadFailure))
+        if (CompatibilityPluginAdapters.TryLoad(
+                owner.RootDirectory,
+                effectiveVariables,
+                _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions(),
+                allowStandalone: true,
+                out _,
+                out var rawReloaded,
+                out var loadFailure) && rawReloaded is not null)
         {
             if (NormalizeReloadedDescriptor(owner, rawReloaded) is not { } reloaded)
             {
@@ -1617,7 +1637,14 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             lock (_gate) _overlaidUserRoots.TryGetValue(reloaded.Id, out baseUserRoot);
             if (baseUserRoot is not null &&
                 reloaded.Scope == PluginScope.Workspace &&
-                PluginManifest.TryLoad(baseUserRoot, _manifestVariables, out var baseUserDescriptor, out _) &&
+                CompatibilityPluginAdapters.TryLoad(
+                    baseUserRoot,
+                    _manifestVariables,
+                    _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions(),
+                    allowStandalone: true,
+                    out _,
+                    out var baseUserDescriptor,
+                    out _) && baseUserDescriptor is not null &&
                 string.Equals(baseUserDescriptor.Id, reloaded.Id, StringComparison.Ordinal))
             {
                 reloaded = reloaded with

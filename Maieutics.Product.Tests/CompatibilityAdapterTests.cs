@@ -11,7 +11,6 @@ using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
 using Maieutics.Prompts;
-using Maieutics.Testing;
 using Microsoft.Extensions.AI;
 using static Maieutics.Product.Tests.PluginProviderFixture;
 

@@ -1399,6 +1399,12 @@ public sealed class CompatibilityAdapterTests
         Assert.NotNull(PluginCliInvocation.Parse(["update", "alpha", "beta"]).Validate());
         Assert.NotNull(PluginCliInvocation.Parse(["remove", "alpha", "--ref", "main"]).Validate());
         Assert.NotNull(PluginCliInvocation.Parse(["remove"]).Validate());
+        Assert.Throws<PluginInstallException>(() =>
+            PluginCliInvocation.Parse(["update", "--profile", "--ref=alpha"]));
+        Assert.Throws<PluginInstallException>(() =>
+            PluginCliInvocation.Parse(["install", "alpha", "--ref", "--ref=main"]));
+        Assert.Throws<PluginInstallException>(() =>
+            PluginCliInvocation.Parse(["install", "alpha", "--Maieutics:Compatibility:MarkdownAssets", "--ref=main"]));
     }
 
     private static async Task WriteNativePluginAsync(

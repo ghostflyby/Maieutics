@@ -1133,7 +1133,8 @@ internal sealed record PluginCliInvocation(
                 configurationArguments.Add(argument);
                 if (!argument.Contains('='))
                 {
-                    if (index + 1 >= args.Count)
+                    if (index + 1 >= args.Count ||
+                        args[index + 1].StartsWith("--", StringComparison.Ordinal))
                         throw new PluginInstallException($"The option '{argument}' requires a value.");
                     configurationArguments.Add(args[++index]);
                 }
@@ -1143,7 +1144,8 @@ internal sealed record PluginCliInvocation(
 
             if (argument == "--ref")
             {
-                if (index + 1 >= args.Count)
+                if (index + 1 >= args.Count ||
+                    args[index + 1].StartsWith("--", StringComparison.Ordinal))
                     throw new PluginInstallException("The option '--ref' requires a value.");
                 reference = args[++index];
                 referenceCount++;

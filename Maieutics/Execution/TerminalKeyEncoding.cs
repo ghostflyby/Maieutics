@@ -324,19 +324,9 @@ internal static class TerminalInputBatchParser
 ///     emulator's current application-cursor-key and keypad modes; control letters map to their C0 bytes;
 ///     meta keys are ESC-prefixed.
 /// </summary>
-internal sealed class TerminalKeyEncoder
+internal sealed class TerminalKeyEncoder(Terminal terminal)
 {
-    private readonly KeyboardInputGenerator? _generator;
-
-    internal TerminalKeyEncoder()
-    {
-        _generator = null;
-    }
-
-    internal TerminalKeyEncoder(Terminal terminal)
-    {
-        _generator = new KeyboardInputGenerator(terminal);
-    }
+    private readonly KeyboardInputGenerator _generator = new(terminal);
 
     internal byte[] Encode(IReadOnlyList<TerminalKey> keys)
     {
@@ -378,9 +368,6 @@ internal sealed class TerminalKeyEncoder
 
     private byte[] EncodeSpecialKey(TerminalSpecialKey key)
     {
-        if (_generator is null)
-            throw new InvalidOperationException("A special key requires a terminal-backed encoder.");
-
         return Encoding.UTF8.GetBytes(_generator.GenerateKeySequence(
             TerminalInputBatchParser.ToXTermKey(key.Name),
             TerminalInputBatchParser.ToXTermModifiers(key.Modifiers)));

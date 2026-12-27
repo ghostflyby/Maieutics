@@ -12,18 +12,10 @@ internal sealed class PluginFragmentRenderer(
     /// renderer constructs it after resolving the declaration and receiving a live grant.</summary>
     internal sealed class TrustedPluginContext
     {
-        internal TrustedPluginContext(string pluginId, string renderId, string grantToken, string? workspaceRoot)
-        {
-            PluginId = pluginId;
-            RenderId = renderId;
-            GrantToken = grantToken;
-            WorkspaceRoot = workspaceRoot;
-        }
-
-        internal string PluginId { get; }
-        internal string RenderId { get; }
-        internal string GrantToken { get; }
-        internal string? WorkspaceRoot { get; }
+        internal required string PluginId { get; init; }
+        internal required string RenderId { get; init; }
+        internal required string GrantToken { get; init; }
+        internal string? WorkspaceRoot { get; init; }
     }
 
     internal async Task<FrontendRenderedMarkdown> RenderAsync(
@@ -51,7 +43,13 @@ internal sealed class PluginFragmentRenderer(
                     ReplyId: replyId),
                 cancellationToken,
                 FrontendRenderKind.PluginFragment,
-                new TrustedPluginContext(pluginId, grant.RenderId, grant.Token, workspaceRoot)).ConfigureAwait(false);
+                new TrustedPluginContext
+                {
+                    PluginId = pluginId,
+                    RenderId = grant.RenderId,
+                    GrantToken = grant.Token,
+                    WorkspaceRoot = workspaceRoot
+                }).ConfigureAwait(false);
         }
         finally
         {

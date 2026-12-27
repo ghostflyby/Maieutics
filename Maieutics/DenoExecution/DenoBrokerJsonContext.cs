@@ -39,12 +39,12 @@ internal sealed record DenoBrokerResponse
     [JsonPropertyName("reason")]
     public string? Reason { get; init; }
 
-    internal DenoBrokerResponse(long id, DenoBrokerDecision decision)
+    internal static DenoBrokerResponse ForDecision(long id, DenoBrokerDecision decision) => new()
     {
-        Id = id;
-        Result = decision.IsAllowed ? "allow" : "deny";
-        Reason = decision.Reason;
-    }
+        Id = id,
+        Result = decision.IsAllowed ? "allow" : "deny",
+        Reason = decision.Reason
+    };
 }
 
 /// <summary>Source-generated JSON contract for the broker wire protocol (NativeAOT-safe).</summary>

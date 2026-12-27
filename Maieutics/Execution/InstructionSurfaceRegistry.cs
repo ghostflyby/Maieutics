@@ -8,9 +8,9 @@ namespace Maieutics.Execution;
 /// <summary>Classifies workspace-relative instruction surfaces: the kernel's core
 /// AGENTS.md and <c>.agents/</c> rules plus the active approved plugins' declarative
 /// patterns. Core rules are evaluated first and can never be removed by a plugin.</summary>
-internal sealed class InstructionSurfaceRegistry
+internal sealed class InstructionSurfaceRegistry(Func<string?, IReadOnlyList<string>>? declaredPatterns)
 {
-    private readonly Func<string?, IReadOnlyList<string>>? _declaredPatterns;
+    private readonly Func<string?, IReadOnlyList<string>>? _declaredPatterns = declaredPatterns;
     private readonly ConcurrentDictionary<string, Regex> _matchers = new(StringComparer.Ordinal);
     private const int MaximumCachedMatchers = 256;
 
@@ -19,14 +19,9 @@ internal sealed class InstructionSurfaceRegistry
     {
     }
 
-    internal InstructionSurfaceRegistry(Func<string?, IReadOnlyList<string>>? declaredPatterns)
-    {
-        _declaredPatterns = declaredPatterns;
-    }
-
     internal InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? declaredPatterns = null)
+        : this(declaredPatterns is null ? null : _ => declaredPatterns())
     {
-        _declaredPatterns = declaredPatterns is null ? null : _ => declaredPatterns();
     }
 
     internal static InstructionSurfaceRegistry Core { get; } = new((Func<string?, IReadOnlyList<string>>?)null);

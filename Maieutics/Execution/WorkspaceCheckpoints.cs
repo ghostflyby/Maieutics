@@ -11,39 +11,19 @@ namespace Maieutics.Execution;
 /// object store; the diff and previews are bounded display metadata.</summary>
 internal sealed record WorkspaceCheckpointFile
 {
-    internal WorkspaceCheckpointFile(string uri, string path, string physicalPath, bool bridged,
-        string beforeRevision, string afterRevision, string? beforeSha256, string? diff,
-        bool diffTruncated, string beforePreview, string afterPreview, bool previewTruncated,
-        bool canRestore)
-    {
-        Uri = uri;
-        Path = path;
-        PhysicalPath = physicalPath;
-        Bridged = bridged;
-        BeforeRevision = beforeRevision;
-        AfterRevision = afterRevision;
-        BeforeSha256 = beforeSha256;
-        Diff = diff;
-        DiffTruncated = diffTruncated;
-        BeforePreview = beforePreview;
-        AfterPreview = afterPreview;
-        PreviewTruncated = previewTruncated;
-        CanRestore = canRestore;
-    }
-
-    internal string Uri { get; }
-    internal string Path { get; }
-    internal string PhysicalPath { get; }
-    internal bool Bridged { get; }
-    internal string BeforeRevision { get; }
-    internal string AfterRevision { get; }
-    internal string? BeforeSha256 { get; }
-    internal string? Diff { get; }
-    internal bool DiffTruncated { get; }
-    internal string BeforePreview { get; }
-    internal string AfterPreview { get; }
-    internal bool PreviewTruncated { get; }
-    internal bool CanRestore { get; }
+    internal required string Uri { get; init; }
+    internal required string Path { get; init; }
+    internal required string PhysicalPath { get; init; }
+    internal required bool Bridged { get; init; }
+    internal required string BeforeRevision { get; init; }
+    internal required string AfterRevision { get; init; }
+    internal string? BeforeSha256 { get; init; }
+    internal string? Diff { get; init; }
+    internal bool DiffTruncated { get; init; }
+    internal required string BeforePreview { get; init; }
+    internal required string AfterPreview { get; init; }
+    internal bool PreviewTruncated { get; init; }
+    internal bool CanRestore { get; init; }
 }
 
 /// <summary>A run checkpoint's summary: the affected file set, its persisted size, and whether a
@@ -85,7 +65,9 @@ internal sealed record WorkspaceCheckpointCapture(
 ///     and an 8 KiB diff per file. An overflow makes the checkpoint permanently incomplete so a
 ///     partial restore can never masquerade as the whole turn.
 /// </summary>
-internal sealed class WorkspaceCheckpointStore : IDisposable
+internal sealed class WorkspaceCheckpointStore(
+    string? databasePath,
+    ObjectStore? objectStore) : IDisposable
 {
     internal const int MaximumFiles = 128;
     internal const int MaximumBytes = 16 * 1024 * 1024;
@@ -97,8 +79,8 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private readonly Lock _gate = new();
-    private readonly string? _databasePath;
-    private readonly ObjectStore? _objectStore;
+    private readonly string? _databasePath = databasePath;
+    private readonly ObjectStore? _objectStore = objectStore;
     private readonly Dictionary<Guid, Builder> _active = [];
     private readonly Dictionary<(Guid Session, Guid Run), Guid> _runIndex = [];
     private readonly HashSet<Guid> _pinned = [];
@@ -111,12 +93,6 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
         AgentObjectStoreSlot objectStore)
         : this(persistence.Enabled ? paths.AgentCheckpointsPath : null, objectStore.Store)
     {
-    }
-
-    internal WorkspaceCheckpointStore(string? databasePath = null, ObjectStore? objectStore = null)
-    {
-        _databasePath = databasePath;
-        _objectStore = objectStore;
     }
 
     internal static string Revision(byte[]? bytes) =>
@@ -555,15 +531,22 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                files.Add(new WorkspaceCheckpointFile(
-                    reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                    reader.GetInt64(3) != 0,
-                    reader.GetString(5), reader.GetString(6),
-                    reader.IsDBNull(4) ? null : reader.GetString(4),
-                    reader.IsDBNull(7) ? null : reader.GetString(7),
-                    reader.GetInt64(8) != 0,
-                    reader.GetString(9), reader.GetString(10), reader.GetInt64(11) != 0,
-                    reader.GetInt64(12) != 0));
+                files.Add(new WorkspaceCheckpointFile
+                {
+                    Uri = reader.GetString(0),
+                    Path = reader.GetString(1),
+                    PhysicalPath = reader.GetString(2),
+                    Bridged = reader.GetInt64(3) != 0,
+                    BeforeRevision = reader.GetString(5),
+                    AfterRevision = reader.GetString(6),
+                    BeforeSha256 = reader.IsDBNull(4) ? null : reader.GetString(4),
+                    Diff = reader.IsDBNull(7) ? null : reader.GetString(7),
+                    DiffTruncated = reader.GetInt64(8) != 0,
+                    BeforePreview = reader.GetString(9),
+                    AfterPreview = reader.GetString(10),
+                    PreviewTruncated = reader.GetInt64(11) != 0,
+                    CanRestore = reader.GetInt64(12) != 0
+                });
             }
         }
 
@@ -805,11 +788,22 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
 
         internal WorkspaceCheckpointReview ToReview() => new(
             ToSummary(),
-            Files.Select(file => new WorkspaceCheckpointFile(
-                file.Uri, file.Path, file.PhysicalPath, file.Bridged,
-                file.BeforeRevision, file.AfterRevision, file.BeforeSha256,
-                file.Diff, file.DiffTruncated, file.BeforePreview, file.AfterPreview,
-                file.PreviewTruncated, file.CanRestore)).ToArray());
+            Files.Select(file => new WorkspaceCheckpointFile
+            {
+                Uri = file.Uri,
+                Path = file.Path,
+                PhysicalPath = file.PhysicalPath,
+                Bridged = file.Bridged,
+                BeforeRevision = file.BeforeRevision,
+                AfterRevision = file.AfterRevision,
+                BeforeSha256 = file.BeforeSha256,
+                Diff = file.Diff,
+                DiffTruncated = file.DiffTruncated,
+                BeforePreview = file.BeforePreview,
+                AfterPreview = file.AfterPreview,
+                PreviewTruncated = file.PreviewTruncated,
+                CanRestore = file.CanRestore
+            }).ToArray());
 
         private string RevisionHash()
         {

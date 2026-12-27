@@ -12,7 +12,13 @@ namespace Maieutics.Providers.ChatGpt;
 ///     payload normalization, and single-retry 401 token refresh on top of the OpenAI SDK's
 ///     HTTP pipeline.
 /// </summary>
-internal sealed class ChatGptAuthTransportHandler : DelegatingHandler
+internal sealed class ChatGptAuthTransportHandler(
+    ChatGptAuthService auth,
+    string account,
+    string? workspaceId,
+    string originator,
+    HttpMessageHandler? innerHandler = null,
+    ILogger? logger = null) : DelegatingHandler(innerHandler ?? new HttpClientHandler())
 {
     private static readonly string[] UnsupportedResponsesFields =
     [
@@ -31,30 +37,14 @@ internal sealed class ChatGptAuthTransportHandler : DelegatingHandler
         "stream_options"
     ];
 
-    private readonly ChatGptAuthService _auth;
-    private readonly string _account;
-    private readonly string? _workspaceId;
-    private readonly string _originator;
-    private readonly ILogger? _logger;
+    private readonly ChatGptAuthService _auth = auth;
+    private readonly string _account = ChatGptAuthService.NormalizeAccount(account);
+    private readonly string? _workspaceId = string.IsNullOrWhiteSpace(workspaceId) ? null : workspaceId.Trim();
+    private readonly string _originator = string.IsNullOrWhiteSpace(originator) ? ChatGptProtocol.DefaultOriginator : originator.Trim();
+    private readonly ILogger? _logger = logger;
     private ChatGptResolvedToken? _lastResolvedToken;
 
     internal ChatGptResolvedToken? LastResolvedToken => Volatile.Read(ref _lastResolvedToken);
-
-    internal ChatGptAuthTransportHandler(
-        ChatGptAuthService auth,
-        string account,
-        string? workspaceId,
-        string originator,
-        HttpMessageHandler? innerHandler = null,
-        ILogger? logger = null)
-        : base(innerHandler ?? new HttpClientHandler())
-    {
-        _auth = auth ?? throw new ArgumentNullException(nameof(auth));
-        _account = ChatGptAuthService.NormalizeAccount(account);
-        _workspaceId = string.IsNullOrWhiteSpace(workspaceId) ? null : workspaceId.Trim();
-        _originator = string.IsNullOrWhiteSpace(originator) ? ChatGptProtocol.DefaultOriginator : originator.Trim();
-        _logger = logger;
-    }
 
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,

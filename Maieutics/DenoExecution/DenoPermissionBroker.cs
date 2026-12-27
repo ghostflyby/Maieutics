@@ -418,7 +418,7 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
             return;
 
         var decision = DenoPermissionResolver.Resolve(policy, request.Permission, request.Value ?? string.Empty);
-        var response = new DenoBrokerResponse(request.Id.Value, decision);
+        var response = DenoBrokerResponse.ForDecision(request.Id.Value, decision);
         var payload = JsonSerializer.SerializeToUtf8Bytes(response, DenoBrokerJsonContext.Default.DenoBrokerResponse);
         await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
         await stream.WriteAsync("\n"u8.ToArray(), cancellationToken).ConfigureAwait(false);

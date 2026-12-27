@@ -12,7 +12,8 @@ namespace Maieutics.Skills;
 /// any broader filesystem grant. Bodies are read fresh from disk on every request, and the
 /// descriptor's root containment is re-checked so a post-discovery swap (rename, relink)
 /// cannot serve a path outside the declared root. Inert skills never reach this plane.</summary>
-internal sealed class SkillResourceProvider : IResourceCatalogProvider
+internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> catalogs)
+    : IResourceCatalogProvider
 {
     private const string Scheme = "skill";
 
@@ -20,16 +21,16 @@ internal sealed class SkillResourceProvider : IResourceCatalogProvider
 
     private const string MimeType = "text/markdown";
 
-    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs;
+    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs = catalogs;
 
     public SkillResourceProvider(SessionWorkspaceRouter workspaces)
+        : this(workspaces.ResolveSkillCatalog)
     {
-        _catalogs = workspaces.ResolveSkillCatalog;
     }
 
     internal SkillResourceProvider(SkillCatalog catalog)
+        : this(_ => catalog)
     {
-        _catalogs = _ => catalog;
     }
 
     public string Id => "skills";

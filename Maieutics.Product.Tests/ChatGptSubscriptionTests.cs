@@ -2006,6 +2006,49 @@ public sealed class ChatGptSubscriptionTests
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task ResolvingOAuthServiceDoesNotAcquireTheSharedResourceHttpClient()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var workspaceDir = Path.Combine(tempDir, "workspace");
+            var configPath = Path.Combine(tempDir, "maieutics.json");
+            Directory.CreateDirectory(workspaceDir);
+            await File.WriteAllTextAsync(
+                configPath,
+                "{\"Maieutics\":{\"Workspace\":{\"Root\":" + JsonSerializer.Serialize(workspaceDir) + "}}}",
+                TestContext.Current.CancellationToken);
+
+            var sharedClientCreations = 0;
+            var builder = TestMaieuticsHost.CreateApplicationBuilder(
+            [
+                "--config", configPath,
+                "--Maieutics:Secrets:Backend=file",
+                "--Maieutics:Agent:Persistence:Enabled=false"
+            ]);
+            builder.Services.Replace(ServiceDescriptor.Singleton<ISecretStore>(new InMemorySecretStore()));
+            builder.Services.Replace(ServiceDescriptor.Singleton<HttpClient>(_ =>
+            {
+                Interlocked.Increment(ref sharedClientCreations);
+                return new HttpClient();
+            }));
+
+            await using var app = builder.Build();
+
+            var auth = app.Services.GetRequiredService<ChatGptAuthService>();
+            Assert.NotNull(auth);
+            Assert.Equal(0, sharedClientCreations);
+
+            _ = app.Services.GetRequiredService<HttpClient>();
+            Assert.Equal(1, sharedClientCreations);
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
     private static string BuildTestJwt(string accountId, string email, string planType, DateTimeOffset expiresAt)
     {
         var header = ChatGptJwtClaims.Base64UrlEncode("{\"alg\":\"none\",\"typ\":\"JWT\"}"u8);

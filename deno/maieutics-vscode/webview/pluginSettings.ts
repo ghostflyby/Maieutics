@@ -3,10 +3,7 @@
 /// <reference lib="dom.iterable" />
 import { createApp, h, ref } from "vue";
 import messages from "../../maieutics-ui/locales/en.json" with { type: "json" };
-import {
-  type PluginSettingsValues,
-  PluginSettingsForm,
-} from "../../maieutics-ui/mod.ts";
+import { PluginSettingsForm, type PluginSettingsValues } from "../../maieutics-ui/mod.ts";
 import type { PluginStatus } from "../../maieutics-frontend/frontendProtocol.ts";
 import { localize } from "./localization.ts";
 import type {
@@ -89,7 +86,11 @@ if (appRoot) {
         loading.value = true;
         error.value = "";
         try {
-          const response = await call<{ plugins: PluginStatus[] }>("loadPlugins", undefined, owner.signal);
+          const response = await call<{ plugins: PluginStatus[] }>(
+            "loadPlugins",
+            undefined,
+            owner.signal,
+          );
           const available = (response.plugins ?? []).filter((plugin) =>
             (plugin.state === "Approved" || plugin.state === "BuiltIn") && plugin.settingsSchema
           );
@@ -133,8 +134,12 @@ if (appRoot) {
             }, localize(messages.pluginSettingsRefresh)),
           ]),
           error.value ? h("p", { role: "alert", class: "mui-error" }, error.value) : null,
-          notice.value ? h("p", { role: "status", class: "mui-muted" }, localize(notice.value)) : null,
-          loading.value ? h("p", { role: "status", class: "mui-muted" }, localize(messages.loading)) : null,
+          notice.value
+            ? h("p", { role: "status", class: "mui-muted" }, localize(notice.value))
+            : null,
+          loading.value
+            ? h("p", { role: "status", class: "mui-muted" }, localize(messages.loading))
+            : null,
           !loading.value && plugins.value.length === 0
             ? h("p", { class: "mui-muted" }, localize(messages.pluginSettingsEmpty))
             : null,

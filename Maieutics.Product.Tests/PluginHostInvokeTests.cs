@@ -851,7 +851,8 @@ public sealed class PluginHostInvokeTests
         Func<string, JsonElement?>? settingsResolver = null, Func<string, bool>? pluginEnabledResolver = null,
         Maieutics.Processes.IProcessSandboxPolicy? processSandboxPolicy = null,
         Func<Maieutics.Agent.AgentSessionId, string?>? sessionWorkspaceRootResolver = null,
-        PluginModelCapabilities? modelCapabilities = null)
+        PluginModelCapabilities? modelCapabilities = null,
+        Maieutics.Permissions.PermissionPolicyAcquirer? permissionAcquirer = null)
     {
         var clock = timeProvider ?? TimeProvider.System;
         var manager = new PluginHostManager(
@@ -870,7 +871,8 @@ public sealed class PluginHostInvokeTests
             pluginEnabledResolver: pluginEnabledResolver,
             sessionWorkspaceRootResolver: sessionWorkspaceRootResolver,
             processSandboxPolicy: processSandboxPolicy,
-            modelCapabilities: modelCapabilities);
+            modelCapabilities: modelCapabilities,
+            permissionAcquirer: permissionAcquirer);
         var capabilities = new PluginCapabilityService(
             manager,
             new PluginCapabilityDispatcher(

@@ -364,6 +364,10 @@ internal sealed partial class PluginHostManager
             return FailedExternalHook("sandbox_unavailable", "No POSIX shell is available for external hook commands.");
         var arguments = new List<string> { "-c", binding.Declaration.Command ?? string.Empty };
         var policy = AcquireExternalHookPolicy(workspaceRoot, sessionId);
+        if (policy is null)
+            return FailedExternalHook(
+                "permission_unavailable",
+                "The session permission policy is unavailable; external hook commands cannot run.");
         var plan = sandbox.Plan(
             policy,
             shell,
@@ -449,42 +453,31 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    private EffectivePolicy AcquireExternalHookPolicy(string workspaceRoot, AgentSessionId? sessionId)
+    private EffectivePolicy? AcquireExternalHookPolicy(string workspaceRoot, AgentSessionId? sessionId)
     {
         var acquirer = _permissionAcquirer ??
                        _services?.GetService(typeof(PermissionPolicyAcquirer)) as PermissionPolicyAcquirer;
+        if (acquirer is null) return null;
         var workspaces = _workspaceRouter ??
                          _services?.GetService(typeof(SessionWorkspaceRouter)) as SessionWorkspaceRouter;
-        if (acquirer is not null)
+        Workspace? workspace = sessionId is { } addressed ? workspaces?.TryResolve(addressed) : null;
+        if (workspace is null && workspaces is not null)
         {
-            Workspace? workspace = sessionId is { } addressed ? workspaces?.TryResolve(addressed) : null;
-            if (workspace is null && workspaces is not null)
+            try
             {
-                try
-                {
-                    workspace = workspaces.Registry.TryGetByPath(workspaceRoot);
-                }
-                catch (InvalidOperationException)
-                {
-                    // A fixed single-workspace router has no registry; construct the snapshot below.
-                }
+                workspace = workspaces.Registry.TryGetByPath(workspaceRoot);
             }
-
-            workspace ??= Workspace.Create(workspaceRoot, Directory.GetCurrentDirectory());
-            var snapshot = workspace.Capture();
-            return acquirer.Acquire(
-                WorkspacePermissionSurface.ProcessBaseline(snapshot, acquirer.Preset),
-                sessionId);
+            catch (InvalidOperationException)
+            {
+                // A fixed single-workspace router has no registry; construct the snapshot below.
+            }
         }
 
-        return new EffectivePolicy(
-            new Dictionary<PermissionKind, PermissionKindRules>
-            {
-                [PermissionKind.Read] = new() { Allow = [workspaceRoot] },
-                [PermissionKind.Write] = new() { Allow = [workspaceRoot] },
-                [PermissionKind.Run] = new() { AllowAll = true }
-            },
-            VariableTable.Expanded);
+        workspace ??= Workspace.Create(workspaceRoot, Directory.GetCurrentDirectory());
+        var snapshot = workspace.Capture();
+        return acquirer.Acquire(
+            WorkspacePermissionSurface.ProcessBaseline(snapshot, acquirer.Preset),
+            sessionId);
     }
 
     private static ExternalHookRunResult FailedExternalHook(string code, string error) =>
@@ -526,6 +519,13 @@ internal sealed partial class PluginHostManager
             error = "The hook output is not valid JSON.";
             return false;
         }
+    }
+
+    private static bool IsExternalHookExecutionFailure(ExternalHookRunResult run)
+    {
+        if (run.Failed) return true;
+        if (run.ExitCode == 2) return false;
+        return run.ReplyInvalid || run.ExitCode is int exitCode and not (0 or 2);
     }
 
     private static ExternalHookDecision ReadExternalDecision(ExternalHookRunResult run)

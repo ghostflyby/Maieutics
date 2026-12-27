@@ -50,7 +50,7 @@ internal static class WorkspaceCompatibilityAssets
             options.MarkdownAssets,
             options.ClaudeWorkspace.ReadOnlyAssets,
             options.ClaudeWorkspace.ExternalHooks);
-        var stamp = ComputeStamp(normalizedRoot);
+        var stamp = ComputeStamp(normalizedRoot, options);
         lock (CacheGate)
         {
             if (Cache.TryGetValue(normalizedRoot, out var existing) &&
@@ -69,35 +69,40 @@ internal static class WorkspaceCompatibilityAssets
         return value;
     }
 
-    private static string ComputeStamp(string workspaceRoot)
+    private static string ComputeStamp(string workspaceRoot, MaieuticsCompatibilityOptions options)
     {
         var builder = new StringBuilder();
-        foreach (var relative in new[]
-                 {
-                     ".agents/commands", ".agents/agents", ".agents/rules",
-                     ".claude/commands", ".claude/agents", ".claude/rules", ".claude/settings.json",
-                     ".cursor/rules", "CLAUDE.md", ".agents/plugins.json"
-                 })
+        void AppendFile(string relative)
         {
             var path = Path.Combine(workspaceRoot, relative.Replace('/', Path.DirectorySeparatorChar));
             try
             {
-                if (File.Exists(path))
+                if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
+                var info = new FileInfo(path);
+                builder.Append(relative).Append('|').Append(info.Length).Append('|')
+                    .Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                builder.Append(relative).Append("|unreadable\n");
+            }
+        }
+
+        void AppendDirectory(string relative)
+        {
+            var path = Path.Combine(workspaceRoot, relative.Replace('/', Path.DirectorySeparatorChar));
+            try
+            {
+                if (!Directory.Exists(path) ||
+                    (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
+                var files = Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly)
+                    .OrderBy(static item => item, StringComparer.Ordinal).Take(129);
+                foreach (var file in files)
                 {
-                    var info = new FileInfo(path);
-                    builder.Append(relative).Append('|').Append(info.Length).Append('|')
+                    var info = new FileInfo(file);
+                    builder.Append(Path.GetRelativePath(workspaceRoot, file).Replace('\\', '/'))
+                        .Append('|').Append(info.Length).Append('|')
                         .Append(info.LastWriteTimeUtc.Ticks).Append('\n');
-                }
-                else if (Directory.Exists(path))
-                {
-                    foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
-                                 .OrderBy(static item => item, StringComparer.Ordinal))
-                    {
-                        var info = new FileInfo(file);
-                        builder.Append(Path.GetRelativePath(workspaceRoot, file).Replace('\\', '/'))
-                            .Append('|').Append(info.Length).Append('|')
-                            .Append(info.LastWriteTimeUtc.Ticks).Append('\n');
-                    }
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -106,6 +111,25 @@ internal static class WorkspaceCompatibilityAssets
             }
         }
 
+        if (options.MarkdownAssets)
+        {
+            AppendDirectory(".agents/commands");
+            AppendDirectory(".agents/agents");
+            AppendDirectory(".agents/rules");
+            AppendDirectory(".cursor/rules");
+            AppendFile(".agents/plugins.json");
+        }
+
+        if (options.ClaudeWorkspace.ReadOnlyAssets)
+        {
+            AppendDirectory(".claude/commands");
+            AppendDirectory(".claude/agents");
+            AppendDirectory(".claude/rules");
+            AppendFile("CLAUDE.md");
+        }
+
+        if (options.ClaudeWorkspace.ExternalHooks)
+            AppendFile(".claude/settings.json");
         return builder.ToString();
     }
 

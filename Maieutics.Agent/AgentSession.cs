@@ -356,7 +356,10 @@ public sealed class AgentSession : IAgentSession
                     tools.Values.ToArray(),
                     profile.Capabilities,
                     options.OutputTarget,
-                    options.TaskInstructions);
+                    options.TaskInstructions)
+                {
+                    ReferencedPaths = AgentPromptComposeRequest.ExtractReferencedPaths(turn)
+                };
                 var sections = await compose(request, cancellationToken).ConfigureAwait(false);
                 options = options with { SystemInstructions = options.SystemInstructions.AddRange(sections) };
             }

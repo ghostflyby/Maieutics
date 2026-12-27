@@ -413,7 +413,8 @@ public sealed class CompatibilityAdapterTests
         var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             pluginArea.Path, TestContext.Current.CancellationToken, approvalsPath: approvals,
             processSandboxPolicy: sandbox,
-            sessionWorkspaceRootResolver: id => id == sessionId ? workspace : null);
+            sessionWorkspaceRootResolver: id => id == sessionId ? workspace : null,
+            permissionAcquirer: TestPermissionPolicies.Unconfigured());
 
         await using (harness)
         {
@@ -468,7 +469,8 @@ public sealed class CompatibilityAdapterTests
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             pluginArea.Path, TestContext.Current.CancellationToken, approvalsPath: approvals,
             processSandboxPolicy: new UnsandboxedPolicy(),
-            sessionWorkspaceRootResolver: id => id == sessionId ? workspaceArea.Path : null);
+            sessionWorkspaceRootResolver: id => id == sessionId ? workspaceArea.Path : null,
+            permissionAcquirer: TestPermissionPolicies.Unconfigured());
         var hook = harness.Manager.CaptureToolPreInvokeHook();
         Assert.NotNull(hook);
         var notification = new AgentLifecycleEvent(

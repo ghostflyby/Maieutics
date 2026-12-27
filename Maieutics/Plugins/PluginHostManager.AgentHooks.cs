@@ -231,8 +231,7 @@ internal sealed partial class PluginHostManager
                         var run = await RunExternalHookAsync(
                             binding, payload, resolvedRoot, request.SessionId, budget.Token).ConfigureAwait(false);
                         if (!IsExternalHookCurrent(binding, workspaceRoot)) continue;
-                        if (run.Failed || run.ReplyInvalid ||
-                            run.ExitCode is int exitCode and not (0 or 2))
+                        if (IsExternalHookExecutionFailure(run))
                         {
                             _logger.LogWarning(
                                 "External Stop hook '{Hook}' failed for plugin '{PluginId}' ({Code}); ignoring it.",

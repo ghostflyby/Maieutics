@@ -241,12 +241,17 @@ internal sealed partial class PluginHostManager
                 .Select(recommendation =>
                 {
                     var candidateId = recommendation.PluginId ?? recommendation.Name;
-                    if (!locked.TryGetValue(candidateId, out var entry) ||
+                    if (!locked.TryGetValue(candidateId, out var entry))
+                        entry = locked.Values.FirstOrDefault(candidate =>
+                            RecommendationSourceMatches(candidate, recommendation, workspaceRoot) &&
+                            RecommendationRefMatches(candidate, recommendation.Ref));
+                    if (entry is null ||
                         !RecommendationSourceMatches(entry, recommendation, workspaceRoot) ||
                         !RecommendationRefMatches(entry, recommendation.Ref))
                         return recommendation with { Installed = false, Approved = false };
                     var info = approvals.FirstOrDefault(item =>
-                        string.Equals(item.PluginId, entry.PluginId, StringComparison.Ordinal));
+                        string.Equals(item.PluginId, entry.PluginId, StringComparison.Ordinal) &&
+                        item.Scope != PluginScope.Workspace);
                     return recommendation with
                     {
                         Installed = info is not null,

@@ -86,3 +86,43 @@ Deno.test("stored turn usage joins the restored receipt", () => {
     estimatedCostUsd: 0.0025,
   });
 });
+
+Deno.test("history restoration retains continuation metadata and tool transform notes", () => {
+  const output = transcriptOutput({
+    runId: "stored",
+    truncated: false,
+    messages: [
+      { role: "user", parts: [{ kind: "text", text: "Question" }] },
+      { role: "assistant", parts: [{ kind: "text", text: "Draft" }] },
+      {
+        role: "continuation",
+        continuationAttempt: 2,
+        continuationMax: 3,
+        continuationReason: "coverage",
+        parts: [{ kind: "text", text: "Add a test." }],
+      },
+      {
+        role: "assistant",
+        parts: [
+          { kind: "tool_call", callId: "c", name: "read_file" },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [{
+          kind: "tool_result",
+          callId: "c",
+          value: { status: "ok", value: "redacted" },
+          note: "Removed personal data.",
+        }],
+      },
+    ],
+  });
+  assertEquals(output.continuations, [{
+    attempt: 2,
+    maxContinuations: 3,
+    feedback: "Add a test.",
+    reason: "coverage",
+  }]);
+  assertEquals(output.tools?.[0].note, "Removed personal data.");
+});

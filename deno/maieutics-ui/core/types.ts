@@ -6,6 +6,7 @@ export type EntryKind =
   | "reasoning-summary"
   | "display"
   | "child-run"
+  | "continuation"
   | "diagnostic"
   | "unavailable";
 

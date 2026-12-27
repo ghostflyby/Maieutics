@@ -49,6 +49,16 @@ public sealed class AgentSubagentTests
         Assert.Equal(2, starts);
     }
 
+    private sealed class NoopSubagentSink : IAgentSubagentEventSink
+    {
+        public ValueTask OnSubagentEventAsync(
+            AgentSessionId ownerSessionId,
+            AgentRunId? ownerRunId,
+            AgentSessionId childSessionId,
+            AgentEvent agentEvent,
+            CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
     private sealed class StartupCallbackSink(Action onStarted) : IAgentSubagentEventSink, IAgentSubagentLifecycleSink
     {
         public ValueTask OnSubagentStartedAsync(
@@ -76,6 +86,60 @@ public sealed class AgentSubagentTests
             AgentRunId childRunId,
             AgentSubagentStatus status,
             CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task LifecycleHookReportsSubagentStartedAndSettledWithProfile()
+    {
+        var events = new List<AgentLifecycleEvent>();
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spawnTool = CreateSpawnTool("agent_spawn", async (arguments, token) =>
+        {
+            var handle = await AgentSubagentContext.GetRequired(arguments)
+                .StartChildAsync(new AgentSubagentSpec
+                {
+                    Input = "review task",
+                    Profile = "reviewer"
+                }, token)
+                .ConfigureAwait(false);
+            var result = await handle.Completion.WaitAsync(token).ConfigureAwait(false);
+            return SpawnValue(result.Status.ToString(), result.Report, null);
+        });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("spawn", "agent_spawn")),
+            (_, _) => StreamAsync("child report"),
+            (_, _) => StreamAsync("done"));
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = new NoopSubagentSink() },
+            Lifecycle = (item, _) =>
+            {
+                lock (events) events.Add(item);
+                if (item.Event == "subagent.settled") settled.TrySetResult();
+                return Task.FromResult(true);
+            }
+        }, [spawnTool]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Spawn"), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        await settled.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        AgentLifecycleEvent[] snapshot;
+        lock (events) snapshot = [.. events];
+        var started = Assert.Single(snapshot, static item => item.Event == "subagent.started");
+        Assert.Equal(session.Id.Value, started.SessionId);
+        Assert.Equal(run.Id.Value, started.RunId);
+        Assert.NotNull(started.ChildSessionId);
+        Assert.NotNull(started.ChildRunId);
+        Assert.Equal("reviewer", started.Profile);
+        var finished = Assert.Single(snapshot, static item => item.Event == "subagent.settled");
+        Assert.Equal(session.Id.Value, finished.SessionId);
+        Assert.Equal(run.Id.Value, finished.RunId);
+        Assert.Equal(started.ChildSessionId, finished.ChildSessionId);
+        Assert.Equal(started.ChildRunId, finished.ChildRunId);
+        Assert.Equal("reviewer", finished.Profile);
+        Assert.Equal("completed", finished.Status);
     }
 
     [Fact(Timeout = 30_000)]

@@ -11,6 +11,7 @@ namespace Maieutics.Frontend;
 [JsonSerializable(typeof(FrontendViewContent))]
 [JsonSerializable(typeof(FrontendViewFrame))]
 [JsonSerializable(typeof(FrontendViewTool))]
+[JsonSerializable(typeof(FrontendContinuationPresentation))]
 [JsonSerializable(typeof(FrontendRenderMarkdown))]
 [JsonSerializable(typeof(FrontendRenderedMarkdown))]
 [JsonSerializable(typeof(FrontendRenderStyles))]

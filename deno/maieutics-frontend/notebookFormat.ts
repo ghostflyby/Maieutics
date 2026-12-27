@@ -10,7 +10,11 @@
  * silently corrupting a user's notebook.
  */
 
-import type { ReasoningSummaryView, SubagentSnapshotView } from "./turnView.ts";
+import type {
+  ContinuationSnapshot,
+  ReasoningSummaryView,
+  SubagentSnapshotView,
+} from "./turnView.ts";
 import type { ModelIdentity, UsageSummary } from "./frontendProtocol.ts";
 import type { TranscriptMessage } from "./frontendProtocol.ts";
 import { readStructuredInput, type StructuredInput } from "./frontendInput.ts";
@@ -53,6 +57,8 @@ export interface OutputSnapshot {
    * child state"). */
   subagents?: SubagentSnapshotView[];
   subagentsOverflow?: boolean;
+  /** TurnStop verification continuations recorded during the run. */
+  continuations?: ContinuationSnapshot[];
 }
 
 export interface ReplDisplaySnapshot {
@@ -70,6 +76,7 @@ export interface ToolSnapshot {
   result?: unknown;
   progress?: string;
   detailsTruncated?: boolean;
+  note?: string;
   /** Bounded unified diff captured from a structured edit-tool result;
    * optional so older snapshots keep loading. */
   diff?: ToolDiffSnapshot;
@@ -217,8 +224,20 @@ function parseRecorded(value: unknown): CellSnapshot["recorded"] {
         ...(typeof part.name === "string" ? { name: part.name } : {}),
         ...(typeof part.callId === "string" ? { callId: part.callId } : {}),
         ...("value" in part ? { value: part.value } : {}),
+        ...(typeof part.note === "string" && part.note.length > 0 ? { note: part.note } : {}),
       }))
       : [],
+    ...(typeof message.continuationAttempt === "number" &&
+        Number.isInteger(message.continuationAttempt) && message.continuationAttempt > 0
+      ? { continuationAttempt: message.continuationAttempt }
+      : {}),
+    ...(typeof message.continuationMax === "number" &&
+        Number.isInteger(message.continuationMax) && message.continuationMax > 0
+      ? { continuationMax: message.continuationMax }
+      : {}),
+    ...(typeof message.continuationReason === "string" && message.continuationReason.length > 0
+      ? { continuationReason: message.continuationReason }
+      : {}),
   }));
   let authoredInput: StructuredInput | undefined;
   if (value.authoredInput) {
@@ -243,6 +262,27 @@ function parseOutput(value: Record<string, unknown>): OutputSnapshot {
     ? value.subagents.filter(isRecord).map(parseSubagent)
     : undefined;
   const timeline = Array.isArray(value.timeline) ? parseTimeline(value.timeline) : undefined;
+  const continuations = Array.isArray(value.continuations)
+    ? value.continuations.slice(0, 32).filter(isRecord).map((entry): ContinuationSnapshot => {
+      const attempt = typeof entry.attempt === "number" && Number.isFinite(entry.attempt)
+        ? Math.max(1, Math.trunc(entry.attempt))
+        : 1;
+      const maximum = typeof entry.maxContinuations === "number" &&
+          Number.isFinite(entry.maxContinuations)
+        ? Math.max(attempt, Math.trunc(entry.maxContinuations))
+        : attempt;
+      return {
+        attempt,
+        maxContinuations: maximum,
+        ...(typeof entry.feedback === "string" && entry.feedback.length > 0
+          ? { feedback: entry.feedback }
+          : {}),
+        ...(typeof entry.reason === "string" && entry.reason.length > 0
+          ? { reason: entry.reason }
+          : {}),
+      };
+    })
+    : undefined;
   return {
     ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
     ...(typeof value.input === "string" ? { input: value.input } : {}),
@@ -298,6 +338,7 @@ function parseOutput(value: Record<string, unknown>): OutputSnapshot {
     repl,
     subagents,
     ...(value.subagentsOverflow === true ? { subagentsOverflow: true } : {}),
+    ...(continuations === undefined ? {} : { continuations }),
   };
 }
 
@@ -333,6 +374,7 @@ function parseTool(tool: Record<string, unknown>): ToolSnapshot {
     ...(tool.result === undefined ? {} : { result: tool.result }),
     ...(typeof tool.progress === "string" ? { progress: tool.progress } : {}),
     ...(tool.detailsTruncated === true ? { detailsTruncated: true } : {}),
+    ...(typeof tool.note === "string" && tool.note.length > 0 ? { note: tool.note } : {}),
     ...(isRecord(diff) && typeof diff.unified === "string" &&
         typeof diff.additions === "number" && typeof diff.deletions === "number"
       ? {

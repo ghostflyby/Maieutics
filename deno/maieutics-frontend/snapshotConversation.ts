@@ -37,6 +37,7 @@ export class SnapshotConversation {
             : undefined,
         );
       }
+      const output = cell.output;
       if (cell.recorded) {
         const context = cell.recorded.authoredInput?.context ?? [];
         if (context.length > 0) {
@@ -50,23 +51,40 @@ export class SnapshotConversation {
           const text = message.parts.filter((part) => part.kind === "text").map((part) =>
             part.text ?? ""
           ).join("\n");
-          if (messageIndex === 0 && text && text !== input) {
+          if (message.role === "continuation" && output === undefined) {
+            const attempt = Math.max(1, message.continuationAttempt ?? 1);
+            const maximum = Math.max(attempt, message.continuationMax ?? attempt);
+            this.add(interactionId, "continuation", text, {
+              version: 1,
+              kind: "continuation",
+              value: {
+                attempt,
+                maxContinuations: maximum,
+                ...(text.length > 0 ? { feedback: text } : {}),
+                ...(message.continuationReason ? { reason: message.continuationReason } : {}),
+              },
+            });
+          } else if (messageIndex === 0 && text && text !== input) {
             this.add(interactionId, "display", text);
           }
           for (const part of message.parts) {
             if (part.kind === "data" && part.value !== undefined) {
               this.add(interactionId, "display", JSON.stringify(part.value));
+            } else if (
+              output === undefined && part.kind === "tool_result" &&
+              typeof part.note === "string" && part.note
+            ) {
+              this.add(interactionId, "display", part.note);
             }
           }
         }
       }
-      const output = cell.output;
       if (output === undefined) continue;
       usage = addUsage(usage, output.usage);
       for (const part of timelineOutputSnapshots(output)) {
         if (
           part.nodeId === "header" && !part.model && !part.usage && !part.error &&
-          !part.timelineTruncated && !part.truncated
+          !part.timelineTruncated && !part.truncated && !part.continuations?.length
         ) continue;
         const entry = part.timeline?.[0];
         const kind = entry?.kind === "tool"
@@ -146,5 +164,5 @@ function summary(output: OutputSnapshot): string {
   const entry = output.timeline?.[0];
   return (entry?.kind === "text" ? entry.text : undefined) ?? output.error?.message ??
     output.text ?? output.tools?.[0]?.tool ?? output.reasoning?.[0]?.text ??
-    output.subagents?.[0]?.text ?? "";
+    output.subagents?.[0]?.text ?? output.continuations?.[0]?.feedback ?? "";
 }

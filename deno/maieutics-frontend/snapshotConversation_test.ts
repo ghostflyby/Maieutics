@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 import { FormOutputMime, NativeViewMime, parseNotebook, VueOutputMime } from "./notebookFormat.ts";
 import {
   MaximumSnapshotEntries,
@@ -179,4 +179,74 @@ Deno.test("SnapshotConversation keeps the recorded session identity separate fro
   const view = new SnapshotConversation("editor-session", parsed);
   assertEquals(view.recordedSessionId, "recorded-session");
   assertEquals(view.page(undefined, 1).sessionId, "editor-session");
+});
+
+Deno.test("recorded continuations and tool notes surface in snapshot rows", () => {
+  const view = snapshot([{
+    kind: "agent",
+    text: "Question",
+    recorded: {
+      messages: [
+        {
+          role: "continuation",
+          continuationAttempt: 2,
+          continuationMax: 3,
+          continuationReason: "coverage",
+          parts: [{ kind: "text", text: "Add a test." }],
+        },
+        {
+          role: "tool",
+          parts: [{ kind: "tool_result", callId: "c", note: "Removed personal data." }],
+        },
+      ],
+    },
+  }]);
+  const page = view.page(0, 8);
+  const continuation = page.entries.find((entry) => entry.kind === "continuation");
+  assert(continuation);
+  const content = view.content(continuation.id, continuation.contentRevision);
+  assertEquals(content?.text, "Add a test.");
+  assertEquals(content?.presentation?.kind, "continuation");
+  assert(
+    page.entries.some((entry) =>
+      entry.kind === "display" && entry.preview === "Removed personal data."
+    ),
+  );
+});
+
+Deno.test("recorded and output metadata do not duplicate repeated rows", () => {
+  const view = snapshot([{
+    kind: "agent",
+    text: "Question",
+    recorded: {
+      messages: [
+        {
+          role: "continuation",
+          continuationAttempt: 1,
+          continuationMax: 2,
+          parts: [{ kind: "text", text: "Verify." }],
+        },
+        {
+          role: "tool",
+          parts: [{ kind: "tool_result", callId: "c", note: "Removed personal data." }],
+        },
+      ],
+    },
+    output: {
+      runId: "run",
+      text: "Final",
+      tools: [{ tool: "read_file", status: "ok", note: "Removed personal data." }],
+      continuations: [{ attempt: 1, maxContinuations: 2, feedback: "Verify." }],
+    },
+  }]);
+  const page = view.page(0, 12);
+  assertEquals(page.entries.filter((entry) => entry.kind === "continuation").length, 0);
+  assertEquals(
+    page.entries.filter((entry) =>
+      entry.kind === "display" &&
+      entry.preview === "Removed personal data."
+    ).length,
+    0,
+  );
+  assert(page.entries.some((entry) => entry.kind === "message"));
 });

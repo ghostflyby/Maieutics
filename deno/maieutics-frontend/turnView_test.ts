@@ -836,3 +836,53 @@ Deno.test("expanded tool data is detached and bounded, including on cancellation
   argumentsValue.path = "mutated";
   assertEquals(view.finalOutput().tools[0].arguments, { path: "a.ts" });
 });
+
+Deno.test("tool transform notes survive snapshots and render in markdown tool lines", () => {
+  const view = new TurnView("r");
+  view.apply({ type: "tool.started", runId: "r", callId: "c", tool: "read_file" });
+  view.apply({
+    type: "tool.finished",
+    runId: "r",
+    callId: "c",
+    result: { status: "ok", value: "redacted" },
+    note: "Removed personal data.",
+  });
+  const snapshot = view.finalOutput();
+  assertEquals(snapshot.tools[0].note, "Removed personal data.");
+  assertEquals(view.toolLines()[0]?.startsWith("- ✅ `read_file`"), true);
+  assertEquals(view.toolLines()[1], "  - Note: Removed personal data.");
+});
+
+Deno.test("turn.continuation is folded as a distinct bounded indicator", () => {
+  const view = new TurnView("r");
+  assertEquals(
+    view.apply({
+      type: "turn.continuation",
+      runId: "r",
+      continuationAttempt: 2,
+      maxContinuations: 3,
+      feedback: "Add a test.",
+      reason: "coverage",
+    }),
+    true,
+  );
+  assertEquals(
+    view.apply({
+      type: "turn.continuation",
+      runId: "r",
+      continuationAttempt: 2,
+      maxContinuations: 3,
+      feedback: "duplicate",
+    }),
+    false,
+  );
+  assertEquals(view.continuationLines(), [
+    "- 🔁 Verification continuation 2/3: Add a test. (coverage)",
+  ]);
+  assertEquals(view.finalOutput().continuations, [{
+    attempt: 2,
+    maxContinuations: 3,
+    feedback: "Add a test.",
+    reason: "coverage",
+  }]);
+});

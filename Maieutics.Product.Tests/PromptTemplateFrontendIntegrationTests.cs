@@ -52,9 +52,11 @@ public sealed class PromptTemplateFrontendIntegrationTests
               },
               "settingsSchema":{
                 "type":"object",
+                "required":["base","secret"],
                 "additionalProperties":false,
                 "properties":{
                   "base":{"type":"string","default":"main"},
+                  "count":{"type":"integer","default":1},
                   "secret":{"type":"string","writeOnly":true}
                 }
               }
@@ -81,8 +83,7 @@ public sealed class PromptTemplateFrontendIntegrationTests
                         {
                             ["review-plugin"] = new JsonObject
                             {
-                                ["base"] = "develop",
-                                ["secret"] = "hunter2"
+                                ["base"] = "develop"
                             }
                         }
                     };
@@ -92,7 +93,12 @@ public sealed class PromptTemplateFrontendIntegrationTests
                         {
                             ["review-plugin"] = new JsonObject
                             {
-                                ["Options"] = new JsonObject { ["base"] = "legacy" }
+                                ["Options"] = new JsonObject
+                                {
+                                    ["base"] = "legacy",
+                                    ["count"] = 1,
+                                    ["secret"] = "legacy-secret"
+                                }
                             }
                         }
                     };
@@ -105,6 +111,16 @@ public sealed class PromptTemplateFrontendIntegrationTests
             Assert.Equal("review-pr", template.GetProperty("name").GetString());
             Assert.Equal("base", Assert.Single(template.GetProperty("arguments").EnumerateArray())
                 .GetProperty("name").GetString());
+            using (var completionResponse = await harness.Client.PostAsJsonAsync(
+                       "/v1/agent/complete",
+                       new { text = "/review-pr", cursor = "/review-pr".Length, sessionId },
+                       token))
+            {
+                completionResponse.EnsureSuccessStatusCode();
+                var completion = await completionResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+                Assert.DoesNotContain(completion.GetProperty("matches").EnumerateArray()
+                    .Select(static item => item.GetString()), static value => value == "/review-pr");
+            }
 
             var management = await harness.Client.GetFromJsonAsync<JsonElement>(
                 $"/v1/agent/sessions/{sessionId}/management", token);
@@ -113,6 +129,46 @@ public sealed class PromptTemplateFrontendIntegrationTests
             Assert.Equal("legacy", plugin.GetProperty("settings").GetProperty("base").GetString());
             Assert.False(plugin.GetProperty("settings").TryGetProperty("secret", out _));
             Assert.Equal(JsonValueKind.Object, plugin.GetProperty("settingsSchema").ValueKind);
+
+            var updatePath = $"/v1/plugins/review-plugin/settings?sessionId={sessionId}";
+            using (var overridden = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new { @base = "feature" }
+            }, token))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.BadRequest, overridden.StatusCode);
+                var error = await overridden.Content.ReadFromJsonAsync<JsonElement>(token);
+                Assert.Contains("overridden", error.GetProperty("message").GetString());
+            }
+
+            using (var rotated = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new { @base = "legacy", secret = "rotated-secret" }
+            }, token))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.BadRequest, rotated.StatusCode);
+                var error = await rotated.Content.ReadFromJsonAsync<JsonElement>(token);
+                Assert.Contains("overridden", error.GetProperty("message").GetString());
+            }
+
+            using (var maskedInvalid = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new { @base = "legacy", count = "not-an-integer" }
+            }, token))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.BadRequest, maskedInvalid.StatusCode);
+            }
+
+            using (var saved = await harness.Client.PutAsJsonAsync(updatePath, new
+            {
+                settings = new { @base = "legacy" }
+            }, token))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.OK, saved.StatusCode);
+                var body = await saved.Content.ReadFromJsonAsync<JsonElement>(token);
+                Assert.Equal("legacy", body.GetProperty("settings").GetProperty("base").GetString());
+                Assert.False(body.GetProperty("settings").TryGetProperty("secret", out _));
+            }
 
             await harness.SubmitTurnAsync(sessionId, "/review-pr", token);
             await harness.WaitForTurnCommittedAsync(sessionId, token);

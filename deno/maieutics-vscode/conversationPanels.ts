@@ -1023,12 +1023,16 @@ export class ConversationPanel {
       return await this.contextQuickPick(client, signal);
     }
     if (request.method === "catalog") {
-      if (!this.structured) return { skills: [], prompts: [] };
+      if (!this.structured) return { skills: [], prompts: [], templates: [] };
       const [skills, prompts] = await Promise.all([
         client.skills(signal, { sessionId: this.sessionId }),
         client.prompts(signal, { sessionId: this.sessionId }),
       ]);
-      return { skills: skills.skills, prompts: prompts.prompts };
+      return {
+        skills: skills.skills,
+        prompts: prompts.prompts,
+        templates: prompts.templates ?? [],
+      };
     }
     if (request.method === "selectPrompt") {
       if (!this.structured || !this.native) {

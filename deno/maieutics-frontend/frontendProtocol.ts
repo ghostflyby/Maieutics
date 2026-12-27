@@ -181,11 +181,19 @@ export interface TranscriptMessagePart {
   callId?: string;
   name?: string;
   value?: unknown;
+  /** Sanitized post-invoke transform diagnostic metadata on a stored tool result. */
+  note?: string;
 }
 
 export interface TranscriptMessage {
   role: string;
   parts: TranscriptMessagePart[];
+  /** One-based TurnStop continuation attempt when `role` is `continuation`. */
+  continuationAttempt?: number;
+  /** Configured TurnStop continuation ceiling when `role` is `continuation`. */
+  continuationMax?: number;
+  /** Sanitized TurnStop continuation reason when `role` is `continuation`. */
+  continuationReason?: string;
 }
 
 export interface TranscriptTurn {
@@ -721,6 +729,7 @@ export type EventFrameType =
   | "tool.progress"
   | "tool.finished"
   | "turn.truncated"
+  | "turn.continuation"
   | "session.updated"
   | "session.profile_changed"
   | "history.compacted"
@@ -743,6 +752,14 @@ export interface EventFrame {
   runId?: string;
   /** Whether the top-level run was active when this start frame entered the subscription. */
   runActive?: boolean;
+  /** One-based TurnStop continuation attempt carried by `turn.continuation` frames. */
+  continuationAttempt?: number;
+  /** Configured TurnStop continuation ceiling carried by `turn.continuation` frames. */
+  maxContinuations?: number;
+  /** Bounded verification feedback driving a `turn.continuation` frame. */
+  feedback?: string;
+  /** Sanitized post-invoke transform diagnostic metadata on `tool.finished` frames. */
+  note?: string;
   sequence?: number;
   messageId?: string;
   text?: string;
@@ -770,8 +787,8 @@ export interface EventFrame {
    * `schema` still identifies an elicitation. */
   kind?: "input" | "elicitation" | "approval" | "request" | (string & Record<never, never>);
   requests?: Omit<EventFrame, "type" | "requests">[];
-  /** Why a tool needs approval (policy text, never model output). Approval frames only;
-   * the tool's own name rides the shared `tool` field above. */
+  /** Why a tool needs approval (policy text, never model output) or why a TurnStop hook
+   * requested continuation. */
   reason?: string;
   allowAlways?: boolean;
   /** The MCP elicitation form schema, or an approval request's read-only argument

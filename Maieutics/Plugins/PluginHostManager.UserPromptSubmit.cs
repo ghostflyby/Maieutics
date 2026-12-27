@@ -45,7 +45,7 @@ internal sealed partial class PluginHostManager
             var payload = new UserPromptSubmitInvokePayload(
                 request.SubmissionId,
                 FormatSessionId(request.SessionId),
-                descriptor.InspectionsUserInputRead || descriptor.InspectionsContentReadAll
+                descriptor.ContentAccess.CanReadUserInput
                     ? request.Text
                     : null,
                 request.TemplateName,

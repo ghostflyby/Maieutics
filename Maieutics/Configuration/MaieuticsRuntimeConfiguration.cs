@@ -334,7 +334,10 @@ internal sealed class MaieuticsRuntimeConfiguration(
         var rawPluginSettings = LoadRawPluginSettings(configurationFile);
         options.Plugins.Settings = rawPluginSettings;
         options.Plugins.ConfigurationOverrides = LoadPluginSettingOverrides(configuration, rawPluginSettings);
-        BindPromptContributorOptions(root.GetSection("Prompts:Contributors"), options.Prompts.Contributors);
+        var legacyOverrideKeys = LoadConfigurationOverrideKeys(
+            configuration, root.GetSection("Prompts:Contributors"));
+        BindPromptContributorOptions(
+            root.GetSection("Prompts:Contributors"), options.Prompts.Contributors, legacyOverrideKeys);
         LoadRawPromptContributorOptions(configurationFile, options.Prompts.Contributors);
         BindCompactionContributorOptions(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
@@ -463,7 +466,11 @@ internal sealed class MaieuticsRuntimeConfiguration(
                 .Append(contributor.Phase).Append('\0')
                 .Append(contributor.Priority).Append('\0')
                 .Append(contributor.MaxCharacters).Append('\0')
+                .Append(contributor.RawSourceOptions?.GetRawText()).Append('\0')
                 .Append(contributor.RawOptions?.GetRawText()).Append('\n');
+            foreach (var (path, value) in contributor.OverrideOptions.OrderBy(
+                         static pair => pair.Key, StringComparer.Ordinal))
+                builder.Append("override:").Append(path).Append('\0').Append(value).Append('\n');
         }
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
@@ -505,11 +512,12 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private static void BindPromptContributorOptions(
         IConfigurationSection section,
-        Dictionary<string, MaieuticsPromptContributorOptions> contributors)
+        Dictionary<string, MaieuticsPromptContributorOptions> contributors,
+        IReadOnlySet<string>? overrideKeys = null)
     {
         contributors.Clear();
         foreach (var child in section.GetChildren())
-            BindPromptContributorOptions("", child, contributors);
+            BindPromptContributorOptions("", child, contributors, overrideKeys);
     }
 
     private static readonly HashSet<string> PromptContributorFieldNames =
@@ -591,7 +599,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
     private static void BindPromptContributorOptions(
         string prefix,
         IConfigurationSection section,
-        Dictionary<string, MaieuticsPromptContributorOptions> contributors)
+        Dictionary<string, MaieuticsPromptContributorOptions> contributors,
+        IReadOnlySet<string>? overrideKeys)
     {
         var id = prefix.Length == 0 ? section.Key : $"{prefix}:{section.Key}";
         var children = section.GetChildren().ToArray();
@@ -605,7 +614,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         if (!children.Any(child => PromptContributorFieldNames.Contains(child.Key)))
         {
             foreach (var child in children)
-                BindPromptContributorOptions(id, child, contributors);
+                BindPromptContributorOptions(id, child, contributors, overrideKeys);
             return;
         }
 
@@ -660,6 +669,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
                         throw new InvalidOperationException(
                             $"Prompt contributor '{id}' Options must be a JSON object.");
                     options.RawOptions = parsed;
+                    CollectFlattenedLeaves(child, [], options.OverrideOptions, overrideKeys);
                 }
             }
             else
@@ -670,6 +680,24 @@ internal sealed class MaieuticsRuntimeConfiguration(
         }
 
         contributors[id] = options;
+    }
+
+    private static void CollectFlattenedLeaves(
+        IConfigurationSection section,
+        List<string> path,
+        Dictionary<string, string> leaves,
+        IReadOnlySet<string>? overrideKeys)
+    {
+        if (section.Value is { } value &&
+            path.Count > 0 && (overrideKeys is null || overrideKeys.Contains(section.Path)))
+            leaves[string.Join(':', path)] = value;
+
+        foreach (var child in section.GetChildren())
+        {
+            path.Add(child.Key);
+            CollectFlattenedLeaves(child, path, leaves, overrideKeys);
+            path.RemoveAt(path.Count - 1);
+        }
     }
 
     private static JsonElement SerializeSection(IConfigurationSection section)
@@ -684,6 +712,12 @@ internal sealed class MaieuticsRuntimeConfiguration(
     private static void WriteSection(Utf8JsonWriter writer, IConfigurationSection section,
         bool stringifyScalar = false)
     {
+        if (section.Value is not null)
+        {
+            WriteScalar(writer, section.Value, stringifyScalar);
+            return;
+        }
+
         var children = section.GetChildren().ToArray();
         if (children.Length == 0)
         {
@@ -832,9 +866,15 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         var overrides = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         var section = configuration.GetSection($"{MaieuticsOptions.SectionName}:Plugins:Settings");
-        foreach (var pair in section.AsEnumerable())
+        var overrideKeys = LoadConfigurationOverrideKeys(configuration, section);
+        var pairs = section.AsEnumerable()
+            .Where(pair => pair.Value is not null && pair.Key.Length > section.Path.Length)
+            .ToArray();
+
+        foreach (var pair in pairs)
         {
-            if (pair.Value is null || pair.Key.Length <= section.Path.Length) continue;
+            if (overrideKeys is not null && !overrideKeys.Contains(pair.Key)) continue;
+            if (pair.Value is not { } value) continue;
             var relative = pair.Key[(section.Path.Length + 1)..];
             if (relative.Length == 0) continue;
             var pluginId = ResolvePluginIdPrefix(relative, rawSettings);
@@ -854,10 +894,28 @@ internal sealed class MaieuticsRuntimeConfiguration(
                 overrides[pluginId] = values;
             }
 
-            values[path] = pair.Value;
+            values[path] = value;
         }
 
         return overrides;
+    }
+
+    private static HashSet<string>? LoadConfigurationOverrideKeys(
+        IConfiguration configuration,
+        IConfigurationSection section)
+    {
+        if (configuration is not IConfigurationRoot root) return null;
+        var providers = root.Providers
+            .Where(static provider => !string.Equals(provider.GetType().FullName,
+                "Microsoft.Extensions.Configuration.Json.JsonConfigurationProvider",
+                StringComparison.Ordinal))
+            .ToArray();
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in section.AsEnumerable())
+            if (pair.Value is not null &&
+                providers.Any(provider => provider.TryGet(pair.Key, out var value) && value is not null))
+                keys.Add(pair.Key);
+        return keys;
     }
 
     private static string ResolvePluginIdPrefix(
@@ -929,10 +987,10 @@ internal sealed class MaieuticsRuntimeConfiguration(
     private static JsonElement? FindLegacyPromptOptions(MaieuticsPromptsOptions prompts, string pluginId)
     {
         if (prompts.Contributors.TryGetValue(pluginId, out var exact))
-            return exact.RawSourceOptions ?? exact.RawOptions;
+            return exact.RawSourceOptions;
         foreach (var (id, options) in prompts.Contributors)
             if (string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase))
-                return options.RawSourceOptions ?? options.RawOptions;
+                return options.RawSourceOptions;
         return null;
     }
 
@@ -946,27 +1004,32 @@ internal sealed class MaieuticsRuntimeConfiguration(
         return null;
     }
 
+    private static Dictionary<string, string>? FindLegacyPromptOverrides(
+        MaieuticsPromptsOptions prompts,
+        string pluginId)
+    {
+        if (prompts.Contributors.TryGetValue(pluginId, out var exact))
+            return exact.OverrideOptions.Count > 0 ? exact.OverrideOptions : null;
+        foreach (var (id, candidate) in prompts.Contributors)
+        {
+            if (!string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase)) continue;
+            return candidate.OverrideOptions.Count > 0 ? candidate.OverrideOptions : null;
+        }
+
+        return null;
+    }
+
     public JsonElement? ResolvePluginSettings(string pluginId, PluginSettingsSchema? schema = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        JsonElement effective;
+        JsonElement? effective;
         var diagnostics = new List<string>();
         lock (_gate)
         {
             var snapshot = CurrentLocked;
             var raw = FindRawPluginSettings(snapshot.Options.Plugins, pluginId);
-            var legacy = FindLegacyPromptOptions(snapshot.Options.Prompts, pluginId);
-            var overrides = FindPluginSettingOverrides(snapshot.Options.Plugins, pluginId);
-            if (schema is not null)
-            {
-                effective = schema.Resolve(raw, legacy, diagnostics);
-                effective = ApplyTypedSettingOverrides(schema, raw, effective, overrides, diagnostics);
-            }
-            else
-            {
-                effective = MergeRawSettings(raw, legacy);
-                effective = ApplyUntypedSettingOverrides(effective, raw, overrides);
-            }
+            effective = ResolvePluginSettingsLocked(
+                snapshot, pluginId, raw, schema, diagnostics, overrideDiagnostics: null);
         }
 
         foreach (var diagnostic in diagnostics.Distinct(StringComparer.Ordinal))
@@ -974,12 +1037,85 @@ internal sealed class MaieuticsRuntimeConfiguration(
         return effective;
     }
 
-    private JsonElement ApplyTypedSettingOverrides(
+    /// <summary>Validates a candidate raw plugin settings document against the schema with the
+    /// current legacy options and configuration overrides applied. Invalid override diagnostics are
+    /// ignored; only schema diagnostics from the candidate and legacy source are collected.</summary>
+    internal JsonElement ResolvePluginSettingsCandidate(
+        string pluginId,
+        JsonElement raw,
         PluginSettingsSchema schema,
-        JsonElement? rawBase,
+        List<string> diagnostics)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+        lock (_gate)
+            return ResolvePluginSettingsLocked(
+                       CurrentLocked, pluginId, raw, schema, diagnostics, new List<string>()) ??
+                   PluginSettingsSchema.ToElement(new JsonObject());
+    }
+
+    private static JsonElement? ResolvePluginSettingsLocked(
+        ConfigurationSnapshot snapshot,
+        string pluginId,
+        JsonElement? raw,
+        PluginSettingsSchema? schema,
+        List<string> diagnostics,
+        List<string>? overrideDiagnostics)
+    {
+        var legacy = FindLegacyPromptOptions(snapshot.Options.Prompts, pluginId);
+        var legacyOverrides = FindLegacyPromptOverrides(snapshot.Options.Prompts, pluginId);
+        var overrides = FindPluginSettingOverrides(snapshot.Options.Plugins, pluginId);
+        if (schema is null)
+        {
+            var effective = MergeRawSettings(raw, legacy);
+            if (legacyOverrides is { Count: > 0 })
+                effective = ApplyUntypedSettingOverrides(effective, legacyOverrides);
+            return ApplyUntypedSettingOverrides(effective, overrides);
+        }
+
+        var baseDiagnostics = new List<string>();
+        var resolved = schema.Resolve(raw, legacy, baseDiagnostics);
+        var covered = new HashSet<string>(StringComparer.Ordinal);
+        if (legacyOverrides is { Count: > 0 })
+            resolved = ApplyTypedSettingOverrides(
+                schema, resolved, legacyOverrides, diagnostics, covered, overrideDiagnostics);
+        resolved = ApplyTypedSettingOverrides(
+            schema, resolved, overrides, diagnostics, covered, overrideDiagnostics);
+        foreach (var diagnostic in baseDiagnostics)
+            if (!IsDiagnosticCovered(diagnostic, covered))
+                diagnostics.Add(diagnostic);
+        return resolved;
+    }
+
+    private static bool IsDiagnosticCovered(string diagnostic, HashSet<string> covered)
+    {
+        foreach (var path in covered)
+        {
+            var prefix = $"settings.{path}";
+            if (diagnostic.Equals(prefix, StringComparison.Ordinal) ||
+                diagnostic.StartsWith(prefix + " ", StringComparison.Ordinal) ||
+                diagnostic.StartsWith(prefix + ":", StringComparison.Ordinal) ||
+                diagnostic.StartsWith(prefix + ".", StringComparison.Ordinal))
+                return true;
+            var segments = path.Split('.');
+            if (segments.Length < 2) continue;
+            var parentPath = $"settings.{string.Join(": ", segments[..^1])}";
+            if (!diagnostic.StartsWith(parentPath + ": ", StringComparison.Ordinal)) continue;
+            var remainder = diagnostic[(parentPath.Length + 2)..];
+            var leaf = segments[^1];
+            if (remainder.StartsWith($"required property '{leaf}'", StringComparison.Ordinal) ||
+                remainder.StartsWith($"{leaf}:", StringComparison.Ordinal)) return true;
+        }
+
+        return false;
+    }
+
+    private static JsonElement ApplyTypedSettingOverrides(
+        PluginSettingsSchema schema,
         JsonElement effective,
         Dictionary<string, string>? overrides,
-        List<string> diagnostics)
+        List<string> diagnostics,
+        HashSet<string> covered,
+        List<string>? overrideDiagnostics)
     {
         if (overrides is not { Count: > 0 }) return effective;
         var root = JsonNode.Parse(effective.GetRawText()) as JsonObject ?? new JsonObject();
@@ -987,23 +1123,23 @@ internal sealed class MaieuticsRuntimeConfiguration(
         foreach (var (relative, text) in overrides)
         {
             var segments = relative.Split(':');
-            if (rawBase is { ValueKind: JsonValueKind.Object } raw &&
-                TryGetJsonPath(raw, segments, out var rawValue) && rawValue is { } baseValue &&
-                baseValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
-                ScalarEquals(baseValue, text)) continue;
-            if (rawBase is { ValueKind: JsonValueKind.Object } emptyRaw &&
-                TryGetJsonPath(emptyRaw, segments, out var emptyRawValue) && emptyRawValue is { } emptyArray &&
-                ((emptyArray.ValueKind == JsonValueKind.Array && emptyArray.GetArrayLength() == 0) ||
-                 (emptyArray.ValueKind == JsonValueKind.Object && !emptyArray.EnumerateObject().Any())) &&
-                text.Length == 0) continue;
+            if (TryGetJsonPath(effective, segments, out var current) && current is { } currentValue &&
+                currentValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+                ScalarEquals(currentValue, text)) continue;
+            if (text.Length == 0 &&
+                TryGetJsonPath(effective, segments, out var emptyValue) && emptyValue is { } emptyContainer &&
+                ((emptyContainer.ValueKind == JsonValueKind.Array && emptyContainer.GetArrayLength() == 0) ||
+                 (emptyContainer.ValueKind == JsonValueKind.Object && !emptyContainer.EnumerateObject().Any())))
+                continue;
             if (!schema.TryCoerceConfigurationPath(segments, text, out var coerced, out var canonical))
             {
-                diagnostics.Add(
+                (overrideDiagnostics ?? diagnostics).Add(
                     $"Configuration override '{relative}' does not match the declared settingsSchema type and was ignored.");
                 continue;
             }
 
             SetJsonPath(root, canonical, coerced);
+            if (canonical.Length > 0) covered.Add(string.Join('.', canonical));
             changed = true;
         }
 
@@ -1070,7 +1206,6 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private static JsonElement ApplyUntypedSettingOverrides(
         JsonElement effective,
-        JsonElement? rawBase,
         Dictionary<string, string>? overrides)
     {
         if (overrides is not { Count: > 0 }) return effective;
@@ -1078,11 +1213,9 @@ internal sealed class MaieuticsRuntimeConfiguration(
         foreach (var (relative, text) in overrides)
         {
             var segments = relative.Split(':');
-            if (rawBase is { ValueKind: JsonValueKind.Object } raw &&
-                TryGetJsonPath(raw, segments, out var rawValue) && rawValue is { } baseValue &&
-                baseValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
-                ScalarEquals(baseValue, text)) continue;
-            if (!CanSetJsonPath(root, segments)) continue;
+            if (TryGetJsonPath(effective, segments, out var current) && current is { } currentValue &&
+                currentValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+                ScalarEquals(currentValue, text)) continue;
             JsonElement parsed;
             try
             {
@@ -1098,19 +1231,6 @@ internal sealed class MaieuticsRuntimeConfiguration(
         }
 
         return PluginSettingsSchema.ToElement(root);
-    }
-
-    private static bool CanSetJsonPath(JsonObject root, string[] segments)
-    {
-        JsonNode? current = root;
-        foreach (var segment in segments)
-        {
-            if (current is JsonArray) return false;
-            if (current is not JsonObject node) return false;
-            if (!TryGetJsonProperty(node, segment, out _, out current)) return true;
-        }
-
-        return current is not JsonArray;
     }
 
     private static bool TryGetJsonProperty(
@@ -1149,22 +1269,52 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private static void SetJsonPath(JsonObject root, string[] segments, JsonElement value)
     {
-        var current = root;
+        if (segments.Length == 0) return;
+        JsonNode current = root;
         for (var index = 0; index < segments.Length - 1; index++)
         {
             var segment = segments[index];
-            if (!TryGetJsonProperty(current, segment, out var actual, out var existing) ||
-                existing is not JsonObject next)
+            var nextIsArray = int.TryParse(segments[index + 1], NumberStyles.None,
+                CultureInfo.InvariantCulture, out _);
+            if (current is JsonArray array)
             {
-                next = new JsonObject();
-                current[actual] = next;
+                if (!int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var arrayIndex) ||
+                    arrayIndex is < 0 or > 1_024) return;
+                while (array.Count <= arrayIndex) array.Add(null);
+                if (array[arrayIndex] is not (JsonObject or JsonArray))
+                    array[arrayIndex] = nextIsArray ? new JsonArray() : new JsonObject();
+                var nextArrayValue = array[arrayIndex];
+                if (nextArrayValue is null) return;
+                current = nextArrayValue;
+                continue;
             }
 
-            current = next;
+            if (current is not JsonObject node) return;
+            if (!TryGetJsonProperty(node, segment, out var actual, out var existing) ||
+                existing is not (JsonObject or JsonArray))
+            {
+                var created = nextIsArray ? new JsonArray() : (JsonNode)new JsonObject();
+                node[actual] = created;
+                current = created;
+                continue;
+            }
+
+            current = existing;
         }
 
-        _ = TryGetJsonProperty(current, segments[^1], out var lastActual, out _);
-        current[lastActual] = JsonNode.Parse(value.GetRawText());
+        var parsed = JsonNode.Parse(value.GetRawText());
+        if (current is JsonArray targetArray)
+        {
+            if (!int.TryParse(segments[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var index) ||
+                index is < 0 or > 1_024) return;
+            while (targetArray.Count <= index) targetArray.Add(null);
+            targetArray[index] = parsed;
+            return;
+        }
+
+        if (current is not JsonObject target) return;
+        _ = TryGetJsonProperty(target, segments[^1], out var lastActual, out _);
+        target[lastActual] = parsed;
     }
 
     // Editors must be able to write or atomically replace the watched file during validation.

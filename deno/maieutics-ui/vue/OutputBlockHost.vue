@@ -21,6 +21,7 @@ const labels: Record<ConversationEntry["kind"], string> = {
   "reasoning-summary": messages.reasoning,
   display: messages.display,
   "child-run": messages.childRun,
+  continuation: messages.continuation,
   diagnostic: messages.diagnostic,
   unavailable: messages.unavailable,
 };
@@ -170,8 +171,28 @@ const collapsed = computed(() => activity.value && !expanded.value);
 const writing = computed(() => entry.value?.state === "open");
 const rich = computed(() =>
   !!(entry.value && props.host.mountBlock && content.value?.presentation &&
-    entry.value.kind !== "unavailable")
+    entry.value.kind !== "unavailable" && entry.value.kind !== "continuation")
 );
+const continuationValue = computed(() => {
+  const current = entry.value;
+  const presentation = content.value?.presentation;
+  if (current?.kind !== "continuation" || presentation?.kind !== "continuation") return undefined;
+  const value = presentation.value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const attempt = typeof record.attempt === "number" ? record.attempt : 1;
+  const maximum = typeof record.maxContinuations === "number" ? record.maxContinuations : attempt;
+  const lines = [
+    localize(messages.continuationProgress, localize(messages.continuation), attempt, maximum),
+  ];
+  if (typeof record.feedback === "string" && record.feedback.trim().length > 0) {
+    lines.push(record.feedback);
+  }
+  if (typeof record.reason === "string" && record.reason.trim().length > 0) {
+    lines.push(`(${record.reason})`);
+  }
+  return lines.join("\n");
+});
 const textValue = computed(() => {
   const current = entry.value;
   if (!current) return undefined;
@@ -179,6 +200,9 @@ const textValue = computed(() => {
     return statusText.value ?? localize(messages.unavailable);
   }
   if (current.kind === "unavailable") return current.preview || localize(messages.removed);
+  if (current.kind === "continuation" && continuationValue.value !== undefined) {
+    return continuationValue.value;
+  }
   if (collapsed.value) return current.preview;
   return content.value?.text;
 });

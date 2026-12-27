@@ -238,6 +238,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
           :request="model.management.request"
           mode="status"
           :localize="model.localize"
+          :localize-shared="model.localizeShared"
         />
         <button
           v-if="model.onReturnToConversation"

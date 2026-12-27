@@ -84,6 +84,75 @@ public sealed class AgentHistoryCompactionTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task LifecycleReportsCompactionBeforeAndAfterWithNullableRunId()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var events = new List<AgentLifecycleEvent>();
+        var client = new CompactionChatClient("summary");
+        var session = new AgentSession(
+            new FixedProfileProvider(new AgentRunProfile(client, new AgentSessionOptions
+            {
+                CompactionRetainTurns = 1,
+                Lifecycle = (item, _) =>
+                {
+                    lock (events) events.Add(item);
+                    return Task.FromResult(true);
+                }
+            })));
+        await CompleteTurnAsync(session, "one", token);
+        await CompleteTurnAsync(session, "two", token);
+        await session.CompactHistoryAsync("manual", token);
+
+        var before = Assert.Single(events, static item => item.Event == "compaction.before");
+        Assert.Null(before.RunId);
+        Assert.Equal("manual", before.Trigger);
+        Assert.Equal(2, before.TurnCount);
+        Assert.Equal(1, before.CutoffTurns);
+        Assert.Equal(1, before.RetainedTurns);
+        var after = Assert.Single(events, static item => item.Event == "compaction.after");
+        Assert.Null(after.RunId);
+        Assert.Equal("manual", after.Trigger);
+        Assert.Equal(1, after.SummarizedTurns);
+        Assert.Equal(2, after.RetainedTurns);
+        Assert.Equal("summary".Length, after.SummaryCharacters);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AutomaticCompactionCarriesTheCurrentRunId()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var events = new List<AgentLifecycleEvent>();
+        var client = new CompactionChatClient("auto summary");
+        var session = new AgentSession(
+            new FixedProfileProvider(new AgentRunProfile(
+                client,
+                new AgentSessionOptions
+                {
+                    AutoCompactionThreshold = 0.5,
+                    CompactionRetainTurns = 1,
+                    Lifecycle = (item, _) =>
+                    {
+                        lock (events) events.Add(item);
+                        return Task.FromResult(true);
+                    }
+                },
+                contextWindow: 10)));
+        await CompleteTurnAsync(session, "first question", token);
+        await CompleteTurnAsync(session, "second question", token);
+        await using var third = await session.StartTurnAsync(AgentTurn.FromText("third question"), token);
+        await foreach (var _ in third.Events.WithCancellation(token))
+        {
+        }
+        await third.Completion.WaitAsync(token);
+
+        var before = Assert.Single(events, static item => item.Event == "compaction.before");
+        Assert.Equal(third.Id.Value, before.RunId);
+        var after = Assert.Single(events, static item => item.Event == "compaction.after");
+        Assert.Equal(third.Id.Value, after.RunId);
+        Assert.Equal("auto", after.Trigger);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task AutomaticThresholdCompactionRunsBeforeTheFirstProviderRequest()
     {
         var token = TestContext.Current.CancellationToken;

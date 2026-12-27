@@ -429,7 +429,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate)
         {
             return _descriptors.Any(descriptor =>
-                descriptor.Id == pluginId && descriptor.InspectionsContentReadAll &&
+                descriptor.Id == pluginId && descriptor.ContentAccess.CanReadToolContent &&
                 IsPluginActiveLock(descriptor.Id));
         }
     }
@@ -1320,8 +1320,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return PluginSettingsSchema.ToElement(merged);
     }
 
-    private (JsonElement? Schema, JsonElement? Settings) DescribeOwnPluginSettings(string pluginId)
+    private (JsonElement? Schema, JsonElement? Settings) DescribeOwnPluginSettings(
+        string pluginId,
+        string? workspaceRoot)
     {
+        if (!IsPluginVisibleToWorkspace(pluginId, workspaceRoot)) return (null, null);
         var descriptor = FindActiveDescriptor(pluginId);
         var schema = descriptor?.SettingsSchema;
         JsonElement? settings;

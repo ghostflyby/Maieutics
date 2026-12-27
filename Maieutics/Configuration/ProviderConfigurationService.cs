@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Maieutics.Agent;
+using Maieutics.Plugins;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
 using Maieutics.Providers.ChatGpt;
@@ -549,6 +550,542 @@ internal sealed class ProviderConfigurationService(
         finally
         {
             _writeGate.Release();
+        }
+    }
+
+    internal async Task<JsonElement> UpdatePluginSettingsAsync(
+        string pluginId,
+        JsonElement submitted,
+        PluginSettingsSchema schema,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+        if (submitted.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Plugin settings must be a JSON object.");
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ExecuteWithFileLockAsync(async () =>
+            {
+                var (configPath, originalBytes, fileExisted, originalUnixMode, root) = ReadWritableDocument();
+                var maieutics = GetOrCreateObject(root, MaieuticsOptions.SectionName);
+                var plugins = GetOrCreateObject(maieutics, "Plugins");
+                var settings = GetOrCreateObject(plugins, "Settings");
+                var existingKey = FindPropertyName(settings, pluginId);
+                var existing = existingKey is not null && settings[existingKey] is JsonObject existingObject
+                    ? existingObject
+                    : new JsonObject();
+                var merged = MergeSubmittedSettings(existing, submitted, schema.Root);
+                var candidate = PluginSettingsSchema.ToElement(merged);
+                var ignoredOverrideDiagnostics = new List<string>();
+                var effective = runtimeConfiguration.ResolvePluginSettingsCandidate(
+                    pluginId, candidate, schema, ignoredOverrideDiagnostics);
+                var diagnostics = new List<string>();
+                var baselineDiagnostics = new List<string>();
+                var validated = schema.Resolve(candidate, null, baselineDiagnostics);
+                foreach (var diagnostic in baselineDiagnostics)
+                    if (!IsExternallySuppliedRequired(diagnostic, effective))
+                        diagnostics.Add(diagnostic);
+                if (diagnostics.Count > 0)
+                    throw new ArgumentException(string.Join(" ", diagnostics.Distinct(StringComparer.Ordinal)));
+                if (!PluginSettingsMatchIgnoringWriteOnly(validated, effective, schema.Root) ||
+                    !SubmittedWriteOnlyValuesMatch(submitted, effective, schema.Root))
+                    throw new ArgumentException(
+                        $"Plugin settings for '{pluginId}' are overridden by legacy Prompts:Contributors.<pluginId>.Options or environment/CLI configuration.");
+                if (existingKey is not null && !string.Equals(existingKey, pluginId, StringComparison.Ordinal))
+                    settings.Remove(existingKey);
+                settings[pluginId] = JsonNode.Parse(validated.GetRawText());
+                await WriteAndReloadAsync(
+                        configPath,
+                        root,
+                        originalBytes,
+                        fileExisted,
+                        originalUnixMode,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return schema.Mask(effective);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private static JsonObject MergeSubmittedSettings(
+        JsonObject existing,
+        JsonElement submitted,
+        PluginSettingsSchemaNode node,
+        bool preserveOmitted = false)
+    {
+        var result = new JsonObject();
+        if (node.Type != "object" || node.Properties is null)
+        {
+            if (submitted.ValueKind == JsonValueKind.Object)
+                foreach (var property in submitted.EnumerateObject())
+                    result[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+            return result;
+        }
+
+        foreach (var (name, childSchema) in node.Properties)
+        {
+            var hasSubmitted = TryGetPropertyValue(submitted, name, out var submittedValue);
+            var hasExisting = TryGetPropertyNode(existing, name, out var existingValue);
+            var childPreserve = preserveOmitted || ContainsWriteOnly(childSchema);
+            if (hasSubmitted)
+            {
+                if (childSchema.Type == "object" && childSchema.Properties is not null &&
+                    submittedValue.ValueKind == JsonValueKind.Object)
+                {
+                    var existingObject = hasExisting && existingValue is JsonObject oldObject
+                        ? oldObject
+                        : new JsonObject();
+                    result[name] = MergeSubmittedSettings(
+                        existingObject, submittedValue, childSchema,
+                        preserveOmitted || childSchema.WriteOnly);
+                    continue;
+                }
+
+                if (childSchema.Type == "array" && submittedValue.ValueKind == JsonValueKind.Array)
+                {
+                    var existingArray = hasExisting && existingValue is JsonArray oldArray
+                        ? oldArray
+                        : new JsonArray();
+                    result[name] = MergeSubmittedArray(
+                        existingArray, submittedValue, childSchema, preserveOmitted);
+                    continue;
+                }
+
+                result[name] = JsonNode.Parse(submittedValue.GetRawText());
+                continue;
+            }
+
+            if (childPreserve && hasExisting && existingValue is not null)
+                result[name] = existingValue.DeepClone();
+        }
+
+        foreach (var property in submitted.EnumerateObject())
+        {
+            if (node.Properties.ContainsKey(property.Name)) continue;
+            result[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+        }
+
+        if (node.AdditionalProperties && preserveOmitted)
+        {
+            foreach (var (key, value) in existing)
+            {
+                if (node.Properties.ContainsKey(key) || result.ContainsKey(key)) continue;
+                result[key] = value?.DeepClone();
+            }
+        }
+
+        return result;
+    }
+
+    private static JsonArray MergeSubmittedArray(
+        JsonArray existing,
+        JsonElement submitted,
+        PluginSettingsSchemaNode node,
+        bool preserveOmitted)
+    {
+        var result = new JsonArray();
+        var itemSchema = node.Items;
+        if (itemSchema is null || !ContainsWriteOnly(itemSchema))
+        {
+            foreach (var item in submitted.EnumerateArray())
+                result.Add(JsonNode.Parse(item.GetRawText()));
+            return result;
+        }
+
+        var submittedItems = submitted.EnumerateArray().ToArray();
+        var used = new HashSet<int>();
+        for (var index = 0; index < submittedItems.Length; index++)
+        {
+            var item = submittedItems[index];
+            if (itemSchema.Type == "object" && itemSchema.Properties is not null &&
+                item.ValueKind == JsonValueKind.Object)
+            {
+                var mergedItem = MergeSubmittedSettings(new JsonObject(), item, itemSchema);
+                ApplySchemaDefaults(mergedItem, itemSchema);
+                var itemElement = PluginSettingsSchema.ToElement(mergedItem);
+                JsonObject? existingObject = null;
+                for (var candidateIndex = 0; candidateIndex < existing.Count; candidateIndex++)
+                {
+                    if (used.Contains(candidateIndex) ||
+                        existing[candidateIndex] is not JsonObject candidate) continue;
+                    var candidateCopy = (JsonObject)candidate.DeepClone();
+                    ApplySchemaDefaults(candidateCopy, itemSchema);
+                    var candidateElement = PluginSettingsSchema.ToElement(candidateCopy);
+                    if (!PluginSettingsMatchIgnoringWriteOnly(candidateElement, itemElement, itemSchema))
+                        continue;
+                    existingObject = candidate;
+                    used.Add(candidateIndex);
+                    break;
+                }
+
+                result.Add((JsonNode)MergeSubmittedSettings(
+                    existingObject ?? new JsonObject(),
+                    item,
+                    itemSchema,
+                    preserveOmitted || itemSchema.WriteOnly));
+            }
+            else if (itemSchema.Type == "array" && item.ValueKind == JsonValueKind.Array)
+            {
+                var mergedItemArray = MergeSubmittedArray(
+                    new JsonArray(), item, itemSchema, preserveOmitted: false);
+                ApplySchemaDefaults(mergedItemArray, itemSchema);
+                var itemElement = PluginSettingsSchema.ToElement(mergedItemArray);
+                JsonArray? existingArray = null;
+                for (var candidateIndex = 0; candidateIndex < existing.Count; candidateIndex++)
+                {
+                    if (used.Contains(candidateIndex) ||
+                        existing[candidateIndex] is not JsonArray candidate) continue;
+                    var candidateCopy = (JsonArray)candidate.DeepClone();
+                    ApplySchemaDefaults(candidateCopy, itemSchema);
+                    if (!PluginSettingsMatchIgnoringWriteOnly(
+                            PluginSettingsSchema.ToElement(candidateCopy), itemElement, itemSchema))
+                        continue;
+                    existingArray = candidate;
+                    used.Add(candidateIndex);
+                    break;
+                }
+
+                result.Add((JsonNode)MergeSubmittedArray(
+                    existingArray ?? new JsonArray(), item, itemSchema, preserveOmitted));
+            }
+            else
+            {
+                result.Add(JsonNode.Parse(item.GetRawText()));
+            }
+        }
+
+        return result;
+    }
+
+    private static bool ContainsWriteOnly(PluginSettingsSchemaNode node) =>
+        node.WriteOnly ||
+        (node.Type == "array" && node.Items is { } items && ContainsWriteOnly(items)) ||
+        (node.Type == "object" && node.Properties is { } properties &&
+         properties.Values.Any(ContainsWriteOnly));
+
+    private static void ApplySchemaDefaults(JsonNode node, PluginSettingsSchemaNode schema)
+    {
+        if (schema.Type == "object" && node is JsonObject obj && schema.Properties is { } properties)
+        {
+            foreach (var (name, child) in properties)
+            {
+                if (obj.TryGetPropertyValue(name, out var existing) && existing is not null)
+                    ApplySchemaDefaults(existing, child);
+                else if (child.Default is { } fallback)
+                    obj[name] = JsonNode.Parse(fallback.GetRawText());
+            }
+        }
+        else if (schema.Type == "array" && node is JsonArray array && schema.Items is { } items)
+        {
+            foreach (var item in array)
+                if (item is not null) ApplySchemaDefaults(item, items);
+        }
+    }
+
+    private static bool IsEffectivelyWriteOnly(PluginSettingsSchemaNode node) =>
+        node.WriteOnly ||
+        (node.Type == "array" && node.Items is { } items && IsEffectivelyWriteOnly(items));
+
+    private static bool TryGetPropertyValue(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            if (element.TryGetProperty(name, out value)) return true;
+            foreach (var property in element.EnumerateObject())
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    return true;
+                }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static bool TryGetPropertyNode(JsonObject element, string name, out JsonNode? value)
+    {
+        if (element.TryGetPropertyValue(name, out value)) return true;
+        foreach (var property in element)
+            if (string.Equals(property.Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+
+        value = null;
+        return false;
+    }
+
+    private static bool PluginSettingsMatchIgnoringWriteOnly(
+        JsonElement left,
+        JsonElement right,
+        PluginSettingsSchemaNode node)
+    {
+        if (IsEffectivelyWriteOnly(node)) return true;
+        if (node.Type == "array")
+        {
+            if (left.ValueKind != JsonValueKind.Array || right.ValueKind != JsonValueKind.Array)
+                return JsonElementEquals(left, right);
+            if (left.GetArrayLength() != right.GetArrayLength()) return false;
+            for (var index = 0; index < left.GetArrayLength(); index++)
+            {
+                if (node.Items is { } items)
+                {
+                    if (!PluginSettingsMatchIgnoringWriteOnly(left[index], right[index], items))
+                        return false;
+                }
+                else if (!JsonElementEquals(left[index], right[index]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (node.Type == "object" && node.Properties is not null)
+        {
+            foreach (var (name, childSchema) in node.Properties)
+            {
+                if (IsEffectivelyWriteOnly(childSchema)) continue;
+                var hasLeft = TryGetPropertyValue(left, name, out var leftValue);
+                var hasRight = TryGetPropertyValue(right, name, out var rightValue);
+                if (childSchema.Type == "object" && childSchema.Properties is not null)
+                {
+                    using var emptyDocument = JsonDocument.Parse("{}");
+                    var empty = emptyDocument.RootElement;
+                    if (!PluginSettingsMatchIgnoringWriteOnly(
+                            hasLeft ? leftValue : empty,
+                            hasRight ? rightValue : empty,
+                            childSchema))
+                        return false;
+                    continue;
+                }
+
+                if (hasLeft != hasRight) return false;
+                if (hasLeft && !PluginSettingsMatchIgnoringWriteOnly(leftValue, rightValue, childSchema))
+                    return false;
+            }
+
+            if (node.AdditionalProperties && left.ValueKind == JsonValueKind.Object &&
+                right.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in left.EnumerateObject())
+                {
+                    if (node.Properties.ContainsKey(property.Name)) continue;
+                    if (!TryGetPropertyValue(right, property.Name, out var rightValue) ||
+                        !JsonElementEquals(property.Value, rightValue)) return false;
+                }
+
+                foreach (var property in right.EnumerateObject())
+                {
+                    if (node.Properties.ContainsKey(property.Name)) continue;
+                    if (!TryGetPropertyValue(left, property.Name, out _)) return false;
+                }
+            }
+
+            return true;
+        }
+
+        return JsonElementEquals(left, right);
+    }
+
+    private static bool IsExternallySuppliedRequired(string diagnostic, JsonElement effective)
+    {
+        const string suffix = " is missing and has no default.";
+        if (diagnostic.StartsWith("settings.", StringComparison.Ordinal) &&
+            diagnostic.EndsWith(suffix, StringComparison.Ordinal))
+        {
+            var name = diagnostic["settings.".Length..^suffix.Length];
+            if (name.Length == 0 || name.Contains('.') || name.Contains(':') || name.Contains(' '))
+                return false;
+            return TryGetPropertyValue(effective, name, out _);
+        }
+
+        const string nestedMarker = ": required property '";
+        const string nestedSuffix = "; using schema default.";
+        if (!diagnostic.StartsWith("settings.", StringComparison.Ordinal) ||
+            !diagnostic.EndsWith(nestedSuffix, StringComparison.Ordinal)) return false;
+        var marker = diagnostic.IndexOf(nestedMarker, StringComparison.Ordinal);
+        if (marker <= "settings.".Length) return false;
+        var leafStart = marker + nestedMarker.Length;
+        var leafEnd = diagnostic.IndexOf('\'', leafStart);
+        if (leafEnd <= leafStart) return false;
+        var path = diagnostic["settings.".Length..marker]
+            .Split(": ", StringSplitOptions.RemoveEmptyEntries);
+        if (path.Length == 0) return false;
+        return EffectiveHasRequired(effective, path, 0, diagnostic[leafStart..leafEnd]);
+    }
+
+    private static bool EffectiveHasRequired(
+        JsonElement current,
+        string[] path,
+        int depth,
+        string leaf)
+    {
+        if (current.ValueKind == JsonValueKind.Array)
+            return current.EnumerateArray().Any(item => EffectiveHasRequired(item, path, depth, leaf));
+        if (current.ValueKind != JsonValueKind.Object) return false;
+        if (depth < path.Length)
+            return TryGetPropertyValue(current, path[depth], out var next) &&
+                   EffectiveHasRequired(next, path, depth + 1, leaf);
+        return TryGetPropertyValue(current, leaf, out _);
+    }
+
+    private static bool SubmittedWriteOnlyValuesMatch(
+        JsonElement submitted,
+        JsonElement effective,
+        PluginSettingsSchemaNode node,
+        bool inheritedWriteOnly = false)
+    {
+        if (submitted.ValueKind != JsonValueKind.Object || node.Type != "object" ||
+            node.Properties is null) return true;
+        var secretScope = inheritedWriteOnly || node.WriteOnly;
+        foreach (var property in submitted.EnumerateObject())
+        {
+            if (!TryGetSchemaProperty(node.Properties, property.Name, out var name, out var child) ||
+                child is null) continue;
+            if (!TryGetPropertyValue(effective, name, out var effectiveValue))
+            {
+                if (secretScope || ContainsWriteOnly(child)) return false;
+                continue;
+            }
+
+            if (child.Type == "object" && child.Properties is not null)
+            {
+                if (!SubmittedWriteOnlyValuesMatch(property.Value, effectiveValue, child, secretScope))
+                    return false;
+                continue;
+            }
+
+            if (child.Type == "array" && child.Items is { } items &&
+                (secretScope || ContainsWriteOnly(items)) &&
+                property.Value.ValueKind == JsonValueKind.Array)
+            {
+                if (!SubmittedWriteOnlyArrayMatches(property.Value, effectiveValue, items, secretScope))
+                    return false;
+                continue;
+            }
+
+            if ((secretScope || IsEffectivelyWriteOnly(child)) &&
+                !JsonElementEquals(property.Value, effectiveValue)) return false;
+        }
+
+        return true;
+    }
+
+    private static bool SubmittedWriteOnlyArrayMatches(
+        JsonElement submitted,
+        JsonElement effective,
+        PluginSettingsSchemaNode itemSchema,
+        bool inheritedWriteOnly = false)
+    {
+        if (effective.ValueKind != JsonValueKind.Array ||
+            submitted.GetArrayLength() != effective.GetArrayLength()) return false;
+        for (var index = 0; index < submitted.GetArrayLength(); index++)
+        {
+            var item = submitted[index];
+            var effectiveItem = effective[index];
+            if (itemSchema.Type == "object" && itemSchema.Properties is not null)
+            {
+                if (!SubmittedWriteOnlyValuesMatch(item, effectiveItem, itemSchema, inheritedWriteOnly))
+                    return false;
+            }
+            else if (itemSchema.Type == "array" && itemSchema.Items is { } nested &&
+                     item.ValueKind == JsonValueKind.Array)
+            {
+                if (!SubmittedWriteOnlyArrayMatches(item, effectiveItem, nested, inheritedWriteOnly))
+                    return false;
+            }
+            else if ((inheritedWriteOnly || IsEffectivelyWriteOnly(itemSchema)) &&
+                     !JsonElementEquals(item, effectiveItem))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryGetSchemaProperty(
+        IReadOnlyDictionary<string, PluginSettingsSchemaNode> properties,
+        string name,
+        out string canonical,
+        out PluginSettingsSchemaNode? node)
+    {
+        if (properties.TryGetValue(name, out var exact))
+        {
+            canonical = name;
+            node = exact;
+            return true;
+        }
+
+        foreach (var (key, value) in properties)
+        {
+            if (!string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) continue;
+            canonical = key;
+            node = value;
+            return true;
+        }
+
+        canonical = string.Empty;
+        node = null;
+        return false;
+    }
+
+    private static bool JsonElementEquals(JsonElement left, JsonElement right)
+    {
+        if (left.ValueKind != right.ValueKind) return false;
+        switch (left.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var leftProperties = left.EnumerateObject().ToArray();
+                var rightProperties = right.EnumerateObject().ToArray();
+                if (leftProperties.Length != rightProperties.Length) return false;
+                foreach (var property in leftProperties)
+                {
+                    var found = false;
+                    foreach (var candidate in rightProperties)
+                    {
+                        if (!string.Equals(candidate.Name, property.Name, StringComparison.Ordinal)) continue;
+                        if (!JsonElementEquals(property.Value, candidate.Value)) return false;
+                        found = true;
+                        break;
+                    }
+
+                    if (!found) return false;
+                }
+
+                return true;
+            }
+            case JsonValueKind.Array:
+            {
+                if (left.GetArrayLength() != right.GetArrayLength()) return false;
+                for (var index = 0; index < left.GetArrayLength(); index++)
+                    if (!JsonElementEquals(left[index], right[index])) return false;
+                return true;
+            }
+            case JsonValueKind.Number:
+                if (left.GetRawText() == right.GetRawText()) return true;
+                return left.TryGetDecimal(out var leftDecimal) &&
+                       right.TryGetDecimal(out var rightDecimal) &&
+                       leftDecimal == rightDecimal;
+            case JsonValueKind.String:
+                return string.Equals(left.GetString(), right.GetString(), StringComparison.Ordinal);
+            case JsonValueKind.True:
+            case JsonValueKind.False:
+            case JsonValueKind.Null:
+            case JsonValueKind.Undefined:
+                return true;
+            default:
+                return left.GetRawText() == right.GetRawText();
         }
     }
 

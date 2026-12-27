@@ -10,6 +10,10 @@ namespace Maieutics.Agent;
 internal static class AgentTranscriptCodec
 {
     internal const string ContinuationFeedbackPropertyName = "maieutics.continuationFeedback";
+    internal const string ContinuationAttemptPropertyName = "maieutics.continuationAttempt";
+    internal const string ContinuationMaxPropertyName = "maieutics.continuationMax";
+    internal const string ContinuationReasonPropertyName = "maieutics.continuationReason";
+    internal const string ToolTransformNotePropertyName = "maieutics.toolTransformNote";
 
     private static readonly JsonSerializerOptions SerializerOptions =
         new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
@@ -126,10 +130,26 @@ internal static class AgentTranscriptCodec
             MessageId = message.MessageId
         };
         if (IsContinuationFeedback(message))
-            publicMessage.AdditionalProperties = new AdditionalPropertiesDictionary
+        {
+            var properties = new AdditionalPropertiesDictionary
             {
                 [ContinuationFeedbackPropertyName] = true
             };
+            if (TryReadInt(message, ContinuationAttemptPropertyName) is { } attempt)
+                properties[ContinuationAttemptPropertyName] = attempt;
+            if (TryReadInt(message, ContinuationMaxPropertyName) is { } maximum)
+                properties[ContinuationMaxPropertyName] = maximum;
+            if (TryReadString(message, ContinuationReasonPropertyName) is { } reason)
+                properties[ContinuationReasonPropertyName] = reason;
+            publicMessage.AdditionalProperties = properties;
+        }
+        else if (ReadToolTransformNote(message) is { } note)
+        {
+            publicMessage.AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [ToolTransformNotePropertyName] = note
+            };
+        }
         return publicMessage;
     }
 
@@ -137,6 +157,44 @@ internal static class AgentTranscriptCodec
         message.AdditionalProperties is { } properties &&
         properties.TryGetValue(ContinuationFeedbackPropertyName, out var marker) &&
         marker is true or JsonElement { ValueKind: JsonValueKind.True };
+
+    internal static int? ReadContinuationAttempt(ChatMessage message) =>
+        TryReadInt(message, ContinuationAttemptPropertyName);
+
+    internal static int? ReadContinuationMax(ChatMessage message) =>
+        TryReadInt(message, ContinuationMaxPropertyName);
+
+    internal static string? ReadContinuationReason(ChatMessage message) =>
+        TryReadString(message, ContinuationReasonPropertyName);
+
+    internal static string? ReadToolTransformNote(ChatMessage message) =>
+        TryReadString(message, ToolTransformNotePropertyName);
+
+    private static int? TryReadInt(ChatMessage message, string name)
+    {
+        if (message.AdditionalProperties is not { } properties ||
+            !properties.TryGetValue(name, out var value)) return null;
+        return value switch
+        {
+            int number => number,
+            long number when number is >= int.MinValue and <= int.MaxValue => (int)number,
+            JsonElement { ValueKind: JsonValueKind.Number } element when element.TryGetInt32(out var parsed) =>
+                parsed,
+            _ => null
+        };
+    }
+
+    private static string? TryReadString(ChatMessage message, string name)
+    {
+        if (message.AdditionalProperties is not { } properties ||
+            !properties.TryGetValue(name, out var value)) return null;
+        return value switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            _ => null
+        };
+    }
 
     /// <summary>Projects every message onto its sanitized public form; callers that need fresh
     /// instances deserialize <see cref="AgentTranscriptStateTurn.PublicBytes" /> instead.</summary>

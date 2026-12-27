@@ -270,6 +270,9 @@ public sealed record AgentToolFinished : AgentEvent
     /// <summary>Gets the detached model-visible result envelope.</summary>
     public JsonElement Result { get; }
 
+    /// <summary>Gets optional sanitized diagnostic metadata from a post-invoke transform.</summary>
+    public string? Note { get; init; }
+
     internal bool SupportsImageDelivery { get; init; }
 }
 

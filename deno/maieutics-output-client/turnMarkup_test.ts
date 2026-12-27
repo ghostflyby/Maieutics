@@ -80,6 +80,22 @@ Deno.test("tool nodes expose structured original arguments, progress, results an
   assert(html.includes('class="diffline add"') && html.includes('class="diffline del"'), html);
 });
 
+Deno.test("tool transform notes render escaped and separate from result JSON", () => {
+  const html = render({
+    tools: [{
+      tool: "read_file",
+      status: "ok",
+      result: { status: "ok", value: "safe" },
+      note: "<b>redacted</b> personal data",
+    }],
+  });
+  assert(html.includes('class="note"'), html);
+  assert(html.includes("&lt;b&gt;redacted&lt;/b&gt;"), html);
+  assert(!html.includes("<b>redacted</b>"), html);
+  assert(html.includes("&quot;value&quot;: &quot;safe&quot;"), html);
+  assert(!html.includes("redacted" + "</b>"), html);
+});
+
 Deno.test("diff and tool-detail limits remain explicit in expanded nodes", () => {
   const html = render({
     tools: [{
@@ -144,4 +160,29 @@ Deno.test("a fragment renders only its own timeline node", () => {
       html.includes('class="node-title">read_file'),
     html,
   );
+});
+
+Deno.test("verification continuations render as escaped localized notes", () => {
+  const html = render({
+    text: "Final",
+    continuations: [{
+      attempt: 2,
+      maxContinuations: 3,
+      feedback: "<verify>",
+      reason: "coverage",
+    }],
+  });
+  assert(html.includes("Verification continuation 2/3"), html);
+  assert(html.includes("&lt;verify&gt;") && html.includes("(coverage)"), html);
+  assert(!html.includes("<verify>"), html);
+});
+
+Deno.test("full-turn continuation rendering emits one continuation block", () => {
+  const html = render({
+    runId: "run",
+    text: "Final",
+    continuations: [{ attempt: 1, maxContinuations: 2, feedback: "Verify." }],
+  });
+  assertEquals(html.match(/Verification continuation/g)?.length, 1);
+  assertEquals(html.match(/class="continuations"/g)?.length, 1);
 });

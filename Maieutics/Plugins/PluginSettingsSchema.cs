@@ -290,6 +290,11 @@ internal sealed class PluginSettingsSchema
                 foreach (var property in candidate.EnumerateObject())
                     output[property.Name] = JsonNode.Parse(property.Value.GetRawText());
             }
+            else
+            {
+                foreach (var property in candidate.EnumerateObject())
+                    diagnostics.Add($"{path}.{property.Name} is not declared by settingsSchema; ignoring it.");
+            }
         }
 
         if (Root.Properties is not { } properties) return ToElement(output);
@@ -508,6 +513,15 @@ internal sealed class PluginSettingsSchema
         var canonical = new List<string>(path.Length);
         foreach (var segment in path)
         {
+            if (node.Type == "array" && node.Items is { } items &&
+                int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
+                index is >= 0 and <= 1_024)
+            {
+                canonical.Add(index.ToString(CultureInfo.InvariantCulture));
+                node = items;
+                continue;
+            }
+
             if (node.Type != "object" || node.Properties is null ||
                 !TryGetProperty(node.Properties, segment, out var name, out var child) || child is null)
                 return false;

@@ -329,6 +329,14 @@ export class BrowserSession {
         }
       } else if (frame.type === "provider.notice" && frame.message) {
         this.state.notice = { key: "providerNotice", args: [frame.message] };
+      } else if (frame.type === "turn.continuation") {
+        this.state.notice = {
+          key: "turnContinuation",
+          args: [
+            frame.continuationAttempt ?? 1,
+            frame.maxContinuations ?? frame.continuationAttempt ?? 1,
+          ],
+        };
       } else if (frame.type === "queue.updated" && frame.queue) {
         try {
           await this.refreshQueue();
@@ -346,6 +354,11 @@ export class BrowserSession {
         if (frame.runId) this.terminal.add(frame.runId);
         if (this.terminal.size > 32) {
           this.terminal.delete(this.terminal.values().next().value ?? "");
+        }
+        if (
+          typeof this.state.notice === "object" && this.state.notice?.key === "turnContinuation"
+        ) {
+          this.state.notice = undefined;
         }
         this.state.run = {
           ...this.state.run,

@@ -32,7 +32,7 @@ internal sealed class PromptTemplateContributionKind : ContributionKindContract
 
     private static readonly HashSet<string> ReservedNames = new(StringComparer.Ordinal)
     {
-        "approve", "allow", "clear", "close", "compact", "current", "deny", "fork", "gc", "list",
+        "approve", "allow", "auth", "clear", "close", "compact", "current", "deny", "fork", "gc", "list",
         "maieutics", "mcp", "model", "new", "open", "permissions", "plugin", "prompts", "remove",
         "rename", "repair", "reset", "resume", "revoke", "session", "status", "use", "workspace"
     };

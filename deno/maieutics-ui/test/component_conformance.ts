@@ -1,4 +1,5 @@
-import { type ConversationEntry, ConversationRuntime } from "../mod.ts";
+import { createApp, defineComponent, h } from "vue";
+import { type ConversationEntry, ConversationRuntime, PluginSettingsForm } from "../mod.ts";
 import { FixtureConversation } from "../fixtures/conversation.ts";
 import {
   abortable,
@@ -487,7 +488,90 @@ export async function runComponentConformance(artifact: Artifact): Promise<strin
   );
   await checkHostComposerShortcuts(artifact);
   passed.push("host-owned shortcuts suppress local submission and IME confirmation");
+  await checkPluginSettings();
+  passed.push(
+    "plugin settings use empty password secret controls for write-only fields and preserve required markers",
+  );
   return passed;
+}
+
+async function checkPluginSettings(): Promise<void> {
+  const root = document.createElement("div");
+  document.body.append(root);
+  let submitted: Record<string, unknown> | undefined;
+  const app = createApp(defineComponent({
+    setup() {
+      return () =>
+        h(PluginSettingsForm, {
+          schema: {
+            type: "object",
+            required: ["nested"],
+            properties: {
+              nested: {
+                type: "object",
+                required: ["label"],
+                properties: {
+                  label: { type: "string" },
+                  secret: { type: "string", writeOnly: true },
+                },
+              },
+              secretObject: {
+                type: "object",
+                writeOnly: true,
+                properties: { token: { type: "string" } },
+              },
+              secretJson: { type: "object", writeOnly: true },
+              secretEnum: { type: "string", enum: ["one", "two"], writeOnly: true },
+              secretBool: { type: "boolean", writeOnly: true },
+              secretList: {
+                type: "array",
+                items: { type: "string", writeOnly: true },
+              },
+            },
+          },
+          settings: { nested: { label: "shown" } },
+          onSubmit: (settings: Record<string, unknown>) => {
+            submitted = settings;
+          },
+        });
+    },
+  }));
+  app.mount(root);
+  try {
+    await waitFor(() => !!root.querySelector("form"), "plugin settings form did not mount");
+    const passwords = [...root.querySelectorAll<HTMLInputElement>('input[type="password"]')];
+    equal(passwords.length, 4, "write-only scalar fields did not use password inputs");
+    assert(passwords.every((input) => input.value === ""), "a stored secret value was rendered");
+    const secretJson = root.querySelector<HTMLTextAreaElement>("textarea.mui-settings-secret");
+    assert(secretJson && secretJson.value === "", "write-only JSON secret did not start empty");
+    const nestedLabel = [...root.querySelectorAll(".mui-settings-label")]
+      .find((label) => label.textContent?.startsWith("label"));
+    assert(nestedLabel?.textContent?.includes("*"), "nested required field lost its marker");
+    const clearSecrets = [...root.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.includes("Clear stored entries"));
+    assert(clearSecrets, "write-only array lacked an explicit clear control");
+    clearSecrets.click();
+    await waitFor(() => clearSecrets.isConnected === false, "clear stored entries did not apply");
+    root.querySelector("form")?.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await waitFor(() => submitted !== undefined, "plugin settings form did not submit");
+    const nested = submitted?.nested as Record<string, unknown> | undefined;
+    assert(nested, "nested settings were not submitted");
+    assert(Object.keys(nested).join(",") === "label", "nested values changed on submit");
+    assert(nested.label === "shown", "nested label changed on submit");
+    equal(Object.hasOwn(submitted ?? {}, "secretObject"), false, "write-only object was submitted");
+    equal(Object.hasOwn(submitted ?? {}, "secretJson"), false, "write-only JSON was submitted");
+    equal(Object.hasOwn(submitted ?? {}, "secretEnum"), false, "write-only enum was submitted");
+    equal(Object.hasOwn(submitted ?? {}, "secretBool"), false, "write-only boolean was submitted");
+    assert(
+      Array.isArray(submitted?.secretList) && submitted.secretList.length === 0,
+      "explicit clear of write-only array was not submitted",
+    );
+  } finally {
+    app.unmount();
+    root.remove();
+  }
 }
 
 async function checkDraftContext(artifact: Artifact): Promise<void> {
@@ -653,6 +737,16 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
               arguments: [{ name: "title", required: true }],
             },
           ],
+          templates: [{
+            name: "review-pr",
+            description: "Review a branch",
+            arguments: [{
+              name: "base",
+              description: "Target branch",
+              required: false,
+              default: "main",
+            }],
+          }],
         }),
       selectPrompt: (prompt) => {
         prompted.push(`${prompt.serverId}/${prompt.name}`);
@@ -751,6 +845,86 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
     await waitFor(
       () => prompted.length === 2 && view.draft === "",
       "confirming prompt selection did not strip the trigger token",
+    );
+
+    const itemsBeforeTemplate = view.input.items.length;
+    editor.value = "/rev";
+    editor.setSelectionRange(4, 4);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () =>
+        Array.from(root.querySelectorAll(".mui-completions button")).some((button) =>
+          button.querySelector(".mui-completion-label")?.textContent === "/review-pr"
+        ),
+      "prompt template completion did not appear",
+    );
+    const templateButton = Array.from(
+      root.querySelectorAll<HTMLButtonElement>(".mui-completions button"),
+    )
+      .find((button) =>
+        button.querySelector(".mui-completion-label")?.textContent === "/review-pr"
+      );
+    assert(templateButton, "prompt template completion button missing");
+    templateButton.click();
+    await waitFor(
+      () => !!root.querySelector(".mui-template-picker input"),
+      "selecting a prompt template did not open the argument picker",
+    );
+    equal(view.draft, "/rev", "opening the template picker mutated the draft");
+    equal(
+      document.activeElement,
+      root.querySelector(".mui-template-picker input"),
+      "opening the template picker did not focus its first argument",
+    );
+    const cancelTemplate = root.querySelector<HTMLButtonElement>(
+      ".mui-template-picker-actions .mui-button:not(.mui-primary)",
+    );
+    assert(cancelTemplate, "prompt template cancel button missing");
+    cancelTemplate.click();
+    await waitFor(
+      () => !root.querySelector(".mui-template-picker"),
+      "cancelling the template picker did not close it",
+    );
+    equal(view.draft, "/rev", "cancelling the template picker mutated the draft");
+
+    editor.value = "/rev";
+    editor.setSelectionRange(4, 4);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () =>
+        Array.from(root.querySelectorAll(".mui-completions button")).some((button) =>
+          button.querySelector(".mui-completion-label")?.textContent === "/review-pr"
+        ),
+      "prompt template completion did not reopen",
+    );
+    Array.from(root.querySelectorAll<HTMLButtonElement>(".mui-completions button"))
+      .find((button) => button.querySelector(".mui-completion-label")?.textContent === "/review-pr")
+      ?.click();
+    await waitFor(
+      () => !!root.querySelector(".mui-template-picker input"),
+      "reopening the argument picker failed",
+    );
+    const templateArgument = root.querySelector<HTMLInputElement>(".mui-template-picker input");
+    assert(templateArgument, "prompt template argument input missing");
+    equal(templateArgument.value, "main", "prompt template default argument was not prefilled");
+    templateArgument.value = "release";
+    templateArgument.dispatchEvent(new Event("input", { bubbles: true }));
+    const insertTemplate = root.querySelector<HTMLButtonElement>(
+      ".mui-template-picker-actions .mui-primary",
+    );
+    assert(insertTemplate, "prompt template insert button missing");
+    templateArgument.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    await waitFor(
+      () => view.draft === "/review-pr base=release ",
+      "confirming template arguments did not insert the slash invocation",
+    );
+    equal(submitted.length, 0, "confirming template arguments submitted the composer");
+    equal(
+      view.input.items.length,
+      itemsBeforeTemplate,
+      "a prompt template was selected as a structured prompt context",
     );
 
     const fileTransfer = new DataTransfer();

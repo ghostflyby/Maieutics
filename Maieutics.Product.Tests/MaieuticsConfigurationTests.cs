@@ -1705,6 +1705,99 @@ public sealed class MaieuticsConfigurationTests
         }
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task RejectedHotReloadKeepsPreviousPluginSettingsSnapshot()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-plugin-settings-reload-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configurationFile,
+            WithPluginSettings(
+                CreateConfiguration("Fake", "test-model"),
+                "reload-plugin",
+                new JsonObject { ["mode"] = "stable", ["count"] = 1 }),
+            deadline.Token);
+        using var schemaDocument = JsonDocument.Parse(
+            """
+            {"type":"object","properties":{"mode":{"type":"string","default":"fallback"},"count":{"type":"integer","default":0}}}
+            """);
+        var schema = PluginSettingsSchema.Parse(schemaDocument.RootElement);
+        var factory = new TrackingChatClientFactory();
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(factory);
+        var host = builder.Build();
+
+        try
+        {
+            var configuration = host.Services.GetRequiredService<IConfiguration>();
+            var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+            var initial = runtime.ResolvePluginSettings("reload-plugin", schema);
+            Assert.NotNull(initial);
+            Assert.Equal("stable", initial.Value.GetProperty("mode").GetString());
+            Assert.Equal(1, initial.Value.GetProperty("count").GetInt32());
+
+            var acceptedVersion = runtime.Version;
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithPluginSettings(
+                    CreateConfiguration("Fake", "test-model", maxInputCharacters: 0),
+                    "reload-plugin",
+                    new JsonObject { ["mode"] = "leaked", ["count"] = 99 }),
+                deadline.Token);
+            Assert.Equal(acceptedVersion, runtime.Version);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtime.GetStatus().LastReload.Outcome);
+            var preserved = runtime.ResolvePluginSettings("reload-plugin", schema);
+            Assert.NotNull(preserved);
+            Assert.Equal("stable", preserved.Value.GetProperty("mode").GetString());
+            Assert.Equal(1, preserved.Value.GetProperty("count").GetInt32());
+
+            var invalidSettings = JsonNode.Parse(CreateConfiguration("Fake", "test-model"))?.AsObject() ??
+                                  throw new InvalidOperationException("Missing configuration object.");
+            var maieutics = invalidSettings["Maieutics"]?.AsObject() ??
+                            throw new InvalidOperationException("Missing Maieutics section.");
+            maieutics["Plugins"] = new JsonObject { ["Settings"] = new JsonArray("not-an-object") };
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                invalidSettings.ToJsonString(),
+                deadline.Token);
+            Assert.Equal(acceptedVersion, runtime.Version);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtime.GetStatus().LastReload.Outcome);
+            var afterMalformed = runtime.ResolvePluginSettings("reload-plugin", schema);
+            Assert.NotNull(afterMalformed);
+            Assert.Equal("stable", afterMalformed.Value.GetProperty("mode").GetString());
+            Assert.Equal(1, afterMalformed.Value.GetProperty("count").GetInt32());
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            Assert.All(factory.Clients, static client => Assert.True(client.Disposed));
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static string WithPluginSettings(string configuration, string pluginId, JsonObject settings)
+    {
+        var document = JsonNode.Parse(configuration)?.AsObject() ??
+                       throw new InvalidOperationException("The test configuration is not a JSON object.");
+        var maieutics = document["Maieutics"]?.AsObject() ??
+                        throw new InvalidOperationException("The test configuration has no Maieutics section.");
+        if (maieutics["Plugins"] is not JsonObject plugins)
+            maieutics["Plugins"] = plugins = new JsonObject();
+        if (plugins["Settings"] is not JsonObject configured)
+            plugins["Settings"] = configured = new JsonObject();
+        configured[pluginId] = settings;
+        return document.ToJsonString();
+    }
+
     private static string WithPromptContributor(string configuration, JsonObject contributor)
     {
         var document = JsonNode.Parse(configuration)?.AsObject()
@@ -2170,6 +2263,9 @@ public sealed class MaieuticsConfigurationTests
 
         internal PromptContributorConfig? ResolvePromptContributor(string contributorId) =>
             config.ResolvePromptContributor(contributorId);
+
+        internal JsonElement? ResolvePluginSettings(string pluginId, PluginSettingsSchema? schema = null) =>
+            config.ResolvePluginSettings(pluginId, schema);
 
         internal MaieuticsModelProfileSelection GetModelProfileSelection() =>
             models.GetModelProfileSelection();

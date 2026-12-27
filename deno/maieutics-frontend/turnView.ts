@@ -49,6 +49,8 @@ export interface ToolEntry {
   arguments?: unknown;
   result?: unknown;
   detailsTruncated?: boolean;
+  /** Sanitized post-invoke transform diagnostic metadata. */
+  note?: string;
 }
 
 /** A bounded unified diff carried by a structured edit-tool result. */
@@ -193,6 +195,14 @@ function foldReasoning(summaries: ReasoningSummaryView[], frame: EventFrame): bo
   return true;
 }
 
+/** One in-run TurnStop verification continuation recorded for display. */
+export interface ContinuationSnapshot {
+  attempt: number;
+  maxContinuations: number;
+  feedback?: string;
+  reason?: string;
+}
+
 /** Detached public snapshots and shared immutable render snapshots have the same shape. */
 export interface TurnOutputSnapshot {
   runId: string;
@@ -206,6 +216,7 @@ export interface TurnOutputSnapshot {
   repl: ReplDisplayEntry[];
   subagents?: SubagentSnapshotView[];
   subagentsOverflow?: boolean;
+  continuations?: ContinuationSnapshot[];
   usage?: UsageSummary;
   model?: ModelIdentity;
   error?: { code: string; message: string };
@@ -218,6 +229,7 @@ export class TurnView {
   private textCompleted = false;
   private readonly timeline = new TurnTimeline();
   private readonly reasoning: ReasoningSummaryView[] = [];
+  private readonly continuations: ContinuationSnapshot[] = [];
   private readonly tools = new Map<string, ToolEntry>();
   private readonly toolOrder: string[] = [];
   private readonly replDisplays = new Map<string, ReplDisplayEntry>();
@@ -389,6 +401,31 @@ export class TurnView {
       }
       case "turn.truncated": {
         this.truncated = true;
+        return true;
+      }
+      case "turn.continuation": {
+        const attempt = typeof frame.continuationAttempt === "number"
+          ? Math.max(1, Math.trunc(frame.continuationAttempt))
+          : 1;
+        const maximum = typeof frame.maxContinuations === "number"
+          ? Math.max(attempt, Math.trunc(frame.maxContinuations))
+          : attempt;
+        if (
+          this.continuations.length >= 32 ||
+          this.continuations.some((item) => item.attempt === attempt)
+        ) {
+          return false;
+        }
+        this.continuations.push({
+          attempt,
+          maxContinuations: maximum,
+          ...(typeof frame.feedback === "string" && frame.feedback.length > 0
+            ? { feedback: frame.feedback }
+            : {}),
+          ...(typeof frame.reason === "string" && frame.reason.length > 0
+            ? { reason: frame.reason }
+            : {}),
+        });
         return true;
       }
       case "run.completed": {
@@ -581,6 +618,7 @@ export class TurnView {
           entry.result = detail.value;
           entry.detailsTruncated ||= detail.truncated;
           entry.status = failed ? "error" : "ok";
+          if (typeof frame.note === "string" && frame.note.length > 0) entry.note = frame.note;
           if (!failed) entry.diff = readEditDiff(frame.result);
           if (entry.startedAt !== undefined) entry.durationMs = Date.now() - entry.startedAt;
         }
@@ -654,10 +692,24 @@ export class TurnView {
         entry.durationMs,
         entry.diff,
       ));
+      lines.push(...toolNoteLines(entry.note));
       if (entry.diff !== undefined) lines.push("", ...fencedDiffLines(entry.diff));
     }
 
     return lines;
+  }
+
+  /** Markdown lines for verification continuations folded into this run. */
+  continuationLines(): string[] {
+    return this.continuations.map((entry) => {
+      const detail = [
+        entry.feedback,
+        entry.reason === undefined ? undefined : `(${entry.reason})`,
+      ].filter((part) => part !== undefined && part.length > 0).join(" ");
+      return `- 🔁 Verification continuation ${entry.attempt}/${entry.maxContinuations}${
+        detail.length > 0 ? `: ${detail}` : ""
+      }`;
+    });
   }
 
   /** Whether anything user-visible streamed (answer text, REPL displays, or
@@ -708,6 +760,9 @@ export class TurnView {
       ...(this.subagents.size === 0 ? {} : {
         subagents: this.renderChildren(),
         subagentsOverflow: this.subagentsOverflow,
+      }),
+      ...(this.continuations.length === 0 ? {} : {
+        continuations: this.continuations.map((entry) => ({ ...entry })),
       }),
       ...(this.usage === undefined ? {} : { usage: this.usage }),
       ...(this.model === undefined ? {} : { model: this.model }),
@@ -770,6 +825,7 @@ function toolSnapshotViews(entries: readonly (ToolEntry | undefined)[]): ToolSna
       ...(entry.result === undefined ? {} : { result: structuredClone(entry.result) }),
       ...(entry.progressDetail === undefined ? {} : { progress: entry.progressDetail }),
       ...(entry.detailsTruncated ? { detailsTruncated: true } : {}),
+      ...(entry.note === undefined ? {} : { note: entry.note }),
     }));
 }
 
@@ -831,6 +887,7 @@ export interface ToolSnapshotView {
   result?: unknown;
   progress?: string;
   detailsTruncated?: boolean;
+  note?: string;
 }
 
 const MaximumToolDetailCharacters = 20_000;
@@ -863,10 +920,16 @@ export function toolSnapshotLines(tools: ToolSnapshotView[]): string[] {
       entry.durationMs,
       entry.diff,
     ));
+    lines.push(...toolNoteLines(entry.note));
     if (entry.diff !== undefined) lines.push("", ...fencedDiffLines(entry.diff));
   }
 
   return lines;
+}
+
+function toolNoteLines(note: string | undefined): string[] {
+  if (note === undefined || note.length === 0) return [];
+  return [`  - Note: ${note.replace(/\r?\n/g, " ")}`];
 }
 
 function toolBullet(

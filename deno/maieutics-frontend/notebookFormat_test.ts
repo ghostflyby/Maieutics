@@ -1,6 +1,6 @@
 /// <reference lib="deno.window" />
 
-import { assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   emptyNotebook,
   FormOutputMime,
@@ -344,4 +344,40 @@ Deno.test("saved forms and legacy form inputs restore as readonly data without l
       [FormOutputMime]: { version: 1, modelId: "m1", state: { fields: [] }, snapshot: true },
     });
   }
+});
+
+Deno.test("tool notes and continuation feedback metadata survive notebook round trips", () => {
+  const notebook = emptyNotebook();
+  notebook.cells[0].output = {
+    tools: [{ tool: "read_file", status: "ok", note: "Removed personal data." }],
+    continuations: [{
+      attempt: 2,
+      maxContinuations: 3,
+      feedback: "Add a test.",
+      reason: "coverage",
+    }],
+  };
+  notebook.cells[0].recorded = {
+    messages: [{
+      role: "continuation",
+      parts: [{ kind: "text", text: "Please verify." }],
+      continuationAttempt: 2,
+      continuationMax: 3,
+      continuationReason: "coverage",
+    }],
+  };
+  const parsed = parseNotebook(serializeNotebook(notebook));
+  assertEquals(parsed.cells[0].output?.tools?.[0].note, "Removed personal data.");
+  assertEquals(parsed.cells[0].output?.continuations, [{
+    attempt: 2,
+    maxContinuations: 3,
+    feedback: "Add a test.",
+    reason: "coverage",
+  }]);
+  const message = parsed.cells[0].recorded?.messages?.[0];
+  assert(message);
+  assertEquals(message.role, "continuation");
+  assertEquals(message.continuationAttempt, 2);
+  assertEquals(message.continuationMax, 3);
+  assertEquals(message.continuationReason, "coverage");
 });

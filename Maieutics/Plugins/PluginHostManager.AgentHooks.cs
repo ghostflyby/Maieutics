@@ -40,10 +40,9 @@ internal sealed partial class PluginHostManager
                     var registration = hook.Registration;
                     if (registration.ExtensionPoint != point) continue;
                     if (registration.ExtensionPoint == ReplExtensionPointName.AgentToolPostInvoke &&
-                        hook.Descriptor.InspectionsToolResultTransform &&
-                        hook.Descriptor.InspectionsContentReadAll) continue;
+                        hook.Descriptor.ContentAccess.CanTransformToolResult) continue;
                     var id = registration.PluginId;
-                    var payload = hook.Descriptor.InspectionsContentReadAll
+                    var payload = hook.Descriptor.ContentAccess.CanReadToolContent
                         ? notification : notification with { Arguments = null, Result = null };
                     if (point is ReplExtensionPointName.AgentToolPreInvoke or ReplExtensionPointName.AgentToolPostInvoke)
                         payload = payload with { Options = ResolveOptions(id) };
@@ -107,7 +106,7 @@ internal sealed partial class PluginHostManager
                         request.RunKind == AgentRunKind.Root ? "root" : "subagent",
                         request.ContinuationAttempt,
                         request.MaxContinuations,
-                        descriptor.InspectionsAssistantOutputRead || descriptor.InspectionsContentReadAll
+                        descriptor.ContentAccess.CanReadAssistantOutput
                             ? request.AssistantText is { } assistant
                                 ? BoundHookText(assistant, 16_384)
                                 : null
@@ -183,8 +182,7 @@ internal sealed partial class PluginHostManager
         {
             if (!IsContributionsEnabledLock(workspaceRoot)) return null;
             var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPostInvoke)
-                .Where(hook => hook.Descriptor.InspectionsToolResultTransform &&
-                               hook.Descriptor.InspectionsContentReadAll &&
+                .Where(hook => hook.Descriptor.ContentAccess.CanTransformToolResult &&
                                IsPluginVisibleToWorkspaceLock(hook.Registration.PluginId, workspaceRoot))
                 .ToArray();
             if (hooks.Length == 0) return null;
@@ -267,7 +265,7 @@ internal sealed partial class PluginHostManager
                         {
                             envelope = value.Clone();
                             replaced = true;
-                            lastNote = note is null ? lastNote : BoundHookText(note, 256);
+                            lastNote = note is null ? null : BoundHookText(note, 256);
                             continue;
                         }
                     }
@@ -328,8 +326,17 @@ internal sealed partial class PluginHostManager
     private static string SanitizeHookReason(string reason)
     {
         var builder = new StringBuilder(reason.Length);
-        foreach (var character in reason)
-            builder.Append(char.IsControl(character) ? ' ' : character);
+        foreach (var rune in reason.EnumerateRunes())
+        {
+            var category = Rune.GetUnicodeCategory(rune);
+            builder.Append(category is System.Globalization.UnicodeCategory.Control
+                or System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator
+                or System.Globalization.UnicodeCategory.ParagraphSeparator
+                ? " "
+                : rune.ToString());
+        }
+
         return builder.ToString().Trim();
     }
 
@@ -395,7 +402,7 @@ internal sealed partial class PluginHostManager
                 {
                     var registration = hook.Registration;
                     var id = registration.PluginId;
-                    var payload = hook.Descriptor.InspectionsContentReadAll
+                    var payload = hook.Descriptor.ContentAccess.CanReadToolContent
                         ? notification : notification with { Arguments = null, Result = null };
                     payload = payload with { Options = ResolveOptions(id) };
                     try

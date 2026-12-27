@@ -577,9 +577,10 @@ internal sealed class ProviderConfigurationService(
                     : new JsonObject();
                 var merged = MergeSubmittedSettings(existing, submitted, schema.Root);
                 var candidate = PluginSettingsSchema.ToElement(merged);
-                var diagnostics = new List<string>();
+                var ignoredOverrideDiagnostics = new List<string>();
                 var effective = runtimeConfiguration.ResolvePluginSettingsCandidate(
-                    pluginId, candidate, schema, diagnostics);
+                    pluginId, candidate, schema, ignoredOverrideDiagnostics);
+                var diagnostics = new List<string>();
                 var baselineDiagnostics = new List<string>();
                 var validated = schema.Resolve(candidate, null, baselineDiagnostics);
                 foreach (var diagnostic in baselineDiagnostics)

@@ -1381,6 +1381,26 @@ public sealed class CompatibilityAdapterTests
             Path.Combine(installedRoot, "commands", "one.md"), TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public void PluginCliInvocationValidatesSubcommandArguments()
+    {
+        Assert.Null(PluginCliInvocation.Parse(["install", "source"]).Validate());
+        Assert.Null(PluginCliInvocation.Parse(["install", "source", "--ref", "main"]).Validate());
+        Assert.Null(PluginCliInvocation.Parse(["install", "--ref=main", "source"]).Validate());
+        Assert.Null(PluginCliInvocation.Parse(["update"]).Validate());
+        Assert.Null(PluginCliInvocation.Parse(["update", "plugin-id"]).Validate());
+        Assert.Null(PluginCliInvocation.Parse(["remove", "plugin-id"]).Validate());
+
+        Assert.NotNull(PluginCliInvocation.Parse(["install"]).Validate());
+        Assert.NotNull(PluginCliInvocation.Parse(["install", "alpha", "beta"]).Validate());
+        Assert.NotNull(PluginCliInvocation.Parse(["install", "alpha", "--ref", "a", "--ref", "b"]).Validate());
+        Assert.NotNull(PluginCliInvocation.Parse(["update", "--ref", "alpha"]).Validate());
+        Assert.NotNull(PluginCliInvocation.Parse(["update", "--ref=alpha"]).Validate());
+        Assert.NotNull(PluginCliInvocation.Parse(["update", "alpha", "beta"]).Validate());
+        Assert.NotNull(PluginCliInvocation.Parse(["remove", "alpha", "--ref", "main"]).Validate());
+        Assert.NotNull(PluginCliInvocation.Parse(["remove"]).Validate());
+    }
+
     private static async Task WriteNativePluginAsync(
         string directory,
         string module,

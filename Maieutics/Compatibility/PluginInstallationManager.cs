@@ -1116,13 +1116,15 @@ internal sealed record PluginCliInvocation(
     string Command,
     IReadOnlyList<string> Positionals,
     IReadOnlyList<string> ConfigurationArguments,
-    string? Reference)
+    string? Reference,
+    int ReferenceCount = 0)
 {
     internal static PluginCliInvocation Parse(IReadOnlyList<string> args)
     {
         var positionals = new List<string>();
         var configurationArguments = new List<string>();
         string? reference = null;
+        var referenceCount = 0;
         for (var index = 0; index < args.Count; index++)
         {
             var argument = args[index];
@@ -1144,12 +1146,14 @@ internal sealed record PluginCliInvocation(
                 if (index + 1 >= args.Count)
                     throw new PluginInstallException("The option '--ref' requires a value.");
                 reference = args[++index];
+                referenceCount++;
                 continue;
             }
 
             if (argument.StartsWith("--ref=", StringComparison.Ordinal))
             {
                 reference = argument["--ref=".Length..];
+                referenceCount++;
                 continue;
             }
 
@@ -1158,7 +1162,36 @@ internal sealed record PluginCliInvocation(
 
         var command = positionals.Count > 0 ? positionals[0] : string.Empty;
         var commandArgs = positionals.Count > 1 ? positionals.Skip(1).ToArray() : [];
-        return new PluginCliInvocation(command, commandArgs, configurationArguments, reference);
+        return new PluginCliInvocation(command, commandArgs, configurationArguments, reference, referenceCount);
+    }
+
+    internal string? Validate()
+    {
+        if (ReferenceCount > 1)
+            return "The option '--ref' may be specified only once.";
+        if (ReferenceCount == 1 && string.IsNullOrWhiteSpace(Reference))
+            return "The option '--ref' requires a value.";
+        switch (Command)
+        {
+            case "install":
+                if (Positionals.Count != 1)
+                    return "The 'install' command requires exactly one plugin source.";
+                return null;
+            case "update":
+                if (Positionals.Count > 1)
+                    return "The 'update' command accepts at most one plugin id.";
+                if (ReferenceCount > 0)
+                    return "The option '--ref' is only valid for the 'install' command.";
+                return null;
+            case "remove":
+                if (Positionals.Count != 1)
+                    return "The 'remove' command requires exactly one plugin id.";
+                if (ReferenceCount > 0)
+                    return "The option '--ref' is only valid for the 'install' command.";
+                return null;
+            default:
+                return null;
+        }
     }
 }
 
@@ -1177,6 +1210,7 @@ internal static class PluginCli
         catch (PluginInstallException exception)
         {
             Console.Error.WriteLine(exception.Message);
+            Console.Error.WriteLine(Usage);
             return 2;
         }
 
@@ -1184,6 +1218,19 @@ internal static class PluginCli
         {
             Console.Out.WriteLine(Usage);
             return invocation.Command.Length == 0 ? 2 : 0;
+        }
+
+        if (invocation.Command is not ("install" or "update" or "remove"))
+        {
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
+
+        if (invocation.Validate() is { } validationError)
+        {
+            Console.Error.WriteLine(validationError);
+            Console.Error.WriteLine(Usage);
+            return 2;
         }
 
         var pluginsRoot = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGINS_ROOT") is

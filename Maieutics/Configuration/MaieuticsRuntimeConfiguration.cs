@@ -688,12 +688,9 @@ internal sealed class MaieuticsRuntimeConfiguration(
         Dictionary<string, string> leaves,
         IReadOnlySet<string>? overrideKeys)
     {
-        if (section.Value is { } value)
-        {
-            if (path.Count > 0 && (overrideKeys is null || overrideKeys.Contains(section.Path)))
-                leaves[string.Join(':', path)] = value;
-            return;
-        }
+        if (section.Value is { } value &&
+            path.Count > 0 && (overrideKeys is null || overrideKeys.Contains(section.Path)))
+            leaves[string.Join(':', path)] = value;
 
         foreach (var child in section.GetChildren())
         {
@@ -1102,14 +1099,14 @@ internal sealed class MaieuticsRuntimeConfiguration(
                 diagnostic.StartsWith(prefix + ":", StringComparison.Ordinal) ||
                 diagnostic.StartsWith(prefix + ".", StringComparison.Ordinal))
                 return true;
-            var separator = path.LastIndexOf('.');
-            if (separator <= 0) continue;
-            var parent = $"settings.{path[..separator]}";
-            var leaf = path[(separator + 1)..];
-            if (diagnostic.StartsWith(parent + ":", StringComparison.Ordinal) &&
-                (diagnostic.Contains($" '{leaf}'", StringComparison.Ordinal) ||
-                 diagnostic.StartsWith(parent + ": " + leaf + ":", StringComparison.Ordinal)))
-                return true;
+            var segments = path.Split('.');
+            if (segments.Length < 2) continue;
+            var parentPath = $"settings.{string.Join(": ", segments[..^1])}";
+            if (!diagnostic.StartsWith(parentPath + ": ", StringComparison.Ordinal)) continue;
+            var remainder = diagnostic[(parentPath.Length + 2)..];
+            var leaf = segments[^1];
+            if (remainder.StartsWith($"required property '{leaf}'", StringComparison.Ordinal) ||
+                remainder.StartsWith($"{leaf}:", StringComparison.Ordinal)) return true;
         }
 
         return false;
@@ -1285,7 +1282,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
             if (current is JsonArray array)
             {
                 if (!int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var arrayIndex) ||
-                    arrayIndex < 0) return;
+                    arrayIndex is < 0 or > 1_024) return;
                 while (array.Count <= arrayIndex) array.Add(null);
                 if (array[arrayIndex] is not (JsonObject or JsonArray))
                     array[arrayIndex] = nextIsArray ? new JsonArray() : new JsonObject();
@@ -1311,7 +1308,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         if (current is JsonArray targetArray)
         {
             if (!int.TryParse(segments[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var index) ||
-                index < 0) return;
+                index is < 0 or > 1_024) return;
             while (targetArray.Count <= index) targetArray.Add(null);
             targetArray[index] = parsed;
             return;

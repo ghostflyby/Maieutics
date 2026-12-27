@@ -705,8 +705,9 @@ internal sealed class ProviderConfigurationService(
             if (itemSchema.Type == "object" && itemSchema.Properties is not null &&
                 item.ValueKind == JsonValueKind.Object)
             {
-                var itemElement = PluginSettingsSchema.ToElement(
-                    MergeSubmittedSettings(new JsonObject(), item, itemSchema));
+                var mergedItem = MergeSubmittedSettings(new JsonObject(), item, itemSchema);
+                ApplySchemaDefaults(mergedItem, itemSchema);
+                var itemElement = PluginSettingsSchema.ToElement(mergedItem);
                 JsonObject? existingObject = null;
                 for (var candidateIndex = 0; candidateIndex < existing.Count; candidateIndex++)
                 {
@@ -728,8 +729,10 @@ internal sealed class ProviderConfigurationService(
             }
             else if (itemSchema.Type == "array" && item.ValueKind == JsonValueKind.Array)
             {
-                var itemElement = PluginSettingsSchema.ToElement(
-                    MergeSubmittedArray(new JsonArray(), item, itemSchema, preserveOmitted: false));
+                var mergedItemArray = MergeSubmittedArray(
+                    new JsonArray(), item, itemSchema, preserveOmitted: false);
+                ApplySchemaDefaults(mergedItemArray, itemSchema);
+                var itemElement = PluginSettingsSchema.ToElement(mergedItemArray);
                 JsonArray? existingArray = null;
                 for (var candidateIndex = 0; candidateIndex < existing.Count; candidateIndex++)
                 {
@@ -760,6 +763,25 @@ internal sealed class ProviderConfigurationService(
         (node.Type == "array" && node.Items is { } items && ContainsWriteOnly(items)) ||
         (node.Type == "object" && node.Properties is { } properties &&
          properties.Values.Any(ContainsWriteOnly));
+
+    private static void ApplySchemaDefaults(JsonNode node, PluginSettingsSchemaNode schema)
+    {
+        if (schema.Type == "object" && node is JsonObject obj && schema.Properties is { } properties)
+        {
+            foreach (var (name, child) in properties)
+            {
+                if (obj.TryGetPropertyValue(name, out var existing) && existing is not null)
+                    ApplySchemaDefaults(existing, child);
+                else if (child.Default is { } fallback)
+                    obj[name] = JsonNode.Parse(fallback.GetRawText());
+            }
+        }
+        else if (schema.Type == "array" && node is JsonArray array && schema.Items is { } items)
+        {
+            foreach (var item in array)
+                if (item is not null) ApplySchemaDefaults(item, items);
+        }
+    }
 
     private static bool IsEffectivelyWriteOnly(PluginSettingsSchemaNode node) =>
         node.WriteOnly ||
@@ -886,17 +908,30 @@ internal sealed class ProviderConfigurationService(
         const string nestedSuffix = "; using schema default.";
         if (!diagnostic.StartsWith("settings.", StringComparison.Ordinal) ||
             !diagnostic.EndsWith(nestedSuffix, StringComparison.Ordinal)) return false;
-        var colon = diagnostic.IndexOf(':', "settings.".Length);
         var marker = diagnostic.IndexOf(nestedMarker, StringComparison.Ordinal);
-        if (colon <= "settings.".Length || marker < 0) return false;
+        if (marker <= "settings.".Length) return false;
         var leafStart = marker + nestedMarker.Length;
         var leafEnd = diagnostic.IndexOf('\'', leafStart);
         if (leafEnd <= leafStart) return false;
-        var path = diagnostic["settings.".Length..colon].Split('.');
-        var current = effective;
-        foreach (var segment in path)
-            if (!TryGetPropertyValue(current, segment, out current)) return false;
-        return TryGetPropertyValue(current, diagnostic[leafStart..leafEnd], out _);
+        var path = diagnostic["settings.".Length..marker]
+            .Split(": ", StringSplitOptions.RemoveEmptyEntries);
+        if (path.Length == 0) return false;
+        return EffectiveHasRequired(effective, path, 0, diagnostic[leafStart..leafEnd]);
+    }
+
+    private static bool EffectiveHasRequired(
+        JsonElement current,
+        string[] path,
+        int depth,
+        string leaf)
+    {
+        if (current.ValueKind == JsonValueKind.Array)
+            return current.EnumerateArray().Any(item => EffectiveHasRequired(item, path, depth, leaf));
+        if (current.ValueKind != JsonValueKind.Object) return false;
+        if (depth < path.Length)
+            return TryGetPropertyValue(current, path[depth], out var next) &&
+                   EffectiveHasRequired(next, path, depth + 1, leaf);
+        return TryGetPropertyValue(current, leaf, out _);
     }
 
     private static bool SubmittedWriteOnlyValuesMatch(
@@ -914,7 +949,7 @@ internal sealed class ProviderConfigurationService(
                 child is null) continue;
             if (!TryGetPropertyValue(effective, name, out var effectiveValue))
             {
-                if (secretScope || IsEffectivelyWriteOnly(child) || child.WriteOnly) return false;
+                if (secretScope || ContainsWriteOnly(child)) return false;
                 continue;
             }
 

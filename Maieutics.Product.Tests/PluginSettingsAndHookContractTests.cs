@@ -91,6 +91,15 @@ public sealed class PluginSettingsAndHookContractTests
         Assert.True(schema.TryCoerceConfigurationPath(
             ["text"], "  keep  ", out var stringValue, out _));
         Assert.Equal("  keep  ", stringValue.GetString());
+
+        using var closedSchemaDocument = JsonDocument.Parse(
+            """{"type":"object","additionalProperties":false}""");
+        var closedSchema = PluginSettingsSchema.Parse(closedSchemaDocument.RootElement);
+        using var undeclaredDocument = JsonDocument.Parse("""{"bogus":1}""");
+        var undeclaredDiagnostics = new List<string>();
+        _ = closedSchema.Validate(undeclaredDocument.RootElement, undeclaredDiagnostics);
+        Assert.Contains(undeclaredDiagnostics,
+            static item => item.Contains("is not declared by settingsSchema"));
     }
 
     [Fact(Timeout = 30_000)]

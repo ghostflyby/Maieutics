@@ -290,6 +290,11 @@ internal sealed class PluginSettingsSchema
                 foreach (var property in candidate.EnumerateObject())
                     output[property.Name] = JsonNode.Parse(property.Value.GetRawText());
             }
+            else
+            {
+                foreach (var property in candidate.EnumerateObject())
+                    diagnostics.Add($"{path}.{property.Name} is not declared by settingsSchema; ignoring it.");
+            }
         }
 
         if (Root.Properties is not { } properties) return ToElement(output);

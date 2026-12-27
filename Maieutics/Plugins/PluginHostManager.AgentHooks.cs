@@ -326,15 +326,15 @@ internal sealed partial class PluginHostManager
     private static string SanitizeHookReason(string reason)
     {
         var builder = new StringBuilder(reason.Length);
-        foreach (var character in reason)
+        foreach (var rune in reason.EnumerateRunes())
         {
-            var category = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(character);
-            builder.Append(char.IsControl(character) ||
-                          category is System.Globalization.UnicodeCategory.Format
-                              or System.Globalization.UnicodeCategory.LineSeparator
-                              or System.Globalization.UnicodeCategory.ParagraphSeparator
-                ? ' '
-                : character);
+            var category = Rune.GetUnicodeCategory(rune);
+            builder.Append(category is System.Globalization.UnicodeCategory.Control
+                or System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator
+                or System.Globalization.UnicodeCategory.ParagraphSeparator
+                ? " "
+                : rune.ToString());
         }
 
         return builder.ToString().Trim();

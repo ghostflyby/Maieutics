@@ -460,6 +460,47 @@ public sealed class PluginSettingsResolutionTests
         Assert.Equal(2, resolved.GetProperty("count").GetInt32());
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task EnvironmentOverrideBelowRejectedRawScalarStillApplies()
+    {
+        await using var area = TempArea.Create("plugin-settings-legacy-under-scalar");
+        var file = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(file,
+            """
+            {
+              "Maieutics": {
+                "Prompts": {
+                  "Contributors": {
+                    "legacy-below-scalar": { "Options": { "filter": "bad" } }
+                  }
+                }
+              }
+            }
+            """, TestContext.Current.CancellationToken);
+        using var schemaDocument = JsonDocument.Parse(
+            """
+            {
+              "type": "object",
+              "properties": {
+                "filter": {
+                  "type": "object",
+                  "properties": { "name": { "type": "string" } },
+                  "additionalProperties": false,
+                  "default": {}
+                }
+              }
+            }
+            """);
+        var schema = PluginSettingsSchema.Parse(schemaDocument.RootElement);
+        var runtime = CreateRuntime(file, new Dictionary<string, string?>
+        {
+            ["Maieutics:Prompts:Contributors:legacy-below-scalar:Options:filter:name"] = "new"
+        });
+        var resolved = runtime.ResolvePluginSettings("legacy-below-scalar", schema);
+        Assert.NotNull(resolved);
+        Assert.Equal("new", resolved.Value.GetProperty("filter").GetProperty("name").GetString());
+    }
+
     private static MaieuticsRuntimeConfiguration CreateRuntime(
         string configurationFile,
         IReadOnlyDictionary<string, string?> overrides)

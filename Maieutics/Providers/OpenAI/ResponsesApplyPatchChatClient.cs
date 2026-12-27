@@ -25,7 +25,7 @@ namespace Maieutics.Providers.OpenAI;
 /// </list>
 /// The patch semantics themselves (parsing, context matching, file safety) stay in
 /// <c>WorkspaceEditFunctions</c>: the SDK carries the operation, not the patch format.</summary>
-internal sealed class ResponsesApplyPatchChatClient(IChatClient inner, string toolName) : DelegatingChatClient(inner)
+internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
 {
     /// <summary>Additional-property key holding the structured operation JSON of an apply_patch
     /// call. The operation is stored as JSON rather than as a serialized SDK model because a
@@ -39,7 +39,17 @@ internal sealed class ResponsesApplyPatchChatClient(IChatClient inner, string to
     /// writes on the NativeAOT path.</summary>
     internal static readonly ModelReaderWriterContext ModelContext = OpenAIContext.Default;
 
-    private readonly string _toolName = toolName;
+    private readonly string _toolName;
+
+    /// <summary>Initializes the adapter.</summary>
+    /// <param name="inner">The Responses client to wrap.</param>
+    /// <param name="toolName">The local apply_patch function name.</param>
+    internal ResponsesApplyPatchChatClient(IChatClient inner, string toolName)
+        : base(inner)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+        _toolName = toolName;
+    }
 
     public override async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,

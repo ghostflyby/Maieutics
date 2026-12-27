@@ -11,7 +11,7 @@ namespace Maieutics.Secrets;
 ///     bindings without Data Protection Keychain attributes that require a signed app bundle.
 /// </summary>
 [SupportedOSPlatform("macos")]
-internal sealed partial class MacOsKeychainSecretStore(string scopePrefix) : ISecretStore
+internal sealed partial class MacOsKeychainSecretStore : ISecretStore
 {
     private const string SecurityFramework = "/System/Library/Frameworks/Security.framework/Security";
     private const string CoreFoundationFramework = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
@@ -28,7 +28,13 @@ internal sealed partial class MacOsKeychainSecretStore(string scopePrefix) : ISe
     private static readonly Lazy<KeychainSymbols> Symbols = new(LoadSymbols);
 
     private readonly Lock _gate = new();
-    private readonly string _scopePrefix = scopePrefix;
+    private readonly string _scopePrefix;
+
+    internal MacOsKeychainSecretStore(string scopePrefix)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopePrefix);
+        _scopePrefix = scopePrefix;
+    }
 
     public SecretStoreBackendKind Backend => SecretStoreBackendKind.MacOsKeychain;
 

@@ -39,9 +39,15 @@ internal sealed class PluginSettingsSchema
         "object", "array", "string", "number", "integer", "boolean", "null"
     };
 
-    internal required PluginSettingsSchemaNode Root { get; init; }
+    private PluginSettingsSchema(PluginSettingsSchemaNode root, JsonElement source)
+    {
+        Root = root;
+        Source = source;
+    }
 
-    internal required JsonElement Source { get; init; }
+    internal PluginSettingsSchemaNode Root { get; }
+
+    internal JsonElement Source { get; }
 
     internal static PluginSettingsSchema Parse(JsonElement schema)
     {
@@ -51,7 +57,7 @@ internal sealed class PluginSettingsSchema
             throw new JsonException($"settingsSchema exceeds {MaximumBytes} bytes.");
         var properties = 0;
         var node = ParseNode(schema, depth: 0, ref properties, isRoot: true);
-        return new PluginSettingsSchema { Root = node, Source = schema.Clone() };
+        return new PluginSettingsSchema(node, schema.Clone());
     }
 
     // Depth is passed by value so each recursive branch carries its own nesting level.

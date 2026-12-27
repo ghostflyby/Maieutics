@@ -45,18 +45,25 @@ internal sealed record EndpointProbeFile(List<EndpointProbeEntry> Entries);
 ///     replacements of the one JSON file. A missing or unreadable file is an empty cache, never
 ///     a startup failure.
 /// </summary>
-internal sealed class EndpointProbeStore(string path, TimeProvider? timeProvider = null)
+internal sealed class EndpointProbeStore
 {
     internal static readonly TimeSpan Ttl = TimeSpan.FromHours(24);
 
     private readonly Lock _gate = new();
-    private readonly string _path = path;
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly string _path;
+    private readonly TimeProvider _timeProvider;
     private Dictionary<string, EndpointProbeEntry>? _entries;
 
     public EndpointProbeStore(ApplicationPaths paths, TimeProvider timeProvider)
         : this(paths.EndpointProbesPath, timeProvider)
     {
+    }
+
+    internal EndpointProbeStore(string path, TimeProvider? timeProvider = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        _path = path;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <summary>Returns the unexpired entry for the pair, or null.</summary>

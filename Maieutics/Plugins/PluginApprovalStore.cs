@@ -31,17 +31,22 @@ internal enum PluginApprovalLoadStatus
 ///     save fails the approval action. The store is a consent gate at the same trust level as
 ///     the workspace permission profile, not a boundary against the local user.
 /// </summary>
-internal sealed class PluginApprovalStore(string path)
+internal sealed class PluginApprovalStore
 {
     internal const int CurrentVersion = 2;
     private const int LegacyBareIdVersion = 1;
 
-    private readonly string _path = path;
+    private readonly string _path;
     private readonly Lock _gate = new();
     private Dictionary<string, PluginApprovalRecord> _approvals = new(PluginModuleIdentity.KeyComparer);
     private bool _writable = true;
     internal bool IsUsable => _writable;
     internal PluginApprovalLoadStatus LoadStatus { get; private set; } = PluginApprovalLoadStatus.Loaded;
+
+    private PluginApprovalStore(string path)
+    {
+        _path = path;
+    }
 
     /// <summary>An empty, persisted-nowhere store: the fail-closed stand-in before the first
     /// load and after an unusable file.</summary>

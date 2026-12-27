@@ -20,11 +20,7 @@ namespace Maieutics.DenoExecution;
 ///     <see cref="RegisterPolicy"/> — exact allow → allow, exact deny → deny with the policy
 ///     reason, otherwise deny by default. The broker never prompts.
 /// </summary>
-internal sealed class DenoPermissionBroker(
-    string? socketPath,
-    string? pipeName,
-    ILogger<DenoPermissionBroker> logger,
-    TimeSpan policyRegistrationWait) : IAsyncDisposable
+internal sealed class DenoPermissionBroker : IAsyncDisposable
 {
     private const int EnvelopeVersion = 1;
     private const int MaximumRequestLineBytes = 16 * 1024;
@@ -32,12 +28,12 @@ internal sealed class DenoPermissionBroker(
     private const int ReadBufferBytes = 4 * 1024;
     private static readonly TimeSpan PolicyRegistrationWait = TimeSpan.FromSeconds(10);
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger<DenoPermissionBroker> _logger = logger;
-    private readonly TimeSpan _policyRegistrationWait = policyRegistrationWait;
+    private readonly ILogger<DenoPermissionBroker> _logger;
+    private readonly TimeSpan _policyRegistrationWait;
     private readonly ConcurrentDictionary<int, TaskCompletionSource<EffectivePolicy>> _registrations = new();
-    private readonly string? _socketPath = socketPath;
+    private readonly string? _socketPath;
 
-    private readonly string? _pipeName = pipeName;
+    private readonly string? _pipeName;
 
     // Serializes the pipe listener's replacement (the accept loop) with its shutdown release (the
     // accept loop's cleanup), so a release can never race a replacement.
@@ -48,6 +44,18 @@ internal sealed class DenoPermissionBroker(
     // Internal as the disposal tests' seam: the pipe listener exists only in the Windows
     // branch, so the unix CI installs an equivalent stand-in to drive the same release path.
     internal NamedPipeServerStream? PipeListener;
+
+    private DenoPermissionBroker(
+        string? socketPath,
+        string? pipeName,
+        ILogger<DenoPermissionBroker> logger,
+        TimeSpan policyRegistrationWait)
+    {
+        _socketPath = socketPath;
+        _pipeName = pipeName;
+        _logger = logger;
+        _policyRegistrationWait = policyRegistrationWait;
+    }
 
     /// <summary>Number of pid registration slots currently held. A request may create a pending
     /// slot before the owner registers; slots are released on registration, on

@@ -10,14 +10,21 @@ namespace Maieutics.Execution;
 
 /// <summary>One workspace directory holding managed project links under <c>projects/</c> and
 /// exposing <c>workspace</c> and <c>project.&lt;name&gt;</c> permission variables.</summary>
-internal sealed class Workspace(WorkspaceHome? home, string rootPath) : IPermissionVariableSource
+internal sealed class Workspace : IPermissionVariableSource
 {
     private const string WorkspaceVariableName = "workspace";
     private const string ProjectVariablePrefix = "project.";
     private readonly Lock _gate = new();
-    private readonly WorkspaceHome? _home = home;
-    private readonly string _rootPath = rootPath;
-    private WorkspaceSnapshot _current = new(rootPath, 0, home?.LinksView());
+    private readonly WorkspaceHome? _home;
+    private readonly string _rootPath;
+    private WorkspaceSnapshot _current;
+
+    private Workspace(WorkspaceHome? home, string rootPath)
+    {
+        _home = home;
+        _rootPath = rootPath;
+        _current = new WorkspaceSnapshot(rootPath, 0, home?.LinksView());
+    }
 
     internal string RootPath => _rootPath;
 

@@ -8,7 +8,7 @@ using Maieutics.Skills;
 namespace Maieutics.Frontend;
 
 /// <summary>A validated, captured submission. Queued references remain unresolved until admission.</summary>
-internal sealed record FrontendTurnSubmission(string Text, FrontendStructuredInput? Input)
+internal sealed record FrontendTurnSubmission
 {
     internal const int MaxContextItems = 64;
     private static readonly int MaxCharacters = new AgentSessionOptions().MaxInputCharacters;
@@ -16,7 +16,16 @@ internal sealed record FrontendTurnSubmission(string Text, FrontendStructuredInp
         @"\A[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\z",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+    private FrontendTurnSubmission(string text, FrontendStructuredInput? input)
+    {
+        Text = text;
+        Input = input;
+    }
+
     internal string SubmissionId { get; } = Guid.NewGuid().ToString("N");
+
+    internal string Text { get; }
+    internal FrontendStructuredInput? Input { get; }
 
     private readonly SemaphoreSlim _prepareGate = new(1, 1);
     private long _preparedEpoch = long.MinValue;

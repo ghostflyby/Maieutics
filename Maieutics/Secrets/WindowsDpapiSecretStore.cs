@@ -12,9 +12,7 @@ namespace Maieutics.Secrets;
 ///     local Windows user account.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed partial class WindowsDpapiSecretStore(
-    string rootDirectory,
-    string scopePrefix) : ISecretStore
+internal sealed partial class WindowsDpapiSecretStore : ISecretStore
 {
     private const uint CryptProtectUiForbidden = 0x1;
     private const uint SddlRevision1 = 1;
@@ -23,8 +21,16 @@ internal sealed partial class WindowsDpapiSecretStore(
     private const uint SeFileObject = 1;
 
     private readonly Lock _gate = new();
-    private readonly string _rootDirectory = Path.GetFullPath(rootDirectory);
-    private readonly string _scopePrefix = scopePrefix;
+    private readonly string _rootDirectory;
+    private readonly string _scopePrefix;
+
+    internal WindowsDpapiSecretStore(string rootDirectory, string scopePrefix)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopePrefix);
+        _rootDirectory = Path.GetFullPath(rootDirectory);
+        _scopePrefix = scopePrefix;
+    }
 
     public SecretStoreBackendKind Backend => SecretStoreBackendKind.WindowsDpapi;
 

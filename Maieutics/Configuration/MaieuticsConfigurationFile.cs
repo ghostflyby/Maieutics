@@ -90,17 +90,21 @@ internal sealed record MaieuticsConfigurationFile(string? Path, bool Required, s
     }
 }
 
-internal sealed class MaieuticsConfigurationFileProvider(
-    IFileProvider provider,
-    string relativePath,
-    IDisposable? owner) : IDisposable
+internal sealed class MaieuticsConfigurationFileProvider : IDisposable
 {
-    private readonly IDisposable? _owner = owner;
+    private readonly IDisposable? _owner;
     private int _disposed;
 
-    internal IFileProvider Provider { get; } = provider;
+    private MaieuticsConfigurationFileProvider(IFileProvider provider, string relativePath, IDisposable? owner)
+    {
+        Provider = provider;
+        _owner = owner;
+        RelativePath = relativePath;
+    }
 
-    internal string RelativePath { get; } = relativePath;
+    internal IFileProvider Provider { get; }
+
+    internal string RelativePath { get; }
 
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
@@ -157,13 +161,19 @@ internal sealed class MaieuticsConfigurationFileProvider(
         return new MaieuticsConfigurationFileProvider(provider, relativePath, provider);
     }
 
-    private sealed class PollingFileProvider(string root, TimeSpan interval) : IFileProvider, IDisposable
+    private sealed class PollingFileProvider : IFileProvider, IDisposable
     {
-        private readonly PhysicalFileProvider _inner = new(root);
-        private readonly TimeSpan _interval = interval;
+        private readonly PhysicalFileProvider _inner;
+        private readonly TimeSpan _interval;
         private readonly ConcurrentDictionary<long, PollingChangeToken> _tokens = new();
         private int _disposed;
         private long _nextTokenId;
+
+        internal PollingFileProvider(string root, TimeSpan interval)
+        {
+            _inner = new PhysicalFileProvider(root);
+            _interval = interval;
+        }
 
         public void Dispose()
         {

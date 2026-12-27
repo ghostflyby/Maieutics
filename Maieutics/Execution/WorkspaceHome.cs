@@ -36,16 +36,23 @@ internal sealed record WorkspaceLinkHealth(WorkspaceLinkState State, string? Det
 /// <summary>Immutable link view handed to each workspace snapshot: the registered targets
 /// by link name (case-insensitive) drive managed-hop validation and
 /// <c>${var.project.*}</c> permission variables.</summary>
-internal sealed class WorkspaceLinks(
-    IReadOnlyDictionary<string, string> targetsByName,
-    IReadOnlyList<WorkspaceLinkRecord> records,
-    IReadOnlyDictionary<string, WorkspaceLinkHealth> healthByName)
+internal sealed class WorkspaceLinks
 {
-    internal IReadOnlyDictionary<string, string> TargetsByName { get; } = targetsByName;
+    private WorkspaceLinks(
+        IReadOnlyDictionary<string, string> targetsByName,
+        IReadOnlyList<WorkspaceLinkRecord> records,
+        IReadOnlyDictionary<string, WorkspaceLinkHealth> healthByName)
+    {
+        TargetsByName = targetsByName;
+        Records = records;
+        HealthByName = healthByName;
+    }
 
-    internal IReadOnlyList<WorkspaceLinkRecord> Records { get; } = records;
+    internal IReadOnlyDictionary<string, string> TargetsByName { get; }
 
-    internal IReadOnlyDictionary<string, WorkspaceLinkHealth> HealthByName { get; } = healthByName;
+    internal IReadOnlyList<WorkspaceLinkRecord> Records { get; }
+
+    internal IReadOnlyDictionary<string, WorkspaceLinkHealth> HealthByName { get; }
 
     internal static WorkspaceLinks FromRecords(
         IReadOnlyList<WorkspaceLinkRecord> records,
@@ -72,21 +79,28 @@ internal sealed class WorkspaceLinks(
 /// <c>projects/</c>, the agent-owned <c>scratch/</c> space, and managed state under
 /// <c>.maieutics/</c> (or an external kernel-owned registry path). The registry is
 /// authoritative; physical links on disk are derived state.</summary>
-internal sealed class WorkspaceHome(string homePath, string projectsRoot, WorkspaceLinkRegistry registry)
+internal sealed class WorkspaceHome
 {
     internal const string ProjectsDirectoryName = "projects";
     internal const string ScratchDirectoryName = "scratch";
     internal const string StateDirectoryName = ".maieutics";
 
-    private readonly WorkspaceLinkRegistry _registry = registry;
+    private readonly WorkspaceLinkRegistry _registry;
     private readonly Lock _healthGate = new();
 
     private readonly Dictionary<string, WorkspaceLinkHealth> _healthByName =
         new(StringComparer.OrdinalIgnoreCase);
 
-    internal string HomePath { get; } = homePath;
+    private WorkspaceHome(string homePath, string projectsRoot, WorkspaceLinkRegistry registry)
+    {
+        HomePath = homePath;
+        ProjectsRoot = projectsRoot;
+        _registry = registry;
+    }
 
-    internal string ProjectsRoot { get; } = projectsRoot;
+    internal string HomePath { get; }
+
+    internal string ProjectsRoot { get; }
 
     /// <summary>Creates the home structure under the configured path or
     /// <c>&lt;dataRoot&gt;/workspaces</c>, loads the registry, and remounts open links.

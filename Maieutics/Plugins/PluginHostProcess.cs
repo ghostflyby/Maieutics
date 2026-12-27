@@ -25,7 +25,7 @@ internal sealed record PluginHostProcessOptions(
 /// is narrowed by its own <c>deno.permissions</c> options (which cannot exceed the parent's
 /// grants — Deno rejects escalation at spawn). The host therefore carries no broker and no
 /// per-plugin grant union; worker isolation is enforced by the worker options alone.</summary>
-internal sealed class PluginHostProcess(DenoRunProcess inner) : IAsyncDisposable
+internal sealed class PluginHostProcess : IAsyncDisposable
 {
     private static readonly string[] AllowedEnvironmentNames =
     [
@@ -47,7 +47,12 @@ internal sealed class PluginHostProcess(DenoRunProcess inner) : IAsyncDisposable
         "PATHEXT"
     ];
 
-    private readonly DenoRunProcess _inner = inner;
+    private readonly DenoRunProcess _inner;
+
+    private PluginHostProcess(DenoRunProcess inner)
+    {
+        _inner = inner;
+    }
 
     public int ProcessId => _inner.ProcessId;
 

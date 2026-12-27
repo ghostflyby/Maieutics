@@ -9,10 +9,16 @@ namespace Maieutics.Secrets;
 ///     is written atomically with mode 0600 inside a 0700 directory under <c>DataRoot/secrets</c>,
 ///     which is hidden from sandboxed child processes by <c>ProcessReadProtection</c>.
 /// </summary>
-internal sealed class RestrictedFileSecretStore(string rootDirectory) : ISecretStore
+internal sealed class RestrictedFileSecretStore : ISecretStore
 {
     private readonly Lock _gate = new();
-    private readonly string _rootDirectory = Path.GetFullPath(rootDirectory);
+    private readonly string _rootDirectory;
+
+    internal RestrictedFileSecretStore(string rootDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+        _rootDirectory = Path.GetFullPath(rootDirectory);
+    }
 
     public SecretStoreBackendKind Backend => SecretStoreBackendKind.RestrictedFile;
 

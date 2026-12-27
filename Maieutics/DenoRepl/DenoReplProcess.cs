@@ -34,9 +34,14 @@ internal sealed record DenoReplProcessOptions(
 /// shared internal Deno process module (ADR 0018 §8). The broker is the single permission
 /// authority: the child launches with <c>DENO_PERMISSION_BROKER_PATH</c> and no <c>--allow-*</c>
 /// flags, and the policy registered at spawn carries the control-channel and module-graph grants.</summary>
-internal sealed class DenoReplProcess(DenoRunProcess inner) : IAsyncDisposable
+internal sealed class DenoReplProcess : IAsyncDisposable
 {
-    private readonly DenoRunProcess _inner = inner;
+    private readonly DenoRunProcess _inner;
+
+    private DenoReplProcess(DenoRunProcess inner)
+    {
+        _inner = inner;
+    }
 
     internal int ProcessId => _inner.ProcessId;
 

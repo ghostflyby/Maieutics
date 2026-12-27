@@ -9,14 +9,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Providers.Anthropic;
 
-internal sealed class AnthropicChatClientFactory(
-    EndpointProbeStore? probes = null,
-    ILoggerFactory? loggerFactory = null,
-    ApiKeySecretStore? apiKeySecrets = null) : IConfiguredChatClientFactory
+internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
 {
-    private readonly EndpointProbeStore? _probes = probes;
-    private readonly ILogger? _logger = loggerFactory?.CreateLogger("Maieutics.Providers.Anthropic");
-    private readonly ApiKeySecretStore? _apiKeySecrets = apiKeySecrets;
+    private readonly EndpointProbeStore? _probes;
+    private readonly ILogger? _logger;
+    private readonly ApiKeySecretStore? _apiKeySecrets;
+
+    public AnthropicChatClientFactory(
+        EndpointProbeStore probes,
+        ILoggerFactory loggerFactory,
+        ApiKeySecretStore apiKeySecrets)
+    {
+        _probes = probes;
+        _logger = loggerFactory.CreateLogger("Maieutics.Providers.Anthropic");
+        _apiKeySecrets = apiKeySecrets;
+    }
+
+    internal AnthropicChatClientFactory()
+    {
+    }
 
     public string ProviderName => "Anthropic";
 

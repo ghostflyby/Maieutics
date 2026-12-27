@@ -212,36 +212,24 @@ internal sealed class HttpChatGptLoopbackListenerFactory : IChatGptLoopbackListe
 ///     Owns ChatGPT OAuth 2.0 authentication flows (PKCE browser loopback, Device Code, and
 ///     manual callback), single-flight token refresh, and native secret persistence.
 /// </summary>
-internal sealed class ChatGptAuthService(
-    ISecretStore secrets,
-    ChatGptAccountMetadataStore metadata,
-    TimeProvider? time = null,
-    ILogger<ChatGptAuthService>? logger = null,
-    HttpClient? oauthHttpClient = null,
-    IChatGptLoopbackListenerFactory? loopbackFactory = null,
-    Uri? issuer = null,
-    string? clientId = null,
-    int callbackPort = ChatGptProtocol.DefaultCallbackPort,
-    string callbackPath = ChatGptProtocol.DefaultCallbackPath,
-    Uri? backendEndpoint = null) : IAsyncDisposable
+internal sealed class ChatGptAuthService : IAsyncDisposable
 {
     private static readonly TimeSpan PkceTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DeviceTimeout = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan RefreshWindow = TimeSpan.FromMinutes(2);
 
-    private readonly ISecretStore _secrets = secrets;
-    private readonly ChatGptAccountMetadataStore _metadata = metadata;
-    private readonly HttpClient _httpClient = oauthHttpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-    private readonly bool _ownsHttpClient = oauthHttpClient is null;
-    private readonly IChatGptLoopbackListenerFactory _loopbackFactory =
-        loopbackFactory ?? new HttpChatGptLoopbackListenerFactory();
-    private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly ILogger<ChatGptAuthService>? _logger = logger;
-    private readonly Uri _issuer = EnsureTrailingSlash(issuer ?? ChatGptProtocol.DefaultIssuer);
-    private readonly Uri _backendEndpoint = EnsureTrailingSlash(backendEndpoint ?? ChatGptProtocol.DefaultEndpoint);
-    private readonly string _clientId = string.IsNullOrWhiteSpace(clientId) ? ChatGptProtocol.DefaultClientId : clientId;
-    private readonly int _callbackPort = callbackPort;
-    private readonly string _callbackPath = callbackPath;
+    private readonly ISecretStore _secrets;
+    private readonly ChatGptAccountMetadataStore _metadata;
+    private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
+    private readonly IChatGptLoopbackListenerFactory _loopbackFactory;
+    private readonly TimeProvider _time;
+    private readonly ILogger<ChatGptAuthService>? _logger;
+    private readonly Uri _issuer;
+    private readonly Uri _backendEndpoint;
+    private readonly string _clientId;
+    private readonly int _callbackPort;
+    private readonly string _callbackPath;
 
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _lifetime = new();
@@ -259,6 +247,33 @@ internal sealed class ChatGptAuthService(
         ILogger<ChatGptAuthService> logger)
         : this(secrets, metadata, time, logger, null)
     {
+    }
+
+    internal ChatGptAuthService(
+        ISecretStore secrets,
+        ChatGptAccountMetadataStore metadata,
+        TimeProvider? time = null,
+        ILogger<ChatGptAuthService>? logger = null,
+        HttpClient? oauthHttpClient = null,
+        IChatGptLoopbackListenerFactory? loopbackFactory = null,
+        Uri? issuer = null,
+        string? clientId = null,
+        int callbackPort = ChatGptProtocol.DefaultCallbackPort,
+        string callbackPath = ChatGptProtocol.DefaultCallbackPath,
+        Uri? backendEndpoint = null)
+    {
+        _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
+        _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
+        _time = time ?? TimeProvider.System;
+        _logger = logger;
+        _ownsHttpClient = oauthHttpClient is null;
+        _httpClient = oauthHttpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _loopbackFactory = loopbackFactory ?? new HttpChatGptLoopbackListenerFactory();
+        _issuer = EnsureTrailingSlash(issuer ?? ChatGptProtocol.DefaultIssuer);
+        _backendEndpoint = EnsureTrailingSlash(backendEndpoint ?? ChatGptProtocol.DefaultEndpoint);
+        _clientId = string.IsNullOrWhiteSpace(clientId) ? ChatGptProtocol.DefaultClientId : clientId;
+        _callbackPort = callbackPort;
+        _callbackPath = callbackPath;
     }
 
     internal string StorageBackendWireName => _secrets.BackendWireName;

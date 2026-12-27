@@ -1,8 +1,14 @@
 namespace Maieutics.Frontend;
 
-internal sealed class SearchTextProjector(FrontendOutputRenderer? renderer = null) : ISearchTextProjector
+internal sealed class SearchTextProjector : ISearchTextProjector
 {
-    private readonly FrontendOutputRenderer? _renderer = renderer;
+    private readonly FrontendOutputRenderer? _renderer;
+
+    public SearchTextProjector(FrontendOutputRenderer renderer) => _renderer = renderer;
+
+    internal SearchTextProjector()
+    {
+    }
     private const int ProjectionCacheCharacters = 1_000_000;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, SearchTextProjection> _cache = new(StringComparer.Ordinal);

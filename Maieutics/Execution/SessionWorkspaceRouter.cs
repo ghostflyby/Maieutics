@@ -12,22 +12,33 @@ namespace Maieutics.Execution;
 ///     managed workspace on first <see cref="Resolve" /> instead of sharing a global default.
 ///     In-memory session bindings are owned solely by <see cref="AgentSessionRegistry" />.
 /// </summary>
-internal sealed class SessionWorkspaceRouter(
-    WorkspaceRegistry? registry = null,
-    WorkspaceSkillCatalogRegistry? skillCatalogs = null,
-    AgentSessionRegistry? sessionRegistry = null,
-    Workspace? fixedWorkspace = null,
-    SkillCatalog? fixedSkillCatalog = null)
+internal sealed class SessionWorkspaceRouter
 {
     private readonly Lock _allocationGate = new();
-    private readonly WorkspaceRegistry? _registry = registry;
-    private readonly WorkspaceSkillCatalogRegistry? _skillCatalogs = skillCatalogs;
-    private readonly AgentSessionRegistry? _sessionRegistry = sessionRegistry;
-    private readonly Workspace? _fixedWorkspace = fixedWorkspace;
-    private readonly SkillCatalog? _fixedSkillCatalog = fixedSkillCatalog;
+    private readonly WorkspaceRegistry? _registry;
+    private readonly WorkspaceSkillCatalogRegistry? _skillCatalogs;
+    private readonly AgentSessionRegistry? _sessionRegistry;
+    private readonly Workspace? _fixedWorkspace;
+    private readonly SkillCatalog? _fixedSkillCatalog;
+
+    public SessionWorkspaceRouter(
+        WorkspaceRegistry registry,
+        WorkspaceSkillCatalogRegistry skillCatalogs,
+        AgentSessionRegistry sessionRegistry)
+    {
+        _registry = registry;
+        _skillCatalogs = skillCatalogs;
+        _sessionRegistry = sessionRegistry;
+    }
+
+    private SessionWorkspaceRouter(Workspace fixedWorkspace, SkillCatalog? fixedSkillCatalog)
+    {
+        _fixedWorkspace = fixedWorkspace;
+        _fixedSkillCatalog = fixedSkillCatalog;
+    }
 
     internal static SessionWorkspaceRouter Fixed(Workspace workspace, SkillCatalog? skillCatalog = null) =>
-        new(fixedWorkspace: workspace, fixedSkillCatalog: skillCatalog);
+        new(workspace, skillCatalog);
 
     internal WorkspaceRegistry Registry =>
         _registry ?? throw new InvalidOperationException("This fixed workspace router has no multi-workspace registry.");

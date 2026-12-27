@@ -15,16 +15,12 @@ using OpenAI.Responses;
 
 namespace Maieutics.Providers.OpenAI;
 
-internal sealed class OpenAiChatClientFactory(
-    EndpointProbeStore? probes = null,
-    ILoggerFactory? loggerFactory = null,
-    IAzureOpenAiTokenProvider? azureTokens = null,
-    ApiKeySecretStore? apiKeySecrets = null) : IConfiguredChatClientFactory
+internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
 {
-    private readonly EndpointProbeStore? _probes = probes;
-    private readonly ILogger? _logger = loggerFactory?.CreateLogger("Maieutics.Providers.OpenAI");
-    private readonly IAzureOpenAiTokenProvider? _azureTokens = azureTokens;
-    private readonly ApiKeySecretStore? _apiKeySecrets = apiKeySecrets;
+    private readonly EndpointProbeStore? _probes;
+    private readonly ILogger? _logger;
+    private readonly IAzureOpenAiTokenProvider? _azureTokens;
+    private readonly ApiKeySecretStore? _apiKeySecrets;
 
     public OpenAiChatClientFactory(
         EndpointProbeStore probes,
@@ -32,6 +28,18 @@ internal sealed class OpenAiChatClientFactory(
         ApiKeySecretStore apiKeySecrets)
         : this(probes, loggerFactory, null, apiKeySecrets)
     {
+    }
+
+    internal OpenAiChatClientFactory(
+        EndpointProbeStore? probes = null,
+        ILoggerFactory? loggerFactory = null,
+        IAzureOpenAiTokenProvider? azureTokens = null,
+        ApiKeySecretStore? apiKeySecrets = null)
+    {
+        _probes = probes;
+        _logger = loggerFactory?.CreateLogger("Maieutics.Providers.OpenAI");
+        _azureTokens = azureTokens;
+        _apiKeySecrets = apiKeySecrets;
     }
 
     public string ProviderName => "OpenAI";

@@ -43,14 +43,11 @@ internal sealed class ScriptToolCatalog(
 ///     Invokes script tools on behalf of REPL control calls, plugin capability callbacks, and
 ///     plugin form submissions, applying plugin pre/post hooks and correlation-id cancellation.
 /// </summary>
-internal sealed class ReplScriptToolExecutor(
-    IReadOnlyList<AIFunction> scriptTools,
-    ILogger logger,
-    PluginHostManager? pluginHosts = null) : IPluginToolExecutor
+internal sealed class ReplScriptToolExecutor : IPluginToolExecutor
 {
-    private readonly IReadOnlyList<AIFunction> _scriptTools = scriptTools;
-    private readonly ILogger _logger = logger;
-    private readonly PluginHostManager? _pluginHosts = pluginHosts;
+    private readonly IReadOnlyList<AIFunction> _scriptTools;
+    private readonly ILogger _logger;
+    private readonly PluginHostManager? _pluginHosts;
     private readonly ReplOperationRegistry _operations = new();
 
     public ReplScriptToolExecutor(
@@ -59,6 +56,16 @@ internal sealed class ReplScriptToolExecutor(
         PluginHostManager pluginHosts)
         : this(catalog.Tools, logger, pluginHosts)
     {
+    }
+
+    internal ReplScriptToolExecutor(
+        IReadOnlyList<AIFunction> scriptTools,
+        ILogger logger,
+        PluginHostManager? pluginHosts = null)
+    {
+        _scriptTools = scriptTools ?? throw new ArgumentNullException(nameof(scriptTools));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _pluginHosts = pluginHosts;
     }
 
     internal bool TryCancel(string correlationId) => _operations.TryCancel(correlationId);

@@ -10,27 +10,37 @@ namespace Maieutics.Providers.ChatGpt;
 ///     processes with a sibling lock file and re-read before mutating so concurrent Maieutics
 ///     instances never overwrite each other's account entries.
 /// </summary>
-internal sealed class ChatGptAccountMetadataStore(
-    string path,
-    ILogger? logger = null,
-    TimeSpan? lockAcquireTimeout = null,
-    Action? onCrossProcessLockContended = null)
+internal sealed class ChatGptAccountMetadataStore
 {
     private const int CurrentVersion = 1;
     private static readonly TimeSpan DefaultLockAcquireTimeout = TimeSpan.FromSeconds(5);
 
     private readonly Lock _gate = new();
-    private readonly string _path = Path.GetFullPath(path);
-    private readonly string _lockPath = Path.GetFullPath(path) + ".lock";
-    private readonly TimeSpan _lockAcquireTimeout = lockAcquireTimeout ?? DefaultLockAcquireTimeout;
-    private readonly ILogger? _logger = logger;
-    private readonly Action? _onCrossProcessLockContended = onCrossProcessLockContended;
+    private readonly string _path;
+    private readonly string _lockPath;
+    private readonly TimeSpan _lockAcquireTimeout;
+    private readonly ILogger? _logger;
+    private readonly Action? _onCrossProcessLockContended;
 
     public ChatGptAccountMetadataStore(
         ApplicationPaths paths,
         ILogger<ChatGptAccountMetadataStore> logger)
         : this(paths.ChatGptAccountsPath, logger)
     {
+    }
+
+    internal ChatGptAccountMetadataStore(
+        string path,
+        ILogger? logger = null,
+        TimeSpan? lockAcquireTimeout = null,
+        Action? onCrossProcessLockContended = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        _path = Path.GetFullPath(path);
+        _lockPath = _path + ".lock";
+        _lockAcquireTimeout = lockAcquireTimeout ?? DefaultLockAcquireTimeout;
+        _logger = logger;
+        _onCrossProcessLockContended = onCrossProcessLockContended;
     }
 
     internal IReadOnlyList<ChatGptAccountRecord> List()

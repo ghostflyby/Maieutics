@@ -21,16 +21,32 @@ internal interface IChatGptModelSource
     string Account { get; }
 }
 
-internal sealed class ChatGptChatClientFactory(
-    ChatGptAuthService auth,
-    EndpointProbeStore? probes = null,
-    ILoggerFactory? loggerFactory = null,
-    Func<HttpMessageHandler>? innerHandlerFactory = null) : IConfiguredChatClientFactory
+internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
 {
-    private readonly ChatGptAuthService _auth = auth;
-    private readonly EndpointProbeStore? _probes = probes;
-    private readonly ILogger? _logger = loggerFactory?.CreateLogger("Maieutics.Providers.ChatGpt");
-    private readonly Func<HttpMessageHandler>? _innerHandlerFactory = innerHandlerFactory;
+    private readonly ChatGptAuthService _auth;
+    private readonly EndpointProbeStore? _probes;
+    private readonly ILogger? _logger;
+    private readonly Func<HttpMessageHandler>? _innerHandlerFactory;
+
+    public ChatGptChatClientFactory(
+        ChatGptAuthService auth,
+        EndpointProbeStore probes,
+        ILoggerFactory loggerFactory)
+        : this(auth, probes, loggerFactory, null)
+    {
+    }
+
+    internal ChatGptChatClientFactory(
+        ChatGptAuthService auth,
+        EndpointProbeStore? probes = null,
+        ILoggerFactory? loggerFactory = null,
+        Func<HttpMessageHandler>? innerHandlerFactory = null)
+    {
+        _auth = auth ?? throw new ArgumentNullException(nameof(auth));
+        _probes = probes;
+        _logger = loggerFactory?.CreateLogger("Maieutics.Providers.ChatGpt");
+        _innerHandlerFactory = innerHandlerFactory;
+    }
 
     public string ProviderName => ChatGptProtocol.ProviderName;
 

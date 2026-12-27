@@ -889,6 +889,169 @@ public sealed class CompatibilityAdapterTests
         Assert.Single(WorkspaceCompatibilityAssets.Load(workspace, recommendationOptions).Recommendations);
     }
 
+    [Fact]
+    public async Task ConcurrentInstallsPreserveBothLockEntries()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-concurrent-install");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var lockPath = Path.Combine(area.Path, "plugins.lock.json");
+        var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
+        var sourceA = Path.Combine(area.Path, "alpha");
+        var sourceB = Path.Combine(area.Path, "beta");
+        await WriteNativePluginAsync(sourceA, "export const alpha = 1;", TestContext.Current.CancellationToken);
+        await WriteNativePluginAsync(sourceB, "export const beta = 1;", TestContext.Current.CancellationToken);
+        var managerA = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+        var managerB = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+
+        var results = await Task.WhenAll(
+            managerA.InstallAsync(sourceA, null, TestContext.Current.CancellationToken),
+            managerB.InstallAsync(sourceB, null, TestContext.Current.CancellationToken));
+
+        Assert.Equal(["alpha", "beta"], results.Select(static result => result.PluginId).Order().ToArray());
+        var lockFile = managerA.LoadLockFile();
+        Assert.Equal(["alpha", "beta"], lockFile.Plugins.Keys.Order().ToArray());
+        var imports = JsonDocument.Parse(
+                await File.ReadAllTextAsync(
+                    Path.Combine(pluginsRoot, "deno.json"), TestContext.Current.CancellationToken))
+            .RootElement.GetProperty("imports");
+        Assert.Equal("./installed/alpha", imports.GetProperty("@maieutics/installed-alpha").GetString());
+        Assert.Equal("./installed/beta", imports.GetProperty("@maieutics/installed-beta").GetString());
+        Assert.True(Directory.Exists(Path.Combine(pluginsRoot, "installed", "alpha")));
+        Assert.True(Directory.Exists(Path.Combine(pluginsRoot, "installed", "beta")));
+    }
+
+    [Fact]
+    public async Task FailedInstallDoesNotRollbackAnotherInstall()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-rollback-other-install");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var lockPath = Path.Combine(area.Path, "plugins.lock.json");
+        var approvalsPath = Path.Combine(area.Path, "plugin-approvals.json");
+        var sourceB = Path.Combine(area.Path, "beta");
+        var sourceA = Path.Combine(area.Path, "alpha");
+        await WriteNativePluginAsync(sourceB, "export const beta = 1;", TestContext.Current.CancellationToken);
+        await WriteNativePluginAsync(sourceA, "export const alpha = 1;", TestContext.Current.CancellationToken);
+        var committed = new PluginInstallationManager(pluginsRoot, lockPath, approvalsPath);
+        await committed.InstallAsync(sourceB, null, TestContext.Current.CancellationToken);
+        var blockedLockPath = Path.Combine(area.Path, "blocked-lock");
+        Directory.CreateDirectory(blockedLockPath);
+        var failing = new PluginInstallationManager(pluginsRoot, blockedLockPath, approvalsPath);
+
+        await Assert.ThrowsAsync<PluginInstallException>(() =>
+            failing.InstallAsync(sourceA, null, TestContext.Current.CancellationToken));
+
+        var imports = JsonDocument.Parse(
+                await File.ReadAllTextAsync(
+                    Path.Combine(pluginsRoot, "deno.json"), TestContext.Current.CancellationToken))
+            .RootElement.GetProperty("imports");
+        Assert.Equal("./installed/beta", imports.GetProperty("@maieutics/installed-beta").GetString());
+        Assert.False(imports.TryGetProperty("@maieutics/installed-alpha", out _));
+        Assert.Equal(["beta"], committed.LoadLockFile().Plugins.Keys.Order().ToArray());
+        Assert.True(Directory.Exists(Path.Combine(pluginsRoot, "installed", "beta")));
+        Assert.False(Directory.Exists(Path.Combine(pluginsRoot, "installed", "alpha")));
+    }
+
+    [Fact]
+    public async Task InstallFingerprintMatchesDiscoveredDescriptor()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-install-fingerprint");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var source = Path.Combine(area.Path, "native");
+        await WriteNativePluginAsync(source, "export const version = 1;", TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(
+            pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"),
+            Path.Combine(area.Path, "plugin-approvals.json"));
+
+        var installed = await manager.InstallAsync(source, null, TestContext.Current.CancellationToken);
+        var installedRoot = Path.Combine(pluginsRoot, "installed", "native");
+        Assert.True(CompatibilityPluginAdapters.TryLoad(
+            installedRoot, null, new MaieuticsCompatibilityOptions(), allowStandalone: true,
+            out _, out var descriptor, out var error), error);
+        Assert.NotNull(descriptor);
+        Assert.Equal(PluginDeclarationFingerprint.Compute(descriptor!), installed.Fingerprint);
+    }
+
+    [Fact]
+    public async Task WorkerCodeOnlyUpdatePreservesDeclarationFingerprint()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-update-fingerprint");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var source = Path.Combine(area.Path, "native");
+        await WriteNativePluginAsync(source, "export const version = 1;", TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(
+            pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"),
+            Path.Combine(area.Path, "plugin-approvals.json"));
+        var installed = await manager.InstallAsync(source, null, TestContext.Current.CancellationToken);
+        var installedRoot = Path.Combine(pluginsRoot, "installed", "native");
+        Assert.True(CompatibilityPluginAdapters.TryLoad(
+            installedRoot, null, new MaieuticsCompatibilityOptions(), allowStandalone: true,
+            out _, out var beforeDescriptor, out var beforeError), beforeError);
+        var beforeFingerprint = PluginDeclarationFingerprint.Compute(beforeDescriptor!);
+        Assert.Equal(beforeFingerprint, installed.Fingerprint);
+
+        await File.WriteAllTextAsync(
+            Path.Combine(source, "mod.ts"), "export const version = 2;", TestContext.Current.CancellationToken);
+        var updated = Assert.Single(await manager.UpdateAsync("native", TestContext.Current.CancellationToken));
+
+        Assert.True(updated.Changed);
+        Assert.True(string.IsNullOrEmpty(updated.DeclarationDiff));
+        Assert.Equal(beforeFingerprint, updated.Fingerprint);
+        Assert.Contains("Declarations are unchanged", updated.Message, StringComparison.Ordinal);
+        Assert.True(CompatibilityPluginAdapters.TryLoad(
+            installedRoot, null, new MaieuticsCompatibilityOptions(), allowStandalone: true,
+            out _, out var afterDescriptor, out var afterError), afterError);
+        Assert.Equal(
+            beforeFingerprint,
+            PluginDeclarationFingerprint.Compute(afterDescriptor!));
+        Assert.Contains("version = 2", await File.ReadAllTextAsync(
+            Path.Combine(installedRoot, "mod.ts"), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task FailedRemovalLeavesRetryableStateAndReportsFailure()
+    {
+        using var area = Maieutics.Testing.TempArea.Create("compat-remove-failure");
+        var pluginsRoot = Path.Combine(area.Path, "plugins");
+        var source = Path.Combine(area.Path, "alpha");
+        await WriteNativePluginAsync(source, "export const alpha = 1;", TestContext.Current.CancellationToken);
+        var manager = new PluginInstallationManager(
+            pluginsRoot, Path.Combine(area.Path, "plugins.lock.json"),
+            Path.Combine(area.Path, "plugin-approvals.json"));
+        await manager.InstallAsync(source, null, TestContext.Current.CancellationToken);
+        var denoPath = Path.Combine(pluginsRoot, "deno.json");
+        var validDeno = await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken);
+        var installedRoot = Path.Combine(pluginsRoot, "installed", "alpha");
+        await File.WriteAllTextAsync(denoPath, "{ invalid", TestContext.Current.CancellationToken);
+
+        Assert.Throws<PluginInstallException>(() => manager.Remove("alpha"));
+
+        Assert.Contains("alpha", manager.LoadLockFile().Plugins.Keys);
+        Assert.True(Directory.Exists(installedRoot));
+        Assert.Equal("{ invalid", await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken));
+
+        await File.WriteAllTextAsync(denoPath, validDeno, TestContext.Current.CancellationToken);
+        var removed = manager.Remove("alpha");
+        Assert.True(removed.Removed);
+        Assert.Empty(manager.LoadLockFile().Plugins);
+        Assert.False(Directory.Exists(installedRoot));
+        var imports = JsonDocument.Parse(
+                await File.ReadAllTextAsync(denoPath, TestContext.Current.CancellationToken))
+            .RootElement.GetProperty("imports");
+        Assert.False(imports.TryGetProperty("@maieutics/installed-alpha", out _));
+    }
+
+    private static async Task WriteNativePluginAsync(
+        string directory,
+        string module,
+        CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "maieutics.json"),
+            """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(directory, "mod.ts"), module, cancellationToken);
+    }
+
     private sealed class NoopDisposable : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -54,16 +55,20 @@ internal sealed class PluginInstallationManager
 
     internal async Task<PluginInstallResult> InstallAsync(string source, string? pinnedRef, CancellationToken cancellationToken)
     {
-        EnsurePluginsRoot();
         var spec = ParseSource(source, pinnedRef);
         if (spec.Kind == "jsr")
+        {
+            using var jsrLock = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
+            EnsurePluginsRoot();
             return InstallJsr(spec);
+        }
+
+        Directory.CreateDirectory(_pluginsRoot);
         var stagingParent = Path.Combine(_pluginsRoot, ".installing");
         Directory.CreateDirectory(stagingParent);
         var staging = Path.Combine(stagingParent, Guid.NewGuid().ToString("N"));
         try
         {
-            var lockFile = LoadLockFile(strict: true);
             var resolved = await FetchAsync(spec, staging, cancellationToken).ConfigureAwait(false);
             if (!CompatibilityPluginAdapters.TryLoad(
                     staging,
@@ -75,6 +80,11 @@ internal sealed class PluginInstallationManager
                     out var error,
                     identityHint: SourceIdentity(spec)) || descriptor is null)
                 throw new PluginInstallException($"The source is not a Maieutics or compatible plugin: {error}");
+
+            var hash = ComputeContentHash(staging);
+            using var writeLock = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
+            EnsurePluginsRoot();
+            var lockFile = LoadLockFile(strict: true);
             if (lockFile.Plugins.ContainsKey(descriptor.Id))
                 throw new PluginInstallException(
                     $"Plugin '{descriptor.Id}' is already installed; use 'maieutics plugin update {descriptor.Id}'.");
@@ -84,8 +94,6 @@ internal sealed class PluginInstallationManager
             if (Directory.Exists(target) || File.Exists(target))
                 throw new PluginInstallException(
                     $"Managed plugin directory for '{descriptor.Id}' already exists; remove it manually or use update.");
-            var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
-            var hash = ComputeContentHash(staging);
             var importKey = InstalledImportKey(descriptor.Id);
             var importValue = InstalledImportValue(target);
             var importPlan = PrepareImport(importKey, importValue, previouslyOwned: false);
@@ -98,19 +106,30 @@ internal sealed class PluginInstallationManager
                 directoryMoved = true;
                 importAttempted = true;
                 ApplyImportPlan(importPlan);
+                if (!CompatibilityPluginAdapters.TryLoad(
+                        target, null, _compatibilityOptions, allowStandalone: true,
+                        out _, out var installedDescriptor, out var installedError) ||
+                    installedDescriptor is null)
+                    throw new PluginInstallException($"The installed plugin could not be loaded: {installedError}");
+                var fingerprint = PluginDeclarationFingerprint.Compute(installedDescriptor);
                 lockFile.Plugins[descriptor.Id] = new CompatibilityLockedPlugin(
                     descriptor.Id,
                     spec.SourceUri,
                     spec.PinnedRef,
                     resolved.Commit,
                     hash,
-                    descriptor.CompatibilityFormat ?? "native",
+                    installedDescriptor.CompatibilityFormat ?? "native",
                     _timeProvider.GetUtcNow(),
                     importPlan.Key)
                 {
                     ImportOwned = importPlan.Owned
                 };
                 SaveLockFile(lockFile);
+                return new PluginInstallResult(
+                    descriptor.Id,
+                    $"Installed plugin '{descriptor.Id}' ({installedDescriptor.CompatibilityFormat ?? "native"}). " +
+                    "Approve its declaration with %plugin approve before it becomes active.",
+                    Fingerprint: fingerprint);
             }
             catch
             {
@@ -118,12 +137,6 @@ internal sealed class PluginInstallationManager
                 if (directoryMoved) TryDeleteDirectory(target);
                 throw;
             }
-
-            return new PluginInstallResult(
-                descriptor.Id,
-                $"Installed plugin '{descriptor.Id}' ({descriptor.CompatibilityFormat ?? "native"}). " +
-                "Approve its declaration with %plugin approve before it becomes active.",
-                Fingerprint: fingerprint);
         }
         finally
         {
@@ -143,10 +156,8 @@ internal sealed class PluginInstallationManager
         var importKey = JsrImportKey(packageName);
         var importPlan = PrepareImport(importKey, spec.SourceUri, previouslyOwned: false);
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(spec.SourceUri)));
-        var importAttempted = false;
         try
         {
-            importAttempted = true;
             ApplyImportPlan(importPlan);
             lockFile.Plugins[id] = new CompatibilityLockedPlugin(
                 id,
@@ -164,7 +175,7 @@ internal sealed class PluginInstallationManager
         }
         catch
         {
-            if (importAttempted) RollbackImportPlan(importPlan);
+            RollbackImportPlan(importPlan);
             throw;
         }
         return new PluginInstallResult(
@@ -175,45 +186,33 @@ internal sealed class PluginInstallationManager
 
     internal async Task<IReadOnlyList<PluginInstallResult>> UpdateAsync(string? pluginId, CancellationToken cancellationToken)
     {
-        var lockFile = LoadLockFile(strict: true);
+        var snapshot = LoadLockFile(strict: true);
         var ids = pluginId is null
-            ? lockFile.Plugins.Keys.OrderBy(static id => id, StringComparer.Ordinal).ToArray()
+            ? snapshot.Plugins.Keys.OrderBy(static id => id, StringComparer.Ordinal).ToArray()
             : [pluginId];
         var results = new List<PluginInstallResult>();
         foreach (var id in ids)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!lockFile.Plugins.TryGetValue(id, out var oldEntry))
+            if (!snapshot.Plugins.TryGetValue(id, out var entry))
                 throw new PluginInstallException($"No installed plugin matches '{id}'.");
-            if (string.Equals(oldEntry.CompatibilityFormat, "registry", StringComparison.Ordinal) ||
-                oldEntry.SourceUri.StartsWith("jsr:", StringComparison.Ordinal))
+            if (string.Equals(entry.CompatibilityFormat, "registry", StringComparison.Ordinal) ||
+                entry.SourceUri.StartsWith("jsr:", StringComparison.Ordinal))
                 throw new PluginInstallException(
                     $"Plugin '{id}' is a registry plugin pinned by exact version; install a new version explicitly.");
-            results.Add(await UpdateOneAsync(lockFile, oldEntry, cancellationToken).ConfigureAwait(false));
+            results.Add(await UpdateOneAsync(entry, cancellationToken).ConfigureAwait(false));
         }
 
         return results;
     }
 
     private async Task<PluginInstallResult> UpdateOneAsync(
-        CompatibilityPluginLockFile lockFile,
-        CompatibilityLockedPlugin oldEntry,
+        CompatibilityLockedPlugin initialEntry,
         CancellationToken cancellationToken)
     {
-        var target = ManagedDirectory(oldEntry.PluginId);
-        PluginDescriptor? oldDescriptor = null;
-        string? oldFingerprint = null;
-        PluginDeclarationReviewItem[] oldItems = [];
-        if (Directory.Exists(target) &&
-            CompatibilityPluginAdapters.TryLoad(
-                target, null, _compatibilityOptions, allowStandalone: true,
-                out _, out oldDescriptor, out _) && oldDescriptor is not null)
-        {
-            oldFingerprint = PluginDeclarationFingerprint.Compute(oldDescriptor);
-            oldItems = PluginDeclarationFingerprint.Describe(oldDescriptor);
-        }
-
-        var spec = SourceFromLockedEntry(oldEntry);
+        var pluginId = initialEntry.PluginId;
+        var target = ManagedDirectory(pluginId);
+        var spec = SourceFromLockedEntry(initialEntry);
         var stagingParent = Path.Combine(_pluginsRoot, ".installing");
         Directory.CreateDirectory(stagingParent);
         var staging = Path.Combine(stagingParent, Guid.NewGuid().ToString("N"));
@@ -224,26 +223,45 @@ internal sealed class PluginInstallationManager
             if (!CompatibilityPluginAdapters.TryLoad(
                     staging, null, _compatibilityOptions, allowStandalone: true,
                     out _, out var newDescriptor, out var error,
-                    identityHint: oldEntry.PluginId) || newDescriptor is null)
+                    identityHint: pluginId) || newDescriptor is null)
                 throw new PluginInstallException($"The updated source is not a valid plugin: {error}");
-            if (!string.Equals(newDescriptor.Id, oldEntry.PluginId, StringComparison.Ordinal))
+            if (!string.Equals(newDescriptor.Id, pluginId, StringComparison.Ordinal))
                 throw new PluginInstallException(
-                    $"The updated source changed plugin id from '{oldEntry.PluginId}' to '{newDescriptor.Id}'.");
+                    $"The updated source changed plugin id from '{pluginId}' to '{newDescriptor.Id}'.");
             var newHash = ComputeContentHash(staging);
+
+            using var writeLock = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
+            var lockFile = LoadLockFile(strict: true);
+            if (!lockFile.Plugins.TryGetValue(pluginId, out var oldEntry))
+                throw new PluginInstallException($"No installed plugin matches '{pluginId}'.");
+            if (!string.Equals(oldEntry.SourceUri, initialEntry.SourceUri, StringComparison.Ordinal) ||
+                !string.Equals(oldEntry.PinnedRef, initialEntry.PinnedRef, StringComparison.Ordinal))
+                throw new PluginInstallException($"Plugin '{pluginId}' changed while it was being updated; retry.");
+
+            PluginDescriptor? oldDescriptor = null;
+            string? oldFingerprint = null;
+            PluginDeclarationReviewItem[] oldItems = [];
+            if (Directory.Exists(target) &&
+                CompatibilityPluginAdapters.TryLoad(
+                    target, null, _compatibilityOptions, allowStandalone: true,
+                    out _, out oldDescriptor, out _) && oldDescriptor is not null)
+            {
+                oldFingerprint = PluginDeclarationFingerprint.Compute(oldDescriptor);
+                oldItems = PluginDeclarationFingerprint.Describe(oldDescriptor);
+            }
+
             if (string.Equals(newHash, oldEntry.ContentHash, StringComparison.Ordinal) &&
                 string.Equals(resolved.Commit, oldEntry.ResolvedCommit, StringComparison.Ordinal) &&
                 string.Equals(spec.PinnedRef, oldEntry.PinnedRef, StringComparison.Ordinal))
             {
                 return new PluginInstallResult(
-                    oldEntry.PluginId,
-                    $"Plugin '{oldEntry.PluginId}' is already up to date.",
+                    pluginId,
+                    $"Plugin '{pluginId}' is already up to date.",
                     Fingerprint: oldFingerprint,
                     Changed: false);
             }
 
-            var newFingerprint = PluginDeclarationFingerprint.Compute(newDescriptor);
-            var diff = DescribeDiff(oldItems, PluginDeclarationFingerprint.Describe(newDescriptor));
-            var importKey = InstalledImportKey(oldEntry.PluginId);
+            var importKey = InstalledImportKey(pluginId);
             var importValue = InstalledImportValue(target);
             var previouslyOwned = oldEntry.ImportOwned != false &&
                                   (oldEntry.ImportKey is null ||
@@ -263,38 +281,43 @@ internal sealed class PluginInstallationManager
                 throw;
             }
 
-            var importAttempted = false;
             try
             {
-                importAttempted = true;
                 ApplyImportPlan(importPlan);
-                lockFile.Plugins[oldEntry.PluginId] = new CompatibilityLockedPlugin(
-                    oldEntry.PluginId,
+                if (!CompatibilityPluginAdapters.TryLoad(
+                        target, null, _compatibilityOptions, allowStandalone: true,
+                        out _, out var installedDescriptor, out var installedError) ||
+                    installedDescriptor is null)
+                    throw new PluginInstallException(
+                        $"The updated plugin could not be loaded: {installedError}");
+                var newFingerprint = PluginDeclarationFingerprint.Compute(installedDescriptor);
+                var diff = DescribeDiff(oldItems, PluginDeclarationFingerprint.Describe(installedDescriptor));
+                lockFile.Plugins[pluginId] = new CompatibilityLockedPlugin(
+                    pluginId,
                     spec.SourceUri,
                     spec.PinnedRef,
                     resolved.Commit,
                     newHash,
-                    newDescriptor.CompatibilityFormat ?? "native",
+                    installedDescriptor.CompatibilityFormat ?? "native",
                     _timeProvider.GetUtcNow(),
                     importPlan.Key)
                 {
                     ImportOwned = importPlan.Owned
                 };
                 SaveLockFile(lockFile);
+                if (Directory.Exists(backup)) TryDeleteDirectory(backup);
+                var changed = !string.Equals(oldFingerprint, newFingerprint, StringComparison.Ordinal);
+                var message = changed
+                    ? $"Updated plugin '{pluginId}'. Declarations changed; it is pending approval until re-approved with %plugin approve {pluginId}."
+                    : $"Updated plugin '{pluginId}'. Declarations are unchanged; existing approval remains valid.";
+                return new PluginInstallResult(pluginId, message, diff, newFingerprint, true);
             }
             catch
             {
-                if (importAttempted) RollbackImportPlan(importPlan);
+                RollbackImportPlan(importPlan);
                 RestorePreviousDirectory(target, backup, hadOld);
                 throw;
             }
-
-            if (Directory.Exists(backup)) TryDeleteDirectory(backup);
-            var changed = !string.Equals(oldFingerprint, newFingerprint, StringComparison.Ordinal);
-            var message = changed
-                ? $"Updated plugin '{oldEntry.PluginId}'. Declarations changed; it is pending approval until re-approved with %plugin approve {oldEntry.PluginId}."
-                : $"Updated plugin '{oldEntry.PluginId}'. Declarations are unchanged; existing approval remains valid.";
-            return new PluginInstallResult(oldEntry.PluginId, message, diff, newFingerprint, true);
         }
         finally
         {
@@ -305,59 +328,157 @@ internal sealed class PluginInstallationManager
 
     internal PluginRemoveResult Remove(string pluginId)
     {
+        using var writeLock = AcquireWriteLock();
         var lockFile = LoadLockFile(strict: true);
-        if (!lockFile.Plugins.Remove(pluginId, out var removed))
+        if (!lockFile.Plugins.TryGetValue(pluginId, out var removed))
             return new PluginRemoveResult(pluginId, $"No installed plugin matches '{pluginId}'.", false);
+
         var target = ManagedDirectory(pluginId);
         var identity = PluginModuleIdentity.ForLocalDirectory(target);
         var isRegistry = !string.IsNullOrEmpty(removed.SourceUri) &&
                          removed.SourceUri.StartsWith("jsr:", StringComparison.Ordinal);
-        if (!isRegistry) TryDeleteDirectory(target);
-        var expectedValue = isRegistry ? removed.SourceUri : InstalledImportValue(target);
-        if (removed.ImportOwned != false)
+        var approvalKeys = new List<string> { identity };
+        if (isRegistry)
         {
-            var keys = new List<string>();
-            if (!string.IsNullOrEmpty(removed.ImportKey))
-            {
-                keys.Add(removed.ImportKey);
-            }
-            else if (isRegistry)
-            {
-                if (ParseSource(removed.SourceUri, null).JsrPackageName is { } packageName)
-                {
-                    keys.Add(JsrImportKey(packageName));
-                    keys.Add(LegacyJsrImportKey(packageName));
-                }
-            }
-            else
-            {
-                keys.Add(InstalledImportKey(pluginId));
-            }
-
-            foreach (var key in keys.Distinct(StringComparer.Ordinal))
-                RemoveManagedImport(key, expectedValue);
+            var spec = ParseSource(removed.SourceUri, null);
+            if (spec.JsrPackageName is { } package && spec.JsrVersion is { } version)
+                approvalKeys.Add(PluginModuleIdentity.ForJsr(package, version));
         }
+
+        var importPlan = PrepareImportRemoval(removed, isRegistry, pluginId, target);
+        PluginApprovalStore? approvals = null;
+        var priorApprovals = new List<(string Key, PluginApprovalRecord Record)>();
         if (_lockFilePath.Length > 0)
         {
-            try
+            approvals = PluginApprovalStore.Load(_pluginApprovalsPath, out _);
+            if (approvals.IsUsable)
             {
-                var approvals = PluginApprovalStore.Load(_pluginApprovalsPath, out _);
-                if (approvals.IsUsable) approvals.Remove(identity);
-                if (!string.IsNullOrEmpty(removed.SourceUri) && removed.SourceUri.StartsWith("jsr:", StringComparison.Ordinal))
+                foreach (var key in approvalKeys)
                 {
-                    var spec = ParseSource(removed.SourceUri, null);
-                    if (spec.JsrPackageName is { } package && spec.JsrVersion is { } version)
-                        approvals.Remove(PluginModuleIdentity.ForJsr(package, version));
+                    if (approvals.TryGet(key, out var record) && record is not null)
+                        priorApprovals.Add((key, record));
                 }
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
-            {
             }
         }
 
-        SaveLockFile(lockFile);
+        var stagingParent = Path.Combine(_pluginsRoot, ".installing");
+        var backup = Path.Combine(stagingParent, Guid.NewGuid().ToString("N") + ".removing");
+        var hadDirectory = !isRegistry && Directory.Exists(target);
+        var directoryMoved = false;
+        var importApplied = false;
+        var removedApprovals = new List<(string Key, PluginApprovalRecord Record)>();
+        try
+        {
+            if (hadDirectory)
+            {
+                Directory.CreateDirectory(stagingParent);
+                Directory.Move(target, backup);
+                directoryMoved = true;
+            }
+
+            if (importPlan.PreparedContent is not null)
+            {
+                importApplied = true;
+                ApplyImportPlan(importPlan);
+            }
+
+            if (approvals is not null && approvals.IsUsable)
+            {
+                foreach (var (key, record) in priorApprovals)
+                {
+                    if (approvals.Remove(key))
+                        removedApprovals.Add((key, record));
+                }
+            }
+
+            lockFile.Plugins.Remove(pluginId);
+            SaveLockFile(lockFile);
+        }
+        catch (Exception exception)
+        {
+            if (approvals is not null && approvals.IsUsable)
+            {
+                for (var index = removedApprovals.Count - 1; index >= 0; index--)
+                {
+                    var (key, record) = removedApprovals[index];
+                    try
+                    {
+                        approvals.Set(key, record);
+                    }
+                    catch (Exception restoreException) when (
+                        restoreException is IOException or UnauthorizedAccessException or InvalidOperationException)
+                    {
+                    }
+                }
+            }
+
+            if (importApplied) RollbackImportPlan(importPlan);
+            if (directoryMoved) RestoreMovedDirectory(target, backup);
+            if (exception is PluginInstallException) throw;
+            throw new PluginInstallException(
+                $"The plugin '{pluginId}' could not be removed: {exception.Message}", exception);
+        }
+
+        if (Directory.Exists(backup)) TryDeleteDirectory(backup);
         return new PluginRemoveResult(pluginId, $"Removed plugin '{pluginId}' and revoked its approval.", true);
     }
+
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProcessWriteLocks =
+        new(StringComparer.Ordinal);
+
+    private sealed class WriteLock(FileStream stream, SemaphoreSlim gate) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            stream.Dispose();
+            gate.Release();
+        }
+    }
+
+    private string LockFilePath => _lockFilePath + ".lock";
+
+    private WriteLock AcquireWriteLock(CancellationToken cancellationToken = default)
+    {
+        var lockPath = LockFilePath;
+        var gate = ProcessWriteLocks.GetOrAdd(lockPath, static _ => new SemaphoreSlim(1, 1));
+        gate.Wait(cancellationToken);
+        try
+        {
+            var directory = Path.GetDirectoryName(lockPath);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var stream = new FileStream(
+                        lockPath,
+                        FileMode.OpenOrCreate,
+                        FileAccess.ReadWrite,
+                        FileShare.None,
+                        bufferSize: 1,
+                        FileOptions.None);
+                    return new WriteLock(stream, gate);
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(25);
+                }
+            }
+        }
+        catch
+        {
+            gate.Release();
+            throw;
+        }
+    }
+
+    private ValueTask<WriteLock> AcquireWriteLockAsync(CancellationToken cancellationToken) =>
+        new(AcquireWriteLock(cancellationToken));
 
     internal CompatibilityPluginLockFile LoadLockFile(bool strict = true)
     {
@@ -390,15 +511,29 @@ internal sealed class PluginInstallationManager
 
     private void SaveLockFile(CompatibilityPluginLockFile lockFile)
     {
-        var directory = Path.GetDirectoryName(_lockFilePath);
-        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-        var temporary = _lockFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var json = JsonSerializer.Serialize(
+            lockFile, CompatibilityJsonContext.Default.CompatibilityPluginLockFile);
         try
         {
-            var json = JsonSerializer.Serialize(
-                lockFile, CompatibilityJsonContext.Default.CompatibilityPluginLockFile);
-            File.WriteAllText(temporary, json);
-            File.Move(temporary, _lockFilePath, overwrite: true);
+            WriteAtomicFile(_lockFilePath, json);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PluginInstallException(
+                $"The plugin lockfile '{_lockFilePath}' could not be written: {exception.Message}",
+                exception);
+        }
+    }
+
+    private static void WriteAtomicFile(string path, string content)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, content);
+            File.Move(temporary, path, overwrite: true);
         }
         finally
         {
@@ -694,12 +829,12 @@ internal sealed class PluginInstallationManager
         if (plan.PreparedContent is null) return;
         try
         {
-            File.WriteAllText(Path.Combine(_pluginsRoot, "deno.json"), plan.PreparedContent);
+            WriteAtomicFile(Path.Combine(_pluginsRoot, "deno.json"), plan.PreparedContent);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             throw new PluginInstallException(
-                $"The plugins deno.json could not be written: {exception.Message}");
+                $"The plugins deno.json could not be written: {exception.Message}", exception);
         }
     }
 
@@ -709,39 +844,93 @@ internal sealed class PluginInstallationManager
         var denoJsonPath = Path.Combine(_pluginsRoot, "deno.json");
         try
         {
+            if (!File.Exists(denoJsonPath)) return;
+            var current = File.ReadAllText(denoJsonPath);
+            if (!string.Equals(current, plan.PreparedContent, StringComparison.Ordinal)) return;
             if (plan.OriginalContent is null)
-            {
-                if (File.Exists(denoJsonPath)) File.Delete(denoJsonPath);
-            }
+                File.Delete(denoJsonPath);
             else
-            {
-                File.WriteAllText(denoJsonPath, plan.OriginalContent);
-            }
+                WriteAtomicFile(denoJsonPath, plan.OriginalContent);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
     }
 
-    private void RemoveManagedImport(string key, string expectedValue)
+    private ImportPlan PrepareImportRemoval(
+        CompatibilityLockedPlugin removed,
+        bool isRegistry,
+        string pluginId,
+        string target)
     {
+        if (removed.ImportOwned == false) return new ImportPlan(string.Empty, false, null, null);
+        var keys = new List<string>();
+        if (!string.IsNullOrEmpty(removed.ImportKey))
+        {
+            keys.Add(removed.ImportKey);
+        }
+        else if (isRegistry)
+        {
+            if (ParseSource(removed.SourceUri, null).JsrPackageName is { } packageName)
+            {
+                keys.Add(JsrImportKey(packageName));
+                keys.Add(LegacyJsrImportKey(packageName));
+            }
+        }
+        else
+        {
+            keys.Add(InstalledImportKey(pluginId));
+        }
+
+        if (keys.Count == 0) return new ImportPlan(string.Empty, false, null, null);
         var denoJsonPath = Path.Combine(_pluginsRoot, "deno.json");
-        if (!File.Exists(denoJsonPath)) return;
+        if (!File.Exists(denoJsonPath)) return new ImportPlan(string.Empty, false, null, null);
+        string original;
         try
         {
-            if (JsonNode.Parse(File.ReadAllText(denoJsonPath)) is not JsonObject root ||
-                root["imports"] is not JsonObject imports) return;
+            original = File.ReadAllText(denoJsonPath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PluginInstallException(
+                $"The plugins deno.json could not be read: {exception.Message}", exception);
+        }
+
+        JsonObject root;
+        try
+        {
+            root = JsonNode.Parse(original) as JsonObject ??
+                   throw new PluginInstallException("The plugins deno.json must contain a JSON object.");
+        }
+        catch (JsonException exception)
+        {
+            throw new PluginInstallException($"The plugins deno.json is invalid: {exception.Message}", exception);
+        }
+
+        if (!root.TryGetPropertyValue("imports", out var importsNode))
+            return new ImportPlan(string.Empty, false, null, null);
+        if (importsNode is not JsonObject imports)
+            throw new PluginInstallException("The plugins deno.json 'imports' must be a JSON object.");
+
+        var expectedValue = isRegistry ? removed.SourceUri : InstalledImportValue(target);
+        var changed = false;
+        foreach (var key in keys.Distinct(StringComparer.Ordinal))
+        {
             if (!imports.TryGetPropertyValue(key, out var value) ||
                 value is not JsonValue scalar ||
                 !scalar.TryGetValue<string>(out var text) ||
                 !string.Equals(text, expectedValue, StringComparison.Ordinal))
-                return;
+                continue;
             imports.Remove(key);
-            File.WriteAllText(denoJsonPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            changed = true;
         }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-        {
-        }
+
+        if (!changed) return new ImportPlan(string.Empty, false, null, null);
+        return new ImportPlan(
+            keys[0],
+            Owned: true,
+            original,
+            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     private static string SourceIdentity(SourceSpec spec)
@@ -832,6 +1021,19 @@ internal sealed class PluginInstallationManager
         }
     }
 
+    private static void RestoreMovedDirectory(string target, string backup)
+    {
+        if (!Directory.Exists(backup)) return;
+        try
+        {
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            Directory.Move(backup, target);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     private static void RestorePreviousDirectory(string target, string backup, bool hadOld)
     {
         if (!hadOld)
@@ -866,7 +1068,8 @@ internal sealed class PluginInstallationManager
         text.Length <= maximum ? text : text[..maximum] + "…";
 }
 
-internal sealed class PluginInstallException(string message) : Exception(message);
+internal sealed class PluginInstallException(string message, Exception? innerException = null)
+    : Exception(message, innerException);
 
 internal static class PluginCli
 {

@@ -713,7 +713,9 @@ internal sealed class ProviderConfigurationService(
                 {
                     if (used.Contains(candidateIndex) ||
                         existing[candidateIndex] is not JsonObject candidate) continue;
-                    var candidateElement = PluginSettingsSchema.ToElement(candidate);
+                    var candidateCopy = (JsonObject)candidate.DeepClone();
+                    ApplySchemaDefaults(candidateCopy, itemSchema);
+                    var candidateElement = PluginSettingsSchema.ToElement(candidateCopy);
                     if (!PluginSettingsMatchIgnoringWriteOnly(candidateElement, itemElement, itemSchema))
                         continue;
                     existingObject = candidate;
@@ -738,8 +740,10 @@ internal sealed class ProviderConfigurationService(
                 {
                     if (used.Contains(candidateIndex) ||
                         existing[candidateIndex] is not JsonArray candidate) continue;
+                    var candidateCopy = (JsonArray)candidate.DeepClone();
+                    ApplySchemaDefaults(candidateCopy, itemSchema);
                     if (!PluginSettingsMatchIgnoringWriteOnly(
-                            PluginSettingsSchema.ToElement(candidate), itemElement, itemSchema))
+                            PluginSettingsSchema.ToElement(candidateCopy), itemElement, itemSchema))
                         continue;
                     existingArray = candidate;
                     used.Add(candidateIndex);

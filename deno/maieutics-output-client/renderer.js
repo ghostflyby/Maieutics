@@ -444,6 +444,7 @@ function render(turn, markdownToHtml = plainMarkdown, t = formatOutputMessage) {
           tools: [],
           reasoning: [],
           subagents: [],
+          continuations: [],
         },
         markdownToHtml,
         t,
@@ -452,6 +453,10 @@ function render(turn, markdownToHtml = plainMarkdown, t = formatOutputMessage) {
       collapsedNode("header", title, turn.error?.message ?? meta.join(" · "), body, "status", t),
     );
     if (turn.nodeId === "header") {
+      const headerContinuations = continuationsHtml(turn.continuations, t);
+      if (headerContinuations) {
+        parts.push(headerContinuations);
+      }
       return parts.join("\n");
     }
   }

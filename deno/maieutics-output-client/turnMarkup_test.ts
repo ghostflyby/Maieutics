@@ -176,3 +176,13 @@ Deno.test("verification continuations render as escaped localized notes", () => 
   assert(html.includes("&lt;verify&gt;") && html.includes("(coverage)"), html);
   assert(!html.includes("<verify>"), html);
 });
+
+Deno.test("full-turn continuation rendering emits one continuation block", () => {
+  const html = render({
+    runId: "run",
+    text: "Final",
+    continuations: [{ attempt: 1, maxContinuations: 2, feedback: "Verify." }],
+  });
+  assertEquals(html.match(/Verification continuation/g)?.length, 1);
+  assertEquals(html.match(/class="continuations"/g)?.length, 1);
+});

@@ -213,3 +213,40 @@ Deno.test("recorded continuations and tool notes surface in snapshot rows", () =
     ),
   );
 });
+
+Deno.test("recorded and output metadata do not duplicate repeated rows", () => {
+  const view = snapshot([{
+    kind: "agent",
+    text: "Question",
+    recorded: {
+      messages: [
+        {
+          role: "continuation",
+          continuationAttempt: 1,
+          continuationMax: 2,
+          parts: [{ kind: "text", text: "Verify." }],
+        },
+        {
+          role: "tool",
+          parts: [{ kind: "tool_result", callId: "c", note: "Removed personal data." }],
+        },
+      ],
+    },
+    output: {
+      runId: "run",
+      text: "Final",
+      tools: [{ tool: "read_file", status: "ok", note: "Removed personal data." }],
+      continuations: [{ attempt: 1, maxContinuations: 2, feedback: "Verify." }],
+    },
+  }]);
+  const page = view.page(0, 12);
+  assertEquals(page.entries.filter((entry) => entry.kind === "continuation").length, 0);
+  assertEquals(
+    page.entries.filter((entry) =>
+      entry.kind === "display" &&
+      entry.preview === "Removed personal data."
+    ).length,
+    0,
+  );
+  assert(page.entries.some((entry) => entry.kind === "message"));
+});

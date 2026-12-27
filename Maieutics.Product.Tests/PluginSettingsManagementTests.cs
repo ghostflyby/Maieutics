@@ -65,6 +65,7 @@ public sealed class PluginSettingsManagementTests
                           "additionalProperties":false,
                           "properties":{
                             "name":{"type":"string"},
+                            "role":{"type":"string","default":"member"},
                             "token":{"type":"string","writeOnly":true}
                           }
                         },

@@ -1132,22 +1132,13 @@ internal sealed record PluginCliInvocation(
             {
                 configurationArguments.Add(argument);
                 if (!argument.Contains('='))
-                {
-                    if (index + 1 >= args.Count ||
-                        args[index + 1].StartsWith("--", StringComparison.Ordinal))
-                        throw new PluginInstallException($"The option '{argument}' requires a value.");
-                    configurationArguments.Add(args[++index]);
-                }
-
+                    configurationArguments.Add(RequireValue(args, ref index, argument));
                 continue;
             }
 
             if (argument == "--ref")
             {
-                if (index + 1 >= args.Count ||
-                    args[index + 1].StartsWith("--", StringComparison.Ordinal))
-                    throw new PluginInstallException("The option '--ref' requires a value.");
-                reference = args[++index];
+                reference = RequireValue(args, ref index, "--ref");
                 referenceCount++;
                 continue;
             }
@@ -1195,6 +1186,16 @@ internal sealed record PluginCliInvocation(
                 return null;
         }
     }
+
+    private static string RequireValue(IReadOnlyList<string> args, ref int index, string option)
+    {
+        if (index + 1 >= args.Count || IsOptionToken(args[index + 1]))
+            throw new PluginInstallException($"The option '{option}' requires a value.");
+        return args[++index];
+    }
+
+    private static bool IsOptionToken(string token) =>
+        token == "-h" || token.StartsWith("--", StringComparison.Ordinal);
 }
 
 internal static class PluginCli

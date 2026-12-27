@@ -1402,7 +1402,11 @@ public sealed class CompatibilityAdapterTests
         Assert.Throws<PluginInstallException>(() =>
             PluginCliInvocation.Parse(["update", "--profile", "--ref=alpha"]));
         Assert.Throws<PluginInstallException>(() =>
+            PluginCliInvocation.Parse(["update", "--profile", "-h"]));
+        Assert.Throws<PluginInstallException>(() =>
             PluginCliInvocation.Parse(["install", "alpha", "--ref", "--ref=main"]));
+        Assert.Throws<PluginInstallException>(() =>
+            PluginCliInvocation.Parse(["install", "alpha", "--ref", "-h"]));
         Assert.Throws<PluginInstallException>(() =>
             PluginCliInvocation.Parse(["install", "alpha", "--Maieutics:Compatibility:MarkdownAssets", "--ref=main"]));
     }

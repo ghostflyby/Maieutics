@@ -247,6 +247,29 @@ public sealed class DenoPermissionBrokerTests
         Assert.True(DenoPermissionResolver.Resolve(policy, "read", "/granted/secret/../key").IsAllowed);
     }
 
+    [Theory(Timeout = 10_000)]
+    [InlineData(true, null, "allow")]
+    [InlineData(false, "permission denied", "deny")]
+    public void BrokerResponsePreservesDecisionOnTheWire(
+        bool allowed,
+        string? reason,
+        string expectedResult)
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        const long id = 4_294_967_297L;
+
+        var decision = new DenoBrokerDecision(allowed, reason);
+        var response = DenoBrokerResponse.ForDecision(id, decision);
+
+        var json = JsonSerializer.SerializeToElement(
+            response,
+            DenoBrokerJsonContext.Default.DenoBrokerResponse);
+
+        Assert.Equal(id, json.GetProperty("id").GetInt64());
+        Assert.Equal(expectedResult, json.GetProperty("result").GetString());
+        Assert.Equal(reason, json.GetProperty("reason").GetString());
+    }
+
     /// <summary>A later registration for the same pid must replace an already-settled slot.
     /// <para>
     /// The broker keys registrations by pid and resolves a connection's policy once, at accept.

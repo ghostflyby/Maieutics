@@ -166,6 +166,89 @@ public sealed class WorkspaceCheckpointTests
         Assert.Equal("one\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.txt"), token));
     }
 
+    [Fact(Timeout = 30_000)]
+    public void CheckpointFileMetadataSurvivesPersistence()
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        using var workspace = TemporaryWorkspace.Create();
+        var root = Path.Combine(workspace.Path, "state");
+        var database = Path.Combine(root, "checkpoints.db");
+        var objects = Path.Combine(root, "objects");
+        Directory.CreateDirectory(root);
+        var session = AgentSessionId.Create();
+        var run = AgentRunId.Create();
+        var manyBefore = string.Concat(Enumerable.Range(0, 450).Select(index => $"before {index:D4}\n"));
+        var manyAfter = string.Concat(Enumerable.Range(0, 450).Select(index => $"after {index:D4}\n"));
+        var longBefore = new string('a', 12_000) + "\n";
+
+        WorkspaceCheckpointCapture Capture(string name, string? before, string after, bool bridged = false) => new(
+            Uri: $"workspace://local/{name}",
+            Path: name,
+            PhysicalPath: Path.Combine(workspace.Path, name),
+            WorkspaceVersion: 7,
+            Bridged: bridged,
+            Before: before is null ? null : Encoding.UTF8.GetBytes(before),
+            After: Encoding.UTF8.GetBytes(after),
+            Reversible: true);
+
+        void AssertMetadata(WorkspaceCheckpointReview review)
+        {
+            var modified = Assert.Single(review.Files, file => file.Path == "modified.txt");
+            Assert.False(modified.Bridged);
+            Assert.NotNull(modified.BeforeSha256);
+            Assert.Equal("before\n", modified.BeforePreview);
+            Assert.Equal("after\n", modified.AfterPreview);
+            Assert.False(modified.DiffTruncated);
+            Assert.False(modified.PreviewTruncated);
+            Assert.True(modified.CanRestore);
+
+            var bridged = Assert.Single(review.Files, file => file.Path == "bridged-new.txt");
+            Assert.True(bridged.Bridged);
+            Assert.Null(bridged.BeforeSha256);
+            Assert.Equal("", bridged.BeforePreview);
+            Assert.Equal("created\n", bridged.AfterPreview);
+            Assert.False(bridged.DiffTruncated);
+            Assert.False(bridged.PreviewTruncated);
+            Assert.True(bridged.CanRestore);
+
+            var many = Assert.Single(review.Files, file => file.Path == "many-lines.txt");
+            Assert.False(many.Bridged);
+            Assert.NotNull(many.BeforeSha256);
+            Assert.True(many.DiffTruncated);
+            Assert.False(many.PreviewTruncated);
+            Assert.True(many.CanRestore);
+
+            var longPreview = Assert.Single(review.Files, file => file.Path == "long-preview.txt");
+            Assert.False(longPreview.Bridged);
+            Assert.NotNull(longPreview.BeforeSha256);
+            Assert.True(longPreview.DiffTruncated);
+            Assert.True(longPreview.PreviewTruncated);
+            Assert.True(longPreview.CanRestore);
+        }
+
+        WorkspaceCheckpointReview active;
+        {
+            var store = new ObjectStore(objects);
+            using var checkpoints = new WorkspaceCheckpointStore(database, store);
+            checkpoints.Capture(session, run, Capture("modified.txt", "before\n", "after\n"));
+            checkpoints.Capture(session, run, Capture("bridged-new.txt", null, "created\n", bridged: true));
+            checkpoints.Capture(session, run, Capture("many-lines.txt", manyBefore, manyAfter));
+            checkpoints.Capture(session, run, Capture("long-preview.txt", longBefore, "short\n"));
+            var summary = Assert.Single(checkpoints.ReadSummaries(session, run));
+            active = Assert.IsType<WorkspaceCheckpointReview>(checkpoints.Read(summary.Id));
+            AssertMetadata(active);
+        }
+
+        {
+            var store = new ObjectStore(objects);
+            using var reopened = new WorkspaceCheckpointStore(database, store);
+            var summary = Assert.Single(reopened.ReadSummaries(session, run));
+            var persisted = Assert.IsType<WorkspaceCheckpointReview>(reopened.Read(summary.Id));
+            AssertMetadata(persisted);
+            Assert.Equal(active.Files.ToArray(), persisted.Files.ToArray());
+        }
+    }
+
     [Fact(Timeout = 120_000)]
     public void PersistedCheckpointsStayBoundedAcrossReopenAndReload()
     {
@@ -325,6 +408,11 @@ public sealed class WorkspaceCheckpointTests
         var incomplete = await Assert.ThrowsAsync<WorkspaceException>(() =>
             edits.RestoreCheckpointAsync(session, checkpoint.Id, checkpoint.Revision, token));
         Assert.Equal("workspace_checkpoint_incomplete", incomplete.Code);
+
+        var review = Assert.IsType<WorkspaceCheckpointReview>(edits.Checkpoints.Read(checkpoint.Id));
+        var file = Assert.Single(review.Files);
+        Assert.False(file.CanRestore);
+        Assert.Null(file.BeforeSha256);
     }
 
     [Fact(Timeout = 30_000)]

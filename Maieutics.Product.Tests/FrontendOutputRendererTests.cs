@@ -742,6 +742,46 @@ public sealed class FrontendOutputRendererTests
             mixed[2]);
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task FragmentRenderRevokesItsGrantAfterSuccess()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        var workspaceRoot = Path.Combine(Path.GetTempPath(), "maieutics-plugin-context");
+        var surface = new FragmentSurface("<template><p>ok</p></template>");
+        var rendered = await new PluginFragmentRenderer(surface, harness.OutputRenderer)
+            .RenderAsync("scope-provider", "card", null, budget.Token, workspaceRoot);
+
+        Assert.Contains("ok", rendered.Html);
+        var acquired = Assert.Single(surface.AcquiredGrants);
+        Assert.Equal(("scope-provider", "card", workspaceRoot), acquired);
+        Assert.Equal(["test-grant"], surface.RevokedGrants);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task FragmentRenderRevokesItsGrantAfterFailure()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        var workspaceRoot = Path.Combine(Path.GetTempPath(), "maieutics-plugin-context");
+        var surface = new FragmentSurface(
+            "<template><p>unused</p></template>",
+            renderId: "invalid/render");
+
+        var failure = await Assert.ThrowsAsync<FrontendFailureException>(() =>
+            new PluginFragmentRenderer(surface, harness.OutputRenderer)
+                .RenderAsync("scope-provider", "card", null, budget.Token, workspaceRoot));
+
+        Assert.Equal("invalid_request", failure.Code);
+        var acquired = Assert.Single(surface.AcquiredGrants);
+        Assert.Equal(("scope-provider", "card", workspaceRoot), acquired);
+        Assert.Equal(["test-grant"], surface.RevokedGrants);
+    }
+
     private sealed class RendererLogger : ILogger<FrontendOutputRenderer>
     {
         internal ConcurrentQueue<(LogLevel Level, string Text)> Records { get; } = new();
@@ -751,8 +791,11 @@ public sealed class FrontendOutputRendererTests
             Records.Enqueue((logLevel, formatter(state, exception)));
     }
 
-    private sealed class FragmentSurface(string source) : IFrontendPluginSurface
+    private sealed class FragmentSurface(string source, string renderId = "test-render") : IFrontendPluginSurface
     {
+        internal List<(string PluginId, string FragmentName, string? WorkspaceRoot)> AcquiredGrants { get; } = [];
+        internal List<string> RevokedGrants { get; } = [];
+
         public FrontendPluginGateway? GetHttpGateway() => null;
 
         public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot) => [];
@@ -761,8 +804,18 @@ public sealed class FrontendOutputRendererTests
             string pluginId,
             string fragmentName,
             string? workspaceRoot,
-            CancellationToken cancellationToken) =>
-            Task.FromResult<FrontendPluginSsrFragmentGrant?>(new FrontendPluginSsrFragmentGrant("test-grant", source, "test-render"));
+            CancellationToken cancellationToken)
+        {
+            AcquiredGrants.Add((pluginId, fragmentName, workspaceRoot));
+            return Task.FromResult<FrontendPluginSsrFragmentGrant?>(
+                new FrontendPluginSsrFragmentGrant("test-grant", source, renderId));
+        }
+
+        public ValueTask RevokeSsrFragmentGrantAsync(string token)
+        {
+            RevokedGrants.Add(token);
+            return ValueTask.CompletedTask;
+        }
 
         public ValueTask PublishUiFormAsync(
             string pluginId,

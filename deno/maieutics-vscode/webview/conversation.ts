@@ -109,61 +109,60 @@ async function mountPresenterComponent(
   },
   signal: AbortSignal,
 ): Promise<() => void> {
-
-      if (!component.pluginId) throw new Error("component_unavailable");
-      const compiled = await session.presenterComponent(
-        component.pluginId,
-        component.presenter,
-        signal,
-      );
-      if (
-        compiled?.version !== 1 || typeof compiled.code !== "string" ||
-        compiled.code.length === 0 || compiled.code.length > 400_000 ||
-        typeof compiled.css !== "string" || compiled.css.length > 48_000
-      ) throw new Error("component_invalid");
-      if (compiled.css.length > 0) {
-        const style = document.createElement("style");
-        style.textContent = compiled.css;
-        const root = mountRoot.getRootNode();
-        if (root instanceof ShadowRoot) root.append(style);
-        else mountRoot.append(style);
-      }
-      const context = Object.freeze({
-        presenter: component.presenter,
-        pluginId: component.pluginId,
-        commId: component.commId,
-        props: component.props,
-      });
-      const dispose = await components.mount(
-        mountRoot,
-        compiled.code,
-        undefined,
-        signal,
-        {
-          sessionId: config.sessionId,
-          context,
-          emitAction: async (actionName, payload) => {
-            const result = await session.pluginAction({
-              pluginId: component.pluginId ?? "",
-              presenterName: component.presenter,
-              ...(component.commId === undefined ? {} : { commId: component.commId }),
-              ...(typeof component.props.transcriptCallId === "string"
-                ? { transcriptCallId: component.props.transcriptCallId }
-                : {}),
-              actionName,
-              payload: payload ?? null,
-            }, signal);
-            if (!result.ok) {
-              throw Object.assign(
-                new Error(result.message ?? result.code ?? "plugin_action_failed"),
-                { code: result.code ?? "plugin_action_failed" },
-              );
-            }
-            return result.value;
-          },
-        },
-      );
-      return () => dispose();
+  if (!component.pluginId) throw new Error("component_unavailable");
+  const compiled = await session.presenterComponent(
+    component.pluginId,
+    component.presenter,
+    signal,
+  );
+  if (
+    compiled?.version !== 1 || typeof compiled.code !== "string" ||
+    compiled.code.length === 0 || compiled.code.length > 400_000 ||
+    typeof compiled.css !== "string" || compiled.css.length > 48_000
+  ) throw new Error("component_invalid");
+  if (compiled.css.length > 0) {
+    const style = document.createElement("style");
+    style.textContent = compiled.css;
+    const root = mountRoot.getRootNode();
+    if (root instanceof ShadowRoot) root.append(style);
+    else mountRoot.append(style);
+  }
+  const context = Object.freeze({
+    presenter: component.presenter,
+    pluginId: component.pluginId,
+    commId: component.commId,
+    props: component.props,
+  });
+  const dispose = await components.mount(
+    mountRoot,
+    compiled.code,
+    undefined,
+    signal,
+    {
+      sessionId: config.sessionId,
+      context,
+      emitAction: async (actionName, payload) => {
+        const result = await session.pluginAction({
+          pluginId: component.pluginId ?? "",
+          presenterName: component.presenter,
+          ...(component.commId === undefined ? {} : { commId: component.commId }),
+          ...(typeof component.props.transcriptCallId === "string"
+            ? { transcriptCallId: component.props.transcriptCallId }
+            : {}),
+          actionName,
+          payload: payload ?? null,
+        }, signal);
+        if (!result.ok) {
+          throw Object.assign(
+            new Error(result.message ?? result.code ?? "plugin_action_failed"),
+            { code: result.code ?? "plugin_action_failed" },
+          );
+        }
+        return result.value;
+      },
+    },
+  );
+  return () => dispose();
 }
 
 const surfaces = createConversationSurfaces(
@@ -444,8 +443,7 @@ async function apply(frame: ViewFrame): Promise<void> {
       mountBlock: surfaces.mountBlock,
       mountPresenterComponent: config.readonly
         ? undefined
-        : (element, component, signal) =>
-          mountPresenterComponent(element, component, signal),
+        : (element, component, signal) => mountPresenterComponent(element, component, signal),
       openBranchActions: config.readonly ? undefined : (target: { runId: string }) => {
         const signal = view?.signal;
         if (signal) void session.branch(target.runId, signal).catch(fail);

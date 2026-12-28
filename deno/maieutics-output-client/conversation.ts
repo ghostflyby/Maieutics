@@ -118,6 +118,13 @@ export function createConversationSurfaces(
         ) return;
         const mountComponent = options.mountComponent;
         const lifetimeSignal = componentsLifetime.signal;
+        for (const [node, dispose] of [...componentDisposers]) {
+          if (node.isConnected) continue;
+          try {
+            dispose();
+          } catch { /* A detached component host still releases its sandbox. */ }
+          componentDisposers.delete(node);
+        }
         for (const placeholder of collectionPlaceholders()) {
           if (
             placeholder.dataset.readonly === "true" || componentDisposers.has(placeholder) ||
@@ -166,7 +173,7 @@ export function createConversationSurfaces(
             mountSignal,
           )).then((dispose) => {
             mountingComponents.delete(placeholder);
-            if (mountSignal.aborted) {
+            if (mountSignal.aborted || !placeholder.isConnected) {
               if (typeof dispose === "function") dispose();
               return;
             }

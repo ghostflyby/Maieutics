@@ -363,7 +363,7 @@ watch(
   { flush: "post" },
 );
 watch(
-  [componentHost, componentMountKey],
+  [componentHost, componentMountKey, () => collapsed.value],
   async ([element, mountKey], _, onCleanup) => {
     const component = componentRef.value;
     const pluginId = componentPluginId.value;
@@ -465,7 +465,7 @@ const measureRef = (element: unknown) => {
     tabindex="-1"
   >
     <header v-if="showHeading" class="mui-block-heading">
-      <h3 v-if="!joinsPreviousTool" class="mui-role">
+      <h3 v-if="!joinsPreviousTool || nativeTool" class="mui-role">
         <template v-if="nativeTool">
           <span
             v-if="presentationBadge"
@@ -577,7 +577,7 @@ const measureRef = (element: unknown) => {
       </template>
       <div v-if="displayBundle" ref="displayHost" class="mui-presentation-display" />
       <div
-        v-if="componentRef && host.mountPresenterComponent"
+        v-if="componentRef && host.mountPresenterComponent && !collapsed"
         ref="componentHost"
         class="mui-presentation-component"
       />

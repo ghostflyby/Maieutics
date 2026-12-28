@@ -60,10 +60,22 @@ internal sealed class FrontendConversationView(
 
     internal void Seed(FrontendTranscript transcript, IReadOnlyDictionary<string, FrontendBranchTarget>? targets = null)
     {
+        Dictionary<(int Turn, string CallId), bool>? approvals = null;
+        if (isComponentApproved is not null)
+        {
+            approvals = [];
+            for (var turnIndex = 0; turnIndex < transcript.Turns.Count; turnIndex++)
+                foreach (var item in transcript.Turns[turnIndex].ToolPresentations)
+                    if (FrontendToolPresentation.Read(item.Presentation) is { Component: { } component } preview &&
+                        !approvals.ContainsKey((turnIndex, item.TranscriptCallId)))
+                        approvals[(turnIndex, item.TranscriptCallId)] =
+                            isComponentApproved(preview.PluginId ?? string.Empty, component.Presenter);
+        }
         lock (_gate)
         {
-            foreach (var turn in transcript.Turns)
+            for (var turnIndex = 0; turnIndex < transcript.Turns.Count; turnIndex++)
             {
+                var turn = transcript.Turns[turnIndex];
                 var presentations = new Dictionary<string, FrontendViewToolPresentation>(StringComparer.Ordinal);
                 foreach (var item in turn.ToolPresentations)
                     if (FrontendToolPresentation.Read(item.Presentation) is { } presentation)
@@ -128,6 +140,10 @@ internal sealed class FrontendConversationView(
                         else if (part.Kind == "tool_result")
                         {
                             var current = ReadTool(id);
+                            var approval = part.CallId is not null && approvals is not null &&
+                                approvals.TryGetValue((turnIndex, part.CallId), out var decision)
+                                ? decision
+                                : (bool?)null;
                             PutToolLocked(id, turn.RunId, current with
                             {
                                 Status = ToolStatus(part.Value),
@@ -137,7 +153,7 @@ internal sealed class FrontendConversationView(
                                     presentations.TryGetValue(part.CallId, out var presentation)
                                         ? presentation
                                         : current.Presentation
-                            }, []);
+                            }, [], approval);
                         }
                     }
                 }
@@ -183,6 +199,7 @@ internal sealed class FrontendConversationView(
 
     internal void Publish(FrontendEventFrame frame, FrontendBranchTarget? target)
     {
+        var frameApproval = ApproveComponent(frame.Presentation);
         lock (_gate)
         {
             // A frame whose runId differs from the active run belongs to a child run spawned
@@ -229,7 +246,7 @@ internal sealed class FrontendConversationView(
                     PutToolLocked(toolId, run, new FrontendViewTool(frame.CallId ?? "", frame.Tool ?? "tool", "running", frame.Arguments)
                     {
                         Presentation = FrontendToolPresentation.Normalize(frame.Presentation)
-                    }, operations);
+                    }, operations, frameApproval);
                     if (_byId.TryGetValue(toolId, out var started)) started.TranscriptCallId = frame.TranscriptCallId;
                     break;
                 case "tool.finished":
@@ -243,7 +260,7 @@ internal sealed class FrontendConversationView(
                         Result = frame.Result,
                         Note = frame.Note,
                         Presentation = finishedPresentation
-                    }, operations);
+                    }, operations, frame.Presentation is null ? null : frameApproval);
                     if (_byId.TryGetValue(toolId, out var finishedRow) &&
                         frame.TranscriptCallId is { } finishedCallId)
                         finishedRow.TranscriptCallId = finishedCallId;
@@ -256,7 +273,7 @@ internal sealed class FrontendConversationView(
                     PutToolLocked(toolId, run, existing with
                     {
                         Presentation = FrontendToolPresentation.Normalize(frame.Presentation) ?? existing.Presentation
-                    }, operations);
+                    }, operations, frame.Presentation is null ? null : frameApproval);
                     if (_byId.TryGetValue(toolId, out var presentedRow) &&
                         frame.TranscriptCallId is { } presentedCallId)
                         presentedRow.TranscriptCallId = presentedCallId;
@@ -675,11 +692,20 @@ internal sealed class FrontendConversationView(
         _byId.GetValueOrDefault(id)?.Presentation?.Value?.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool)
         ?? new FrontendViewTool(id, "tool", "running");
 
-    private void PutToolLocked(string id, string run, FrontendViewTool tool, List<FrontendViewOperation> operations)
+    private bool? ApproveComponent(FrontendViewToolPresentation? presentation) =>
+        isComponentApproved is null || presentation?.Component is not { } component
+            ? null
+            : isComponentApproved(presentation.PluginId ?? string.Empty, component.Presenter);
+
+    private void PutToolLocked(
+        string id,
+        string run,
+        FrontendViewTool tool,
+        List<FrontendViewOperation> operations,
+        bool? componentApproved = null)
     {
-        if (tool.Presentation is { Component: { } component } presentation &&
-            isComponentApproved is not null &&
-            !isComponentApproved(presentation.PluginId ?? string.Empty, component.Presenter))
+        if (componentApproved == false &&
+            tool.Presentation is { Component: { } } presentation)
             tool = tool with { Presentation = presentation with { Component = null } };
         // A truncated row has discarded its structured identity; only seal its retained preview.
         if (_byId.TryGetValue(id, out var row) && row.Truncated)

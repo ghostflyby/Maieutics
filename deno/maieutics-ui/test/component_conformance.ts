@@ -1146,16 +1146,6 @@ async function checkToolPresentations(artifact: Artifact): Promise<void> {
       () => !!root.querySelector('[data-entry-id="presentation-tool"] .mui-presentation'),
       "native tool presentation row did not load",
     );
-    await waitFor(
-      () =>
-        !!root.querySelector<HTMLElement>(".mui-presentation-component-isolation")
-          ?.shadowRoot?.querySelector("button"),
-      "native tool presentation did not mount its component",
-    );
-    await waitFor(
-      () => renderedText.includes("**important**"),
-      "native tool presentation did not render its markdown block",
-    );
     const row = root.querySelector<HTMLElement>('[data-entry-id="presentation-tool"]');
     assert(row, "presentation tool row is missing");
     const expand = row.querySelector<HTMLButtonElement>(".mui-expand");
@@ -1165,10 +1155,21 @@ async function checkToolPresentations(artifact: Artifact): Promise<void> {
       "none",
       "collapsed native presentation exposed its body",
     );
+    equal(mounted.length, 0, "a collapsed native presentation mounted its component worker");
     expand.click();
     await waitFor(
       () => row.querySelector<HTMLElement>(".mui-presentation")?.style.display !== "none",
       "expanding the native presentation did not reveal its body",
+    );
+    await waitFor(
+      () =>
+        !!root.querySelector<HTMLElement>(".mui-presentation-component-isolation")
+          ?.shadowRoot?.querySelector("button"),
+      "native tool presentation did not mount its component",
+    );
+    await waitFor(
+      () => renderedText.includes("**important**"),
+      "native tool presentation did not render its markdown block",
     );
     equal(
       row.querySelector(".mui-presentation-summary")?.textContent,

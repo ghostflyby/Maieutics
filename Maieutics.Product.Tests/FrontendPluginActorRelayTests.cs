@@ -546,6 +546,9 @@ public sealed class FrontendPluginActorRelayTests
     [Fact(Timeout = 60_000)]
     public async Task Relay_EndToEnd_WithRealDenoPluginHost_ForwardsBinaryActorFrames_AndTearsDownOnRevocation()
     {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The real Deno plugin host attaches over the Unix-socket control test harness.");
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(50));
 

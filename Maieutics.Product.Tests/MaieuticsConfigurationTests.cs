@@ -1736,6 +1736,7 @@ public sealed class MaieuticsConfigurationTests
         {
             var configuration = host.Services.GetRequiredService<IConfiguration>();
             var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+            await runtime.WaitForReloadCompletionAsync(0, deadline.Token);
             var initial = runtime.ResolvePluginSettings("reload-plugin", schema);
             Assert.NotNull(initial);
             Assert.Equal("stable", initial.Value.GetProperty("mode").GetString());

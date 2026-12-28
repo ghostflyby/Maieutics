@@ -63,11 +63,11 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
         PluginHostManager pluginHosts,
         TimeProvider timeProvider,
         ILogger<FrontendPluginActorRelay> logger,
-        int maxRelaysPerPlugin = DefaultMaxRelaysPerPlugin,
-        int maxRelaysGlobal = DefaultMaxRelaysGlobal,
-        int maxFrameBytes = DefaultMaxFrameBytes,
-        int maxMessagesPerSecond = DefaultMaxMessagesPerSecond,
-        int outboundQueueCapacity = DefaultOutboundQueueCapacity)
+        int maxRelaysPerPlugin,
+        int maxRelaysGlobal,
+        int maxFrameBytes,
+        int maxMessagesPerSecond,
+        int outboundQueueCapacity)
     {
         ArgumentNullException.ThrowIfNull(pluginHosts);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -209,69 +209,21 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
         string relayId,
         CancellationToken requestAborted)
     {
-        using var downlinkCts = CancellationTokenSource.CreateLinkedTokenSource(
+        using var session = new RelaySessionControl(
             requestAborted,
             _lifetime.Token,
-            target.HostLifetime);
+            target.HostLifetime,
+            _outboundQueueCapacity,
+            _maxFrameBytes);
         using var uplinkCts = CancellationTokenSource.CreateLinkedTokenSource(
             requestAborted,
             _lifetime.Token,
             target.HostLifetime);
-        // BoundedChannelFullMode.Wait makes non-blocking TryWrite return false on saturation
-        // so protocol backpressure closes the connection with PolicyViolation instead of dropping frames.
-        var outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(_outboundQueueCapacity)
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.Wait
-        });
-
-        var closeState = new RelayCloseState();
-        var hostNotifiedClose = 0;
-        var stopSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        void TriggerStop(WebSocketCloseStatus status, string reason, bool fromHost = false)
-        {
-            if (fromHost) Interlocked.Exchange(ref hostNotifiedClose, 1);
-            closeState.TrySet(status, reason);
-            outbound.Writer.TryComplete();
-            stopSignal.TrySetResult();
-            try
-            {
-                downlinkCts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        }
 
         using var registration = target.Host.RegisterRelaySession(
             target,
             relayId,
-            (header, payload) =>
-            {
-                if (header.Type == ActorWireProtocol.RelayCloseType)
-                {
-                    var status = header.Code is "actor_not_found" or "actor_forbidden" or "relay_protocol_error"
-                        ? WebSocketCloseStatus.PolicyViolation
-                        : WebSocketCloseStatus.NormalClosure;
-                    var reason = SanitizeCloseDescription(header.Message ?? header.Code ?? "Actor relay closed.");
-                    TriggerStop(status, reason, fromHost: true);
-                    return;
-                }
-
-                if (header.Type != ActorWireProtocol.RelayFrameType) return;
-                if (payload.Length > _maxFrameBytes)
-                {
-                    TriggerStop(WebSocketCloseStatus.MessageTooBig, "Relay frame exceeds maximum size.");
-                    return;
-                }
-
-                if (!outbound.Writer.TryWrite(payload))
-                {
-                    TriggerStop(WebSocketCloseStatus.PolicyViolation, "Relay outbound backpressure exceeded.");
-                }
-            });
+            session.HandleHostFrame);
 
         if (registration is null)
         {
@@ -292,7 +244,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
                 Actor: target.ActorExportName,
                 RelayId: relayId),
             ReadOnlySpan<byte>.Empty,
-            downlinkCts.Token).ConfigureAwait(false);
+            session.DownlinkToken).ConfigureAwait(false);
 
         if (!opened)
         {
@@ -303,31 +255,24 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
             return;
         }
 
-        var revocationWatcher = WatchRevocationAsync(registration.Revoked, TriggerStop, downlinkCts.Token);
-        var downlink = WriteOutboundAsync(socket, outbound.Reader, TriggerStop, downlinkCts.Token);
-        var uplink = ReadInboundAsync(socket, target, relayId, TriggerStop, uplinkCts.Token);
+        var revocationWatcher = WatchRevocationAsync(registration.Revoked, session.TriggerStop, session.DownlinkToken);
+        var downlink = WriteOutboundAsync(socket, session.OutboundReader, session.TriggerStop, session.DownlinkToken);
+        var uplink = ReadInboundAsync(socket, target, relayId, session.TriggerStop, uplinkCts.Token);
 
         try
         {
-            await Task.WhenAny(downlink, uplink, revocationWatcher, stopSignal.Task).ConfigureAwait(false);
+            await Task.WhenAny(downlink, uplink, revocationWatcher, session.Stopped).ConfigureAwait(false);
         }
         finally
         {
-            outbound.Writer.TryComplete();
-            try
-            {
-                await downlinkCts.CancelAsync().ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException)
-            {
-            }
+            await session.StopDownlinkAsync().ConfigureAwait(false);
 
             await ObserveSafelyAsync(downlink).ConfigureAwait(false);
             await ObserveSafelyAsync(revocationWatcher).ConfigureAwait(false);
 
             // Send host close notification immediately so the plugin worker releases its port
             // without waiting for the frontend's WebSocket close handshake.
-            if (Interlocked.Exchange(ref hostNotifiedClose, 1) == 0)
+            if (session.TryClaimHostCloseNotification())
             {
                 using var notifyCts = new CancellationTokenSource(HostCloseNotifyTimeout);
                 try
@@ -341,7 +286,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
                             ExportName: target.WorkerExportName,
                             RelayId: relayId,
                             Code: "relay_closed",
-                            Message: closeState.Reason),
+                            Message: session.CloseReason),
                         ReadOnlySpan<byte>.Empty,
                         notifyCts.Token).ConfigureAwait(false);
                 }
@@ -354,7 +299,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
             // Write the WebSocket close frame before scheduling uplink cancellation,
             // because canceling ManagedWebSocket.ReceiveAsync immediately aborts the TCP
             // socket with RST and can race ahead of the unread close frame.
-            await CloseSocketSafelyAsync(socket, closeState.Status, closeState.Reason).ConfigureAwait(false);
+            await CloseSocketSafelyAsync(socket, session.CloseStatus, session.CloseReason).ConfigureAwait(false);
 
             if (!uplink.IsCompleted)
             {
@@ -563,7 +508,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
         }
     }
 
-    private static async Task ObserveSafelyAsync(Task task)
+    private async Task ObserveSafelyAsync(Task task)
     {
         try
         {
@@ -572,8 +517,9 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
         catch (OperationCanceledException)
         {
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            _logger.LogDebug(exception, "Frontend plugin actor relay pump exited with an error.");
         }
     }
 
@@ -592,6 +538,102 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(value)) return "Relay closed.";
         var clean = value.Replace('\r', ' ').Replace('\n', ' ').Trim();
         return clean.Length <= 120 ? clean : clean[..120];
+    }
+
+    private sealed class RelaySessionControl : IDisposable
+    {
+        private readonly CancellationTokenSource _downlinkCts;
+        private readonly Channel<byte[]> _outbound;
+        private readonly int _maxFrameBytes;
+        private readonly RelayCloseState _closeState = new();
+        private readonly TaskCompletionSource _stopSignal =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _hostNotifiedClose;
+
+        internal RelaySessionControl(
+            CancellationToken requestAborted,
+            CancellationToken relayLifetime,
+            CancellationToken hostLifetime,
+            int outboundQueueCapacity,
+            int maxFrameBytes)
+        {
+            _downlinkCts = CancellationTokenSource.CreateLinkedTokenSource(
+                requestAborted,
+                relayLifetime,
+                hostLifetime);
+            // BoundedChannelFullMode.Wait makes non-blocking TryWrite return false on saturation
+            // so protocol backpressure closes the connection with PolicyViolation instead of dropping frames.
+            _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(outboundQueueCapacity)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.Wait
+            });
+            _maxFrameBytes = maxFrameBytes;
+        }
+
+        internal CancellationToken DownlinkToken => _downlinkCts.Token;
+        internal ChannelReader<byte[]> OutboundReader => _outbound.Reader;
+        internal Task Stopped => _stopSignal.Task;
+        internal WebSocketCloseStatus CloseStatus => _closeState.Status;
+        internal string CloseReason => _closeState.Reason;
+
+        internal bool TryClaimHostCloseNotification() =>
+            Interlocked.Exchange(ref _hostNotifiedClose, 1) == 0;
+
+        internal void TriggerStop(WebSocketCloseStatus status, string reason, bool fromHost = false)
+        {
+            if (fromHost) Interlocked.Exchange(ref _hostNotifiedClose, 1);
+            _closeState.TrySet(status, reason);
+            _outbound.Writer.TryComplete();
+            _stopSignal.TrySetResult();
+            try
+            {
+                _downlinkCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        internal void HandleHostFrame(ActorWireHeader header, byte[] payload)
+        {
+            if (header.Type == ActorWireProtocol.RelayCloseType)
+            {
+                var status = header.Code is "actor_not_found" or "actor_forbidden" or "relay_protocol_error"
+                    ? WebSocketCloseStatus.PolicyViolation
+                    : WebSocketCloseStatus.NormalClosure;
+                var reason = SanitizeCloseDescription(header.Message ?? header.Code ?? "Actor relay closed.");
+                TriggerStop(status, reason, fromHost: true);
+                return;
+            }
+
+            if (header.Type != ActorWireProtocol.RelayFrameType) return;
+            if (payload.Length > _maxFrameBytes)
+            {
+                TriggerStop(WebSocketCloseStatus.MessageTooBig, "Relay frame exceeds maximum size.");
+                return;
+            }
+
+            if (!_outbound.Writer.TryWrite(payload))
+            {
+                TriggerStop(WebSocketCloseStatus.PolicyViolation, "Relay outbound backpressure exceeded.");
+            }
+        }
+
+        internal async Task StopDownlinkAsync()
+        {
+            _outbound.Writer.TryComplete();
+            try
+            {
+                await _downlinkCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void Dispose() => _downlinkCts.Dispose();
     }
 
     private sealed class RelayCloseState

@@ -7,14 +7,12 @@ using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Control;
-using Maieutics.DenoExecution;
 using Maieutics.DenoRepl;
 using Maieutics.Frontend;
 using Maieutics.Plugins;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -187,17 +185,16 @@ public sealed class FrontendPluginActorRelayTests
             deadline.Token);
 
         // 1. Unauthenticated request is rejected with 401
-        using (var http = new HttpClient { BaseAddress = new Uri(fixture.FrontendBaseUrl) })
+        using (var unauthorized = await fixture.HttpClient.GetAsync("/v1/plugins/demo/actors/math/ws", deadline.Token))
         {
-            var unauthorized = await http.GetAsync("/v1/plugins/demo/actors/math/ws", deadline.Token);
             Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
         }
 
         // 2. Authenticated non-WebSocket request returns 400
-        using (var http = new HttpClient { BaseAddress = new Uri(fixture.FrontendBaseUrl) })
+        using (var request = new HttpRequestMessage(HttpMethod.Get, "/v1/plugins/demo/actors/math/ws"))
         {
-            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
-            var badReq = await http.GetAsync("/v1/plugins/demo/actors/math/ws", deadline.Token);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+            using var badReq = await fixture.HttpClient.SendAsync(request, deadline.Token);
             Assert.Equal(HttpStatusCode.BadRequest, badReq.StatusCode);
         }
 
@@ -270,7 +267,7 @@ public sealed class FrontendPluginActorRelayTests
             for (var i = 0; i < 4; i++)
             {
                 await rateClient.SendAsync(
-                    new byte[] { (byte)i },
+                    new[] { (byte)i },
                     WebSocketMessageType.Binary,
                     true,
                     deadline.Token);
@@ -455,10 +452,10 @@ public sealed class FrontendPluginActorRelayTests
 
         await fixture.ApprovePluginAsync("demo", deadline.Token);
 
-        using var http = new HttpClient { BaseAddress = new Uri(fixture.FrontendBaseUrl) };
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
-        using var response = await http.GetAsync(
-            "/v1/plugins/demo/page-lease",
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/v1/plugins/demo/page-lease");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        using var response = await fixture.HttpClient.SendAsync(
+            request,
             HttpCompletionOption.ResponseHeadersRead,
             deadline.Token);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -763,6 +760,7 @@ public sealed class FrontendPluginActorRelayTests
         private readonly Channel<(ActorWireHeader Header, byte[] Payload)> _hostReceived;
         private readonly Task _hostReceiveLoop;
         private readonly Task _attachTask;
+        private readonly HttpClient _httpClient;
         private readonly CancellationTokenSource _hostCts = new();
         private readonly string _pluginsRoot;
         private readonly string _dataRoot;
@@ -796,11 +794,14 @@ public sealed class FrontendPluginActorRelayTests
             _hostReceived = hostReceived;
             _hostReceiveLoop = hostReceiveLoop;
             _attachTask = attachTask;
+            _httpClient = new HttpClient { BaseAddress = new Uri(frontendBaseUrl) };
             FrontendBaseUrl = frontendBaseUrl;
             Token = token;
             _pluginsRoot = pluginsRoot;
             _dataRoot = dataRoot;
         }
+
+        internal HttpClient HttpClient => _httpClient;
 
         internal FrontendPluginActorRelay Relay => _relay;
 
@@ -899,7 +900,7 @@ public sealed class FrontendPluginActorRelayTests
             var controlApp = controlBuilder.Build();
             controlApp.UseWebSockets();
             var hostCts = new CancellationTokenSource();
-            controlApp.Map("/attach", async (HttpContext ctx) =>
+            controlApp.Map("/attach", async ctx =>
             {
                 using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
                 var attached = manager.AttachHostAsync(ws, hostCts.Token);
@@ -1008,12 +1009,28 @@ public sealed class FrontendPluginActorRelayTests
                 if (_fakeHostSocket.State == WebSocketState.Open)
                     await _fakeHostSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
             }
-            catch
+            catch (Exception exception) when (
+                exception is OperationCanceledException or WebSocketException or ObjectDisposedException or InvalidOperationException)
             {
             }
             _fakeHostSocket.Dispose();
-            try { await _hostReceiveLoop; } catch { }
-            try { await _attachTask; } catch { }
+            try
+            {
+                await _hostReceiveLoop;
+            }
+            catch (Exception exception) when (
+                exception is OperationCanceledException or WebSocketException or ObjectDisposedException)
+            {
+            }
+            try
+            {
+                await _attachTask;
+            }
+            catch (Exception exception) when (
+                exception is OperationCanceledException or WebSocketException or ObjectDisposedException)
+            {
+            }
+            _httpClient.Dispose();
             await _relay.DisposeAsync();
             await _frontendHost.DisposeAsync();
             await _frontendApp.StopAsync(CancellationToken.None);

@@ -581,7 +581,9 @@ const measureRef = (element: unknown) => {
         ref="componentHost"
         class="mui-presentation-component"
       />
-      <p v-else-if="componentRef" class="mui-note">{{ localize(messages.presentationReadonly) }}</p>
+      <p v-else-if="componentRef && !host.mountPresenterComponent" class="mui-note">
+        {{ localize(messages.presentationReadonly) }}
+      </p>
       <details class="mui-presentation-raw">
         <summary>{{ localize(messages.presentationRawJson) }}</summary>
         <pre>{{ presentationRawJson }}</pre>

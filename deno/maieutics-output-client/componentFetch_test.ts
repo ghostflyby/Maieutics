@@ -531,3 +531,112 @@ Deno.test("componentFetch releases host concurrency slots when cancelled before 
     await Promise.allSettled([workerConn.completion, hostConn.completion]);
   }
 });
+
+Deno.test("componentFetch rejects with abort reason instead of truncated EOF when cancelled mid-stream", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const lifetime = new AbortController();
+  const hostTraffic = createComponentTrafficBudget();
+  const workerTraffic = createComponentTrafficBudget();
+  const firstChunkSize = 480 * 1024;
+  const secondPullStarted = Promise.withResolvers<void>();
+  const upstreamCancelled = Promise.withResolvers<void>();
+
+  const http: PluginHttpClient = {
+    fetch(path) {
+      if (path === "/mid-abort") {
+        let pulls = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            pulls++;
+            if (pulls === 1) {
+              const first = new Uint8Array(firstChunkSize);
+              first.fill(0x55);
+              controller.enqueue(first);
+              return;
+            }
+            secondPullStarted.resolve();
+            // Keep the second pull pending until cancellation tears down the upstream stream.
+            await upstreamCancelled.promise;
+          },
+          cancel() {
+            upstreamCancelled.resolve();
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "application/octet-stream" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(`ok:${path}`, {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        }),
+      );
+    },
+    install() {},
+    dispose() {},
+  };
+
+  const hostTransport = fromMessagePort(port1, { peerLimits: COMPONENT_PEER_LIMITS });
+  const workerTransport = fromMessagePort(port2, { peerLimits: COMPONENT_PEER_LIMITS });
+  const hostConn = createActorConnection<Record<string, never>>(hostTransport, {
+    actors: { host: { fetch: serveComponentFetch(http, lifetime.signal, hostTraffic) } },
+    signal: lifetime.signal,
+  });
+  const workerConn = createActorConnection<FetchHostRpc>(workerTransport, {
+    signal: lifetime.signal,
+  });
+
+  try {
+    await Promise.all([hostConn.ready, workerConn.ready]);
+    const hostActor = workerConn.actor("host");
+    const fetchFn = componentFetch(
+      (req, sig) => hostActor.fetch(req, sig),
+      lifetime.signal,
+      workerTraffic,
+    );
+
+    const abortController = new AbortController();
+    const response = await fetchFn("/mid-abort", { signal: abortController.signal });
+    assertEquals(response.status, 200);
+
+    const bodyPromise = response.arrayBuffer();
+    await secondPullStarted.promise;
+
+    const abortReason = new DOMException("mid-stream abort", "AbortError");
+    abortController.abort(abortReason);
+
+    let caught: unknown;
+    try {
+      await bodyPromise;
+    } catch (error) {
+      caught = error;
+    }
+    assertEquals(caught, abortReason);
+
+    // Upstream reader must be cancelled and host concurrency slots must all be available.
+    await upstreamCancelled.promise;
+    const followUps = await Promise.all(
+      [1, 2, 3, 4].map(async (i) => {
+        const res = await fetchFn(`/after-mid-abort-${i}`);
+        assertEquals(res.status, 200);
+        return await res.text();
+      }),
+    );
+    assertEquals(followUps, [
+      "ok:/after-mid-abort-1",
+      "ok:/after-mid-abort-2",
+      "ok:/after-mid-abort-3",
+      "ok:/after-mid-abort-4",
+    ]);
+  } finally {
+    upstreamCancelled.resolve();
+    lifetime.abort();
+    workerConn.close();
+    hostConn.close();
+    await Promise.allSettled([workerConn.completion, hostConn.completion]);
+  }
+});

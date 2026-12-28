@@ -24,6 +24,7 @@ async function readStreamedBody(
       signal.throwIfAborted();
       await traffic.consume(1, signal);
       const next = await iterator.next();
+      signal.throwIfAborted();
       if (next.done) break;
       if (!(next.value instanceof Uint8Array)) {
         throw new Error("invalid_component_request");
@@ -124,6 +125,7 @@ export function componentFetch(
         try {
           await traffic.consume(1, requestScope.signal);
           const next = await iterator.next();
+          requestScope.signal.throwIfAborted();
           if (next.done) {
             await closeStream(false);
             controller.close();

@@ -107,7 +107,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 plugins is null
                     ? null
                     : (pluginId, presenter) =>
-                        plugins.IsActiveComponentPresenter(pluginId, presenter, workspaceRoot));
+                        plugins.IsActiveComponentPresenter(pluginId, presenter, workspaceRoot),
+                plugins is null ? null : () => plugins.GenerationEpoch);
             candidate.Seed(FrontendTranscriptMapper.ToTranscript(snapshot), targets);
 
             lock (_viewsGate)

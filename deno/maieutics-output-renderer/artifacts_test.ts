@@ -12,6 +12,23 @@ Deno.test("approved artifact replacements substitute fence blocks without parsin
   assertStringIncludes(output.html, "After");
 });
 
+Deno.test("scripted assistant markdown applies approved artifact replacements", async () => {
+  using renderer = await createOutputRenderer();
+  const source =
+    "```maieutics-artifact-a0\n```\n\n<script setup>\nconst value = 1;\n</script>\n\n<p>{{ value }}</p>";
+  const output = await renderer.renderAssistant(
+    "artifact-script-test",
+    source,
+    undefined,
+    undefined,
+    undefined,
+    [{ key: "a0", html: '<div class="maieutics-artifact"><svg><rect /></svg></div>' }],
+  );
+  assertStringIncludes(output.html, "maieutics-artifact");
+  assertStringIncludes(output.html, "<rect");
+  assertStringIncludes(output.html, "1");
+});
+
 Deno.test("nested framework components may import the narrow SDK UI reactive subset", async () => {
   using renderer = await createOutputRenderer();
   const output = await renderer.renderVue(

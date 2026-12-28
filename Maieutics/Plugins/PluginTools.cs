@@ -778,6 +778,7 @@ internal sealed class PluginToolCoordinator(
 
     private readonly HashSet<(string PluginId, string ExportName)> _pending = new(new KeyComparer());
     private readonly HashSet<(string PluginId, string ExportName)> _retryPending = new(new KeyComparer());
+    private readonly HashSet<string> _pluginsWithToolExports = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _lifetime = new();
 
     /// <summary>The token of the currently valid describe generation. A reset cancels it so
@@ -817,11 +818,13 @@ internal sealed class PluginToolCoordinator(
             if (Volatile.Read(ref _disposed) != 0) return;
 
             var current = new HashSet<(string, string)>(new KeyComparer());
+            _pluginsWithToolExports.Clear();
             foreach (var registration in registrations)
             {
                 if (!string.Equals(registration.ExtensionPoint, ReplExtensionPointName.Tool, StringComparison.Ordinal))
                     continue;
                 current.Add((registration.PluginId, registration.ExportName));
+                _pluginsWithToolExports.Add(registration.PluginId);
             }
 
             foreach (var key in _definitions.Keys.Where(key => !current.Contains(key)).ToArray())
@@ -855,6 +858,7 @@ internal sealed class PluginToolCoordinator(
             _definitions.Clear();
             _pending.Clear();
             _retryPending.Clear();
+            _pluginsWithToolExports.Clear();
             abandoned = _passes;
             _passes = new CancellationTokenSource();
             _retiredPasses.Add(abandoned);
@@ -894,6 +898,14 @@ internal sealed class PluginToolCoordinator(
         {
             return _definitions.Values.Any(definition =>
                 string.Equals(definition.PluginId, pluginId, StringComparison.Ordinal));
+        }
+    }
+
+    internal bool HasToolExports(string pluginId)
+    {
+        lock (_gate)
+        {
+            return _pluginsWithToolExports.Contains(pluginId);
         }
     }
 

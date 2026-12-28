@@ -314,7 +314,12 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         ...(template ? { expressions: template.expressions } : {}),
       };
     };
-    const prepareVueMarkdown = async (documentId: string, source: string, signal?: AbortSignal) => {
+    const prepareVueMarkdown = async (
+      documentId: string,
+      source: string,
+      signal?: AbortSignal,
+      artifacts?: readonly ArtifactReplacement[],
+    ) => {
       await prepareFences(source, signal);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -325,8 +330,14 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         diagnostics?: RenderDiagnostic[];
         unsealedFrontmatter?: boolean;
         frontmatter?: Record<string, unknown>;
+        artifacts?: ReadonlyMap<string, string>;
         sfcBlocks?: { scripts: { content: string }[]; styles: { content: string }[] };
-      } = { documentId };
+      } = {
+        documentId,
+        ...(artifacts === undefined
+          ? {}
+          : { artifacts: new Map(artifacts.map((item) => [item.key, item.html])) }),
+      };
       const body = vueMd.render(source, env);
       if (body.length > MaximumHtmlCharacters) throw new OutputRenderingError("output_too_large");
       return {
@@ -371,6 +382,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       frontmatter?: Record<string, unknown>,
       diagnostics?: RenderDiagnostic[],
       scriptLine?: number,
+      artifacts?: readonly ArtifactReplacement[],
     ): Promise<RenderedOutput> => {
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -378,7 +390,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         throw new VueComponentError("invalid_component");
       }
       const markdown = format === "markdown" && prepared === undefined
-        ? await prepareVueMarkdown(documentId, source, signal)
+        ? await prepareVueMarkdown(documentId, source, signal, artifacts)
         : undefined;
       const sfc = prepared ?? markdown?.source ?? source;
       const component = compileLocated(
@@ -444,9 +456,11 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
             let component: CompiledVueComponent | undefined;
             let diagnostics: RenderDiagnostic[] | undefined;
             try {
-              const prepared = await prepareVueMarkdown(documentId, candidate, signal);
+              const prepared = await prepareVueMarkdown(documentId, candidate, signal, artifacts);
               diagnostics = prepared.diagnostics;
-              if (!prepared.scripted) return await render(documentId, source, signal);
+              if (!prepared.scripted) {
+                return await render(documentId, source, signal, undefined, artifacts);
+              }
               if (prepared.unsealedFrontmatter) {
                 throw new VueComponentError("invalid_component");
               }
@@ -499,7 +513,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         if (!/<script(?:\s|>)/i.test(source)) {
           return await render(documentId, source, signal, undefined, artifacts);
         }
-        const prepared = await prepareVueMarkdown(documentId, source, signal);
+        const prepared = await prepareVueMarkdown(documentId, source, signal, artifacts);
         if (prepared.unsealedFrontmatter) throw new OutputRenderingError("invalid_frontmatter");
         return prepared.scripted
           ? await renderVue(
@@ -513,6 +527,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
             prepared.frontmatter,
             prepared.diagnostics,
             prepared.scriptLine,
+            artifacts,
           )
           : await render(documentId, source, signal, undefined, artifacts);
       },

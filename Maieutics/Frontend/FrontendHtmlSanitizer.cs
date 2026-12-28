@@ -46,13 +46,19 @@ internal static class FrontendHtmlSanitizer
 
     private static readonly HashSet<string> DangerousRawTextTags = new(StringComparer.OrdinalIgnoreCase)
     {
-        "script", "style", "iframe", "object", "embed", "template", "noscript", "textarea", "title"
+        "script", "style", "iframe", "object", "embed", "template", "noscript", "textarea"
+    };
+
+    private static readonly HashSet<string> VoidTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "br", "col", "hr"
     };
 
     internal static string Sanitize(string value)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
         var output = new StringBuilder(value.Length);
+        var openTags = new Stack<string>();
         var index = 0;
         while (index < value.Length)
         {
@@ -92,7 +98,9 @@ internal static class FrontendHtmlSanitizer
             {
                 var close = value.IndexOf('>', cursor);
                 if (close < 0) break;
-                if (AllowedTags.TryGetValue(name, out var canonical)) output.Append("</").Append(canonical).Append('>');
+                if (AllowedTags.TryGetValue(name, out var canonical) &&
+                    TryCloseTag(openTags, canonical, out var closingMarkup))
+                    output.Append(closingMarkup);
                 index = close + 1;
                 continue;
             }
@@ -141,7 +149,9 @@ internal static class FrontendHtmlSanitizer
                     {
                         var valueStart = cursor;
                         while (cursor < value.Length && !char.IsWhiteSpace(value[cursor]) &&
-                               value[cursor] != '>')
+                               value[cursor] != '>' &&
+                               !(value[cursor] == '/' && cursor + 1 < value.Length &&
+                                 value[cursor + 1] == '>'))
                             cursor++;
                         attributeValue = value[valueStart..cursor];
                     }
@@ -184,9 +194,41 @@ internal static class FrontendHtmlSanitizer
                 output.Append(' ').Append(canonicalAttribute).Append("=\"")
                     .Append(EscapeAttribute(decoded)).Append('"');
             }
-            output.Append(selfClosing ? " />" : ">");
+            var voidElement = VoidTags.Contains(canonicalTag);
+            if (voidElement)
+            {
+                output.Append(" />");
+            }
+            else if (selfClosing)
+            {
+                output.Append("></").Append(canonicalTag).Append('>');
+            }
+            else
+            {
+                output.Append('>');
+                openTags.Push(canonicalTag);
+            }
         }
+        while (openTags.Count > 0) output.Append("</").Append(openTags.Pop()).Append('>');
         return output.ToString();
+    }
+
+    private static bool TryCloseTag(Stack<string> openTags, string canonical, out string markup)
+    {
+        if (openTags.Contains(canonical))
+        {
+            var closing = new StringBuilder();
+            while (openTags.Count > 0)
+            {
+                var open = openTags.Pop();
+                closing.Append("</").Append(open).Append('>');
+                if (open == canonical) break;
+            }
+            markup = closing.ToString();
+            return true;
+        }
+        markup = string.Empty;
+        return false;
     }
 
     private static string DecodeAttribute(string value)

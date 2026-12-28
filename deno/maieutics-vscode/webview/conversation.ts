@@ -442,8 +442,10 @@ async function apply(frame: ViewFrame): Promise<void> {
     const host: ConversationHost = markRaw({
       writeText: (text: string) => session.copy(text),
       mountBlock: surfaces.mountBlock,
-      mountPresenterComponent: (element, component, signal) =>
-        mountPresenterComponent(element, component, signal),
+      mountPresenterComponent: config.readonly
+        ? undefined
+        : (element, component, signal) =>
+          mountPresenterComponent(element, component, signal),
       openBranchActions: config.readonly ? undefined : (target: { runId: string }) => {
         const signal = view?.signal;
         if (signal) void session.branch(target.runId, signal).catch(fail);

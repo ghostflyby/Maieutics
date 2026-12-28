@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
 });
 
 const activity = computed(() => !!entry.value && !props.host.mountBlock && isActivity(entry.value));
-const collapsed = computed(() => activity.value && !expanded.value);
+const collapsed = computed(() => (activity.value || nativeTool.value) && !expanded.value);
 const writing = computed(() => entry.value?.state === "open");
 const rich = computed(() =>
   !nativeTool.value && !!(entry.value && props.host.mountBlock && content.value?.presentation &&
@@ -268,6 +268,12 @@ const componentRef = computed(() => {
 const componentPluginId = computed(() =>
   typeof toolPresentation.value?.pluginId === "string" ? toolPresentation.value.pluginId : undefined
 );
+const presentationStyle = computed(() => {
+  const maxHeight = toolPresentation.value?.maxHeightPx;
+  return typeof maxHeight === "number"
+    ? { "--mui-output-max-height": `${Math.max(80, Math.min(2400, maxHeight))}px` }
+    : undefined;
+});
 const componentMountKey = computed(() => {
   const component = componentRef.value;
   const pluginId = componentPluginId.value;
@@ -311,11 +317,12 @@ watch(
     for (const [index, element] of [...markdownHosts.entries()].sort((a, b) => a[0] - b[0])) {
       const block = blocks[index];
       if (!block || block.kind !== "markdown" || typeof block.text !== "string") continue;
+      const blockId = `${current.id}:block:${index}`;
       try {
         const surface = mount(element);
         surfaces.push(surface);
-        await surface.render(current, {
-          entryId: current.id,
+        await surface.render({ ...current, id: blockId }, {
+          entryId: blockId,
           revision: content.value?.revision ?? current.contentRevision,
           text: block.text,
           presentation: { version: 1, kind: "markdown" },
@@ -341,9 +348,10 @@ watch(
       surface.dispose();
     });
     const current = entry.value;
+    const displayId = `${current.id}:display`;
     try {
-      await surface.render(current, {
-        entryId: current.id,
+      await surface.render({ ...current, id: displayId }, {
+        entryId: displayId,
         revision: content.value?.revision ?? current.contentRevision,
         text: content.value?.text ?? "",
         presentation: { version: 1, kind: "mime", value: bundle },
@@ -393,7 +401,9 @@ watch(
   { flush: "post" },
 );
 const fetchDetails = computed(() => fetchDiagnosticText(entry.value?.fetch, localize));
-const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
+const showHeading = computed(() =>
+  !props.joinsPreviousTool || activity.value || writing.value || nativeTool.value
+);
 const usage = computed(() => usageIndicator(entry.value?.usage));
 const navigation = computed(() => entry.value?.branch?.navigation);
 const neighbors = computed(() => branchNeighbors(navigation.value));
@@ -506,7 +516,7 @@ const measureRef = (element: unknown) => {
         @click="entry.branch && host.openBranchActions?.(entry.branch)"
       ><UiIcon name="branch" :size="13" />{{ localize(messages.turnActions) }}</button>
       <button
-        v-if="activity"
+        v-if="activity || nativeTool"
         type="button"
         class="mui-button mui-expand"
         :aria-expanded="!collapsed"
@@ -520,7 +530,12 @@ const measureRef = (element: unknown) => {
       <span v-if="usage" class="mui-usage" :title="usage.title">{{ usage.text }}</span>
     </header>
     <p v-if="fetchDetails" class="mui-truncated">{{ fetchDetails }}</p>
-    <div v-if="nativeTool" class="mui-presentation">
+    <div
+      v-if="nativeTool"
+      v-show="!collapsed"
+      class="mui-presentation"
+      :style="presentationStyle"
+    >
       <template v-for="(block, blockIndex) in presentationBlocks" :key="blockIndex">
         <div
           v-if="block.kind === 'markdown'"

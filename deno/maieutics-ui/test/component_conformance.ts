@@ -1060,6 +1060,7 @@ async function checkToolPresentations(artifact: Artifact): Promise<void> {
     ],
     component: { presenter: "trace-card", props: { title: "Hello" }, commId: "comm-1" },
     pluginId: "demo",
+    maxHeightPx: 320,
   };
   const entry: ConversationEntry = {
     id: "presentation-tool",
@@ -1157,6 +1158,18 @@ async function checkToolPresentations(artifact: Artifact): Promise<void> {
     );
     const row = root.querySelector<HTMLElement>('[data-entry-id="presentation-tool"]');
     assert(row, "presentation tool row is missing");
+    const expand = row.querySelector<HTMLButtonElement>(".mui-expand");
+    assert(expand, "native presentation tool row has no expand toggle");
+    equal(
+      row.querySelector<HTMLElement>(".mui-presentation")?.style.display,
+      "none",
+      "collapsed native presentation exposed its body",
+    );
+    expand.click();
+    await waitFor(
+      () => row.querySelector<HTMLElement>(".mui-presentation")?.style.display !== "none",
+      "expanding the native presentation did not reveal its body",
+    );
     equal(
       row.querySelector(".mui-presentation-summary")?.textContent,
       "Trace card",
@@ -1166,6 +1179,13 @@ async function checkToolPresentations(artifact: Artifact): Promise<void> {
       row.querySelector(".mui-presentation-badge")?.textContent,
       "ok",
       "presentation badge was not rendered",
+    );
+    equal(
+      row.querySelector<HTMLElement>(".mui-presentation")?.style.getPropertyValue(
+        "--mui-output-max-height",
+      ),
+      "320px",
+      "presentation maxHeightPx was not propagated",
     );
     const raw = row.querySelector(".mui-presentation-raw pre")?.textContent ?? "";
     assert(

@@ -163,6 +163,14 @@ public sealed class InlinePresentationTests
         Assert.DoesNotContain("onclick", bypass, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("<p>ok</p>", bypass);
         Assert.Contains("title=\"x &gt; y\"", bypass);
+
+        var balanced = FrontendHtmlSanitizer.Sanitize(
+            "<svg><title>Chart</title><path d=M0,0/><rect /></svg></div></div>");
+        Assert.Contains("<title>Chart</title>", balanced);
+        Assert.Contains("<path d=\"M0,0\"></path>", balanced);
+        Assert.Contains("<rect></rect>", balanced);
+        Assert.DoesNotContain("</svg></div>", balanced);
+        Assert.EndsWith("</svg>", balanced, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -426,6 +434,47 @@ public sealed class InlinePresentationTests
         finally
         {
             if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ExternalToolPresenterWithoutContentReadAllIsRejectedWithDiagnostic()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        var pluginsRoot = Path.Combine(Path.GetTempPath(), $"mc-tool-presenter-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(pluginsRoot);
+        string? approvals = null;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(pluginsRoot, "deno.json"),
+                """{"name":"@demo/presenter-deny","version":"1.0.0","exports":{"./main":"./mod.ts"}}""", deadline.Token);
+            await File.WriteAllTextAsync(Path.Combine(pluginsRoot, "mod.ts"), "export {};\n", deadline.Token);
+            await File.WriteAllTextAsync(Path.Combine(pluginsRoot, "maieutics.json"),
+                """
+                {
+                  "entrypoints": { "worker": { "main": ["./mod.ts"] } },
+                  "extensions": {
+                    "ToolPresenter": [{
+                      "name": "external-card",
+                      "provider": "main",
+                      "tools": ["bash"]
+                    }]
+                  }
+                }
+                """, deadline.Token);
+            approvals = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
+            await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+                pluginsRoot, deadline.Token, approvalsPath: approvals);
+            await harness.Manager.ForWorkspace(null).EnsureReadyAsync(deadline.Token);
+            Assert.Empty(harness.Manager.SnapshotToolPresenters());
+        }
+        finally
+        {
+            if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, true);
+            if (approvals is not null && File.Exists(approvals)) File.Delete(approvals);
         }
     }
 

@@ -383,6 +383,37 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal(15, Convert.ToInt32(version.ExecuteScalar()));
     }
 
+    [Fact]
+    public void MigratesVersionFourteenDatabaseWithToolPresentationTable()
+    {
+        using (var store = new SqliteTranscriptStore(_databasePath))
+            store.SetTitle(AgentSessionId.Create(), "legacy");
+        using (var legacy = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            legacy.Open();
+            using var script = legacy.CreateCommand();
+            script.CommandText = """
+                DROP TABLE turn_tool_presentations;
+                PRAGMA user_version=14;
+                """;
+            script.ExecuteNonQuery();
+        }
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        Assert.Single(reopened.ListSessions());
+        using var check = new SqliteConnection($"Data Source={_databasePath};Pooling=False");
+        check.Open();
+        using var query = check.CreateCommand();
+        query.CommandText = """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type = 'table' AND name = 'turn_tool_presentations';
+            """;
+        Assert.Equal(1L, Convert.ToInt64(query.ExecuteScalar()));
+        using var version = check.CreateCommand();
+        version.CommandText = "PRAGMA user_version;";
+        Assert.Equal(15, Convert.ToInt32(version.ExecuteScalar()));
+    }
+
     [Theory]
     [InlineData(10)]
     [InlineData(11)]

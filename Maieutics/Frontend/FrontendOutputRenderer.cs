@@ -176,7 +176,8 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid reply identity.");
         if (request.ReplyId is null && request.ReplyOnce is not null)
             throw new FrontendFailureException("invalid_request", "Reply hooks require a reply identity.");
-        if (artifactRenderer is not null && kind is FrontendRenderKind.Markdown or FrontendRenderKind.Assistant)
+        if (artifactRenderer is not null && kind is FrontendRenderKind.Markdown or FrontendRenderKind.Assistant &&
+            request.Progressive is not true)
             request = await artifactRenderer.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
         var effectiveSource = request.Source ?? throw new FrontendFailureException(
             "invalid_request", "Invalid Markdown render request.");

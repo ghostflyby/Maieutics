@@ -12,8 +12,10 @@ namespace Maieutics.Frontend;
 /// </summary>
 internal sealed class FrontendConversationView(
     string sessionId,
-    Func<string, string, bool>? isComponentApproved = null)
+    Func<string, string, bool>? isComponentApproved = null,
+    Func<long>? approvalEpoch = null)
 {
+    private long? _approvedEpoch;
     private const int MaximumEntries = 100_000;
     private const int MaximumTextCharacters = 64_000;
     private const int MaximumRetainedCharacters = 4_000_000;
@@ -433,6 +435,11 @@ internal sealed class FrontendConversationView(
             ValidateEpoch(epoch);
             if (limit is < 1 or > 80 || offset < 0)
                 throw new FrontendFailureException("invalid_request", "Page limit must be 1–80 and offset must be nonnegative.");
+        }
+        RefreshApprovedComponents();
+        lock (_gate)
+        {
+            ValidateEpoch(epoch);
             return PageLocked(offset ?? Math.Max(0, _rows.Count - limit), limit);
         }
     }
@@ -450,8 +457,12 @@ internal sealed class FrontendConversationView(
                  !long.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out var requested) ||
                  requested > long.Parse(row.Entry.ContentRevision, NumberStyles.None, CultureInfo.InvariantCulture)))
                 throw new FrontendFailureException("content_revision_gap", "The live block has advanced; read its latest index entry.");
-            RefreshApprovedComponentsLocked();
-            row = _byId.GetValueOrDefault(id) ?? row;
+        }
+        RefreshApprovedComponents();
+        lock (_gate)
+        {
+            ValidateEpoch(epoch);
+            if (!_byId.TryGetValue(id, out var row)) throw new FrontendFailureException("not_found", "No view block matches this id.");
             return new FrontendViewContent(id, row.Entry.ContentRevision, row.TextBuilder.ToString(), row.Presentation);
         }
     }
@@ -478,6 +489,7 @@ internal sealed class FrontendConversationView(
 
     internal (FrontendViewFrame Snapshot, Channel<FrontendViewFrame> Channel) Subscribe()
     {
+        RefreshApprovedComponents();
         lock (_gate)
         {
             if (_subscribers.Count >= 8) throw new FrontendFailureException("view_capacity", "This session already has eight conversation views.");
@@ -502,33 +514,76 @@ internal sealed class FrontendConversationView(
 
     private FrontendViewPage PageLocked(int offset, int limit)
     {
-        RefreshApprovedComponentsLocked();
         return new(sessionId, _epoch, Revision(_revision),
             _rows.Count, _rows.Skip(offset).Take(limit).Select(row => row.Entry).ToArray());
     }
 
-    private void RefreshApprovedComponentsLocked()
+    private void RefreshApprovedComponents()
     {
         if (isComponentApproved is null) return;
-        foreach (var row in _rows)
+        var epoch = approvalEpoch?.Invoke();
+        List<(string PluginId, string Presenter)> candidates;
+        lock (_gate)
         {
-            if (row.Entry.Kind != "tool" || row.Presentation is not { Kind: "tool", Value: { } value }) continue;
-            FrontendViewTool? tool;
-            try
+            if (epoch is not null && _approvedEpoch == epoch) return;
+            candidates = _rows
+                .Where(row => row.Entry.Kind == "tool" &&
+                    row.Entry.Presentation is { Component: { } })
+                .Select(row => (
+                    PluginId: row.Entry.Presentation?.PluginId ?? string.Empty,
+                    Presenter: row.Entry.Presentation?.Component?.Presenter ?? string.Empty))
+                .Distinct()
+                .ToList();
+            if (candidates.Count == 0)
             {
-                tool = value.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool);
+                if (epoch is not null) _approvedEpoch = epoch;
+                return;
             }
-            catch (JsonException)
+        }
+        var decisions = new Dictionary<(string PluginId, string Presenter), bool>(candidates.Count);
+        foreach (var candidate in candidates)
+            decisions[candidate] = isComponentApproved(candidate.PluginId, candidate.Presenter);
+        if (epoch is not null && approvalEpoch?.Invoke() != epoch) return;
+        lock (_gate)
+        {
+            if (epoch is not null && _approvedEpoch == epoch) return;
+            var operations = new List<FrontendViewOperation>();
+            foreach (var row in _rows)
             {
-                continue;
+                if (row.Entry.Kind != "tool" ||
+                    row.Entry.Presentation is not { Component: { } component } presentation)
+                    continue;
+                if (!decisions.TryGetValue(
+                        (presentation.PluginId ?? string.Empty, component.Presenter), out var approved) ||
+                    approved)
+                    continue;
+                var updated = presentation with { Component = null };
+                row.Entry = row.Entry with
+                {
+                    Presentation = updated,
+                    ContentRevision = Revision(++_revision)
+                };
+                if (row.Presentation is { Kind: "tool", Value: { } value })
+                {
+                    try
+                    {
+                        var tool = value.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool);
+                        if (tool is not null)
+                        {
+                            tool = tool with { Presentation = updated };
+                            row.Presentation = new FrontendViewPresentation(1, "tool",
+                                JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool));
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Keep the stale compact payload only if it cannot be rewritten; the entry snapshot is authoritative.
+                    }
+                }
+                operations.Add(FrontendViewOperation.Upsert(row.Entry));
             }
-            if (tool?.Presentation is not { Component: { } component } presentation ||
-                isComponentApproved(presentation.PluginId ?? string.Empty, component.Presenter)) continue;
-            var updated = presentation with { Component = null };
-            tool = tool with { Presentation = updated };
-            row.Presentation = new FrontendViewPresentation(1, "tool",
-                JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool));
-            row.Entry = row.Entry with { Presentation = updated };
+            if (operations.Count > 0) PublishLocked(operations);
+            if (epoch is not null) _approvedEpoch = epoch;
         }
     }
 

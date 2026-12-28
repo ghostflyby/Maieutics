@@ -2237,6 +2237,15 @@ export class ConversationPanel {
       signal: this.owner.signal,
       client: this.clientOf,
       actors,
+      theme: () => {
+        const kind = vscode.window.activeColorTheme.kind;
+        return kind === vscode.ColorThemeKind.HighContrast ||
+            kind === vscode.ColorThemeKind.HighContrastLight
+          ? "high-contrast"
+          : kind === vscode.ColorThemeKind.Dark
+          ? "dark"
+          : "light";
+      },
       externalUri: async (url) =>
         (await vscode.env.asExternalUri(vscode.Uri.parse(url))).toString(),
       writeClipboard: async (text) => await vscode.env.clipboard.writeText(text),

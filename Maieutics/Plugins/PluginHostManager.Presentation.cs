@@ -59,10 +59,11 @@ internal sealed partial class PluginHostManager
                         var wildcard = presenter.Tools.Any(static pattern =>
                             pattern.Contains('*') || pattern.Contains('?'));
                         var coordinator = _toolCoordinator;
+                        var hasToolExports = coordinator?.HasToolExports(descriptor.Id) == true;
                         var known = coordinator?.HasDefinitionsForPlugin(descriptor.Id) == true;
                         var onlyOwn = known && presenter.Tools.All(pattern =>
                             coordinator?.HasOwnToolMatching(descriptor.Id, [pattern]) == true);
-                        if (wildcard || known && !onlyOwn)
+                        if (wildcard || !hasToolExports || known && !onlyOwn)
                         {
                             if (_presenterDiagnosticsWarned.TryAdd($"{descriptor.Id}/{presenter.Name}", 0))
                                 _logger.LogWarning(

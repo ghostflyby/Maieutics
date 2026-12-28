@@ -6,6 +6,7 @@ class Maieutics < Formula
 
   depends_on "dotnet" => :build
   depends_on "deno"
+  uses_from_macos "sqlite"
 
   def install
     ENV["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
@@ -25,6 +26,7 @@ class Maieutics < Formula
       "-p:PublishAot=true",
       "-p:BuildFrontend=true",
       "-p:AssetPackagingMode=External",
+      "-p:SqliteProviderMode=System",
       "-o", buildpath/"publish"
     ]
     args << "-p:Version=#{version}" if version.to_s.match?(/^\d+\.\d+\.\d+/)
@@ -42,12 +44,16 @@ class Maieutics < Formula
     assert_path_exists pkgshare/"Deno/maieutics-deno-repl/deno.json"
     assert_path_exists pkgshare/"Skills/index.tsv"
 
+    require "net/http"
+    require "uri"
+
     config = testpath/"maieutics.json"
     config.write("{}\n")
     plugins_dir = testpath/"plugins"
     plugins_dir.mkpath
     discovery = testpath/"frontend.json"
 
+    stdout_r, stdout_w = IO.pipe
     pid = spawn(
       {
         "DOTNET_USE_POLLING_FILE_WATCHER" => "1",
@@ -60,25 +66,42 @@ class Maieutics < Formula
       "--ephemeral",
       "--frontend-discovery", discovery.to_s,
       in:  "/dev/null",
-      out: (testpath/"stdout.log").to_s,
+      out: stdout_w,
       err: (testpath/"stderr.log").to_s
     )
+    stdout_w.close
     begin
-      deadline = Time.now + 30
-      until (discovery.exist? && !discovery.empty?) || Process.waitpid(pid, Process::WNOHANG) || Time.now > deadline
-        sleep 0.2
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+      ready = false
+      until ready
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        break if remaining <= 0
+        break unless stdout_r.wait_readable(remaining)
+
+        line = stdout_r.gets
+        break if line.nil?
+
+        ready = line.start_with?("Browser discovery (private): ")
       end
+      assert ready, "Maieutics did not emit browser discovery readiness signal"
       assert_path_exists discovery
       info = JSON.parse(discovery.read)
-      url = info.fetch("url")
+      base_uri = URI.parse(info.fetch("url"))
       token = info.fetch("token")
 
-      ui_html = shell_output("curl --fail --silent #{url}/ui/")
-      assert_match "<html", ui_html
+      Net::HTTP.start(base_uri.host, base_uri.port) do |http|
+        ui_response = http.get("/ui/")
+        assert_equal "200", ui_response.code
+        assert_match "<html", ui_response.body
 
-      skills_json = shell_output("curl --fail --silent -H 'Authorization: Bearer #{token}' #{url}/v1/skills")
-      assert_match "\"maieutics-rendering\"", skills_json
+        skills_request = Net::HTTP::Get.new("/v1/skills")
+        skills_request["Authorization"] = "Bearer #{token}"
+        skills_response = http.request(skills_request)
+        assert_equal "200", skills_response.code
+        assert_match "\"maieutics-rendering\"", skills_response.body
+      end
     ensure
+      stdout_r.close unless stdout_r.closed?
       begin
         Process.kill("TERM", pid)
         Process.wait(pid)

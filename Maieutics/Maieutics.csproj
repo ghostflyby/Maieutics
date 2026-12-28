@@ -13,16 +13,16 @@
          'External' copies them to share/maieutics/ alongside the binary for Unix/Homebrew packaging. -->
     <AssetPackagingMode Condition="'$(AssetPackagingMode)' == ''">Embedded</AssetPackagingMode>
     <AssetShareRelativeDir Condition="'$(AssetShareRelativeDir)' == ''">share/maieutics</AssetShareRelativeDir>
-    <!-- SQLite provider mode: 'System' P/Invokes the OS sqlite3 (true single-file AOT,
-         runtime dlopen resolves the OS library; load-extension APIs are absent from the
-         Apple build but Microsoft.Data.Sqlite never calls them), 'Bundled' ships
-         e_sqlite3 as a side-by-side native file. Platform defaults: macOS/Windows =
-         System (both OSes ship a usable sqlite3); Linux = Bundled (distributions vary).
-         Override with -p:SqliteProviderMode=Bundled|System. -->
+    <!-- SQLite provider mode: 'System' P/Invokes the system/distro sqlite3 (libsqlite3 on
+         macOS/Linux, winsqlite3 on Windows; runtime dlopen resolves the library without shipping
+         e_sqlite3), 'Bundled' ships e_sqlite3 as a side-by-side native file. Platform defaults:
+         macOS/Windows = System (both OSes ship a usable sqlite3); Linux = Bundled (distributions
+         vary). Override with -p:SqliteProviderMode=Bundled|System (for example, Linux Homebrew
+         builds pass System and depend on Homebrew's sqlite formula). -->
     <SqliteProviderMode Condition="'$(SqliteProviderMode)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">System</SqliteProviderMode>
     <SqliteProviderMode Condition="'$(SqliteProviderMode)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">System</SqliteProviderMode>
     <SqliteProviderMode Condition="'$(SqliteProviderMode)' == ''">Bundled</SqliteProviderMode>
-    <DefineConstants Condition="'$(SqliteProviderMode)' == 'System' and $([MSBuild]::IsOSPlatform('OSX'))">$(DefineConstants);SQLITE_PROVIDER_SQLITE3</DefineConstants>
+    <DefineConstants Condition="'$(SqliteProviderMode)' == 'System' and !$([MSBuild]::IsOSPlatform('Windows'))">$(DefineConstants);SQLITE_PROVIDER_SQLITE3</DefineConstants>
     <DefineConstants Condition="'$(SqliteProviderMode)' == 'System' and $([MSBuild]::IsOSPlatform('Windows'))">$(DefineConstants);SQLITE_PROVIDER_WINSQLITE3</DefineConstants>
     <DefineConstants Condition="'$(SqliteProviderMode)' == 'Bundled'">$(DefineConstants);SQLite_PROVIDER_BUNDLED</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -42,7 +42,7 @@
     <!-- Direct reference overrides the vulnerable 2.1.11 transitive (GHSA-2m69-gcr7-jv3q). -->
     <PackageReference Include="SQLitePCLRaw.core"/>
     <PackageReference Include="SQLitePCLRaw.provider.sqlite3"
-                      Condition="'$(SqliteProviderMode)' == 'System' and $([MSBuild]::IsOSPlatform('OSX'))"/>
+                      Condition="'$(SqliteProviderMode)' == 'System' and !$([MSBuild]::IsOSPlatform('Windows'))"/>
     <PackageReference Include="SQLitePCLRaw.provider.winsqlite3"
                       Condition="'$(SqliteProviderMode)' == 'System' and $([MSBuild]::IsOSPlatform('Windows'))"/>
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3"

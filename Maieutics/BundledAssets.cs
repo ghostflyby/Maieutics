@@ -41,6 +41,7 @@ internal static class BundledAssets
         if (!string.IsNullOrEmpty(trimmedPrefix) && !IsValidLogicalPath(trimmedPrefix))
             throw new InvalidDataException($"Invalid bundled asset prefix '{prefix}'.");
 
+        var names = new HashSet<string>(StringComparer.Ordinal);
         if (externalRoot is not null)
         {
             var searchRoot = string.IsNullOrEmpty(trimmedPrefix)
@@ -49,29 +50,24 @@ internal static class BundledAssets
             if (Directory.Exists(searchRoot))
             {
                 var fullRoot = Path.GetFullPath(externalRoot);
-                var results = new List<string>();
                 foreach (var file in Directory.EnumerateFiles(searchRoot, "*", SearchOption.AllDirectories))
                 {
                     var relative = Path.GetRelativePath(fullRoot, file).Replace('\\', '/');
                     if (relative.StartsWith(prefix, StringComparison.Ordinal))
-                        results.Add(relative);
-                }
-                if (results.Count > 0)
-                {
-                    results.Sort(StringComparer.Ordinal);
-                    return results;
+                        names.Add(relative);
                 }
             }
         }
 
-        var embedded = new List<string>();
         foreach (var name in assembly.GetManifestResourceNames())
         {
             if (name.StartsWith(prefix, StringComparison.Ordinal))
-                embedded.Add(name);
+                names.Add(name);
         }
-        embedded.Sort(StringComparer.Ordinal);
-        return embedded;
+
+        var sorted = names.ToArray();
+        Array.Sort(sorted, StringComparer.Ordinal);
+        return sorted;
     }
 
     internal static string? ResolveExternalRoot(

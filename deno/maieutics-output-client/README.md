@@ -156,10 +156,10 @@ not expose arbitrary REPL execution or expand form business types.
 
 ## Plugin HTTP and Vue Fetch
 
-HTTP is the primary transport for new plugin component data/actions (ADR 0051). A trusted host
-checks the approved plugin identity and relative page path from `/v1/plugins` before binding a
-request scope to a `ProtectedComponents` instance. Ordinary conversation output has no plugin
-binding. The host keeps the URL private and passes a dedicated port for each request.
+HTTP is the primary transport for plugin component data/actions. A trusted host checks the approved
+plugin identity and relative page path from `/v1/plugins` before binding a request scope to a
+`ProtectedComponents` instance. Ordinary conversation output has no plugin binding. The host keeps
+the URL private and passes a dedicated port for each request.
 
 ```js
 const url = new URL(plugin.pageUrl, frontendOrigin);
@@ -217,9 +217,6 @@ host-wide gateway token or another plugin's client. `install(app)` is available 
 using the same Vue runtime. SSR receives no transport, and requests reject explicitly; imports,
 ordinary assistant output and saved files gain no authority automatically.
 
-Approved reusable plugin component delivery and automatic context assignment in the conversation
-remain subsequent work; this change supplies the public transport and low-level mounting primitives.
-
 ## Source integration for conversation hosts
 
 `conversation.ts` owns assistant/tool/MIME selection for both the VS Code webview and local browser
@@ -230,7 +227,7 @@ resources and component execution; presentation metadata is not interpreted in a
 These source adapters do not change the existing standalone ESM exports.
 
 `createOutputRenderer` accepts an optional `mountVueIsland` host capability. Web and VS Code use it
-for the network-denied Worker/custom-DOM surface in ADR 0059; authored factories never enter the
+for the network-denied Worker/custom-DOM surface; authored factories never enter the
 credential-bearing page. Only trusted code can use the direct mount helper. Execution lifetime
 belongs to the mounted region rather than an individual revision request. Compilation failure
 preserves readable content and diagnostics, and retry requests only another rendering pass. Offline

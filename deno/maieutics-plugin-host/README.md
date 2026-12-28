@@ -1,18 +1,18 @@
 # Maieutics plugin host
 
 Out-of-process host for Maieutics script plugins. The kernel spawns this process with the control
-channel address and a plugin configuration file; the host creates one permission-scoped worker per
-plugin export subpath, scans each worker for extension point marker symbols, and routes extension
-point calls over the spawned worker-actor surfaces.
+channel address and a plugin configuration file; the host creates permission-scoped workers for
+declared `maieutics.json` entrypoints, scans each worker for extension point marker symbols, and
+routes extension point calls over the spawned worker-actor surfaces.
 
-The plugin SDK lives in `../maieutics-plugin-sdk`; the SDK and host are embedded in the kernel and
-materialized per process, so versions are lockstep.
+The plugin SDK lives in `../maieutics-plugin-sdk`; the SDK and host are packaged with the kernel and
+materialized per process via `DenoModuleCache`, so versions are lockstep.
 
 The host process runs with a materialized root `deno.json`. Its reserved Actor aliases
 (`@maieutics/plugin-sdk/actor` and legacy `@ghostflyby/worker-actor`, each with the base, `/codec`,
 `/codecs`, and `/browser` entry, plus `@maieutics/plugin-sdk/actor/binary-graph`) map to the local
-SDK's `actor-runtime/` sources (ADR 0052). Its `links` entry maps `jsr:@maieutics/plugin-sdk` to
-that same materialized SDK package. Plugins therefore import the SDK with a stable specifier
+SDK's `actor-runtime/` sources. Its `links` entry maps `jsr:@maieutics/plugin-sdk` to that same
+materialized SDK package. Plugins therefore import the SDK with a stable specifier
 (`import "@maieutics/plugin-sdk"` or `import "jsr:@maieutics/plugin-sdk@^0.3"`) and Deno resolves it
 to the kernel-provided local copy; this keeps JSR-distributed plugins working without a registry
 round trip.
@@ -32,7 +32,7 @@ exceed the host process grants (Deno rejects escalation at spawn). A kind the pl
 declare is denied inside the worker, so two plugins sharing a host cannot read each other's paths
 unless each declares them.
 
-### Plugin storage (ADR 0022)
+### Plugin storage
 
 Each plugin gets its own `localStorage` (persistent) and `sessionStorage` (per realm), available
 with **zero** Deno permissions — the storage channel never touches the worker's grant surface. The
@@ -71,10 +71,10 @@ launches with every permission kind granted and no policy is ever registered for
 not carry `DENO_PERMISSION_BROKER_PATH` itself. When the host derives a REPL process
 (`host.repl.derive` / `ReplManager.spawnRepl`), it appends that address to the child's environment
 as `DENO_PERMISSION_BROKER_PATH`; the kernel already registered the child's effective policy with
-the broker for the reported pid (ADR 0020 decision 1), so the REPL's permission checks resolve
-against the kernel authority rather than the host's full grants. A host launched without a broker
-carries no `MAIEUTICS_PERMISSION_BROKER` and forwards nothing; the derived child then runs against
-its static permission shell only.
+the broker for the reported pid, so the REPL's permission checks resolve against the kernel
+authority rather than the host's full grants. A host launched without a broker carries no
+`MAIEUTICS_PERMISSION_BROKER` and forwards nothing; the derived child then runs against its static
+permission shell only.
 
 Permission, manifest, or source changes under the plugins root are detected by a kernel-side
 `FileSystemWatcher`; the kernel ships the owning plugin's full replacement config over the
@@ -85,13 +85,13 @@ Validation: `deno task check` and `deno task test`.
 
 ## Plugin HTTP component transport
 
-The existing loopback gateway is the primary data/action transport for new Vue plugin components
-(ADR 0051). Each registration has a random plugin-scoped URL credential, reported only through the
-authenticated registry. The kernel exposes scoped URLs for approved live mounts; it never
-substitutes the host-wide entrance credential when a scoped one is absent. Requests/preflights
-validate the credential against the addressed plugin before credentialless CORS is enabled. HTML
-retains the existing restrictive CSP. Component hosts explicitly supply a connection policy or a
-streaming Fetch adapter; this does not grant network permission to plugin workers.
+The existing loopback gateway is the primary data/action transport for Vue plugin components. Each
+registration has a random plugin-scoped URL credential, reported only through the authenticated
+registry. The kernel exposes scoped URLs for approved live mounts; it never substitutes the
+host-wide entrance credential when a scoped one is absent. Requests/preflights validate the
+credential against the addressed plugin before credentialless CORS is enabled. HTML retains the
+existing restrictive CSP. Component hosts explicitly supply a connection policy or a streaming Fetch
+adapter; this does not grant network permission to plugin workers.
 
 Collection ports are bound to actual worker identity. Stop, revocation and reload withdraw their
 mounts, revoke credentials, cancel/join owned subscription pumps and close ports; a restarted worker

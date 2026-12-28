@@ -8,8 +8,8 @@ embedded, not wired into the workspace `deno.json`).
 
 The original experiments used `@ghostflyby/worker-actor` 0.4.0. The scripts now resolve Actor
 imports to the product-owned runtime under `../maieutics-plugin-sdk/actor-runtime/`, imported from
-upstream 0.7.0 and maintained with internal protocol 2 (ADRs 0052 and 0053). The table records the
-original experiments; rerun the scripts against the local runtime when relying on a result.
+upstream 0.7.0 and maintained with internal protocol 2. The table records the original experiments;
+rerun the scripts against the local runtime when relying on a result.
 
 | Experiment                                                                             | File                  | Result                                                                  |
 | -------------------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------- |

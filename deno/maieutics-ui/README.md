@@ -1,11 +1,10 @@
-# Standalone conversation UI prototype
+# Shared Maieutics UI
 
-Stage 1 of the [conversation UI design](../../docs/standalone-conversation-ui-design.md): a reusable
-Vue conversation component and a framework-neutral state core, exercised with a lazy deterministic
-10,000-turn/100,000-entry source. This is a fixture-backed prototype. It does not connect to a live
-kernel, call a model, compile authored Vue, or implement the proposed backend projection routes.
+Shared Vue 3 conversation and management components, framework-neutral state cores, localization
+catalogs (`locales/en.json`, `locales/zh-CN.json`), and the `@layer maieutics` base stylesheet
+(`styles.css`) compiled directly from source by `maieutics-web` and `maieutics-vscode`.
 
-## Run the prototype
+## Run the interactive demo
 
 From this directory:
 
@@ -13,26 +12,28 @@ From this directory:
 deno task dev
 ```
 
-Open the loopback URL printed by the Vite development server. The application initially loads the
-latest index page and only visible output bodies. Scrolling into an unloaded range requests another
-bounded page. Scrollbar thumb jumps and movement within an already mounted unloaded range use actual
-viewport intersection to request the target page. Moving to a different target cancels obsolete page
-work; loading does not require a wheel, touch, or keyboard event. While dragging, the viewport
-freezes its coordinate system and defers height corrections; page/body loads and eviction cannot
-move the held thumb. Releasing the thumb restores measured heights around the same logical entry and
-offset. Restoration seeds the current bounded rows before committing a new extent, including
-retained gap heights, so even a single tall message keeps its scrollbar. Programmatic anchor writes
-update the virtual window synchronously. The virtualizer's owned idle observer also ends a gesture
-when the browser does not deliver native `scrollend`. Tools remain summaries until expanded.
-“并排查看” opens a second view with its own composer and scroll position. Sending input creates a
-fixture reply; the footer controls append a fragment or seal that output. No Agent run is submitted.
-Persisted `pagehide`/`pageshow` transitions preserve the demo and its runtime for back/forward-cache
-restoration. A final non-persisted `pagehide` unmounts the application and disposes owned work.
-Wheel, touch and keyboard input leave live following only when the viewport actually scrolls away.
-Attempting to scroll down at the live end keeps the latest-output button hidden and continues to
-follow new output. Elastic overscroll beyond a native scroll boundary does not count as movement
-into history. While following is active, measured size changes keep the live end visible. In history
-mode, earlier row height changes keep the visible message and its viewport offset stable.
+Open the loopback URL printed by the Vite development server to exercise the fixture-backed
+10,000-turn / 100,000-entry conversation demo locally (no live kernel or model calls). The
+application initially loads the latest index page and only visible output bodies. Scrolling into an
+unloaded range requests another bounded page. Scrollbar thumb jumps and movement within an already
+mounted unloaded range use actual viewport intersection to request the target page. Moving to a
+different target cancels obsolete page work; loading does not require a wheel, touch, or keyboard
+event. While dragging, the viewport freezes its coordinate system and defers height corrections;
+page/body loads and eviction cannot move the held thumb. Releasing the thumb restores measured
+heights around the same logical entry and offset. Restoration seeds the current bounded rows before
+committing a new extent, including retained gap heights, so even a single tall message keeps its
+scrollbar. Programmatic anchor writes update the virtual window synchronously. The virtualizer's
+owned idle observer also ends a gesture when the browser does not deliver native `scrollend`. Tools
+remain summaries until expanded. “并排查看” opens a second view with its own composer and scroll
+position. Sending input creates a fixture reply; the footer controls append a fragment or seal that
+output. No Agent run is submitted. Persisted `pagehide`/`pageshow` transitions preserve the demo and
+its runtime for back/forward-cache restoration. A final non-persisted `pagehide` unmounts the
+application and disposes owned work. Wheel, touch and keyboard input leave live following only when
+the viewport actually scrolls away. Attempting to scroll down at the live end keeps the
+latest-output button hidden and continues to follow new output. Elastic overscroll beyond a native
+scroll boundary does not count as movement into history. While following is active, measured size
+changes keep the live end visible. In history mode, earlier row height changes keep the visible
+message and its viewport offset stable.
 
 ## Host integration
 
@@ -187,11 +188,10 @@ target the article itself and the direct editor/hint/submit hooks. The optional 
 sibling. Binding-owned effect scopes replace the internal Session component layers. Rebinding cleans
 up the previous scope before creating the next, after a complete runtime/viewId prop update.
 
-Only measured geometry remains inline as `--mui-virtual-extent`, `--mui-virtual-size` and
+Only measured geometry remains inline as `--mui-virtual-extent`, `--mui-virtual-size`, and
 `--mui-virtual-offset`. These are runtime layout data, distinct from theme properties. A replacement
-stylesheet must still use them for spacer height, item height and item position. Component CSS is
-shipped as `dist/styles.css`; the optional demo page additionally loads `dist/demo.css`, which is
-not required by an embedding host.
+stylesheet must still use them for spacer height, item height, and item position. Hosts compile
+`styles.css` directly into their own stylesheet bundles.
 
 The `ConversationSource` port exposes paged metadata and exact-revision text. Its safe integer
 ordinals are stable navigation coordinates inside one epoch, not identities or a finalized wire
@@ -245,11 +245,10 @@ supply `ConversationHost.mountBlock(element)` to attach their existing rendering
 surface receives the entry and exact `TextContent`, including optional versioned presentation data;
 it survives streamed revisions and is disposed when its virtual row leaves the viewport. Preparation
 is cancelled on revision changes, and host replacement retires the old surface. Presentation data
-counts against the same cache byte budget as its fallback text. The VS Code host uses this port to
-reuse the existing Notebook output client for Markdown, SSR, Vue, structured tools and live forms;
-the core contains no rendering engine or transport credentials. Rich renderer DOM uses native
-selection, while logical source copy remains restricted to plain-text rows. Markdown/source mapping,
-interactive form checkpoints and iframe/native surfaces are later design stages.
+counts against the same cache byte budget as its fallback text. Frontend hosts use this port to
+attach `maieutics-output-client` for Markdown, SSR, Vue, structured tools, and live forms; the core
+contains no rendering engine or transport credentials. Rich renderer DOM uses native selection,
+while logical source copy remains restricted to plain-text rows.
 
 ## Validation
 
@@ -258,7 +257,6 @@ deno task check
 deno lint
 deno fmt --check
 deno task test
-deno task build
 deno task test:browser
 ```
 
@@ -314,8 +312,6 @@ binds an ephemeral loopback port, and starts owned Deno/browser children. Browse
 inheritance is allowlisted, logs are bounded, and teardown joins the process, socket server,
 streams, and profile cleanup under one total shutdown budget.
 
-This UI workspace member is not a REPL/plugin child and is not embedded by `DenoRuntimeModule`; the
-existing executable resource globs and VS Code artifacts compile it from source directly.
-Dependencies add TanStack Vue Virtual 3.13.52 and Virtual Core 3.19.11, sharing the existing Vue
-3.5.13 dependency. Future backend wire/capability/persistence work must add its own protocol
-fixtures and product integration coverage before live-kernel support is claimed.
+This UI workspace member is not a REPL/plugin child and is not packaged by `DenoRuntimeModule`;
+consuming frontend hosts compile it from source directly. Dependencies use TanStack Vue Virtual
+3.13.52 and Virtual Core 3.19.11 alongside Vue 3.5.13.

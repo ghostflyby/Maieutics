@@ -1,13 +1,14 @@
 # Local browser frontend
 
 Run `maieutics --web` with the normal model configuration. Open the terminal's five-minute, one-use
-link. No VS Code or separate UI server is needed: `dist/` ships inside the executable. The CLI
-prints the owner-only discovery file path separately. After refresh or expiry, explicitly select
-that same-process file on the authorization page. Credentials stay in tab memory; closing a tab does
-not stop accepted runs or the executable.
+link. No VS Code or separate UI server is needed: `dist/` is packaged with the executable (embedded
+by default, or under `share/maieutics/` when `AssetPackagingMode=External`). The CLI prints the
+owner-only discovery file path separately. After refresh or expiry, explicitly select that
+same-process file on the authorization page. Credentials stay in tab memory; closing a tab does not
+stop accepted runs or the executable.
 
-See [ADR 0058](../../docs/architecture/decisions/0058-local-browser-frontend.md) and the
-[shell design](../../docs/browser-ui-shell-design.md).
+See the [Web frontend protocol](../../docs/contracts/web-frontend-protocol.md) for the wire
+contract.
 
 ## Independent components
 
@@ -73,8 +74,7 @@ retain the draft and require inspection and an explicit decision before another 
   draft editing. Read-only local snapshots work without authorization or a model connection.
 - Chinese/English application labels with explicit per-component localization, light/dark themes,
   reduced-motion preferences, open/recent session grouping and responsive sheets. Preferences
-  contain no credentials or drafts. Native windows, generic checkpoints and presentation journals
-  remain separate work; this browser host does not claim those broader design stages complete.
+  contain no credentials or drafts.
 
 Limits: eight session observers, 2,000 loaded catalog entries, 64 pending requests/tool details, 128
 retained received objects, 24 MiB object transfers, 8 MiB snapshots with 10,000 cells and 100,000
@@ -94,7 +94,7 @@ deno task build
 ```
 
 The Deno tasks run Vite to generate ignored `dist/` assets and work with Deno alone. `dotnet build`
-and `dotnet publish` invoke this module's `maieutics-web.proj` before embedding resources; no manual
+and `dotnet publish` invoke this module's `maieutics-web.proj` before packaging resources; no manual
 frontend build is required. From the Deno workspace, `deno task clean` removes generated module
 assets. Dependencies reuse the workspace's pinned versions. Tests use local fake services and real
 Chromium, not external models. Shared component edits require shared UI/VS Code regression checks;
@@ -121,11 +121,11 @@ feature and local source/style reads. Its browser worker uses the separately ser
 permits local Blob modules and blocks network access, nested workers and external scripts. Authored
 code receives no credentials. Every worker has an owner, a bounded request queue, host watchdog and
 direct termination. The worker's custom DOM surface supports reactive Vue output and data inputs,
-with plugin fetch available only through an explicit host grant. See ADR 0059 and the browser shell
-design for limits.
+with plugin fetch available only through an explicit host grant.
 
 .NET analysis builds can set `BuildFrontend=false` to skip generation; `BuildFrontend=true` requires
-Deno and complete generation. Existing `dist/` assets are still embedded when generation is skipped.
+Deno and complete generation. Existing `dist/` assets remain eligible for packaging when generation
+is skipped.
 
 ## Plugin pages
 

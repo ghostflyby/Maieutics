@@ -1,7 +1,6 @@
 # Maieutics Node Runtime
 
-Node-side adapter for the shared Maieutics bootstrap contract
-(`docs/runtime-bootstrapping-design.md`, decision 3). It provides a controlled
+Node-side adapter for the shared Maieutics bootstrap contract. It provides a controlled
 `node:worker_threads.Worker` path so Workers that must participate in Maieutics runtime
 initialization enter through the shared wrapper.
 

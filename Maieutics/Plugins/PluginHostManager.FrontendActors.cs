@@ -19,6 +19,100 @@ internal sealed partial class PluginHostManager
 {
     private readonly ConcurrentDictionary<string, FrontendActorRelayRegistration> _activeRelays =
         new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PluginPageLease> _activePageLeases =
+        new(StringComparer.Ordinal);
+
+    internal sealed class PluginPageLease : IDisposable
+    {
+        private readonly PluginHostManager _owner;
+        private readonly TaskCompletionSource<string> _revoked =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _disposed;
+
+        internal PluginPageLease(
+            PluginHostManager owner,
+            string leaseId,
+            string pluginId,
+            string? workspaceRoot,
+            string fingerprint)
+        {
+            _owner = owner;
+            LeaseId = leaseId;
+            PluginId = pluginId;
+            WorkspaceRoot = workspaceRoot;
+            Fingerprint = fingerprint;
+        }
+
+        internal string LeaseId { get; }
+        internal string PluginId { get; }
+        internal string? WorkspaceRoot { get; }
+        internal string Fingerprint { get; }
+        internal Task<string> Revoked => _revoked.Task;
+
+        internal void SignalRevoked(string reason) => _revoked.TrySetResult(reason);
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _owner._activePageLeases.TryRemove(KeyValuePair.Create(LeaseId, this));
+            _revoked.TrySetResult("disposed");
+        }
+    }
+
+    internal PluginPageLease? AcquireOwnPluginPageLease(
+        string pluginId,
+        string? callerWorkspaceRoot)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId)) return null;
+        var effectiveWorkspace = callerWorkspaceRoot ?? _overlayWorkspaceRoot;
+        if (!IsContributionsEnabledCore(effectiveWorkspace)) return null;
+
+        string? fingerprint;
+        long lifecycleVersion;
+        lock (_gate)
+        {
+            if (!IsContributionsEnabledLock(effectiveWorkspace) || _lifetime.IsCancellationRequested)
+                return null;
+            var descriptor = TryGetDescriptorLock(pluginId);
+            if (descriptor is null ||
+                !descriptor.Scope.IsVisibleToWorkspace(descriptor.WorkspaceRoot, effectiveWorkspace) ||
+                !IsPluginActiveLock(descriptor))
+                return null;
+            var state = _approvals.StateLock(pluginId);
+            if (state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn))
+                return null;
+            fingerprint = _approvals.FingerprintLock(pluginId);
+            if (string.IsNullOrEmpty(fingerprint)) return null;
+            lifecycleVersion = PluginLifecycleLock(pluginId);
+        }
+
+        var leaseId = Guid.NewGuid().ToString("N");
+        var lease = new PluginPageLease(this, leaseId, pluginId, effectiveWorkspace, fingerprint);
+        if (!_activePageLeases.TryAdd(leaseId, lease))
+            return null;
+
+        var valid = false;
+        lock (_gate)
+        {
+            var descriptor = TryGetDescriptorLock(pluginId);
+            var state = _approvals.StateLock(pluginId);
+            valid = IsContributionsEnabledLock(effectiveWorkspace) &&
+                    !_lifetime.IsCancellationRequested &&
+                    descriptor is not null &&
+                    IsPluginActiveLock(descriptor) &&
+                    state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn &&
+                    string.Equals(_approvals.FingerprintLock(pluginId), fingerprint, StringComparison.Ordinal) &&
+                    PluginLifecycleLock(pluginId) == lifecycleVersion;
+        }
+
+        if (!valid)
+        {
+            lease.Dispose();
+            return null;
+        }
+
+        return lease;
+    }
 
     internal sealed class FrontendActorRelayRegistration : IDisposable
     {
@@ -232,6 +326,11 @@ internal sealed partial class PluginHostManager
             if (string.Equals(entry.Value.PluginId, pluginId, StringComparison.Ordinal))
                 entry.Value.SignalRevoked(reason);
         }
+        foreach (var entry in _activePageLeases)
+        {
+            if (string.Equals(entry.Value.PluginId, pluginId, StringComparison.Ordinal))
+                entry.Value.SignalRevoked(reason);
+        }
     }
 
     private void InvalidateRelaysForWorkspace(string workspaceRoot, string reason)
@@ -240,6 +339,12 @@ internal sealed partial class PluginHostManager
         {
             if (entry.Value.WorkspaceRoot is { } relayWorkspace &&
                 Execution.WorkspacePaths.Equals(relayWorkspace, workspaceRoot))
+                entry.Value.SignalRevoked(reason);
+        }
+        foreach (var entry in _activePageLeases)
+        {
+            if (entry.Value.WorkspaceRoot is { } leaseWorkspace &&
+                Execution.WorkspacePaths.Equals(leaseWorkspace, workspaceRoot))
                 entry.Value.SignalRevoked(reason);
         }
     }
@@ -257,11 +362,23 @@ internal sealed partial class PluginHostManager
                 registration.SignalRevoked("approval_revoked");
             }
         }
+        foreach (var entry in _activePageLeases)
+        {
+            var lease = entry.Value;
+            if (!snapshot.TryGetValue(lease.PluginId, out var current) ||
+                current.State is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn) ||
+                !string.Equals(current.Fingerprint, lease.Fingerprint, StringComparison.Ordinal))
+            {
+                lease.SignalRevoked("approval_revoked");
+            }
+        }
     }
 
     private void InvalidateAllRelays(string reason)
     {
         foreach (var entry in _activeRelays)
+            entry.Value.SignalRevoked(reason);
+        foreach (var entry in _activePageLeases)
             entry.Value.SignalRevoked(reason);
     }
 }

@@ -208,11 +208,13 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
             context.RequestAborted,
             _lifetime.Token,
             target.HostLifetime);
+        // BoundedChannelFullMode.Wait makes non-blocking TryWrite return false on saturation
+        // so protocol backpressure closes the connection with PolicyViolation instead of dropping frames.
         var outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(_outboundQueueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropWrite
+            FullMode = BoundedChannelFullMode.Wait
         });
 
         var closeState = new RelayCloseState();

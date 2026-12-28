@@ -158,6 +158,8 @@ public sealed class BrowserFrontendTests
         {
             var policy = Assert.Single(page.Headers.GetValues("Content-Security-Policy"));
             Assert.Contains("worker-src 'self'", policy);
+            Assert.Contains($"frame-src {harness.Url}/plugin-ui/", policy);
+            Assert.Contains("frame-ancestors 'none'", policy);
             Assert.DoesNotContain("'unsafe-eval'", policy);
         }
         using (var denied = await client.GetAsync("/v1/agent/capabilities", budget.Token))

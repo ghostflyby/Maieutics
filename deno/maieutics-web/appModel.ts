@@ -207,6 +207,7 @@ export interface BrowserConnectedShellModel {
   readonly management?: {
     readonly sessionId: string;
     readonly request: ManagementRequest;
+    readonly fetchLease?: (path: string, signal: AbortSignal) => Promise<Response>;
   };
   readonly pluginNotice?: {
     readonly count: number;

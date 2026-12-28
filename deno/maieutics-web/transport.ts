@@ -182,6 +182,27 @@ export class BrowserConnection {
     }
     return response;
   }
+  /** Opens a long-lived authenticated `/v1/` stream (such as SSE page leases) without a 30s request cap. */
+  async stream(path: string, signal: AbortSignal): Promise<Response> {
+    if (!path.startsWith("/v1/") || path.startsWith("//")) {
+      throw new BrowserError("protocol_error", { key: "invalidApiPath" });
+    }
+    const url = new URL(path, this.origin);
+    if (!url.pathname.startsWith("/v1/") || url.origin !== this.origin) {
+      throw new BrowserError("protocol_error", { key: "apiPathOutOfBounds" });
+    }
+    return await fetch(url, {
+      method: "GET",
+      headers: new Headers({
+        Authorization: `Bearer ${this.token}`,
+        Accept: "text/event-stream",
+      }),
+      signal,
+      redirect: "error",
+      credentials: "omit",
+      cache: "no-store",
+    });
+  }
   /** A bounded binary duplex comm channel; no IDE capability announcement. */
   commSocket(sessionId: string, signal: AbortSignal) {
     const url = new URL(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/comms`, this.origin);

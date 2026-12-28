@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { pluginApprovalActive, pluginPagePath } from "../../maieutics-frontend/pluginPage.ts";
-import {
-  attachPluginPageBridge,
-  type PluginPageBridgeHandle,
-  type PluginPageTheme,
-} from "../../maieutics-output-client/pluginPageBridge.ts";
 import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { type ConversationLocalizer, PluginSettingsForm, UiIcon } from "../../maieutics-ui/mod.ts";
+import PluginPageHost from "./PluginPageHost.vue";
 import {
   type ApprovalEntry,
   type CheckpointReview,
@@ -34,6 +30,7 @@ import { safeError } from "../session.ts";
 const props = defineProps<{
   sessionId: string;
   request: ManagementRequest;
+  fetchLease?: (path: string, signal: AbortSignal) => Promise<Response>;
   mode: "status" | "changes";
   runId?: string;
   onFork?: (id: string) => void;
@@ -58,23 +55,8 @@ const denyKind = ref("write");
 const denyPattern = ref("");
 const plugin = shallowRef<PluginDeclaration>();
 const pages = shallowRef(new Map<string, string>());
-const activePage = shallowRef<{ id: string; name: string; url: string }>();
-const activePageFrame = ref<HTMLIFrameElement>();
-let activePageBridge: PluginPageBridgeHandle | undefined;
-let themeObserver: MutationObserver | undefined;
-const currentHostTheme = (): PluginPageTheme => {
-  const root = document.querySelector<HTMLElement>(".mweb-application");
-  const mode = root?.dataset.theme ?? document.documentElement.dataset.theme;
-  if (mode === "high-contrast") return "high-contrast";
-  if (mode === "dark") return "dark";
-  if (mode === "light") return "light";
-  return globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-};
-const closePluginPage = (reason = "plugin_page_closed") => {
-  themeObserver?.disconnect();
-  themeObserver = undefined;
-  activePageBridge?.revoke(reason);
-  activePageBridge = undefined;
+const activePage = shallowRef<{ id: string; name: string; url: string; workspaceRoot?: string }>();
+const closePluginPage = (_reason = "plugin_page_closed") => {
   activePage.value = undefined;
 };
 const openPluginPage = (id: string, name: string) => {
@@ -84,40 +66,8 @@ const openPluginPage = (id: string, name: string) => {
     closePluginPage("plugin_page_closed");
     return;
   }
-  closePluginPage("plugin_page_switched");
-  activePage.value = { id, name, url };
+  activePage.value = { id, name, url, workspaceRoot: snapshot.value?.workspaceRoot };
 };
-watch(
-  [activePageFrame, activePage],
-  ([frame, current]) => {
-    themeObserver?.disconnect();
-    themeObserver = undefined;
-    activePageBridge?.dispose();
-    activePageBridge = undefined;
-    if (!frame || !current) return;
-    const bridge = attachPluginPageBridge(frame, {
-      pluginId: current.id,
-      sessionId: props.sessionId,
-      theme: currentHostTheme(),
-      signal: owner.signal,
-    });
-    activePageBridge = bridge;
-    const root = document.querySelector<HTMLElement>(".mweb-application") ??
-      document.documentElement;
-    themeObserver = new MutationObserver(() => {
-      bridge.updateState({ theme: currentHostTheme() });
-    });
-    themeObserver.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-  },
-  { flush: "post" },
-);
-watch(
-  () => props.sessionId,
-  (sessionId) => {
-    activePageBridge?.updateState({ sessionId });
-  },
-);
-onScopeDispose(() => closePluginPage("plugin_page_unmounted"));
 const loadPages = async () => {
   const result = await props.request<
     { plugins: { id: string; pageUrl?: string; approvalState: string }[] }
@@ -131,7 +81,11 @@ const loadPages = async () => {
     if (pluginApprovalActive(item.approvalState) && path) links.set(item.id, path);
   }
   pages.value = links;
-  if (activePage.value && !links.has(activePage.value.id)) {
+  if (
+    activePage.value &&
+    (!links.has(activePage.value.id) ||
+      activePage.value.workspaceRoot !== snapshot.value?.workspaceRoot)
+  ) {
     closePluginPage("plugin_approval_revoked");
   }
 };
@@ -168,6 +122,7 @@ const run = async (work: (activeClient: ReturnType<typeof client>) => Promise<vo
 const reload = () => {
   operationId++;
   busy.value = false;
+  closePluginPage("session_reloaded");
   snapshot.value = undefined;
   plugin.value = undefined;
   files.value = undefined;
@@ -640,24 +595,18 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
             </details>
           </li>
         </ul>
-        <div v-if="activePage" class="mweb-plugin-page-host">
-          <header class="mweb-plugin-page-header">
-            <strong>{{ activePage.name }}</strong>
-            <button
-              type="button"
-              class="mweb-ghost"
-              @click="closePluginPage('plugin_page_closed')"
-            >{{ t("closePluginPage") }}</button>
-          </header>
-          <iframe
-            ref="activePageFrame"
-            class="mweb-plugin-page-frame"
-            :title="activePage.name"
-            :src="activePage.url"
-            sandbox="allow-scripts"
-            referrerpolicy="no-referrer"
-          />
-        </div>
+        <PluginPageHost
+          v-if="activePage"
+          :key="`${activePage.id}:${activePage.url}:${activePage.workspaceRoot ?? ''}`"
+          :plugin-id="activePage.id"
+          :name="activePage.name"
+          :url="activePage.url"
+          :session-id="sessionId"
+          :workspace-root="activePage.workspaceRoot"
+          :close-label="t('closePluginPage')"
+          :fetch-lease="fetchLease"
+          :on-close="closePluginPage"
+        />
       </section>
 
       <section
@@ -681,24 +630,6 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
             <template v-if="recommendation.rationale"> · {{ recommendation.rationale }}</template>
           </li>
         </ul>
-        <div v-if="activePage" class="mweb-plugin-page-host">
-          <header class="mweb-plugin-page-header">
-            <strong>{{ activePage.name }}</strong>
-            <button
-              type="button"
-              class="mweb-ghost"
-              @click="closePluginPage('plugin_page_closed')"
-            >{{ t("closePluginPage") }}</button>
-          </header>
-          <iframe
-            ref="activePageFrame"
-            class="mweb-plugin-page-frame"
-            :title="activePage.name"
-            :src="activePage.url"
-            sandbox="allow-scripts"
-            referrerpolicy="no-referrer"
-          />
-        </div>
       </section>
     </template>
 
@@ -794,24 +725,6 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
             </div>
           </li>
         </ul>
-        <div v-if="activePage" class="mweb-plugin-page-host">
-          <header class="mweb-plugin-page-header">
-            <strong>{{ activePage.name }}</strong>
-            <button
-              type="button"
-              class="mweb-ghost"
-              @click="closePluginPage('plugin_page_closed')"
-            >{{ t("closePluginPage") }}</button>
-          </header>
-          <iframe
-            ref="activePageFrame"
-            class="mweb-plugin-page-frame"
-            :title="activePage.name"
-            :src="activePage.url"
-            sandbox="allow-scripts"
-            referrerpolicy="no-referrer"
-          />
-        </div>
       </section>
       <section
         v-for="entry in checkpoint.files"

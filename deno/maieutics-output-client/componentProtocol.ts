@@ -13,7 +13,7 @@ export type ComponentDomCommand = readonly unknown[];
 export interface ComponentFetchRequest {
   readonly path: string;
   readonly method: string;
-  readonly body?: Uint8Array;
+  readonly body?: AsyncIterable<Uint8Array> | null;
   readonly accept: string | null;
   readonly contentType: string | null;
 }
@@ -78,6 +78,60 @@ export const COMPONENT_PEER_LIMITS: Readonly<ActorPeerLimits> = Object.freeze({
   maxMessagesPerSecond: 128,
   maxConcurrentCalls: 16,
 });
+
+/** Creates a bounded, deduplicated AsyncIterable of host state snapshots driven by a DOM observer. */
+export function createHostStateStream(
+  readState: () => ComponentStateSnapshot,
+  observe: (notify: () => void) => () => void,
+  signal?: AbortSignal,
+): AsyncIterable<ComponentStateSnapshot> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      if (signal?.aborted) return;
+      let last = readState();
+      yield last;
+      const queue: ComponentStateSnapshot[] = [];
+      let wake: (() => void) | undefined;
+      let closed = false;
+      const wakeUp = () => {
+        const resolve = wake;
+        wake = undefined;
+        resolve?.();
+      };
+      const push = () => {
+        if (closed || signal?.aborted) return;
+        const next = readState();
+        if (next.sessionId === last.sessionId && next.theme === last.theme) return;
+        last = next;
+        if (queue.length >= 16) queue.shift();
+        queue.push(next);
+        wakeUp();
+      };
+      const stopObserving = observe(push);
+      const onAbort = () => {
+        closed = true;
+        wakeUp();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        while (!closed && !signal?.aborted) {
+          while (queue.length > 0) {
+            const item = queue.shift();
+            if (item !== undefined) yield item;
+          }
+          if (closed || signal?.aborted) return;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+      } finally {
+        closed = true;
+        signal?.removeEventListener("abort", onAbort);
+        stopObserving();
+      }
+    },
+  };
+}
 
 /** Adapts a ComponentChannel (Worker or iframe-bridged MessagePort) to actor-runtime's MessageEndpoint. */
 export function channelToMessageEndpoint(channel: ComponentChannel): MessageEndpoint {

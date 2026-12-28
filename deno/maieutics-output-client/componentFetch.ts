@@ -3,7 +3,56 @@ import type { ComponentFetchRequest, ComponentFetchResponse } from "./componentP
 import type { PluginFetch, PluginHttpClient } from "./types.d.ts";
 
 const limit = 8 * 1024 * 1024;
-const chunkLimit = 64 * 1024;
+// 256 KiB chunks keep every frame well under PeerGuard's frame ceiling while
+// streaming up to 8 MiB within 32 chunks (64 data+pull frames < 128 msg/s).
+const chunkLimit = 256 * 1024;
+
+function streamByteChunks(
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): AsyncIterable<Uint8Array> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      for (let offset = 0; offset < bytes.byteLength; offset += chunkLimit) {
+        signal.throwIfAborted();
+        // Copy each slice into a standalone ArrayBuffer so PeerGuard charges only
+        // the chunk size rather than the full 8 MiB backing buffer.
+        yield bytes.slice(offset, Math.min(offset + chunkLimit, bytes.byteLength));
+      }
+    },
+  };
+}
+
+async function readStreamedBody(
+  body: AsyncIterable<Uint8Array>,
+  signal: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const iterator = body[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const next = await iterator.next();
+      if (next.done) break;
+      if (!(next.value instanceof Uint8Array)) {
+        throw new Error("invalid_component_request");
+      }
+      total += next.value.byteLength;
+      if (total > limit) throw new RangeError("plugin_body_limit");
+      if (next.value.byteLength > 0) chunks.push(next.value);
+    }
+  } finally {
+    await iterator.return?.().catch(() => {});
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
 
 export function componentFetch(
   invoke: (request: ComponentFetchRequest, signal?: AbortSignal) => Promise<ComponentFetchResponse>,
@@ -21,7 +70,7 @@ export function componentFetch(
       response = await invoke({
         path,
         method: request.method,
-        ...(body === undefined ? {} : { body }),
+        ...(body === undefined ? {} : { body: streamByteChunks(body, signal) }),
         accept: request.headers.get("accept"),
         contentType: request.headers.get("content-type"),
       }, signal);
@@ -81,7 +130,8 @@ export function serveComponentFetch(http: PluginHttpClient | undefined, lifetime
       if (
         !http || active > 4 || typeof path !== "string" || path.length > 8192 ||
         typeof method !== "string" || !/^(GET|HEAD|POST|PUT|PATCH|DELETE)$/.test(method) ||
-        (body !== undefined && (!(body instanceof Uint8Array) || body.byteLength > limit))
+        (body !== undefined && body !== null &&
+          (typeof body !== "object" || typeof body[Symbol.asyncIterator] !== "function"))
       ) {
         throw new Error("invalid_component_request");
       }
@@ -91,7 +141,9 @@ export function serveComponentFetch(http: PluginHttpClient | undefined, lifetime
         if (typeof value !== "string" || value.length > 1024) throw new TypeError();
         headers.set(name, value);
       }
-      const requestBody = body === undefined ? undefined : new Uint8Array(body);
+      const requestBody = body === undefined || body === null
+        ? undefined
+        : await readStreamedBody(body, signal);
       const response = await http.fetch(path, { method, headers, body: requestBody, signal });
       const type = response.headers.get("content-type");
       const responseHeaders: Record<string, string> = type ? { "content-type": type } : {};
@@ -112,7 +164,7 @@ export function serveComponentFetch(http: PluginHttpClient | undefined, lifetime
               size += value.byteLength;
               if (size > limit) throw new RangeError("plugin_body_limit");
               for (let offset = 0; offset < value.byteLength; offset += chunkLimit) {
-                yield value.subarray(offset, Math.min(offset + chunkLimit, value.byteLength));
+                yield value.slice(offset, Math.min(offset + chunkLimit, value.byteLength));
               }
             }
           } finally {

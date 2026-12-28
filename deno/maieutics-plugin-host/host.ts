@@ -302,10 +302,26 @@ export class PluginHost {
   #idleSince = new Map<string, number>();
   #starting = new Map<string, Promise<void>>();
   #idleMonitor: ReturnType<typeof setInterval> | undefined;
-  /** Live Kestrel-relayed frontend actor channels keyed by kernel relayId. */
+  /** Live Kestrel-relayed frontend actor channels keyed by kernel relayId.
+   * Registered synchronously as `"opening"` before awaiting worker startup so
+   * early frames buffer in FIFO order and early close cancels cleanly without
+   * leaking ports or `#openChannels` counts. */
   #actorRelays = new Map<
     string,
-    { readonly relayId: string; readonly workerKey: string; readonly port: MessagePort }
+    | {
+      readonly state: "opening";
+      readonly relayId: string;
+      readonly workerKey: string;
+      readonly pendingFrames: Uint8Array<ArrayBuffer>[];
+      pendingBytes: number;
+      closed: boolean;
+    }
+    | {
+      readonly state: "open";
+      readonly relayId: string;
+      readonly workerKey: string;
+      readonly port: MessagePort;
+    }
   >();
   #actorRelaySender: ((frame: Uint8Array) => void) | undefined;
   /** Trigger delivery sinks (ADR 0036), wired by mod.ts before startAll. */
@@ -373,22 +389,46 @@ export class PluginHost {
       );
       return;
     }
+    const opening = {
+      state: "opening" as const,
+      relayId,
+      workerKey: key,
+      pendingFrames: [] as Uint8Array<ArrayBuffer>[],
+      pendingBytes: 0,
+      closed: false,
+    };
+    this.#actorRelays.set(relayId, opening);
     try {
       await this.#ensureStarted(key);
     } catch (error: unknown) {
-      this.#sendActorRelayClose(
-        relayId,
-        "relay_unavailable",
-        error instanceof Error ? error.message : String(error),
-      );
+      if (this.#actorRelays.get(relayId) === opening) {
+        this.#actorRelays.delete(relayId);
+        opening.pendingFrames.length = 0;
+        if (!opening.closed) {
+          opening.closed = true;
+          this.#sendActorRelayClose(
+            relayId,
+            "relay_unavailable",
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
       return;
     }
-    if (this.#disposed || this.#actorRelays.has(relayId)) {
-      this.#sendActorRelayClose(relayId, "relay_unavailable", "Actor relay was cancelled.");
+    if (opening.closed || this.#disposed || this.#actorRelays.get(relayId) !== opening) {
+      if (this.#actorRelays.get(relayId) === opening) this.#actorRelays.delete(relayId);
+      opening.pendingFrames.length = 0;
+      if (!opening.closed) {
+        opening.closed = true;
+        this.#sendActorRelayClose(relayId, "relay_unavailable", "Actor relay was cancelled.");
+      }
       return;
     }
     const handle = this.#workers.get(key);
     if (handle === undefined || handle.state !== State.Running || handle.worker === undefined) {
+      this.#actorRelays.delete(relayId);
+      opening.pendingFrames.length = 0;
+      opening.closed = true;
       this.#sendActorRelayClose(
         relayId,
         "relay_unavailable",
@@ -398,7 +438,7 @@ export class PluginHost {
     }
 
     const { port1, port2 } = new MessageChannel();
-    const entry = { relayId, workerKey: key, port: port1 };
+    const entry = { state: "open" as const, relayId, workerKey: key, port: port1 };
     this.#actorRelays.set(relayId, entry);
     this.#openChannels.set(key, (this.#openChannels.get(key) ?? 0) + 1);
     port1.onmessage = (event: MessageEvent<unknown>) => {
@@ -448,12 +488,25 @@ export class PluginHost {
       );
     } catch {
       port2.close();
+      opening.pendingFrames.length = 0;
       this.closeActorRelay(
         relayId,
         true,
         "relay_unavailable",
         "Worker could not accept relay port.",
       );
+      return;
+    }
+
+    const buffered = opening.pendingFrames.splice(0);
+    for (const queued of buffered) {
+      if (this.#actorRelays.get(relayId) !== entry) break;
+      try {
+        port1.postMessage(queued, { transfer: [queued.buffer] });
+      } catch {
+        this.closeActorRelay(relayId, true, "relay_closed", "Worker relay port closed.");
+        break;
+      }
     }
   }
 
@@ -469,6 +522,23 @@ export class PluginHost {
       return;
     }
     const copy = new Uint8Array(payload);
+    if (entry.state === "opening") {
+      if (
+        entry.pendingFrames.length >= 64 ||
+        entry.pendingBytes + copy.byteLength > 2 * 1024 * 1024
+      ) {
+        this.closeActorRelay(
+          relayId,
+          true,
+          "relay_protocol_error",
+          "Relay opening buffer exceeded.",
+        );
+        return;
+      }
+      entry.pendingBytes += copy.byteLength;
+      entry.pendingFrames.push(copy);
+      return;
+    }
     try {
       entry.port.postMessage(copy, { transfer: [copy.buffer] });
     } catch {
@@ -476,7 +546,7 @@ export class PluginHost {
     }
   }
 
-  /** Closes one active actor relay and optionally notifies Kestrel. */
+  /** Closes one active or opening actor relay and optionally notifies Kestrel. */
   closeActorRelay(
     relayId: string,
     notifyKernel = false,
@@ -486,6 +556,12 @@ export class PluginHost {
     const entry = this.#actorRelays.get(relayId);
     if (entry === undefined) return;
     this.#actorRelays.delete(relayId);
+    if (entry.state === "opening") {
+      entry.closed = true;
+      entry.pendingFrames.length = 0;
+      if (notifyKernel) this.#sendActorRelayClose(relayId, code, message);
+      return;
+    }
     const count = this.#openChannels.get(entry.workerKey) ?? 0;
     if (count <= 1) this.#openChannels.delete(entry.workerKey);
     else this.#openChannels.set(entry.workerKey, count - 1);

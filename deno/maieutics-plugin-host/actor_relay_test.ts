@@ -73,7 +73,18 @@ Deno.test("PluginHost relays binary Actor frames for RPC, native Uint8Array, Asy
 
   const codec = createBinaryGraphCodec({ maxBytes: DEFAULT_PEER_LIMITS.maxFrameBytes });
   const relayId = "relay-1";
-  const closeNotices: Array<{ relayId?: string; code?: string; message?: string }> = [];
+  const closeNotices = new Map<
+    string,
+    PromiseWithResolvers<{ code?: string; message?: string }>
+  >();
+  const waitClose = (id: string) => {
+    let entry = closeNotices.get(id);
+    if (!entry) {
+      entry = Promise.withResolvers();
+      closeNotices.set(id, entry);
+    }
+    return entry.promise;
+  };
 
   try {
     await host.startAll();
@@ -95,12 +106,17 @@ Deno.test("PluginHost relays binary Actor frames for RPC, native Uint8Array, Asy
       if (header.type === ACTOR_RELAY_FRAME_WIRE_TYPE && header.relayId === relayId) {
         transport.deliver(payload);
       } else if (header.type === ACTOR_RELAY_CLOSE_WIRE_TYPE) {
-        closeNotices.push({
-          relayId: typeof header.relayId === "string" ? header.relayId : undefined,
+        const id = typeof header.relayId === "string" ? header.relayId : "";
+        let entry = closeNotices.get(id);
+        if (!entry) {
+          entry = Promise.withResolvers();
+          closeNotices.set(id, entry);
+        }
+        entry.resolve({
           code: typeof header.code === "string" ? header.code : undefined,
           message: typeof header.message === "string" ? header.message : undefined,
         });
-        if (header.relayId === relayId) {
+        if (id === relayId) {
           transport.close(new Error(String(header.code ?? "relay_closed")));
         }
       }
@@ -130,27 +146,91 @@ Deno.test("PluginHost relays binary Actor frames for RPC, native Uint8Array, Asy
     assertEquals(received, [10, 20, 30]);
 
     // 4. Requesting a non-exported actor name fails closed with actor_not_found
+    const missingClose = waitClose("relay-missing");
     await host.openActorRelay("relay-missing", "relay-demo", "./main", "notExported");
-    const missingDeadline = Date.now() + 2_000;
-    while (
-      !closeNotices.some((item) => item.relayId === "relay-missing") &&
-      Date.now() < missingDeadline
-    ) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    assertEquals(
-      closeNotices.find((item) => item.relayId === "relay-missing")?.code,
-      "actor_not_found",
-    );
+    assertEquals((await missingClose).code, "actor_not_found");
 
     // 5. Stopping the plugin worker immediately closes active relays
+    const liveClose = waitClose(relayId);
     await host.stop("relay-demo", "./main");
     await connection.closed;
-    assertEquals(
-      closeNotices.find((item) => item.relayId === relayId)?.code,
-      "worker_stopped",
-    );
+    assertEquals((await liveClose).code, "worker_stopped");
     await assertRejects(() => math.add(1, 2));
+  } finally {
+    host.dispose();
+    try {
+      Deno.removeSync(dir, { recursive: true });
+    } catch {
+      /* ignore cleanup errors */
+    }
+  }
+});
+
+Deno.test("PluginHost buffers early frames during cold-worker open and cancels opening relays on early close", async () => {
+  const dir = Deno.makeTempDirSync();
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [makeActorPlugin(dir, "relay-cold")],
+    storageDataRoot: STORAGE_DATA_ROOT,
+    idleGraceMs: 1,
+  });
+
+  const codec = createBinaryGraphCodec({ maxBytes: DEFAULT_PEER_LIMITS.maxFrameBytes });
+  const relayId = "relay-cold-1";
+  const unexpectedCloses: string[] = [];
+
+  try {
+    // Do NOT call startAll(): worker starts cold on demand during openActorRelay.
+    const transport = messageTransport({
+      peerLimits: DEFAULT_PEER_LIMITS,
+      send(value) {
+        host.forwardActorRelayFrame(relayId, codec.encode(value));
+      },
+      decode(message, signal) {
+        return codec.decode(message as Uint8Array, signal);
+      },
+    });
+
+    host.setActorRelaySender((wireBytes) => {
+      const { header, payload } = decodeActorWireFrame(wireBytes);
+      if (header.type === ACTOR_RELAY_FRAME_WIRE_TYPE && header.relayId === relayId) {
+        transport.deliver(payload);
+      } else if (header.type === ACTOR_RELAY_CLOSE_WIRE_TYPE) {
+        unexpectedCloses.push(`${String(header.relayId)}:${String(header.code)}`);
+        if (header.relayId === relayId) {
+          transport.close(new Error(String(header.code ?? "relay_closed")));
+        }
+      }
+    });
+
+    // Fire openActorRelay WITHOUT awaiting (production mod.ts path) and immediately
+    // open ActorConnection so actor:hello lands while the relay is still "opening".
+    const openPromise = host.openActorRelay(relayId, "relay-cold", "./main", "math");
+    const connection = createActorConnection<{ math: MathActor }>(transport, {
+      maxPendingCalls: DEFAULT_PEER_LIMITS.maxConcurrentCalls,
+    });
+    await openPromise;
+    await connection.ready;
+    const math = connection.actor("math");
+    assertEquals(await math.add(11, 31), 42);
+    assertEquals(unexpectedCloses, []);
+    connection.close();
+    host.closeActorRelay(relayId, false);
+
+    // Reclaim worker back to stopped, then test early close while "opening"
+    await host.reclaimIdleWorkers(Date.now() + 10_000);
+    await host.reclaimIdleWorkers(Date.now() + 20_000);
+    assertEquals(host.states()[0]?.state, "stopped");
+
+    const cancelId = "relay-cancel-opening";
+    const cancelOpen = host.openActorRelay(cancelId, "relay-cold", "./main", "math");
+    host.closeActorRelay(cancelId, false);
+    await cancelOpen;
+    // Worker must not remain pinned by a leaked #openChannels count
+    await host.reclaimIdleWorkers(Date.now() + 30_000);
+    await host.reclaimIdleWorkers(Date.now() + 40_000);
+    assertEquals(host.states()[0]?.state, "stopped");
   } finally {
     host.dispose();
     try {

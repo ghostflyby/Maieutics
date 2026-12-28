@@ -615,6 +615,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/plugins/{pluginId}/actor-calls", HandlePluginActorCall);
         frontend.MapGet("/v1/plugins/{pluginId}/actors/{endpointName}/ws", HandlePluginActorRelay)
             .WithMetadata(FrontendQueryTokenMetadata.Instance);
+        frontend.MapGet("/v1/plugins/{pluginId}/page-lease", HandlePluginPageLease);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugins/{pluginId}/views", HandlePluginView);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugin-actions", HandlePluginAction);
         frontend.MapPost("/v1/sessions/{sessionId}/plugin-actions", HandlePluginAction);
@@ -743,6 +744,73 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         await _pluginActorRelay.HandleWebSocketAsync(context, pluginId, endpointName, workspaceRoot)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Streams approval/lifecycle revocation notices for an active sandboxed plugin page
+    /// iframe so external revocations (`%plugin revoke`, another client, or manifest changes) tear
+    /// down the page bridge immediately.</summary>
+    private async Task HandlePluginPageLease(HttpContext context, string pluginId)
+    {
+        if (_pluginHosts is null || _pluginSurface is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        string? workspaceRoot;
+        try
+        {
+            workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        }
+        catch (FrontendFailureException failure)
+        {
+            context.Response.StatusCode = failure.Code == FrontendErrors.NotFound
+                ? StatusCodes.Status404NotFound
+                : StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(
+                new FrontendError(failure.Code, failure.Message),
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
+            return;
+        }
+
+        var surface = await _pluginSurface.TryGetPluginSurfaceAsync(pluginId, workspaceRoot, context.RequestAborted)
+            .ConfigureAwait(false);
+        if (surface is null || PluginMount(surface) is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        using var lease = await _pluginHosts.ForWorkspace(workspaceRoot)
+            .AcquirePluginPageLeaseAsync(pluginId, context.RequestAborted)
+            .ConfigureAwait(false);
+        if (lease is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["X-Accel-Buffering"] = "no";
+        context.Response.ContentType = "text/event-stream; charset=utf-8";
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            context.RequestAborted,
+            _lifetime.Token);
+        try
+        {
+            var activeEvent = $"event: active\ndata: {{\"pluginId\":{JsonSerializer.Serialize(lease.PluginId, FrontendCoreJsonContext.Default.String)},\"fingerprint\":{JsonSerializer.Serialize(lease.Fingerprint, FrontendCoreJsonContext.Default.String)}}}\n\n";
+            await context.Response.WriteAsync(activeEvent, linked.Token).ConfigureAwait(false);
+            await context.Response.Body.FlushAsync(linked.Token).ConfigureAwait(false);
+
+            var reason = await lease.Revoked.WaitAsync(linked.Token).ConfigureAwait(false);
+            var revokedEvent = $"event: revoked\ndata: {{\"reason\":{JsonSerializer.Serialize(reason, FrontendCoreJsonContext.Default.String)}}}\n\n";
+            await context.Response.WriteAsync(revokedEvent, linked.Token).ConfigureAwait(false);
+            await context.Response.Body.FlushAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private async Task HandlePluginView(HttpContext context, string sessionId, string pluginId)

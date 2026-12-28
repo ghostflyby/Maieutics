@@ -235,6 +235,14 @@ internal sealed partial class PluginHostManager
                 pluginId, endpointName, WorkspaceRoot, cancellationToken).ConfigureAwait(false);
         }
 
+        internal async Task<PluginPageLease?> AcquirePluginPageLeaseAsync(
+            string pluginId,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.AcquireOwnPluginPageLease(pluginId, WorkspaceRoot);
+        }
+
         internal Task<JsonElement?> InvokeProviderAsync(
             Provider provider,
             PluginProviderRequest request,

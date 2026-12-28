@@ -236,6 +236,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
           :key="model.management.sessionId"
           :session-id="model.management.sessionId"
           :request="model.management.request"
+          :fetch-lease="model.management.fetchLease"
           mode="status"
           :localize="model.localize"
           :localize-shared="model.localizeShared"

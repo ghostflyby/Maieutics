@@ -52,41 +52,7 @@ export async function runBrowserConformance() {
       }
     };
     globalThis.addEventListener("message", onReport);
-    bridgeFrame.srcdoc = `<!doctype html><script>
-      window.addEventListener("message", (ev) => {
-        if (!ev.data || ev.data.type !== "maieutics:plugin-page-init" || ev.ports.length !== 1) return;
-        const port = ev.ports[0];
-        let step = 0;
-        port.onmessage = (m) => {
-          const d = m.data;
-          if (!d) return;
-          if (d.type === "actor:hello") {
-            port.postMessage({ type: "actor:hello", version: d.version, kind: d.kind, codecs: d.codecs, actors: [] });
-            const ch = new MessageChannel();
-            port.postMessage({ type: "__open-actor", name: "host", port: ch.port2 }, [ch.port2]);
-            ch.port1.onmessage = (r) => {
-              if (r.data && r.data.type === "response") {
-                if (step === 0) {
-                  step = 1;
-                  const state = r.data.value;
-                  ch.port1.postMessage({ type: "request", id: 2, method: "invokeAction", args: ["ping", { n: 1 }] });
-                  ch.port1.postMessage({ type: "request", id: 3, method: "invokeAction", args: ["blocked", {}] });
-                  window.__initialTheme = state.theme;
-                } else if (r.data.id === 2) {
-                  window.__allowed = r.data.value && r.data.value.ok ? r.data.value.value : "fail";
-                } else if (r.data.id === 3) {
-                  const deniedCode = r.data.value && !r.data.value.ok ? r.data.value.error.code : "allowed";
-                  parent.postMessage("bridge:" + window.origin + ":" + window.__initialTheme + ":" + window.__allowed + ":" + deniedCode, "*");
-                }
-              }
-            };
-            ch.port1.start();
-            ch.port1.postMessage({ type: "request", id: 1, method: "getState", args: [] });
-          }
-        };
-        port.start();
-      });
-    </script>`;
+    bridgeFrame.src = "/plugin-ui/demo-page/grant/";
     document.body.append(bridgeFrame);
     try {
       const outcome = await report.promise;

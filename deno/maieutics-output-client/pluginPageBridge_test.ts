@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { watch } from "../maieutics-plugin-sdk/vue_reactivity.ts";
 import {
   attachPluginPageBridge,
   PLUGIN_PAGE_HANDSHAKE_TYPE,
@@ -156,12 +157,14 @@ Deno.test("plugin page iframe bridge streams live state, enforces action allowli
     assertEquals(client1.pluginId, "demo");
     assertEquals(client1.state.value, { pluginId: "demo", sessionId: "s1", theme: "light" });
 
-    // Live reactive state updates
+    // Live reactive state updates (await Vue watch signal, no polling)
+    const darkObserved = Promise.withResolvers<void>();
+    const stopWatch = watch(client1.state, (next) => {
+      if (next.theme === "dark") darkObserved.resolve();
+    });
     bridge.updateState({ sessionId: "s2", theme: "dark" });
-    const deadline = Date.now() + 2_000;
-    while (client1.state.value.theme !== "dark" && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await darkObserved.promise;
+    stopWatch();
     assertEquals(client1.state.value, { pluginId: "demo", sessionId: "s2", theme: "dark" });
 
     // Permitted action succeeds

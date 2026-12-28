@@ -285,8 +285,12 @@ console.log(host.state.value.theme, host.state.value.sessionId);
 await host.invokeAction("refresh", { scope: "panel" });
 ```
 
-The host bridge rotates to a fresh `MessageChannel` on every `iframe` reload and tears down
-connections, ports, and the `iframe` (`about:blank`) immediately on unmount or approval revocation.
+The host page permits framing only `/plugin-ui/` routes on the loopback host (`frame-src`),
+rotates to a fresh `MessageChannel` on every `iframe` reload, watches
+`GET /v1/plugins/{pluginId}/page-lease` (SSE) for real-time approval or lifecycle revocation
+(including `%plugin revoke`, external revocations, and manifest fingerprint changes), and tears
+down connections, ports, and the `iframe` (`about:blank`) immediately on unmount, workspace switch,
+or approval revocation.
 
 ### Kestrel-relayed plugin worker ↔ frontend Actor channels
 

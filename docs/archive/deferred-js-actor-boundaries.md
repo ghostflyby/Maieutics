@@ -12,16 +12,16 @@ Across every boundary below, Base64-encoding binary byte streams inside JSON or 
 - **Preserved invariants**:
   - Any `peerLimits` quota or protocol violation (including unknown root frames on restricted connections) closes the connection and triggers immediate `worker.terminate()`.
   - The 1500 ms liveness watchdog (`ping` heartbeat + call deadline) and batched DOM tuple commands (`host.dom`) with host-side anti-DoS validation are preserved.
-  - `componentFetch` streams native `Uint8Array` chunks via built-in `iterableCodec` and `abortSignalCodec` with zero Base64 encoding.
-  - Exposes live reactive host state (`usePresenter().state` backed by `host.subscribeState`) and typed host actions (`emitAction` / `host.action`).
+  - `componentFetch` streams both request and response bodies as native `Uint8Array` chunks (`slice()` copies, 8 MiB ceiling) via built-in `iterableCodec` and `abortSignalCodec` with zero Base64 encoding.
+  - Both Web (`deno/maieutics-web/presentation.ts`) and VS Code (`deno/maieutics-vscode/webview/conversation.ts`) wire live host theme observation into `usePresenter().state` (`host.subscribeState`) alongside typed host actions (`emitAction` / `host.action`).
 
 ## 2. Sandboxed Plugin Page `iframe` (Host Page ↔ `/plugin-ui/{pluginId}/...`)
 
-- **Implemented architecture**: `deno/maieutics-plugin-sdk/page_bridge.ts` (re-exported from `@maieutics/plugin-sdk/ui`) and `deno/maieutics-output-client/pluginPageBridge.ts` (wired into `deno/maieutics-web/components/ManagementPanel.vue`) implement the post-load `MessagePort` injection handshake (`maieutics:plugin-page-init`) into opaque-origin `sandbox="allow-scripts"` (`Origin: null`) iframes without `allow-same-origin`.
+- **Implemented architecture**: `deno/maieutics-plugin-sdk/page_bridge.ts` (re-exported from `@maieutics/plugin-sdk/ui`), `deno/maieutics-output-client/pluginPageBridge.ts`, `deno/maieutics-web/components/PluginPageHost.vue` (mounted once from `ManagementPanel.vue`), `Maieutics/Frontend/BrowserFrontend.cs` (`frame-src http://127.0.0.1:{port}/plugin-ui/`), and `GET /v1/plugins/{pluginId}/page-lease` (SSE) implement the post-load `MessagePort` injection handshake (`maieutics:plugin-page-init`) into opaque-origin `sandbox="allow-scripts"` (`Origin: null`) iframes without `allow-same-origin`.
 - **Preserved invariants**:
   - Both ends run `createActorConnection(fromMessagePort(port, { peerLimits: PLUGIN_PAGE_PEER_LIMITS }))` with custom codecs and callbacks disabled.
   - The host exposes only a minimal capability-scoped actor: live theme/session state (`getState` / `subscribeState`) and deny-by-default explicitly permitted actions (`invokeAction`), with zero bearer tokens, ambient cookies, or `Origin: null` write permissions.
-  - Every `load` rotates to a fresh `MessageChannel`; unmount, reload, and approval revocation immediately send `{ type: "dispose" }`, close connections/ports, and blank `iframe.src = "about:blank"`.
+  - Every `load` rotates to a fresh `MessageChannel`; unmount, reload, workspace change, and local or external approval revocation (`%plugin revoke` / manifest change via `page-lease`) immediately send `{ type: "dispose" }`, close connections/ports, and blank `iframe.src = "about:blank"`.
 
 ## 3. Relayed Plugin Worker ↔ Frontend Channel (via Kestrel Frame Relay)
 

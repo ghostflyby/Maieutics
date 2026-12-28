@@ -346,6 +346,144 @@ public sealed class FrontendPluginActorRelayTests
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task Relay_OutboundBackpressureOverflow_ClosesWithPolicyViolation()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(25));
+
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await FakeHostRelayFixture.StartAsync(
+            time,
+            maxRelaysPerPlugin: 4,
+            maxRelaysGlobal: 8,
+            maxFrameBytes: 64 * 1024,
+            maxMessagesPerSecond: 128,
+            outboundQueueCapacity: 1,
+            deadline.Token);
+
+        await fixture.ApprovePluginAsync("demo", deadline.Token);
+
+        using var slowClient = new ClientWebSocket();
+        await slowClient.ConnectAsync(fixture.RelayUri("demo", "math"), deadline.Token);
+        var openFrame = await fixture.ReadHostFrameAsync(deadline.Token);
+        Assert.Equal(ActorWireProtocol.RelayOpenType, openFrame.Header.Type);
+        Assert.NotNull(openFrame.Header.RelayId);
+
+        // Push 64 KiB binary frames rapidly without draining on slowClient so Kestrel's
+        // socket send stalls and the capacity-1 Wait channel saturates, returning false
+        // from TryWrite and closing with PolicyViolation instead of silently dropping frames.
+        var chunk = new byte[64 * 1024];
+        Array.Fill(chunk, (byte)0x42);
+        var closeObserved = false;
+        string? closeMessage = null;
+        for (var i = 0; i < 64 && !closeObserved; i++)
+        {
+            await fixture.SendHostFrameAsync(
+                new ActorWireHeader(
+                    Version: ActorWireProtocol.Version,
+                    Type: ActorWireProtocol.RelayFrameType,
+                    RelayId: openFrame.Header.RelayId),
+                chunk,
+                deadline.Token);
+            if (fixture.TryReadHostFrame(out var hostMsg) &&
+                hostMsg.Header.Type == ActorWireProtocol.RelayCloseType &&
+                hostMsg.Header.RelayId == openFrame.Header.RelayId)
+            {
+                closeObserved = true;
+                closeMessage = hostMsg.Header.Message;
+            }
+        }
+
+        if (!closeObserved)
+        {
+            while (true)
+            {
+                var hostMsg = await fixture.ReadHostFrameAsync(deadline.Token);
+                if (hostMsg.Header.Type == ActorWireProtocol.RelayCloseType &&
+                    hostMsg.Header.RelayId == openFrame.Header.RelayId)
+                {
+                    closeObserved = true;
+                    closeMessage = hostMsg.Header.Message;
+                    break;
+                }
+            }
+        }
+
+        Assert.True(closeObserved);
+        Assert.Contains("backpressure", closeMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        // Drain any frames already queued in the TCP buffer until the socket closes (PolicyViolation
+        // if TCP send buffer had room for the close frame, or aborted reset if TCP send was stalled).
+        var recvBuffer = new byte[64 * 1024];
+        try
+        {
+            while (true)
+            {
+                var result = await slowClient.ReceiveAsync(recvBuffer, deadline.Token);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    Assert.Equal(WebSocketCloseStatus.PolicyViolation, result.CloseStatus);
+                    if (slowClient.State == WebSocketState.CloseReceived)
+                        await slowClient.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "ack", deadline.Token);
+                    break;
+                }
+            }
+        }
+        catch (WebSocketException)
+        {
+            // Canceling a stalled TCP send aborts the WebSocket cleanly instead of silently dropping frames.
+            Assert.NotEqual(WebSocketState.Open, slowClient.State);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PluginPageLease_StreamsActiveAndRevokedEvents_OnExternalApprovalRevocation()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(25));
+
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await FakeHostRelayFixture.StartAsync(
+            time,
+            maxRelaysPerPlugin: 4,
+            maxRelaysGlobal: 8,
+            maxFrameBytes: 64 * 1024,
+            maxMessagesPerSecond: 128,
+            outboundQueueCapacity: 4,
+            deadline.Token);
+
+        await fixture.ApprovePluginAsync("demo", deadline.Token);
+
+        using var http = new HttpClient { BaseAddress = new Uri(fixture.FrontendBaseUrl) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        using var response = await http.GetAsync(
+            "/v1/plugins/demo/page-lease",
+            HttpCompletionOption.ResponseHeadersRead,
+            deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+
+        await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+
+        var eventLine = await reader.ReadLineAsync(deadline.Token);
+        var dataLine = await reader.ReadLineAsync(deadline.Token);
+        _ = await reader.ReadLineAsync(deadline.Token);
+        Assert.Equal("event: active", eventLine);
+        Assert.NotNull(dataLine);
+        Assert.Contains("\"pluginId\":\"demo\"", dataLine);
+
+        // External revocation (e.g. %plugin revoke or another client) immediately pushes event: revoked
+        await fixture.RevokePluginAsync("demo", deadline.Token);
+
+        var revokedEvent = await reader.ReadLineAsync(deadline.Token);
+        var revokedData = await reader.ReadLineAsync(deadline.Token);
+        Assert.Equal("event: revoked", revokedEvent);
+        Assert.NotNull(revokedData);
+        Assert.Contains("approval_revoked", revokedData);
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task Relay_EndToEnd_WithRealDenoPluginHost_ForwardsBinaryActorFrames_AndTearsDownOnRevocation()
     {
@@ -620,6 +758,9 @@ public sealed class FrontendPluginActorRelayTests
             return await _hostReceived.Reader.ReadAsync(cancellationToken);
         }
 
+        internal bool TryReadHostFrame(out (ActorWireHeader Header, byte[] Payload) frame) =>
+            _hostReceived.Reader.TryRead(out frame);
+
         internal async Task SendHostFrameAsync(
             ActorWireHeader header,
             byte[] payload,
@@ -760,6 +901,7 @@ public sealed class FrontendPluginActorRelayTests
                 service,
                 turnQueue,
                 NullLogger<FrontendHost>.Instance,
+                pluginSurface: new StubPageSurface(),
                 pluginHosts: manager,
                 pluginActorRelay: relay);
 
@@ -814,5 +956,26 @@ public sealed class FrontendPluginActorRelayTests
             await TempArea.DeleteAsync(_pluginsRoot, CancellationToken.None);
             await TempArea.DeleteAsync(_dataRoot, CancellationToken.None);
         }
+    }
+
+    private sealed class StubPageSurface : IFrontendPluginSurface
+    {
+        public FrontendPluginGateway? GetHttpGateway() => null;
+
+        public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot) =>
+        [
+            new FrontendPluginSurfaceEntry(
+                "demo",
+                "demo",
+                "Approved",
+                null,
+                null,
+                "http://127.0.0.1:43210/gw/plugins/demo/")
+        ];
+
+        public ValueTask PublishUiFormAsync(
+            string pluginId,
+            string? workspaceRoot,
+            CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 }

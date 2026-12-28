@@ -57,7 +57,7 @@ function moduleBody(source: string, ssr = false): string {
             return `const ${item.local.name}=typeof Maieutics!=="undefined"&&typeof Maieutics.emitAction==="function"?Maieutics.emitAction:()=>Promise.reject(new Error("component_action_unavailable"));`;
           }
           if (item.imported.name === "usePresenter") {
-            return `const ${item.local.name}=typeof Maieutics!=="undefined"&&typeof Maieutics.usePresenter==="function"?Maieutics.usePresenter:()=>({context:Object.freeze({}),emitAction:()=>Promise.reject(new Error("component_action_unavailable"))});`;
+            return `const ${item.local.name}=typeof Maieutics!=="undefined"&&typeof Maieutics.usePresenter==="function"?Maieutics.usePresenter:()=>({context:Object.freeze({}),state:Object.freeze({value:Object.freeze({})}),emitAction:()=>Promise.reject(new Error("component_action_unavailable"))});`;
           }
           // SSR may acquire the interface, but never receives a plugin transport.
           return `const ${item.local.name}=typeof Maieutics!=="undefined"?Maieutics.useFetch:()=>()=>Promise.reject(new Error("plugin_fetch_unavailable"));`;
@@ -104,7 +104,7 @@ function moduleBody(source: string, ssr = false): string {
             return `const ${item.local.name}=typeof Maieutics!=="undefined"&&typeof Maieutics.emitAction==="function"?Maieutics.emitAction:()=>Promise.reject(new Error("component_action_unavailable"));`;
           }
           if (name === "usePresenter") {
-            return `const ${item.local.name}=typeof Maieutics!=="undefined"&&typeof Maieutics.usePresenter==="function"?Maieutics.usePresenter:()=>({context:Object.freeze({}),emitAction:()=>Promise.reject(new Error("component_action_unavailable"))});`;
+            return `const ${item.local.name}=typeof Maieutics!=="undefined"&&typeof Maieutics.usePresenter==="function"?Maieutics.usePresenter:()=>({context:Object.freeze({}),state:Object.freeze({value:Object.freeze({})}),emitAction:()=>Promise.reject(new Error("component_action_unavailable"))});`;
           }
           if (!allowed.has(name)) throw new VueComponentError("unsupported_import");
           return `const ${item.local.name}=Vue[${JSON.stringify(name)}];`;

@@ -49,6 +49,10 @@ internal static class PluginDeclarationFingerprint
             .OrderBy(fragment => fragment.Name, StringComparer.Ordinal)
             .Select(fragment => new PluginDeclarationReviewItem(
                 "ssrFragment", fragment.Name, SafeAddress(fragment.EntryUrl))));
+        items.AddRange(descriptor.Components
+            .OrderBy(component => component.Name, StringComparer.Ordinal)
+            .Select(component => new PluginDeclarationReviewItem(
+                "component", component.Name, $"{SafeAddress(component.EntryUrl)} #{component.SourceHash}")));
         items.AddRange(descriptor.Capabilities.Select(name => new PluginDeclarationReviewItem("capability", name)));
         items.AddRange(descriptor.Extensions.Select(entry => new PluginDeclarationReviewItem(
             "extension", entry.Kind, Digest(CanonicalJson(entry.Data)))));
@@ -212,6 +216,19 @@ internal static class PluginDeclarationFingerprint
             }
         }
 
+        if (descriptor.Components.Count > 0)
+        {
+            Add("components");
+            foreach (var component in descriptor.Components
+                         .OrderBy(component => component.Name, StringComparer.Ordinal)
+                         .ThenBy(component => component.EntryUrl, StringComparer.Ordinal))
+            {
+                Add(component.Name);
+                Add(component.EntryUrl);
+                Add(component.SourceHash);
+            }
+        }
+
         Add(";");
         AddList("deps", descriptor.Dependencies);
         Add("isolation");
@@ -305,6 +322,7 @@ internal static class PluginDeclarationFingerprint
         return descriptor.CompatibilityFormat is null &&
                descriptor.Workers.Count == 0 &&
                descriptor.SsrFragments.Count == 0 &&
+               descriptor.Components.Count == 0 &&
                descriptor.DataEntries.Count == 0 &&
                descriptor.Capabilities.Count == 0 &&
                descriptor.Extensions.Count == 0 &&

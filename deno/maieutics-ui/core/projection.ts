@@ -16,6 +16,29 @@ interface Slot {
 function natural(value: number): void {
   if (!Number.isSafeInteger(value) || value < 0) throw new ConversationError("invalid_ordinal");
 }
+function toolPresentationCopy(
+  value: ConversationEntry["presentation"],
+): ConversationEntry["presentation"] {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || value.version !== 1) return undefined;
+  const copy: Record<string, unknown> = { ...value };
+  if (typeof copy.summary === "string" && copy.summary.length > 200) {
+    copy.summary = copy.summary.slice(0, 199) + "…";
+  }
+  if (copy.badge !== undefined) {
+    const badge = copy.badge as Record<string, unknown> | null;
+    if (
+      !badge || typeof badge !== "object" || typeof badge.label !== "string" ||
+      badge.label.length > 64 ||
+      !["neutral", "info", "success", "warning", "error"].includes(String(badge.tone))
+    ) delete copy.badge;
+  }
+  if (copy.blocks !== undefined) {
+    if (!Array.isArray(copy.blocks)) delete copy.blocks;
+    else copy.blocks = copy.blocks.slice(0, 32);
+  }
+  return Object.freeze(copy) as unknown as ConversationEntry["presentation"];
+}
 function entryCopy(entry: ConversationEntry, total: number): ConversationEntry {
   natural(entry.ordinal);
   if (
@@ -25,7 +48,8 @@ function entryCopy(entry: ConversationEntry, total: number): ConversationEntry {
     throw new ConversationError("invalid_entry");
   }
   compareRevision(entry.contentRevision, "0");
-  return Object.freeze({ ...entry });
+  const presentation = toolPresentationCopy(entry.presentation);
+  return Object.freeze(presentation === undefined ? { ...entry } : { ...entry, presentation });
 }
 
 /** Sparse immutable projection with bounded metadata; rows aggregate unloaded history. */

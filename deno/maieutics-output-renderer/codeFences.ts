@@ -76,6 +76,12 @@ export function installCodeFences(
   md.renderer.rules.fence = (tokens, index, _options, env) => {
     const token = tokens[index];
     const info = readFenceInfo(token.info);
+    if (info.language.startsWith("maieutics-artifact-")) {
+      const key = info.language.slice("maieutics-artifact-".length);
+      const artifacts = (env as { artifacts?: ReadonlyMap<string, string> } | undefined)?.artifacts;
+      const replacement = artifacts?.get(key);
+      if (replacement !== undefined) return replacement + "\n";
+    }
     const highlighter = forFence(info.language);
     const language = highlighter.getLoadedLanguages().includes(info.language)
       ? info.language

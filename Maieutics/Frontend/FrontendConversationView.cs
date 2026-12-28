@@ -10,8 +10,12 @@ namespace Maieutics.Frontend;
 /// one lock; HTTP pages never move a client's stream watermark. Discarding this cache starts
 /// a new epoch, rebuilt from the authoritative transcript.
 /// </summary>
-internal sealed class FrontendConversationView(string sessionId)
+internal sealed class FrontendConversationView(
+    string sessionId,
+    Func<string, string, bool>? isComponentApproved = null,
+    Func<long>? approvalEpoch = null)
 {
+    private long? _approvedEpoch;
     private const int MaximumEntries = 100_000;
     private const int MaximumTextCharacters = 64_000;
     private const int MaximumRetainedCharacters = 4_000_000;
@@ -56,9 +60,26 @@ internal sealed class FrontendConversationView(string sessionId)
 
     internal void Seed(FrontendTranscript transcript, IReadOnlyDictionary<string, FrontendBranchTarget>? targets = null)
     {
+        Dictionary<(int Turn, string CallId), bool>? approvals = null;
+        if (isComponentApproved is not null)
+        {
+            approvals = [];
+            for (var turnIndex = 0; turnIndex < transcript.Turns.Count; turnIndex++)
+                foreach (var item in transcript.Turns[turnIndex].ToolPresentations)
+                    if (FrontendToolPresentation.Read(item.Presentation) is { Component: { } component } preview &&
+                        !approvals.ContainsKey((turnIndex, item.TranscriptCallId)))
+                        approvals[(turnIndex, item.TranscriptCallId)] =
+                            isComponentApproved(preview.PluginId ?? string.Empty, component.Presenter);
+        }
         lock (_gate)
         {
-            foreach (var turn in transcript.Turns)
+            for (var turnIndex = 0; turnIndex < transcript.Turns.Count; turnIndex++)
+            {
+                var turn = transcript.Turns[turnIndex];
+                var presentations = new Dictionary<string, FrontendViewToolPresentation>(StringComparer.Ordinal);
+                foreach (var item in turn.ToolPresentations)
+                    if (FrontendToolPresentation.Read(item.Presentation) is { } presentation)
+                        presentations[item.TranscriptCallId] = presentation;
                 for (var index = 0; index < turn.Messages.Count; index++)
                 {
                     var message = turn.Messages[index];
@@ -117,14 +138,26 @@ internal sealed class FrontendConversationView(string sessionId)
                         if (part.Kind == "tool_call")
                             PutToolLocked(id, turn.RunId, new FrontendViewTool(part.CallId ?? "", part.Name ?? "tool", "ok", part.Value), []);
                         else if (part.Kind == "tool_result")
-                            PutToolLocked(id, turn.RunId, ReadTool(id) with
+                        {
+                            var current = ReadTool(id);
+                            var approval = part.CallId is not null && approvals is not null &&
+                                approvals.TryGetValue((turnIndex, part.CallId), out var decision)
+                                ? decision
+                                : (bool?)null;
+                            PutToolLocked(id, turn.RunId, current with
                             {
                                 Status = ToolStatus(part.Value),
                                 Result = part.Value,
-                                Note = part.Note
-                            }, []);
+                                Note = part.Note,
+                                Presentation = part.CallId is not null &&
+                                    presentations.TryGetValue(part.CallId, out var presentation)
+                                        ? presentation
+                                        : current.Presentation
+                            }, [], approval);
+                        }
                     }
                 }
+            }
             _publishedRevision = _revision;
         }
     }
@@ -166,6 +199,7 @@ internal sealed class FrontendConversationView(string sessionId)
 
     internal void Publish(FrontendEventFrame frame, FrontendBranchTarget? target)
     {
+        var frameApproval = ApproveComponent(frame.Presentation);
         lock (_gate)
         {
             // A frame whose runId differs from the active run belongs to a child run spawned
@@ -209,17 +243,40 @@ internal sealed class FrontendConversationView(string sessionId)
                     }
                     break;
                 case "tool.started":
-                    PutToolLocked(toolId, run, new FrontendViewTool(frame.CallId ?? "", frame.Tool ?? "tool", "running", frame.Arguments), operations);
+                    PutToolLocked(toolId, run, new FrontendViewTool(frame.CallId ?? "", frame.Tool ?? "tool", "running", frame.Arguments)
+                    {
+                        Presentation = FrontendToolPresentation.Normalize(frame.Presentation)
+                    }, operations, frameApproval);
                     if (_byId.TryGetValue(toolId, out var started)) started.TranscriptCallId = frame.TranscriptCallId;
                     break;
                 case "tool.finished":
                     var finished = ReadTool(toolId);
+                    var finishedPresentation = frame.Presentation is not null
+                        ? FrontendToolPresentation.Normalize(frame.Presentation)
+                        : finished.Presentation;
                     PutToolLocked(toolId, run, finished with
                     {
                         Status = ToolStatus(frame.Result),
                         Result = frame.Result,
-                        Note = frame.Note
-                    }, operations);
+                        Note = frame.Note,
+                        Presentation = finishedPresentation
+                    }, operations, frame.Presentation is null ? null : frameApproval);
+                    if (_byId.TryGetValue(toolId, out var finishedRow) &&
+                        frame.TranscriptCallId is { } finishedCallId)
+                        finishedRow.TranscriptCallId = finishedCallId;
+                    break;
+                case "tool.presentation":
+                    var presentingRow = _byId.GetValueOrDefault(toolId);
+                    if (presentingRow?.Truncated == true) break;
+                    var existing = ReadTool(toolId);
+                    if (existing.Status == "missing") break;
+                    PutToolLocked(toolId, run, existing with
+                    {
+                        Presentation = FrontendToolPresentation.Normalize(frame.Presentation) ?? existing.Presentation
+                    }, operations, frame.Presentation is null ? null : frameApproval);
+                    if (_byId.TryGetValue(toolId, out var presentedRow) &&
+                        frame.TranscriptCallId is { } presentedCallId)
+                        presentedRow.TranscriptCallId = presentedCallId;
                     break;
                 case "tool.progress" when frame.Content is { } content:
                     var tool = _byId.GetValueOrDefault(toolId);
@@ -395,6 +452,11 @@ internal sealed class FrontendConversationView(string sessionId)
             ValidateEpoch(epoch);
             if (limit is < 1 or > 80 || offset < 0)
                 throw new FrontendFailureException("invalid_request", "Page limit must be 1–80 and offset must be nonnegative.");
+        }
+        RefreshApprovedComponents();
+        lock (_gate)
+        {
+            ValidateEpoch(epoch);
             return PageLocked(offset ?? Math.Max(0, _rows.Count - limit), limit);
         }
     }
@@ -412,6 +474,12 @@ internal sealed class FrontendConversationView(string sessionId)
                  !long.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out var requested) ||
                  requested > long.Parse(row.Entry.ContentRevision, NumberStyles.None, CultureInfo.InvariantCulture)))
                 throw new FrontendFailureException("content_revision_gap", "The live block has advanced; read its latest index entry.");
+        }
+        RefreshApprovedComponents();
+        lock (_gate)
+        {
+            ValidateEpoch(epoch);
+            if (!_byId.TryGetValue(id, out var row)) throw new FrontendFailureException("not_found", "No view block matches this id.");
             return new FrontendViewContent(id, row.Entry.ContentRevision, row.TextBuilder.ToString(), row.Presentation);
         }
     }
@@ -438,6 +506,7 @@ internal sealed class FrontendConversationView(string sessionId)
 
     internal (FrontendViewFrame Snapshot, Channel<FrontendViewFrame> Channel) Subscribe()
     {
+        RefreshApprovedComponents();
         lock (_gate)
         {
             if (_subscribers.Count >= 8) throw new FrontendFailureException("view_capacity", "This session already has eight conversation views.");
@@ -460,8 +529,80 @@ internal sealed class FrontendConversationView(string sessionId)
         if (epoch is not null && epoch != _epoch) throw new FrontendFailureException("epoch_changed", "The view cache was rebuilt; reconnect the view.");
     }
 
-    private FrontendViewPage PageLocked(int offset, int limit) => new(sessionId, _epoch, Revision(_revision),
-        _rows.Count, _rows.Skip(offset).Take(limit).Select(row => row.Entry).ToArray());
+    private FrontendViewPage PageLocked(int offset, int limit)
+    {
+        return new(sessionId, _epoch, Revision(_revision),
+            _rows.Count, _rows.Skip(offset).Take(limit).Select(row => row.Entry).ToArray());
+    }
+
+    private void RefreshApprovedComponents()
+    {
+        if (isComponentApproved is null) return;
+        var epoch = approvalEpoch?.Invoke();
+        List<(string PluginId, string Presenter)> candidates;
+        lock (_gate)
+        {
+            if (epoch is not null && _approvedEpoch == epoch) return;
+            candidates = _rows
+                .Where(row => row.Entry.Kind == "tool" &&
+                    row.Entry.Presentation is { Component: { } })
+                .Select(row => (
+                    PluginId: row.Entry.Presentation?.PluginId ?? string.Empty,
+                    Presenter: row.Entry.Presentation?.Component?.Presenter ?? string.Empty))
+                .Distinct()
+                .ToList();
+            if (candidates.Count == 0)
+            {
+                if (epoch is not null) _approvedEpoch = epoch;
+                return;
+            }
+        }
+        var decisions = new Dictionary<(string PluginId, string Presenter), bool>(candidates.Count);
+        foreach (var candidate in candidates)
+            decisions[candidate] = isComponentApproved(candidate.PluginId, candidate.Presenter);
+        if (epoch is not null && approvalEpoch?.Invoke() != epoch) return;
+        lock (_gate)
+        {
+            if (epoch is not null && _approvedEpoch == epoch) return;
+            var operations = new List<FrontendViewOperation>();
+            foreach (var row in _rows)
+            {
+                if (row.Entry.Kind != "tool" ||
+                    row.Entry.Presentation is not { Component: { } component } presentation)
+                    continue;
+                if (!decisions.TryGetValue(
+                        (presentation.PluginId ?? string.Empty, component.Presenter), out var approved) ||
+                    approved)
+                    continue;
+                var updated = presentation with { Component = null };
+                row.Entry = row.Entry with
+                {
+                    Presentation = updated,
+                    ContentRevision = Revision(++_revision)
+                };
+                if (row.Presentation is { Kind: "tool", Value: { } value })
+                {
+                    try
+                    {
+                        var tool = value.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool);
+                        if (tool is not null)
+                        {
+                            tool = tool with { Presentation = updated };
+                            row.Presentation = new FrontendViewPresentation(1, "tool",
+                                JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool));
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Keep the stale compact payload only if it cannot be rewritten; the entry snapshot is authoritative.
+                    }
+                }
+                operations.Add(FrontendViewOperation.Upsert(row.Entry));
+            }
+            if (operations.Count > 0) PublishLocked(operations);
+            if (epoch is not null) _approvedEpoch = epoch;
+        }
+    }
 
     private bool AppendLocked(Row row, string delta, List<FrontendViewOperation> operations)
     {
@@ -485,7 +626,7 @@ internal sealed class FrontendConversationView(string sessionId)
         return true;
     }
 
-    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null, string? statusKey = null, FrontendFetchDiagnostics? fetch = null)
+    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null, string? statusKey = null, FrontendFetchDiagnostics? fetch = null, FrontendViewToolPresentation? toolPresentation = null)
     {
         var row = _byId.GetValueOrDefault(id);
         if (row is null && _rows.Count >= MaximumEntries - 1)
@@ -511,7 +652,8 @@ internal sealed class FrontendConversationView(string sessionId)
         var entry = new FrontendViewEntry(id, row?.Entry.Ordinal ?? _rows.Count, run, kind,
             contentRevision, text[..Math.Min(text.Length, 240)], state,
             kind == "input" ? branch : null, usage ?? row?.Entry.Usage, statusKey, truncated,
-            kind == "tool" ? fetch : null);
+            kind == "tool" ? fetch : null,
+            kind == "tool" ? toolPresentation : null);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
         else { row.Entry = entry; row.TextBuilder = new StringBuilder(text); row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }
@@ -550,8 +692,21 @@ internal sealed class FrontendConversationView(string sessionId)
         _byId.GetValueOrDefault(id)?.Presentation?.Value?.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool)
         ?? new FrontendViewTool(id, "tool", "running");
 
-    private void PutToolLocked(string id, string run, FrontendViewTool tool, List<FrontendViewOperation> operations)
+    private bool? ApproveComponent(FrontendViewToolPresentation? presentation) =>
+        isComponentApproved is null || presentation?.Component is not { } component
+            ? null
+            : isComponentApproved(presentation.PluginId ?? string.Empty, component.Presenter);
+
+    private void PutToolLocked(
+        string id,
+        string run,
+        FrontendViewTool tool,
+        List<FrontendViewOperation> operations,
+        bool? componentApproved = null)
     {
+        if (componentApproved == false &&
+            tool.Presentation is { Component: { } } presentation)
+            tool = tool with { Presentation = presentation with { Component = null } };
         // A truncated row has discarded its structured identity; only seal its retained preview.
         if (_byId.TryGetValue(id, out var row) && row.Truncated)
         {
@@ -562,13 +717,20 @@ internal sealed class FrontendConversationView(string sessionId)
             }
             return;
         }
-        var text = string.IsNullOrWhiteSpace(tool.Note)
-            ? $"{tool.Tool}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}"
-            : $"{tool.Tool}\n{tool.Note}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}";
+        List<string> lines = [];
+        if (tool.Presentation is { Summary: { Length: > 0 } summary }) lines.Add(summary);
+        lines.Add(tool.Tool);
+        if (tool.Presentation?.Badge is { Label.Length: > 0 } badge) lines.Add(badge.Label);
+        if (!string.IsNullOrWhiteSpace(tool.Note)) lines.Add(tool.Note);
+        lines.Add(tool.Arguments?.ToString() ?? "");
+        lines.Add(tool.Progress ?? "");
+        lines.Add(tool.Result?.ToString() ?? "");
+        var text = string.Join("\n", lines);
         PutLocked(id, run, "tool", text,
             tool.Status == "running" ? "open" : "sealed", operations,
             new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool)),
-            fetch: ReadFetchDiagnostics(tool));
+            fetch: ReadFetchDiagnostics(tool),
+            toolPresentation: tool.Presentation);
     }
 
     private static FrontendFetchDiagnostics? ReadFetchDiagnostics(FrontendViewTool tool)

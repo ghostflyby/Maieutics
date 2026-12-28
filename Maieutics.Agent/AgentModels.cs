@@ -389,6 +389,8 @@ public sealed record AgentTranscriptTurn
     internal ImmutableArray<AgentChildRunReport> ChildReports { get; init; } = [];
 
     internal AgentAuthoredInput? AuthoredInput { get; init; }
+
+    internal ImmutableArray<AgentToolPresentation> ToolPresentations { get; init; } = [];
 }
 
 /// <summary>Represents the successful terminal result of one Agent run.</summary>

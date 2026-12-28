@@ -922,6 +922,44 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         return SelectTitleProfileProvider(sessionId).AcquireAsync(cancellationToken);
     }
 
+    internal bool IsKnownSession(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            if (_live.ContainsKey(sessionId.Value.ToString("N"))) return true;
+        }
+        if (!PersistenceEnabled)
+            return false;
+        try
+        {
+            return FindDescriptor(sessionId) is not null;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Acquires the current session-scoped run profile for a post-run action: includes
+    /// workspace overlay plugins, hooks, tool approval, and the selected session profile.</summary>
+    internal Task<IAgentRunProfileLease> AcquireSessionProfileAsync(
+        AgentSessionId sessionId, CancellationToken cancellationToken)
+    {
+        _ = Resolve(sessionId);
+        MaieuticsSessionProfileProvider? wrapper;
+        lock (_gate)
+        {
+            wrapper = _live.TryGetValue(sessionId.Value.ToString("N"), out var entry)
+                ? entry.Profile
+                : null;
+        }
+        return ProviderFor(wrapper, sessionId).AcquireAsync(cancellationToken);
+    }
+
     /// <summary>Selects the profile after resolution. The resolved entry may have been
     /// LRU-evicted before this gate is entered; eviction drops its override, so use the default.</summary>
     internal IAgentRunProfileProvider SelectTitleProfileProvider(AgentSessionId sessionId)

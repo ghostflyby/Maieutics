@@ -70,6 +70,43 @@ public sealed class AgentSessionTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task ToolPresentationStaysOutOfModelContentAndSurvivesCommit()
+    {
+        var tool = CreateTool(
+            "echo_presented",
+            (context, _, _) =>
+            {
+                context.ToolPresentation = ParseJson(
+                    """{"version":1,"summary":"Echo card","badge":{"label":"ok","tone":"success"},"blocks":[{"kind":"code","code":"hello"}]}""");
+                return ValueTask.FromResult<JsonElement?>(
+                    JsonSerializer.SerializeToElement(new EchoResult("hello", 1), AgentTestJsonContext.Default.EchoResult));
+            });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "echo_presented", ("text", "hello"))),
+            (_, _) => StreamAsync("done"));
+        var session = new AgentSession(client, tools: [tool]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Use echo"), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        var finished = events.OfType<AgentToolFinished>().Single();
+        Assert.Equal("provider-call", finished.TranscriptCallId);
+        Assert.NotNull(finished.Presentation);
+        Assert.Equal("Echo card", finished.Presentation?.GetProperty("summary").GetString());
+        var turn = Assert.Single(result.Transcript.Turns);
+        var presentation = Assert.Single(turn.ToolPresentations);
+        Assert.Equal("provider-call", presentation.TranscriptCallId);
+        Assert.Equal("Echo card", presentation.Presentation.GetProperty("summary").GetString());
+        Assert.DoesNotContain("Echo card", JsonSerializer.Serialize(result.Transcript));
+        var providerResult = client.Requests[1]
+            .SelectMany(static message => message.Contents)
+            .OfType<FunctionResultContent>()
+            .Single();
+        Assert.DoesNotContain("presentation", (providerResult.Result as JsonElement?).ToString());
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task ProviderFailureRollsBackPartialTurnAndReleasesSession()
     {
         var client = new ScriptedChatClient(

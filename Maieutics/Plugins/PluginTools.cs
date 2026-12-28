@@ -60,6 +60,12 @@ internal sealed record PluginToolRequest(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     MaxDepth = ReplControlLimits.MaximumJsonDepth)]
 [JsonSerializable(typeof(PluginToolRequest))]
+[JsonSerializable(typeof(PluginToolPresentation))]
+[JsonSerializable(typeof(PluginToolPresentationBadge))]
+[JsonSerializable(typeof(PluginToolPresentationBlock))]
+[JsonSerializable(typeof(PluginToolPresentationBlock[]))]
+[JsonSerializable(typeof(PluginToolPresentationComponent))]
+[JsonSerializable(typeof(ToolPresenterComponentProps))]
 internal sealed partial class PluginToolJsonContext : JsonSerializerContext;
 
 /// <summary>Builds and interprets the tool-extension wire values. The declaration is
@@ -339,13 +345,26 @@ internal static partial class PluginToolProtocol
     /// <see cref="AgentToolException"/>. The Agent owns envelope construction: returning a
     /// pre-built envelope here would double-wrap it. A malformed response is a
     /// <c>tool_failed</c> failure — a plugin bug must not abort the turn.</summary>
+    internal const int MaximumPresentationBytes = 131_072;
+    internal const int MaximumPresentationSummaryCharacters = 200;
+    internal const int MaximumPresentationBlocks = 32;
+
     internal static bool TryReadCallResponse(
         JsonElement? value,
         out JsonElement? result,
         out string code,
-        out string message)
+        out string message) =>
+        TryReadCallResponse(value, out result, out code, out message, out _);
+
+    internal static bool TryReadCallResponse(
+        JsonElement? value,
+        out JsonElement? result,
+        out string code,
+        out string message,
+        out JsonElement? presentation)
     {
         result = null;
+        presentation = null;
         code = "tool_failed";
         message = "The plugin tool returned a malformed response.";
         if (value is not { ValueKind: JsonValueKind.Object } payload)
@@ -360,6 +379,8 @@ internal static partial class PluginToolProtocol
             result = payload.TryGetProperty("value", out var valueElement)
                 ? valueElement.Clone()
                 : null;
+            if (payload.TryGetProperty("presentation", out var presentationElement))
+                presentation = NormalizePresentation(presentationElement);
             code = string.Empty;
             message = string.Empty;
             return true;
@@ -384,6 +405,199 @@ internal static partial class PluginToolProtocol
 
         message = "The plugin tool returned an unknown outcome.";
         return false;
+    }
+
+    internal static JsonElement WithPluginIdentity(JsonElement presentation, string pluginId)
+    {
+        if (!TryReadPresentation(presentation, preserveIdentity: true, out var parsed) ||
+            parsed is null)
+            return presentation;
+        if (!string.IsNullOrEmpty(parsed.PluginId)) return presentation;
+        return SerializePresentation(parsed with { PluginId = pluginId });
+    }
+
+    /// <summary>Decodes one declarative block array through the source-generated wire DTO.</summary>
+    internal static bool TryParseBlocks(
+        JsonElement value,
+        out PluginToolPresentationBlock[]? blocks)
+    {
+        blocks = null;
+        if (value.ValueKind != JsonValueKind.Array) return false;
+        try
+        {
+            blocks = value.Deserialize(PluginToolJsonContext.Default.PluginToolPresentationBlockArray);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        return blocks is not null;
+    }
+
+    /// <summary>Serializes declarative blocks through source-generated metadata.</summary>
+    internal static JsonElement SerializeBlocks(PluginToolPresentationBlock[] blocks) =>
+        JsonSerializer.SerializeToElement(
+            blocks, PluginToolJsonContext.Default.PluginToolPresentationBlockArray);
+
+    /// <summary>Validates the optional bounded presentation envelope and strips invalid
+    /// blocks or component references without changing the model-visible result.</summary>
+    internal static JsonElement? NormalizePresentation(JsonElement value) =>
+        TryReadPresentation(value, preserveIdentity: false, out var presentation) &&
+        presentation is not null
+            ? SerializePresentation(presentation)
+            : null;
+
+    /// <summary>Parses and normalizes one presentation envelope through the source-generated
+    /// protocol DTO. Identity fields are discarded unless the kernel is binding them.</summary>
+    internal static bool TryReadPresentation(
+        JsonElement value,
+        bool preserveIdentity,
+        out PluginToolPresentation? presentation)
+    {
+        presentation = null;
+        if (value.ValueKind != JsonValueKind.Object) return false;
+        if (Encoding.UTF8.GetByteCount(value.GetRawText()) > MaximumPresentationBytes) return false;
+        PluginToolPresentation? parsed;
+        try
+        {
+            parsed = value.Deserialize(PluginToolJsonContext.Default.PluginToolPresentation);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        if (parsed is null) return false;
+        var summary = parsed.Summary;
+        if (summary is { Length: 0 }) summary = null;
+        if (summary is { Length: > MaximumPresentationSummaryCharacters })
+            summary = summary[..(MaximumPresentationSummaryCharacters - 1)] + "…";
+        PluginToolPresentationBadge? badge = null;
+        if (parsed.Badge is { } candidateBadge)
+        {
+            if (candidateBadge.Label is not { Length: > 0 and <= 64 } label ||
+                candidateBadge.Tone is not { } tone ||
+                tone is not ("neutral" or "info" or "success" or "warning" or "error"))
+                return false;
+            badge = new PluginToolPresentationBadge(label, tone);
+        }
+        PluginToolPresentationBlock[]? blocks = null;
+        if (parsed.Blocks is { } candidateBlocks)
+        {
+            if (candidateBlocks.Length > MaximumPresentationBlocks ||
+                candidateBlocks.Any(static block => !IsValidBlock(block)))
+                return false;
+            blocks = candidateBlocks;
+        }
+        JsonElement? display = null;
+        if (parsed.Display is { } candidateDisplay)
+        {
+            if (candidateDisplay.ValueKind != JsonValueKind.Object) return false;
+            display = candidateDisplay.Clone();
+        }
+        var component = NormalizeComponent(parsed.Component);
+        var pluginId = preserveIdentity && parsed.PluginId is { Length: > 0 and <= 128 }
+            ? parsed.PluginId
+            : null;
+        int? maxHeight = preserveIdentity && parsed.MaxHeightPx is >= 80 and <= 2400
+            ? parsed.MaxHeightPx
+            : null;
+        presentation = new PluginToolPresentation(
+            1, summary, badge, blocks, display, component is null ? null : SerializeComponent(component),
+            pluginId, maxHeight);
+        return true;
+    }
+
+    /// <summary>Binds a normalized presentation to the kernel-trusted plugin identity and
+    /// presenter defaults.</summary>
+    internal static JsonElement BindToPresenter(
+        JsonElement presentation,
+        string pluginId,
+        string presenterName,
+        string? componentName,
+        int? maxHeightPx)
+    {
+        if (!TryReadPresentation(presentation, preserveIdentity: true, out var parsed) ||
+            parsed is null)
+            return presentation;
+        PluginToolPresentationComponent? component = null;
+        if (componentName is not null)
+        {
+            component = parsed.Component is { } raw ? NormalizeComponent(raw) : null;
+            if (component is null)
+            {
+                using var empty = JsonDocument.Parse("{}");
+                component = new PluginToolPresentationComponent(presenterName, empty.RootElement.Clone());
+            }
+            else
+            {
+                component = component with { Presenter = presenterName };
+            }
+        }
+        return SerializePresentation(parsed with
+        {
+            PluginId = pluginId,
+            Component = component is null ? null : SerializeComponent(component),
+            MaxHeightPx = component is null ? null : maxHeightPx ?? parsed.MaxHeightPx
+        });
+    }
+
+    /// <summary>Serializes one synthesized protocol presentation through source-generated metadata.</summary>
+    internal static JsonElement SerializePresentation(PluginToolPresentation presentation) =>
+        JsonSerializer.SerializeToElement(presentation, PluginToolJsonContext.Default.PluginToolPresentation);
+
+    /// <summary>Serializes one validated component reference through source-generated metadata.</summary>
+    internal static JsonElement SerializeComponent(PluginToolPresentationComponent component) =>
+        JsonSerializer.SerializeToElement(component, PluginToolJsonContext.Default.PluginToolPresentationComponent);
+
+    /// <summary>Deserializes and validates an optional component reference, returning null for
+    /// malformed, non-identifier, or non-object prop references.</summary>
+    internal static PluginToolPresentationComponent? NormalizeComponent(JsonElement? value)
+    {
+        if (value is not { ValueKind: JsonValueKind.Object } raw) return null;
+        PluginToolPresentationComponent? component;
+        try
+        {
+            component = raw.Deserialize(PluginToolJsonContext.Default.PluginToolPresentationComponent);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (component?.Props is not { ValueKind: JsonValueKind.Object } props ||
+            component.Presenter is not { } presenter ||
+            !IsPresentationIdentifier(presenter, 64, allowDot: false))
+            return null;
+        var commId = component.CommId is { } comm &&
+                     IsPresentationIdentifier(comm, 128, allowDot: true)
+            ? comm
+            : null;
+        return new PluginToolPresentationComponent(presenter, props.Clone(), commId);
+    }
+
+    /// <summary>Validates one decoded declarative block against its closed kind schema.</summary>
+    internal static bool IsValidBlock(PluginToolPresentationBlock? block) =>
+        block?.Kind switch
+        {
+            "markdown" => block.Text is not null,
+            "keyValue" => block.Items is not null &&
+                block.Items.All(static item => item is { Key: not null, Value: not null }),
+            "table" => block.Columns is not null && block.Rows is not null &&
+                block.Rows.All(static row => row is not null &&
+                    row.All(static cell => cell is not null)),
+            "diff" => block.Path is not null && block.Unified is not null,
+            "code" => block.Code is not null,
+            _ => false
+        };
+
+    private static bool IsPresentationIdentifier(string value, int maximumLength, bool allowDot)
+    {
+        if (value.Length < 1 || value.Length > maximumLength ||
+            !char.IsAsciiLetterOrDigit(value[0])) return false;
+        foreach (var character in value)
+            if (!char.IsAsciiLetterOrDigit(character) && character is not ('_' or '-') &&
+                !(allowDot && character is '.' or ':'))
+                return false;
+        return true;
     }
 }
 
@@ -534,8 +748,11 @@ internal sealed class PluginToolAIFunction(
 
         // The Agent wraps the returned value as {"status":"ok","value":...}; returning an
         // envelope here would double-wrap it.
-        if (!PluginToolProtocol.TryReadCallResponse(outcome.Value, out var result, out var code, out var message))
+        if (!PluginToolProtocol.TryReadCallResponse(
+                outcome.Value, out var result, out var code, out var message, out var presentation))
             throw new AgentToolException(code, message);
+        if (presentation is { } snapshot)
+            context.ToolPresentation = PluginToolProtocol.WithPluginIdentity(snapshot, definition.PluginId);
 
         return result;
     }
@@ -561,6 +778,7 @@ internal sealed class PluginToolCoordinator(
 
     private readonly HashSet<(string PluginId, string ExportName)> _pending = new(new KeyComparer());
     private readonly HashSet<(string PluginId, string ExportName)> _retryPending = new(new KeyComparer());
+    private readonly HashSet<string> _pluginsWithToolExports = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _lifetime = new();
 
     /// <summary>The token of the currently valid describe generation. A reset cancels it so
@@ -600,11 +818,13 @@ internal sealed class PluginToolCoordinator(
             if (Volatile.Read(ref _disposed) != 0) return;
 
             var current = new HashSet<(string, string)>(new KeyComparer());
+            _pluginsWithToolExports.Clear();
             foreach (var registration in registrations)
             {
                 if (!string.Equals(registration.ExtensionPoint, ReplExtensionPointName.Tool, StringComparison.Ordinal))
                     continue;
                 current.Add((registration.PluginId, registration.ExportName));
+                _pluginsWithToolExports.Add(registration.PluginId);
             }
 
             foreach (var key in _definitions.Keys.Where(key => !current.Contains(key)).ToArray())
@@ -638,6 +858,7 @@ internal sealed class PluginToolCoordinator(
             _definitions.Clear();
             _pending.Clear();
             _retryPending.Clear();
+            _pluginsWithToolExports.Clear();
             abandoned = _passes;
             _passes = new CancellationTokenSource();
             _retiredPasses.Add(abandoned);
@@ -658,6 +879,43 @@ internal sealed class PluginToolCoordinator(
                 .ThenBy(static definition => definition.ExportName, StringComparer.Ordinal)
                 .Select(definition => (AIFunction)new PluginToolAIFunction(definition, _invoke))
                 .ToArray();
+        }
+    }
+
+    internal bool IsOwnTool(string pluginId, string toolName)
+    {
+        lock (_gate)
+        {
+            return _definitions.Values.Any(definition =>
+                string.Equals(definition.PluginId, pluginId, StringComparison.Ordinal) &&
+                string.Equals(definition.Name, toolName, StringComparison.Ordinal));
+        }
+    }
+
+    internal bool HasDefinitionsForPlugin(string pluginId)
+    {
+        lock (_gate)
+        {
+            return _definitions.Values.Any(definition =>
+                string.Equals(definition.PluginId, pluginId, StringComparison.Ordinal));
+        }
+    }
+
+    internal bool HasToolExports(string pluginId)
+    {
+        lock (_gate)
+        {
+            return _pluginsWithToolExports.Contains(pluginId);
+        }
+    }
+
+    internal bool HasOwnToolMatching(string pluginId, IReadOnlyList<string> patterns)
+    {
+        lock (_gate)
+        {
+            return _definitions.Values.Any(definition =>
+                string.Equals(definition.PluginId, pluginId, StringComparison.Ordinal) &&
+                patterns.Any(pattern => PluginHostManager.MatchesToolPattern(pattern, definition.Name)));
         }
     }
 

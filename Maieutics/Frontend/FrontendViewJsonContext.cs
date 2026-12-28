@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Plugins;
 
 namespace Maieutics.Frontend;
 
@@ -11,8 +13,17 @@ namespace Maieutics.Frontend;
 [JsonSerializable(typeof(FrontendViewContent))]
 [JsonSerializable(typeof(FrontendViewFrame))]
 [JsonSerializable(typeof(FrontendViewTool))]
+[JsonSerializable(typeof(FrontendViewToolPresentation))]
+[JsonSerializable(typeof(FrontendToolPresentationInput))]
+[JsonSerializable(typeof(PluginToolPresentationBlock))]
+[JsonSerializable(typeof(PluginToolPresentationKeyValue))]
+[JsonSerializable(typeof(Dictionary<string, JsonElement>))]
+[JsonSerializable(typeof(FrontendViewBadge))]
+[JsonSerializable(typeof(FrontendViewComponentRef))]
 [JsonSerializable(typeof(FrontendContinuationPresentation))]
 [JsonSerializable(typeof(FrontendRenderMarkdown))]
+[JsonSerializable(typeof(FrontendArtifactPlaceholder))]
+[JsonSerializable(typeof(FrontendArtifactPlaceholder[]))]
 [JsonSerializable(typeof(FrontendRenderedMarkdown))]
 [JsonSerializable(typeof(FrontendRenderStyles))]
 [JsonSerializable(typeof(FrontendRendererReady))]

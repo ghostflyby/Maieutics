@@ -51,7 +51,13 @@ internal static class AgentEventFrameMapper
                 CallId: finished.CallId.Value.ToString("N"),
                 Result: finished.Result,
                 Note: finished.Note)
-            { SupportsImageDelivery = finished.SupportsImageDelivery },
+            {
+                SupportsImageDelivery = finished.SupportsImageDelivery,
+                TranscriptCallId = finished.TranscriptCallId,
+                Presentation = finished.Presentation is { } presentation
+                    ? FrontendToolPresentation.Read(presentation)
+                    : null
+            },
             AgentToolApprovalRequested approvalRequested => new FrontendEventFrame(
                 "tool.approval_requested",
                 RunId: approvalRequested.RunId.Value.ToString("N"),

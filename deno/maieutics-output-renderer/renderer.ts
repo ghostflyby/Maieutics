@@ -21,6 +21,11 @@ import { captureTemplate, type TemplateContext, type TemplateResult } from "./te
 import { MaximumSearchTextItemBytes, projectSearchText } from "./searchText.ts";
 
 /** A complete derived presentation, independent of the frontend transport. */
+export interface ArtifactReplacement {
+  readonly key: string;
+  readonly html: string;
+}
+
 export interface RenderedOutput {
   readonly documentId: string;
   readonly html: string;
@@ -42,7 +47,12 @@ export interface RenderedHeading {
 
 /** An explicitly owned highlighter and Markdown pipeline. */
 export interface OutputRenderer extends Disposable {
-  render(documentId: string, source: string, signal?: AbortSignal): Promise<RenderedOutput>;
+  render(
+    documentId: string,
+    source: string,
+    signal?: AbortSignal,
+    artifacts?: readonly ArtifactReplacement[],
+  ): Promise<RenderedOutput>;
   projectSearchText(source: string, signal?: AbortSignal): Promise<string>;
   renderTemplate(
     documentId: string,
@@ -56,6 +66,7 @@ export interface OutputRenderer extends Disposable {
     signal?: AbortSignal,
     progressive?: { compileOnly: boolean },
     reply?: ReplyOnceContext,
+    artifacts?: readonly ArtifactReplacement[],
   ): Promise<RenderedOutput>;
   renderVue(
     documentId: string,
@@ -254,6 +265,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       source: string,
       signal?: AbortSignal,
       template?: TemplateEnvironment,
+      artifacts?: readonly ArtifactReplacement[],
     ): Promise<RenderedOutput> => {
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -269,7 +281,14 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         headers?: RenderedHeading[];
         diagnostics?: RenderDiagnostic[];
         template?: TemplateEnvironment;
-      } = { documentId, template };
+        artifacts?: ReadonlyMap<string, string>;
+      } = {
+        documentId,
+        template,
+        ...(artifacts === undefined
+          ? {}
+          : { artifacts: new Map(artifacts.map((item) => [item.key, item.html])) }),
+      };
       await prepareFences(source, signal);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -295,7 +314,12 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         ...(template ? { expressions: template.expressions } : {}),
       };
     };
-    const prepareVueMarkdown = async (documentId: string, source: string, signal?: AbortSignal) => {
+    const prepareVueMarkdown = async (
+      documentId: string,
+      source: string,
+      signal?: AbortSignal,
+      artifacts?: readonly ArtifactReplacement[],
+    ) => {
       await prepareFences(source, signal);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -306,8 +330,14 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         diagnostics?: RenderDiagnostic[];
         unsealedFrontmatter?: boolean;
         frontmatter?: Record<string, unknown>;
+        artifacts?: ReadonlyMap<string, string>;
         sfcBlocks?: { scripts: { content: string }[]; styles: { content: string }[] };
-      } = { documentId };
+      } = {
+        documentId,
+        ...(artifacts === undefined
+          ? {}
+          : { artifacts: new Map(artifacts.map((item) => [item.key, item.html])) }),
+      };
       const body = vueMd.render(source, env);
       if (body.length > MaximumHtmlCharacters) throw new OutputRenderingError("output_too_large");
       return {
@@ -352,6 +382,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       frontmatter?: Record<string, unknown>,
       diagnostics?: RenderDiagnostic[],
       scriptLine?: number,
+      artifacts?: readonly ArtifactReplacement[],
     ): Promise<RenderedOutput> => {
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -359,7 +390,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         throw new VueComponentError("invalid_component");
       }
       const markdown = format === "markdown" && prepared === undefined
-        ? await prepareVueMarkdown(documentId, source, signal)
+        ? await prepareVueMarkdown(documentId, source, signal, artifacts)
         : undefined;
       const sfc = prepared ?? markdown?.source ?? source;
       const component = compileLocated(
@@ -385,7 +416,9 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       };
     };
     return await Promise.resolve<OutputRenderer>({
-      render,
+      render(documentId, source, signal, artifacts) {
+        return render(documentId, source, signal, undefined, artifacts);
+      },
       projectSearchText(source, signal) {
         return Promise.resolve().then(() => {
           signal?.throwIfAborted();
@@ -408,22 +441,26 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         });
       },
       renderVue,
-      async renderAssistant(documentId, source, signal, progressive, reply) {
+      async renderAssistant(documentId, source, signal, progressive, reply, artifacts) {
         if (progressive) {
           signal?.throwIfAborted();
           if (disposed) throw new OutputRenderingError("disposed");
           if (
             !/^[a-z][a-z\d_-]{0,63}$/i.test(documentId) || source.length > MaximumSourceCharacters
           ) throw new VueComponentError("invalid_component");
-          if (!/<script(?:\s|>)/i.test(source)) return await render(documentId, source, signal);
+          if (!/<script(?:\s|>)/i.test(source)) {
+            return await render(documentId, source, signal, undefined, artifacts);
+          }
           let candidate = source;
           for (let attempt = 0; attempt < 16; attempt++) {
             let component: CompiledVueComponent | undefined;
             let diagnostics: RenderDiagnostic[] | undefined;
             try {
-              const prepared = await prepareVueMarkdown(documentId, candidate, signal);
+              const prepared = await prepareVueMarkdown(documentId, candidate, signal, artifacts);
               diagnostics = prepared.diagnostics;
-              if (!prepared.scripted) return await render(documentId, source, signal);
+              if (!prepared.scripted) {
+                return await render(documentId, source, signal, undefined, artifacts);
+              }
               if (prepared.unsealedFrontmatter) {
                 throw new VueComponentError("invalid_component");
               }
@@ -473,8 +510,10 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         }
         // The public SFC/component plugins see source after frontmatter removal. Their parser
         // distinguishes top-level scripts from fenced, escaped, inline and quoted examples.
-        if (!/<script(?:\s|>)/i.test(source)) return await render(documentId, source, signal);
-        const prepared = await prepareVueMarkdown(documentId, source, signal);
+        if (!/<script(?:\s|>)/i.test(source)) {
+          return await render(documentId, source, signal, undefined, artifacts);
+        }
+        const prepared = await prepareVueMarkdown(documentId, source, signal, artifacts);
         if (prepared.unsealedFrontmatter) throw new OutputRenderingError("invalid_frontmatter");
         return prepared.scripted
           ? await renderVue(
@@ -488,8 +527,9 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
             prepared.frontmatter,
             prepared.diagnostics,
             prepared.scriptLine,
+            artifacts,
           )
-          : await render(documentId, source, signal);
+          : await render(documentId, source, signal, undefined, artifacts);
       },
       [Symbol.dispose]() {
         if (disposed) return;

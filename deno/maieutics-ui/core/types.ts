@@ -1,3 +1,11 @@
+import type { ToolPresentation } from "../../maieutics-frontend/frontendConversation.ts";
+export type {
+  ToolComponentRef,
+  ToolPresentation,
+  ToolPresentationBadge,
+  ToolPresentationBlock,
+} from "../../maieutics-frontend/frontendConversation.ts";
+
 /** Display kinds understood by the initial passive conversation host. */
 export type EntryKind =
   | "input"
@@ -22,6 +30,7 @@ export interface ConversationEntry {
   readonly statusKey?: string;
   readonly truncated?: boolean;
   readonly fetch?: import("../../maieutics-frontend/frontendConversation.ts").FetchDiagnostics;
+  readonly presentation?: ToolPresentation;
   readonly branch?: import("../../maieutics-frontend/frontendConversation.ts").BranchTarget;
   /** The settled turn's usage, when the server attached it to this row. */
   readonly usage?: import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary;

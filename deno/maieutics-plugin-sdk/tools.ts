@@ -34,8 +34,10 @@ import {
   type ToolDefinitionPayload,
   type ToolDispatch,
   type ToolImplementation,
+  type ToolInlinePresentation,
   type ToolRequest,
   type ToolResponse,
+  type ToolResult,
 } from "./mod.ts";
 
 export type {
@@ -45,8 +47,10 @@ export type {
   ToolDispatch,
   ToolImplementation,
   ToolImplementationInput,
+  ToolInlinePresentation,
   ToolRequest,
   ToolResponse,
+  ToolResult,
 } from "./mod.ts";
 
 /** A schema node: the provider-visible JSON Schema plus its runtime parser. */
@@ -432,8 +436,80 @@ export interface ToolOptions<T> {
   readonly annotations?: ToolAnnotations;
   /** Declares the argument subset that identifies one scoped approval. */
   readonly approvalScope?: PluginToolApprovalScope;
-  /** Executes one validated call. Return a JSON-serializable value. */
+  /** Optional static declaration presentation attached to every successful call. */
+  readonly presentation?: ToolInlinePresentation;
+  /** Executes one validated call. Return a JSON-serializable value, or a
+   * {@link ToolResult} to attach a call-specific presentation envelope. */
   handler(input: T, context: ToolCallContext): unknown | Promise<unknown>;
+}
+
+const TOOL_RESULT_BRAND = Symbol.for("maieutics/toolResult/v1");
+
+/** Attaches a bounded inline presentation alongside a model-visible value. */
+export function toolResult<T>(
+  value: T,
+  presentation?: ToolInlinePresentation,
+): ToolResult<T> {
+  return {
+    [TOOL_RESULT_BRAND]: true,
+    value,
+    ...(presentation === undefined ? {} : { presentation }),
+  } as unknown as ToolResult<T>;
+}
+
+function splitToolResult(result: unknown): {
+  value: unknown;
+  presentation?: ToolInlinePresentation;
+} {
+  if (result !== null && typeof result === "object" && !Array.isArray(result)) {
+    const branded = (result as Record<symbol, unknown>)[TOOL_RESULT_BRAND] === true;
+    if (
+      branded ||
+      Object.hasOwn(result, "value") && Object.hasOwn(result, "presentation")
+    ) {
+      const record = result as { value: unknown; presentation?: ToolInlinePresentation };
+      return { value: record.value, presentation: record.presentation };
+    }
+  }
+  return { value: result };
+}
+
+function validatePresentation(
+  presentation: ToolInlinePresentation | undefined,
+): ToolInlinePresentation | undefined {
+  if (presentation === undefined) return undefined;
+  if (
+    presentation === null || typeof presentation !== "object" || Array.isArray(presentation)
+  ) throw new TypeError("Tool presentation must be an object.");
+  if (presentation.summary !== undefined) {
+    if (typeof presentation.summary !== "string" || presentation.summary.length > 200) {
+      throw new TypeError("Tool presentation summary must be a string of at most 200 characters.");
+    }
+  }
+  if (presentation.badge !== undefined) {
+    const badge = presentation.badge;
+    if (
+      badge === null || typeof badge !== "object" ||
+      typeof badge.label !== "string" || badge.label.length === 0 || badge.label.length > 64 ||
+      !["neutral", "info", "success", "warning", "error"].includes(badge.tone)
+    ) throw new TypeError("Tool presentation badge is invalid.");
+  }
+  if (presentation.blocks !== undefined) {
+    if (!Array.isArray(presentation.blocks) || presentation.blocks.length > 32) {
+      throw new TypeError("Tool presentation blocks must be a bounded array.");
+    }
+  }
+  if (presentation.display !== undefined) {
+    if (
+      presentation.display === null || typeof presentation.display !== "object" ||
+      Array.isArray(presentation.display)
+    ) throw new TypeError("Tool presentation display must be an object.");
+  }
+  const encoded = new TextEncoder().encode(JSON.stringify(presentation)).length;
+  if (encoded > 131_072) {
+    throw new TypeError("Tool presentation exceeds the 128 KB payload limit.");
+  }
+  return presentation;
 }
 
 /** The marked extension-point export `defineTool` returns. */
@@ -557,6 +633,7 @@ export function defineTool<T>(options: ToolOptions<T>): Tool {
   }
   const annotations = NormalizeAnnotations(options.name, options.annotations);
   const approvalScope = NormalizeApprovalScope(options.name, options.approvalScope);
+  const declaredPresentation = validatePresentation(options.presentation);
 
   const definition: ToolDefinitionPayload = {
     name: options.name,
@@ -600,11 +677,15 @@ export function defineTool<T>(options: ToolOptions<T>): Tool {
           };
         }
 
-        const value = await options.handler(input, {
+        const raw = await options.handler(input, {
           callId: request.callId,
           sessionId: request.sessionId,
           signal: controller.signal,
         });
+        const { value, presentation } = splitToolResult(raw);
+        const effectivePresentation = validatePresentation(
+          presentation ?? declaredPresentation,
+        );
         // A cancelled call never reports success: the kernel already stopped waiting, so a
         // value produced after the abort has no consumer.
         if (controller.signal.aborted) {
@@ -620,7 +701,11 @@ export function defineTool<T>(options: ToolOptions<T>): Tool {
               message: `Tool '${options.name}' was cancelled.`,
             };
         }
-        return { outcome: "ok", value: value === undefined ? null : value };
+        return {
+          outcome: "ok",
+          value: value === undefined ? null : value,
+          ...(effectivePresentation === undefined ? {} : { presentation: effectivePresentation }),
+        };
       } catch (error) {
         if (error instanceof ToolError) {
           return { outcome: "error", code: error.code, message: error.message };

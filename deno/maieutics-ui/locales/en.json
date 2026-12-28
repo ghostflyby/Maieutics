@@ -299,5 +299,8 @@
   "apiModelsApplied": "Updated models ({0} saved, {1} removed).",
   "apiProfileIdRequired": "Model '{0}' requires a non-empty profile ID.",
   "apiProfileIdExists": "Profile ID '{0}' already exists. Choose a different ID.",
-  "apiProfileIdDuplicate": "Profile ID '{0}' is used more than once in this selection."
+  "apiProfileIdDuplicate": "Profile ID '{0}' is used more than once in this selection.",
+  "presentationRawJson": "Raw JSON",
+  "presentationReadonly": "Interactive view unavailable",
+  "presentationInteractive": "Interactive view"
 }

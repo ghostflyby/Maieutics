@@ -189,6 +189,9 @@ public sealed class MaieuticsPluginsOptions
     /// <summary>Limits for <c>model.complete</c>.</summary>
     public MaieuticsModelCompleteOptions ModelComplete { get; set; } = new();
 
+    /// <summary>Bounded inline tool presenters and assistant artifact rendering.</summary>
+    public MaieuticsPluginRenderingOptions Rendering { get; set; } = new();
+
     /// <summary>Per-plugin declarative settings, keyed by plugin id.</summary>
     public Dictionary<string, JsonElement> Settings { get; internal set; } = new(StringComparer.Ordinal);
 
@@ -199,6 +202,35 @@ public sealed class MaieuticsPluginsOptions
     {
         foreach (var id in Settings.Keys) ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ModelComplete.Validate();
+        Rendering.Validate();
+    }
+}
+
+/// <summary>NativeAOT-safe inline presentation bounds (<c>Maieutics:Plugins:Rendering</c>).</summary>
+public sealed class MaieuticsPluginRenderingOptions
+{
+    public bool Enabled { get; set; } = true;
+    public bool InteractiveComponents { get; set; } = true;
+    public int MaxPayloadBytes { get; set; } = 131_072;
+    public int SsrTimeoutMs { get; set; } = 2_000;
+    /// <summary>Explicit per-fence overrides selecting a plugin presenter over a built-in renderer.</summary>
+    public Dictionary<string, string> FenceOverrides { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal void Validate()
+    {
+        if (MaxPayloadBytes is < 1_024 or > 1_048_576)
+            throw new ArgumentException("Plugins.Rendering.MaxPayloadBytes must be between 1024 and 1048576.");
+        if (SsrTimeoutMs is < 100 or > 30_000)
+            throw new ArgumentException("Plugins.Rendering.SsrTimeoutMs must be between 100 and 30000.");
+        if (FenceOverrides.Count > 64)
+            throw new ArgumentException("Plugins.Rendering.FenceOverrides must contain at most 64 entries.");
+        foreach (var (fence, target) in FenceOverrides)
+        {
+            if (string.IsNullOrWhiteSpace(fence) || fence.Length > 64 || string.IsNullOrWhiteSpace(target) ||
+                target.Length > 256)
+                throw new ArgumentException("Plugins.Rendering.FenceOverrides entries must be bounded non-blank strings.");
+        }
     }
 }
 

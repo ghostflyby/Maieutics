@@ -6,6 +6,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.DenoExecution;
 using Maieutics.DenoRepl;
 using Maieutics.Permissions;
@@ -29,7 +30,8 @@ internal sealed class FrontendOutputRenderer(
     DenoReplOptions deno,
     ApplicationPaths paths,
     PermissionPolicyAcquirer policies,
-    ILogger<FrontendOutputRenderer> logger) : IAsyncDisposable
+    ILogger<FrontendOutputRenderer> logger,
+    FrontendArtifactRenderer? artifactRenderer = null) : IAsyncDisposable
 {
     private readonly Lock _disposeGate = new();
     private readonly Lock _stateGate = new();
@@ -122,6 +124,15 @@ internal sealed class FrontendOutputRenderer(
     {
         if (!Enum.IsDefined(kind))
             throw new FrontendFailureException("invalid_request", "Invalid Markdown render request.");
+        if (request.Artifacts is not null)
+            throw new FrontendFailureException("invalid_request", "Untrusted artifact substitutions are rejected.");
+        if (request.SessionId is { Length: > 128 } || request.InteractionId is { Length: > 128 } ||
+            request.MessageId is { Length: > 128 } ||
+            (request.SessionId is { } attributedSessionId &&
+             !AgentSessionId.TryParse(attributedSessionId, out _)) ||
+            request.Theme is { Length: > 32 } ||
+            request.Theme is not null && request.Theme is not ("light" or "dark" or "high-contrast"))
+            throw new FrontendFailureException("invalid_request", "Invalid presentation attribution metadata.");
         if ((kind == FrontendRenderKind.PluginFragment) != (pluginContext is not null))
             throw new FrontendFailureException("invalid_request", "Invalid render context.");
         if (pluginContext is { } trusted &&
@@ -165,6 +176,11 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid reply identity.");
         if (request.ReplyId is null && request.ReplyOnce is not null)
             throw new FrontendFailureException("invalid_request", "Reply hooks require a reply identity.");
+        if (artifactRenderer is not null && kind is FrontendRenderKind.Markdown or FrontendRenderKind.Assistant &&
+            request.Progressive is not true)
+            request = await artifactRenderer.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
+        var effectiveSource = request.Source ?? throw new FrontendFailureException(
+            "invalid_request", "Invalid Markdown render request.");
         var lifetime = Admit();
         ReplyOnceLease? replyLease = null;
         var entered = false;
@@ -239,7 +255,7 @@ internal sealed class FrontendOutputRenderer(
                 RecordReplyOnce(replyLease, failure?.ReplyOnce);
                 if (response.StatusCode == HttpStatusCode.BadRequest)
                     throw new FrontendFailureException("invalid_request", "Invalid render input.",
-                        ValidateDiagnostics(failure?.Diagnostics, request.Source));
+                        ValidateDiagnostics(failure?.Diagnostics, effectiveSource));
                 throw Unavailable();
             }
             var result = await response.Content.ReadFromJsonAsync(
@@ -257,7 +273,7 @@ internal sealed class FrontendOutputRenderer(
                 (progressiveComponent.SetupKey is not { Length: 64 } ||
                  progressiveComponent.SetupKey.Any(character => !char.IsAsciiHexDigit(character)) ||
                  progressiveComponent.RenderCode is not { Length: <= 400_000 } ||
-                 result.RenderedSource is null || !request.Source.StartsWith(result.RenderedSource, StringComparison.Ordinal)))
+                 result.RenderedSource is null || !effectiveSource.StartsWith(result.RenderedSource, StringComparison.Ordinal)))
                 throw Unavailable();
             var styles = Styles.Value;
             var scoped = component ? result.Css : string.Empty;
@@ -265,7 +281,7 @@ internal sealed class FrontendOutputRenderer(
             {
                 Css = request.ExternalStyles == true ? scoped : styles.Css + scoped,
                 StyleVersion = request.ExternalStyles == true ? styles.Version : null,
-                Diagnostics = ValidateDiagnostics(result.Diagnostics, request.Source)
+                Diagnostics = ValidateDiagnostics(result.Diagnostics, effectiveSource)
             };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

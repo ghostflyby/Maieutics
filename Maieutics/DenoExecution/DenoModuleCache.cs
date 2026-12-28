@@ -10,6 +10,9 @@ internal sealed class DenoModuleCache(ApplicationPaths paths)
 
     internal string Root => _modules.Value;
 
+    /// <summary>Rebuildable cache directory for compiled presenter component bundles.</summary>
+    internal string PresenterComponentRoot => Path.Combine(paths.CacheRoot, "plugin-components");
+
     internal string StoreConfig(byte[] config) =>
         Path.Combine(Materialize(Path.Combine(paths.CacheRoot, "plugin-imports"),
             new Dictionary<string, byte[]> { ["deno.json"] = config }), "deno.json");

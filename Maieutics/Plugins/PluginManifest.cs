@@ -165,6 +165,15 @@ internal sealed record PluginDescriptor(
     /// <summary>Host-served SSR modules declared in the manifest's `ssrFragments` map.</summary>
     internal IReadOnlyList<PluginSsrFragmentDescriptor> SsrFragments { get; init; } = [];
 
+    /// <summary>Declared tool presentation transforms and component presenters.</summary>
+    internal IReadOnlyList<Contributions.PluginToolPresenterDescriptor> ToolPresenters { get; init; } = [];
+
+    /// <summary>Declared offline assistant artifact renderers.</summary>
+    internal IReadOnlyList<Contributions.PluginArtifactPresenterDescriptor> ArtifactPresenters { get; init; } = [];
+
+    /// <summary>Declared sandboxed component modules compiled from `entrypoints.components`.</summary>
+    internal IReadOnlyList<PluginComponentDescriptor> Components { get; init; } = [];
+
     /// <summary>Worker export that performs fragment Actor calls for a multi-worker plugin.</summary>
     internal string? ActorRequester { get; init; }
 
@@ -354,6 +363,9 @@ internal static class PluginUiFormInterpreter
 
 internal sealed record PluginWorkerDescriptor(string ExportName, string EntryUrl);
 
+/// <summary>One declared sandboxed Vue component module under the plugin root.</summary>
+internal sealed record PluginComponentDescriptor(string Name, string EntryUrl, string SourceHash);
+
 internal sealed record PluginPermissionGrants(
     PluginPermissionGrant Env,
     PluginPermissionGrant Net,
@@ -426,6 +438,7 @@ internal static class PluginManifest
     /// <summary>The entrypoints key holding the worker map (worker name → script array).
     /// Sibling keys are data entry names (ADR 0033).</summary>
     private const string WorkerSectionName = "worker";
+    private const string ComponentsSectionName = "components";
 
     public static bool TryLoad(
         string directory,
@@ -507,10 +520,11 @@ internal static class PluginManifest
         var name = ReadPackageName(directory, id);
         IReadOnlyList<PluginWorkerDescriptor> workers;
         IReadOnlyList<PluginDataEntry> dataEntries;
+        IReadOnlyList<PluginComponentDescriptor> components;
         IReadOnlyList<string> dataDiagnostics;
         try
         {
-            (workers, dataEntries, dataDiagnostics) = ReadEntrypoints(pluginManifest.Entrypoints, directory, variables);
+            (workers, dataEntries, components, dataDiagnostics) = ReadEntrypoints(pluginManifest.Entrypoints, directory, variables);
         }
         catch (JsonException exception)
         {
@@ -554,6 +568,45 @@ internal static class PluginManifest
         {
             error = $"Invalid 'extensions' section: {exception.Message}";
             return false;
+        }
+
+        var toolPresenters = extensions
+            .Where(static entry => entry.Kind == Contributions.ToolPresenterContributionKind.ExtensionKind)
+            .Select(entry => Contributions.ToolPresenterContributionKind.Parse(entry.Data))
+            .ToArray();
+        foreach (var presenter in toolPresenters)
+        {
+            if (presenter.Provider is { } provider &&
+                workers.All(worker => worker.ExportName != provider))
+            {
+                error = $"ToolPresenter '{presenter.Name}' provider '{provider}' does not name a declared worker export.";
+                return false;
+            }
+            if (presenter.Component is { } componentName &&
+                components.All(component => component.Name != componentName))
+            {
+                error = $"ToolPresenter '{presenter.Name}' component '{componentName}' is not declared under entrypoints.components.";
+                return false;
+            }
+        }
+        var allArtifactPresenters = extensions
+            .Where(static entry => entry.Kind == Contributions.ArtifactPresenterContributionKind.ExtensionKind)
+            .Select(entry => Contributions.ArtifactPresenterContributionKind.Parse(entry.Data))
+            .ToArray();
+        foreach (var presenter in allArtifactPresenters)
+        {
+            if (presenter.Provider is { } provider &&
+                workers.All(worker => worker.ExportName != provider))
+            {
+                error = $"ArtifactPresenter '{presenter.Name}' provider '{provider}' does not name a declared worker export.";
+                return false;
+            }
+            if (presenter.Mode == "component" &&
+                components.All(component => component.Name != presenter.Name))
+            {
+                error = $"Component ArtifactPresenter '{presenter.Name}' is not declared under entrypoints.components.";
+                return false;
+            }
         }
 
         if (extensions.Any(static entry =>
@@ -650,6 +703,16 @@ internal static class PluginManifest
             }
         }
 
+        var declarativeDiagnosticsPrefix = new List<string>(extensionDiagnostics);
+        IReadOnlyList<Contributions.PluginArtifactPresenterDescriptor> artifactPresenters = allArtifactPresenters;
+        if (!assistantOutputRead && !contentReadAll && allArtifactPresenters.Length > 0)
+        {
+            foreach (var presenter in allArtifactPresenters)
+                declarativeDiagnosticsPrefix.Add(
+                    $"ArtifactPresenter '{presenter.Name}' requires inspections.assistantOutputRead or inspections.contentReadAll.");
+            artifactPresenters = [];
+        }
+
         var failurePolicy = pluginManifest.ToolResultTransformFailurePolicy;
         if (failurePolicy is null && pluginManifest.Inspections is { ValueKind: JsonValueKind.Object } inspectionPolicy &&
             inspectionPolicy.TryGetProperty("toolResultTransformFailurePolicy", out var policyElement))
@@ -704,7 +767,7 @@ internal static class PluginManifest
             return false;
         }
 
-        var declarativeDiagnostics = new List<string>(extensionDiagnostics);
+        var declarativeDiagnostics = new List<string>(declarativeDiagnosticsPrefix);
         declarativeDiagnostics.AddRange(dataDiagnostics);
 
         descriptor = new PluginDescriptor(
@@ -736,7 +799,10 @@ internal static class PluginManifest
             SettingsSchema = settingsSchema,
             InspectionsTurnStopSubagents = turnStopSubagents,
             SsrFragments = ssrFragments,
-            ActorRequester = actorRequester
+            ActorRequester = actorRequester,
+            ToolPresenters = toolPresenters,
+            ArtifactPresenters = artifactPresenters,
+            Components = components
         };
         error = string.Empty;
         return true;
@@ -812,17 +878,19 @@ internal static class PluginManifest
     private static (
         IReadOnlyList<PluginWorkerDescriptor> Workers,
         IReadOnlyList<PluginDataEntry> DataEntries,
+        IReadOnlyList<PluginComponentDescriptor> Components,
         IReadOnlyList<string> Diagnostics)
         ReadEntrypoints(JsonElement? entrypoints, string directory, Permissions.VariableTable? variables)
     {
         var workers = new List<PluginWorkerDescriptor>();
         var dataEntries = new List<PluginDataEntry>();
+        var components = new List<PluginComponentDescriptor>();
         var diagnostics = new List<string>();
         if (entrypoints is not { ValueKind: JsonValueKind.Object } section)
         {
             if (entrypoints is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined })
                 throw new JsonException("The 'entrypoints' section must be an object.");
-            return (workers, dataEntries, diagnostics);
+            return (workers, dataEntries, components, diagnostics);
         }
 
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
@@ -836,6 +904,12 @@ internal static class PluginManifest
                 foreach (var worker in entry.Value.EnumerateObject())
                     if (TryReadWorker(root, worker) is { } descriptor)
                         workers.Add(descriptor);
+                continue;
+            }
+
+            if (string.Equals(entry.Name, ComponentsSectionName, StringComparison.Ordinal))
+            {
+                components.AddRange(ReadComponents(root, entry.Value));
                 continue;
             }
 
@@ -870,7 +944,59 @@ internal static class PluginManifest
             }
         }
 
-        return (workers, dataEntries, diagnostics);
+        return (workers, dataEntries, components, diagnostics);
+    }
+
+    private static IReadOnlyList<PluginComponentDescriptor> ReadComponents(string root, JsonElement section)
+    {
+        if (section.ValueKind != JsonValueKind.Object)
+            throw new JsonException("The 'components' entrypoints section must be an object of name → module path.");
+        var components = new List<PluginComponentDescriptor>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var component in section.EnumerateObject())
+        {
+            if (components.Count >= 32)
+                throw new JsonException("a plugin may declare at most 32 components.");
+            if (component.Name.Length is 0 or > 64 || !char.IsAsciiLetterLower(component.Name[0]) ||
+                component.Name.Any(character =>
+                    !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
+                throw new JsonException($"invalid component name '{component.Name}'.");
+            if (!seen.Add(component.Name))
+                throw new JsonException($"duplicate component name '{component.Name}'.");
+            if (component.Value.ValueKind != JsonValueKind.String ||
+                component.Value.GetString() is not { } modulePath ||
+                modulePath.Length is 0 or > 512)
+                throw new JsonException($"component '{component.Name}' must be a module path string.");
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(Path.Combine(root, modulePath));
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw new JsonException($"component '{component.Name}' has an invalid module path.");
+            }
+            if (!IsWithinRoot(fullPath, root))
+                throw new JsonException($"component '{component.Name}' escapes the plugin root.");
+            if (!File.Exists(fullPath))
+                throw new JsonException($"component '{component.Name}' module '{modulePath}' does not exist.");
+            byte[] bytes;
+            try
+            {
+                bytes = File.ReadAllBytes(fullPath);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                throw new JsonException($"component '{component.Name}' module '{modulePath}' cannot be read.");
+            }
+            if (bytes.Length is 0 or > 200_000)
+                throw new JsonException($"component '{component.Name}' module exceeds the 200 KB source limit.");
+            components.Add(new PluginComponentDescriptor(
+                component.Name,
+                new Uri(fullPath).AbsoluteUri,
+                Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))));
+        }
+        return components;
     }
 
     /// <summary>Reads one code entrypoint's script array. The first non-empty script is
@@ -1105,6 +1231,22 @@ internal static class PluginManifest
                         Contributions.SessionTitleContributionKind.MaximumProviders)
                         throw new JsonException("A plugin can declare at most 4 session-title providers.");
                     _ = Contributions.SessionTitleContributionKind.ParseProvider(entry);
+                }
+                if (extensionContract is Contributions.ToolPresenterContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.ToolPresenterContributionKind.MaximumPresenters)
+                        throw new JsonException(
+                            $"A plugin can declare up to {Contributions.ToolPresenterContributionKind.MaximumPresenters} tool presenters.");
+                    _ = Contributions.ToolPresenterContributionKind.Parse(entry);
+                }
+                if (extensionContract is Contributions.ArtifactPresenterContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.ArtifactPresenterContributionKind.MaximumPresenters)
+                        throw new JsonException(
+                            $"A plugin can declare up to {Contributions.ArtifactPresenterContributionKind.MaximumPresenters} artifact presenters.");
+                    _ = Contributions.ArtifactPresenterContributionKind.Parse(entry);
                 }
                 entries.Add(new PluginExtensionEntry(extensionContract.KindName, entry.Clone()));
             }

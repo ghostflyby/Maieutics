@@ -42,7 +42,7 @@ public sealed class AgentSession : IAgentSession
 
     private const int MaximumPolicyReasonCharacters = 256;
 
-    private static async Task<AgentToolPreInvokeDecision> EvaluateToolPreInvokeAsync(
+    internal static async Task<AgentToolPreInvokeDecision> EvaluateToolPreInvokeAsync(
         AgentToolPreInvokeHook? hook,
         AgentLifecycleEvent notification,
         CancellationToken cancellationToken)
@@ -281,7 +281,8 @@ public sealed class AgentSession : IAgentSession
             turn.IsSummary,
             turn.Usage,
             turn.SummaryRetainedTurns,
-            turn.SummaryCoverage);
+            turn.SummaryCoverage,
+            turn.ToolPresentations);
 
     /// <inheritdoc />
     public AgentSessionId Id { get; }
@@ -875,6 +876,7 @@ public sealed class AgentSession : IAgentSession
                     {
                         run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
                         run.InterruptedUsage = toolState.BuildUsage();
+                        run.InterruptedToolPresentations = toolState.BuildToolPresentations();
                     }
 
                     throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
@@ -883,6 +885,7 @@ public sealed class AgentSession : IAgentSession
                 {
                     run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
                     run.InterruptedUsage = toolState.BuildUsage();
+                    run.InterruptedToolPresentations = toolState.BuildToolPresentations();
                     throw;
                 }
                 catch (AgentException)
@@ -929,12 +932,14 @@ public sealed class AgentSession : IAgentSession
                     {
                         run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
                         run.InterruptedUsage = toolState.BuildUsage();
+                        run.InterruptedToolPresentations = toolState.BuildToolPresentations();
                         throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
                         run.InterruptedUsage = toolState.BuildUsage();
+                        run.InterruptedToolPresentations = toolState.BuildToolPresentations();
                         throw;
                     }
                     catch (Exception exception)
@@ -1005,13 +1010,15 @@ public sealed class AgentSession : IAgentSession
                         sequence => new AgentTurnTruncated(run.Id, sequence),
                         cancellationToken).ConfigureAwait(false);
 
-                return new PreparedRunResult(turnMessages, turnMessages[^1], truncated, toolState.BuildUsage());
+                return new PreparedRunResult(turnMessages, turnMessages[^1], truncated, toolState.BuildUsage(),
+                    toolState.BuildToolPresentations());
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
             run.InterruptedUsage = toolState.BuildUsage();
+            run.InterruptedToolPresentations = toolState.BuildToolPresentations();
             throw;
         }
     }
@@ -1062,10 +1069,11 @@ public sealed class AgentSession : IAgentSession
         bool truncated,
         AgentAuthoredInput? authoredInput,
         AgentTurnUsage? usage = null,
-        ImmutableArray<AgentChildRunReport> childReports = default)
+        ImmutableArray<AgentChildRunReport> childReports = default,
+        ImmutableArray<AgentToolPresentation> toolPresentations = default)
     {
         var detachedTurn = AgentTranscriptCodec.DetachPrivateTurn(runId, modelIdentity, turnMessages, truncated,
-            authoredInput, usage: usage);
+            authoredInput, usage: usage, toolPresentations: toolPresentations);
         AgentTranscriptState committed;
         int evictedTurns;
         lock (_transcriptGate)
@@ -1078,7 +1086,8 @@ public sealed class AgentSession : IAgentSession
                     new AgentTranscriptTurn(runId, detachedTurn.Messages, modelIdentity, truncated, usage: usage)
                     {
                         AuthoredInput = authoredInput,
-                        ChildReports = childReports.IsDefault ? [] : childReports
+                        ChildReports = childReports.IsDefault ? [] : childReports,
+                        ToolPresentations = toolPresentations.IsDefault ? [] : toolPresentations
                     },
                     AgentTranscriptCodec.CollectObjectReferences(detachedTurn.Messages));
 
@@ -1170,7 +1179,8 @@ public sealed class AgentSession : IAgentSession
             prepared.Truncated,
             run.AuthoredInput,
             AgentTurnUsage.FromDetails(prepared.Usage),
-            run.GetChildReports());
+            run.GetChildReports(),
+            prepared.ToolPresentations);
         PublishTrimEvent(commit);
         return new AgentRunResult(
             run.Id,
@@ -1446,6 +1456,7 @@ public sealed class AgentSession : IAgentSession
     {
         private readonly Dictionary<string, ToolInvocationRecord> _calls = new(StringComparer.Ordinal);
         private readonly List<ChatMessage> _intermediateMessages = [];
+        private readonly Dictionary<string, JsonElement> _toolPresentations = new(StringComparer.Ordinal);
         private readonly Dictionary<(int Iteration, string MessageId), AgentMessageId> _messageIds = [];
         private readonly HashSet<int> _publishedIterations = [];
         private int _responseCharacters;
@@ -1465,6 +1476,9 @@ public sealed class AgentSession : IAgentSession
         }
 
         internal IReadOnlyList<string> ToolsInvoked() => _toolsInvoked.ToArray();
+
+        internal ImmutableArray<AgentToolPresentation> BuildToolPresentations() =>
+            [.. _toolPresentations.Select(pair => new AgentToolPresentation(pair.Key, pair.Value))];
 
         internal void AppendContinuationFeedback(ChatMessage feedback)
         {
@@ -1817,15 +1831,53 @@ public sealed class AgentSession : IAgentSession
                     ToolEvent("tool.after", envelopeStatusLabel, envelope),
                     CancellationToken.None).ConfigureAwait(false);
 
-            return await PublishResultAsync(record, envelope, cancellationToken, transformNote)
+            var presentation = await ResolvePresentationAsync(context, record, envelope, cancellationToken)
                 .ConfigureAwait(false);
+            if (presentation is { } snapshot) _toolPresentations[record.ProviderCallId] = snapshot;
+
+            return await PublishResultAsync(record, envelope, cancellationToken, transformNote, presentation)
+                .ConfigureAwait(false);
+        }
+
+        private async ValueTask<JsonElement?> ResolvePresentationAsync(
+            AgentToolContext context,
+            ToolInvocationRecord record,
+            JsonElement envelope,
+            CancellationToken cancellationToken)
+        {
+            if (!options.ToolPresentationsEnabled ||
+                options.OutputTarget is { Kind: AgentOutputTargetKind.ParentAgent or AgentOutputTargetKind.Unattended })
+                return null;
+            JsonElement? presentation = context.ToolPresentation;
+            if (presentation is null && options.ToolPresentation is { } hook)
+            {
+                try
+                {
+                    presentation = await hook(new AgentToolPresentationRequest(
+                        owner.Id, record.CallId, record.Function.Name,
+                        record.Arguments.Clone(), envelope.Clone()), cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    presentation = null;
+                }
+            }
+            if (presentation is not { ValueKind: JsonValueKind.Object } value) return null;
+            if (Encoding.UTF8.GetByteCount(value.GetRawText()) > options.MaxToolPresentationBytes) return null;
+            return value.Clone();
         }
 
         private async ValueTask<JsonElement> PublishResultAsync(
             ToolInvocationRecord record,
             JsonElement envelope,
             CancellationToken cancellationToken,
-            string? note = null)
+            string? note = null,
+            JsonElement? presentation = null)
         {
             var toolMessage = new ChatMessage(
                 ChatRole.Tool,
@@ -1840,7 +1892,9 @@ public sealed class AgentSession : IAgentSession
                 sequence => new AgentToolFinished(run.Id, sequence, record.CallId, envelope)
                 {
                     SupportsImageDelivery = run.OutputMedia.HasFlag(AgentOutputMedia.Image),
-                    Note = note
+                    Note = note,
+                    Presentation = presentation,
+                    TranscriptCallId = record.ProviderCallId
                 },
                 cancellationToken).ConfigureAwait(false);
 
@@ -1960,7 +2014,10 @@ public sealed class AgentSession : IAgentSession
                 ChatRole.Tool,
                 [new FunctionResultContent(record.ProviderCallId, envelope)]));
             await run.WriteEventAsync(
-                sequence => new AgentToolFinished(run.Id, sequence, record.CallId, envelope),
+                sequence => new AgentToolFinished(run.Id, sequence, record.CallId, envelope)
+                {
+                    TranscriptCallId = record.ProviderCallId
+                },
                 cancellationToken).ConfigureAwait(false);
             return envelope;
         }
@@ -2386,7 +2443,8 @@ public sealed class AgentSession : IAgentSession
         IReadOnlyList<ChatMessage> TurnMessages,
         ChatMessage AssistantMessage,
         bool Truncated,
-        UsageDetails? Usage);
+        UsageDetails? Usage,
+        ImmutableArray<AgentToolPresentation> ToolPresentations = default);
 
     private sealed class AgentRun(
         AgentSession owner,
@@ -2463,6 +2521,8 @@ public sealed class AgentSession : IAgentSession
         internal IReadOnlyList<ChatMessage> InterruptedTurnMessages { get; set; } = [userMessage];
 
         internal UsageDetails? InterruptedUsage { get; set; }
+
+        internal ImmutableArray<AgentToolPresentation> InterruptedToolPresentations { get; set; } = [];
 
         internal bool InterruptOnDurationExpiry { get; set; }
 
@@ -2623,7 +2683,8 @@ public sealed class AgentSession : IAgentSession
                     {
                         var commit = owner.CommitTurn(Id, InterruptedTurnMessages, Profile.Options,
                             Profile.ModelIdentity, truncated: true, AuthoredInput,
-                            AgentTurnUsage.FromDetails(InterruptedUsage), GetChildReports());
+                            AgentTurnUsage.FromDetails(InterruptedUsage), GetChildReports(),
+                            InterruptedToolPresentations);
                         owner.PublishTrimEvent(commit);
                     }
                     catch (Exception exception)

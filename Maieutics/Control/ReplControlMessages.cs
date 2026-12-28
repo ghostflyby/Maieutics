@@ -290,6 +290,12 @@ internal static class ReplExtensionPointName
     /// explicit approval that lets its worker talk to the endpoint.</summary>
     public const string ChatProvider = "ChatProvider";
 
+    /// <summary>External declarative/tier-2 tool presentation transform exports.</summary>
+    public const string ToolPresenter = "ToolPresenter";
+
+    /// <summary>Assistant artifact renderer exports for custom fence languages and MIME types.</summary>
+    public const string ArtifactPresenter = "ArtifactPresenter";
+
     public static bool IsKnown(string name) => Canonicalize(name) is not null;
 
     /// <summary>The canonical constant for a known name (any spelling), or null.
@@ -299,7 +305,7 @@ internal static class ReplExtensionPointName
     {
         foreach (var candidate in (string[])[McpDiscover, McpAdjust, ToolPreInvoke, ToolPostInvoke, Tool, UiEvent,
                      Skills, SystemPrompt, CompactionPrompt, SessionTitle, ModelProviderAuth, ChatProvider, AgentToolPreInvoke, AgentToolPostInvoke, UserPromptSubmit, TurnStop, PromptTemplate, SessionLifecycle,
-                     Command, ContextProvider, ResourceProvider])
+                     Command, ContextProvider, ResourceProvider, ToolPresenter, ArtifactPresenter])
             if (name.Equals(candidate, StringComparison.OrdinalIgnoreCase))
                 return candidate;
         return null;

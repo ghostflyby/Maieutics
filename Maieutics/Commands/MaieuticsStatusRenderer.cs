@@ -121,6 +121,19 @@ internal static class MaieuticsStatusRenderer
             .AppendLine(plugins.HostProcessRequired
                 ? plugins.ControlConnected ? "connected" : "disconnected"
                 : "not required");
+        output.Append("  - Presenters: tool ")
+            .Append(MarkdownText.CodeSpan(snapshot.ToolPresenters.ToString()))
+            .Append(", artifact ")
+            .Append(MarkdownText.CodeSpan(snapshot.ArtifactPresenters.ToString()))
+            .AppendLine();
+        foreach (var presenter in snapshot.Presenters)
+            output.Append("    - ")
+                .Append(MarkdownText.CodeSpan(presenter.Kind))
+                .Append(' ')
+                .Append(MarkdownText.CodeSpan(presenter.Name))
+                .Append(" (")
+                .Append(MarkdownText.PlainText(presenter.PluginId))
+                .AppendLine(")");
         if (plugins.PendingApprovals > 0)
         {
             output.Append("  - ")

@@ -91,6 +91,12 @@ export class BrowserConnection {
     assistant = false,
     progressive?: { compileOnly: boolean },
     replyId?: string,
+    attribution?: {
+      readonly sessionId?: string;
+      readonly interactionId?: string;
+      readonly messageId?: string;
+      readonly theme?: string;
+    },
   ): Promise<RenderedMarkdown> {
     const endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
     const body = await this.request(`/v1/render/${endpoint}`, signal, "POST", {
@@ -102,6 +108,10 @@ export class BrowserConnection {
       ...(vue ? { vue } : {}),
       ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
       ...(replyId ? { replyId } : {}),
+      ...(attribution?.sessionId ? { sessionId: attribution.sessionId } : {}),
+      ...(attribution?.interactionId ? { interactionId: attribution.interactionId } : {}),
+      ...(attribution?.messageId ? { messageId: attribution.messageId } : {}),
+      ...(attribution?.theme ? { theme: attribution.theme } : {}),
     });
     return readRenderedMarkdown(
       await this.#styles.expand(body, (path, token) => this.request(path, token), signal),

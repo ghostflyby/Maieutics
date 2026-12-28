@@ -7,6 +7,8 @@ import { waitForStartup } from "./startupWait.ts";
 import type { FormRendererMessage } from "../maieutics-output-client/formBridge.ts";
 import type { OutputResponse } from "../maieutics-output-client/types.d.ts";
 
+export type ConversationTheme = "light" | "dark" | "high-contrast";
+
 interface Options {
   readonly sessionId: string;
   readonly signal: AbortSignal;
@@ -15,6 +17,7 @@ interface Options {
   externalUri(url: string): Promise<string>;
   writeClipboard(text: string): Promise<void>;
   log(message: string): void;
+  theme?(): ConversationTheme;
 }
 
 /** Owns the rendering and binary form bridges for one document generation. */
@@ -56,6 +59,11 @@ export class ConversationPresentation {
             (!progressive?.streaming || capabilities.rendering.progressiveVersion === 1),
           capabilities.rendering.progressiveVersion === 1 ? progressive : undefined,
           replyId,
+          {
+            sessionId: options.sessionId,
+            ...(replyId ? { interactionId: replyId } : {}),
+            theme: options.theme?.() ?? "light",
+          },
         );
       },
       post: (message) => options.actors.postView("presentation", message as OutputResponse),

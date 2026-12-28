@@ -101,7 +101,14 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                         Navigation: branchIndex?.NavigationFor(session.Id, keepCount)));
                 }
             }
-            var candidate = new FrontendConversationView(sessionId);
+            var workspaceRoot = TryResolveSessionWorkspaceRoot(sessionId);
+            var plugins = _commandExecutor.Plugins;
+            var candidate = new FrontendConversationView(sessionId,
+                plugins is null
+                    ? null
+                    : (pluginId, presenter) =>
+                        plugins.IsActiveComponentPresenter(pluginId, presenter, workspaceRoot),
+                plugins is null ? null : () => plugins.GenerationEpoch);
             candidate.Seed(FrontendTranscriptMapper.ToTranscript(snapshot), targets);
 
             lock (_viewsGate)

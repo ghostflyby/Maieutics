@@ -255,6 +255,12 @@ export class FrontendClient {
     assistant = false,
     progressive?: { compileOnly: boolean },
     replyId?: string,
+    attribution?: {
+      readonly sessionId?: string;
+      readonly interactionId?: string;
+      readonly messageId?: string;
+      readonly theme?: string;
+    },
   ): Promise<RenderedMarkdown> {
     const body = await this.post<unknown>(
       assistant
@@ -273,6 +279,10 @@ export class FrontendClient {
         ...(vue ? { vue } : {}),
         ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
         ...(replyId ? { replyId } : {}),
+        ...(attribution?.sessionId ? { sessionId: attribution.sessionId } : {}),
+        ...(attribution?.interactionId ? { interactionId: attribution.interactionId } : {}),
+        ...(attribution?.messageId ? { messageId: attribution.messageId } : {}),
+        ...(attribution?.theme ? { theme: attribution.theme } : {}),
       },
       signal,
     );
@@ -450,6 +460,47 @@ export class FrontendClient {
     if (scope?.workspaceRoot) params.set("workspaceRoot", scope.workspaceRoot);
     const query = params.toString();
     return await this.get(query ? `/v1/plugins?${query}` : "/v1/plugins", signal);
+  }
+
+  async presenterComponent(
+    pluginId: string,
+    presenterName: string,
+    signal?: AbortSignal,
+  ): Promise<
+    { readonly version: 1; readonly code: string; readonly css: string; readonly scopeId: string }
+  > {
+    return await this.get(
+      `/v1/plugins/${encodeURIComponent(pluginId)}/presenters/${
+        encodeURIComponent(presenterName)
+      }/component`,
+      signal,
+    );
+  }
+
+  async pluginAction(
+    sessionId: string,
+    request: {
+      readonly pluginId: string;
+      readonly presenterName: string;
+      readonly commId?: string;
+      readonly transcriptCallId?: string;
+      readonly actionName: string;
+      readonly payload: unknown;
+    },
+    signal?: AbortSignal,
+  ): Promise<
+    {
+      readonly ok: boolean;
+      readonly value?: unknown;
+      readonly code?: string;
+      readonly message?: string;
+    }
+  > {
+    return await this.post(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/plugin-actions`,
+      request,
+      signal,
+    );
   }
 
   async changePluginView(

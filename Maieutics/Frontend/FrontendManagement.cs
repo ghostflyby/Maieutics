@@ -157,7 +157,13 @@ internal sealed class FrontendManagement(
                 .Select(static profile => new FrontendSubagentProfile(
                     profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
                 .ToArray(),
-            pluginRecommendations);
+            pluginRecommendations,
+            snapshot.ToolPresenters,
+            snapshot.ArtifactPresenters,
+            snapshot.Presenters
+                .Select(static presenter => new FrontendPresenterRegistration(
+                    presenter.PluginId, presenter.Kind, presenter.Name))
+                .ToArray());
     }
 
     private static FrontendPromptOrchestration ToPromptOrchestration(

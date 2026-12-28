@@ -208,6 +208,22 @@ export function createRenderHandler(
       const replyContext = replyId === undefined
         ? undefined
         : { id: replyId as string, completed: (replyOnce ?? []) as string[] };
+      let artifacts: { readonly key: string; readonly html: string }[] | undefined;
+      if (body.artifacts !== undefined) {
+        if (
+          !Array.isArray(body.artifacts) || body.artifacts.length > 64 ||
+          body.artifacts.some((item) =>
+            typeof item !== "object" || item === null ||
+            typeof (item as Record<string, unknown>).key !== "string" ||
+            !/^[A-Za-z0-9_-]{1,64}$/.test((item as Record<string, unknown>).key as string) ||
+            typeof (item as Record<string, unknown>).html !== "string" ||
+            ((item as Record<string, unknown>).html as string).length > 262_144
+          ) ||
+          new Set(body.artifacts.map((item) => (item as { key: string }).key)).size !==
+            body.artifacts.length
+        ) return Response.json({ code: "invalid_request" }, { status: 400 });
+        artifacts = body.artifacts as { readonly key: string; readonly html: string }[];
+      }
       const output = path === "/v1/assistant"
         ? await renderer.renderAssistant(
           body.documentId,
@@ -215,6 +231,7 @@ export function createRenderHandler(
           request.signal,
           body.progressive ? { compileOnly: body.compileOnly === true } : undefined,
           replyContext,
+          artifacts,
         )
         : path === "/v1/vue"
         ? await renderer.renderVue(
@@ -232,7 +249,7 @@ export function createRenderHandler(
           captureTemplate(body.template),
           request.signal,
         )
-        : await renderer.render(body.documentId, body.source, request.signal);
+        : await renderer.render(body.documentId, body.source, request.signal, artifacts);
       return Response.json({
         version: 1,
         documentId: output.documentId,

@@ -499,6 +499,13 @@ internal sealed class MaieuticsRuntimeConfiguration(
         builder.Append(options.Plugins.ModelComplete.MaxConcurrentPerPlugin).Append('\0')
             .Append(options.Plugins.ModelComplete.MaxOutputTokens).Append('\0')
             .Append(options.Plugins.ModelComplete.TimeoutSeconds).Append('\0');
+        builder.Append(options.Plugins.Rendering.Enabled).Append('\0')
+            .Append(options.Plugins.Rendering.InteractiveComponents).Append('\0')
+            .Append(options.Plugins.Rendering.MaxPayloadBytes).Append('\0')
+            .Append(options.Plugins.Rendering.SsrTimeoutMs).Append('\0');
+        foreach (var (fence, target) in options.Plugins.Rendering.FenceOverrides
+                     .OrderBy(static pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+            builder.Append("fence-override:").Append(fence).Append('\0').Append(target).Append('\n');
         foreach (var (id, settings) in options.Plugins.Settings.OrderBy(
                      static pair => pair.Key, StringComparer.Ordinal))
             builder.Append("setting:").Append(id).Append('\0').Append(settings.GetRawText()).Append('\n');

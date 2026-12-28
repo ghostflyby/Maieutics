@@ -174,6 +174,9 @@ internal sealed record PluginDescriptor(
     /// <summary>Declared sandboxed component modules compiled from `entrypoints.components`.</summary>
     internal IReadOnlyList<PluginComponentDescriptor> Components { get; init; } = [];
 
+    /// <summary>Declared frontend-exposed actor endpoints from `frontendActors`.</summary>
+    internal IReadOnlyList<PluginFrontendActorDescriptor> FrontendActors { get; init; } = [];
+
     /// <summary>Worker export that performs fragment Actor calls for a multi-worker plugin.</summary>
     internal string? ActorRequester { get; init; }
 
@@ -205,6 +208,9 @@ internal readonly record struct PluginContentAccessInspections(
 
 /// <summary>One named SSR module inside the plugin root exposed through the host.</summary>
 internal sealed record PluginSsrFragmentDescriptor(string Name, string EntryUrl);
+
+/// <summary>One named actor export declared in `frontendActors` for Kestrel-relayed frontend access.</summary>
+internal sealed record PluginFrontendActorDescriptor(string Name, string Worker, string Actor);
 
 /// <summary>One declarative extension entry from the manifest's `extensions` section:
 /// a kernel-known kind plus the raw data the kind's kernel interpreter consumes.
@@ -541,6 +547,16 @@ internal static class PluginManifest
             error = $"Invalid 'ssrFragments' section: {exception.Message}";
             return false;
         }
+        IReadOnlyList<PluginFrontendActorDescriptor> frontendActors;
+        try
+        {
+            frontendActors = ReadFrontendActors(pluginManifest.FrontendActors, workers);
+        }
+        catch (JsonException exception)
+        {
+            error = $"Invalid 'frontendActors' section: {exception.Message}";
+            return false;
+        }
         var actorRequester = pluginManifest.ActorRequester;
         if (actorRequester is not null &&
             !workers.Any(worker => string.Equals(worker.ExportName, actorRequester, StringComparison.Ordinal)))
@@ -799,6 +815,7 @@ internal static class PluginManifest
             SettingsSchema = settingsSchema,
             InspectionsTurnStopSubagents = turnStopSubagents,
             SsrFragments = ssrFragments,
+            FrontendActors = frontendActors,
             ActorRequester = actorRequester,
             ToolPresenters = toolPresenters,
             ArtifactPresenters = artifactPresenters,
@@ -862,6 +879,67 @@ internal static class PluginManifest
                 new Uri(fullPath).AbsoluteUri));
         }
         return fragments;
+    }
+
+    private static IReadOnlyList<PluginFrontendActorDescriptor> ReadFrontendActors(
+        JsonElement? section,
+        IReadOnlyList<PluginWorkerDescriptor> workers)
+    {
+        if (section is not { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } value)
+            return [];
+        if (value.ValueKind != JsonValueKind.Object)
+            throw new JsonException("expected an object mapping endpoint names to actor descriptors.");
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var endpoints = new List<PluginFrontendActorDescriptor>();
+        foreach (var entry in value.EnumerateObject())
+        {
+            if (endpoints.Count >= 16)
+                throw new JsonException("a plugin may declare at most 16 frontend actor endpoints.");
+            if (entry.Name.Length is 0 or > 64 || !char.IsAsciiLetterLower(entry.Name[0]) ||
+                entry.Name.Any(character =>
+                    !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
+                throw new JsonException($"invalid frontend actor endpoint name '{entry.Name}'.");
+            if (!seen.Add(entry.Name))
+                throw new JsonException($"duplicate frontend actor endpoint name '{entry.Name}'.");
+            if (entry.Value.ValueKind != JsonValueKind.Object)
+                throw new JsonException($"frontend actor '{entry.Name}' must be an object.");
+
+            if (!entry.Value.TryGetProperty("actor", out var actorElement) ||
+                actorElement.ValueKind != JsonValueKind.String ||
+                actorElement.GetString() is not { Length: > 0 and <= 128 } actorName ||
+                (!char.IsAsciiLetter(actorName[0]) && actorName[0] is not ('_' or '$')) ||
+                actorName.Any(character =>
+                    !char.IsAsciiLetterOrDigit(character) && character is not ('_' or '$')))
+                throw new JsonException($"frontend actor '{entry.Name}' requires a valid JS export name in 'actor'.");
+
+            string workerName;
+            if (entry.Value.TryGetProperty("worker", out var workerElement) &&
+                workerElement.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined)
+            {
+                if (workerElement.ValueKind != JsonValueKind.String ||
+                    workerElement.GetString() is not { Length: > 0 and <= 512 } explicitWorker)
+                    throw new JsonException($"frontend actor '{entry.Name}' has an invalid 'worker' export name.");
+                workerName = explicitWorker;
+            }
+            else if (workers.Count == 1)
+            {
+                workerName = workers[0].ExportName;
+            }
+            else
+            {
+                throw new JsonException(
+                    $"frontend actor '{entry.Name}' must specify 'worker' unless the plugin declares exactly one worker.");
+            }
+
+            if (workers.All(worker => !string.Equals(worker.ExportName, workerName, StringComparison.Ordinal)))
+                throw new JsonException(
+                    $"frontend actor '{entry.Name}' worker '{workerName}' does not name a declared worker export.");
+
+            endpoints.Add(new PluginFrontendActorDescriptor(entry.Name, workerName, actorName));
+        }
+
+        return endpoints;
     }
 
     /// <summary>Reads the manifest's `entrypoints` section. The top-level key is the
@@ -1415,6 +1493,7 @@ internal sealed partial class PluginManifestJsonContext : JsonSerializerContext;
 internal sealed record MaieuticsManifestFile(
     JsonElement? Entrypoints = null,
     JsonElement? SsrFragments = null,
+    JsonElement? FrontendActors = null,
     IReadOnlyList<string>? Dependencies = null,
     string? Isolation = null,
     IReadOnlyList<string>? Capabilities = null,

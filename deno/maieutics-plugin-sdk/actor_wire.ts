@@ -7,8 +7,12 @@ export const ACTOR_CALL_WIRE_TYPE = "actor.call";
 export const ACTOR_RESULT_WIRE_TYPE = "actor.result";
 export const ACTOR_INVOKE_WIRE_TYPE = "host.actorInvoke";
 export const ACTOR_INVOKE_RESULT_WIRE_TYPE = "host.actorResult";
+export const ACTOR_RELAY_OPEN_WIRE_TYPE = "host.actorRelayOpen";
+export const ACTOR_RELAY_FRAME_WIRE_TYPE = "host.actorRelayFrame";
+export const ACTOR_RELAY_CLOSE_WIRE_TYPE = "host.actorRelayClose";
 export const ACTOR_WIRE_MAX_FRAME_BYTES = 2 * 1024 * 1024;
 export const ACTOR_WIRE_MAX_HEADER_BYTES = 64 * 1024;
+export const ACTOR_RELAY_MAX_FRAME_BYTES = 512 * 1024;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });

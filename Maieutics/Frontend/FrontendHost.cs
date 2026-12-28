@@ -58,6 +58,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private readonly FrontendIdeSockets? _ideSockets;
     private readonly FrontendOutputRenderer? _outputRenderer;
     private readonly FrontendPluginActionDispatcher? _pluginActions;
+    private readonly FrontendPluginActorRelay? _pluginActorRelay;
     private FrontendPresenterComponentCache? _componentCache;
     private readonly AgentRequestRegistry? _inputRequests;
     private readonly FrontendManagement? _management;
@@ -93,7 +94,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         ProviderConfigurationService providerConfig,
         AgentObjectStoreSlot objectStore,
         FrontendPluginActionDispatcher pluginActions,
-        FrontendPresenterComponentCache componentCache)
+        FrontendPresenterComponentCache componentCache,
+        FrontendPluginActorRelay pluginActorRelay)
         : this(
             options,
             service,
@@ -120,7 +122,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             providerConfig,
             testing: false,
             pluginActions: pluginActions,
-            componentCache: componentCache)
+            componentCache: componentCache,
+            pluginActorRelay: pluginActorRelay)
     {
         _workspaces = workspaces;
     }
@@ -148,7 +151,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         ChatGptAuthService? chatGptAuth = null,
         ProviderConfigurationService? providerConfig = null,
         FrontendPluginActionDispatcher? pluginActions = null,
-        FrontendPresenterComponentCache? componentCache = null) =>
+        FrontendPresenterComponentCache? componentCache = null,
+        FrontendPluginActorRelay? pluginActorRelay = null) =>
         new(
             options,
             service,
@@ -173,7 +177,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             providerConfig,
             testing: true,
             pluginActions: pluginActions,
-            componentCache: componentCache);
+            componentCache: componentCache,
+            pluginActorRelay: pluginActorRelay);
 
     private FrontendHost(
         FrontendOptions options,
@@ -199,7 +204,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         ProviderConfigurationService? providerConfig,
         bool testing,
         FrontendPluginActionDispatcher? pluginActions = null,
-        FrontendPresenterComponentCache? componentCache = null)
+        FrontendPresenterComponentCache? componentCache = null,
+        FrontendPluginActorRelay? pluginActorRelay = null)
     {
         _ = testing;
         _service = service;
@@ -212,6 +218,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _management = management;
         _pluginHosts = pluginHosts;
         _pluginActions = pluginActions;
+        _pluginActorRelay = pluginActorRelay;
         _componentCache = componentCache ?? (outputRenderer is null ? null : new FrontendPresenterComponentCache(outputRenderer));
         _taskResources = taskResources;
         _terminals = terminals;
@@ -241,6 +248,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     {
         _service.BeginShutdown();
         _outputRenderer?.BeginShutdown();
+        _pluginActorRelay?.BeginShutdown();
         _ = ObserveShutdownCancelAsync();
     }
 
@@ -605,6 +613,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             "/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}/render",
             HandlePluginSsrFragmentRender);
         frontend.MapPost("/v1/plugins/{pluginId}/actor-calls", HandlePluginActorCall);
+        frontend.MapGet("/v1/plugins/{pluginId}/actors/{endpointName}/ws", HandlePluginActorRelay)
+            .WithMetadata(FrontendQueryTokenMetadata.Instance);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugins/{pluginId}/views", HandlePluginView);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugin-actions", HandlePluginAction);
         frontend.MapPost("/v1/sessions/{sessionId}/plugin-actions", HandlePluginAction);
@@ -702,6 +712,37 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         token = Encoding.UTF8.GetBytes(value.Trim());
         return token.Length > 0;
+    }
+
+    private async Task HandlePluginActorRelay(HttpContext context, string pluginId, string endpointName)
+    {
+        if (_pluginActorRelay is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await context.Response.WriteAsJsonAsync(
+                new FrontendError(FrontendErrors.NotFound, "Plugin actor relay is unavailable."),
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
+            return;
+        }
+
+        string? workspaceRoot;
+        try
+        {
+            workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        }
+        catch (FrontendFailureException failure)
+        {
+            context.Response.StatusCode = failure.Code == FrontendErrors.NotFound
+                ? StatusCodes.Status404NotFound
+                : StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(
+                new FrontendError(failure.Code, failure.Message),
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
+            return;
+        }
+
+        await _pluginActorRelay.HandleWebSocketAsync(context, pluginId, endpointName, workspaceRoot)
+            .ConfigureAwait(false);
     }
 
     private async Task HandlePluginView(HttpContext context, string sessionId, string pluginId)

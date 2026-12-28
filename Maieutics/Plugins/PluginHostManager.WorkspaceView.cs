@@ -225,6 +225,16 @@ internal sealed partial class PluginHostManager
                 cancellationToken).ConfigureAwait(false);
         }
 
+        internal async Task<FrontendActorRelayTarget?> ResolveFrontendActorTargetAsync(
+            string pluginId,
+            string endpointName,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await host.ResolveOwnFrontendActorTargetAsync(
+                pluginId, endpointName, WorkspaceRoot, cancellationToken).ConfigureAwait(false);
+        }
+
         internal Task<JsonElement?> InvokeProviderAsync(
             Provider provider,
             PluginProviderRequest request,

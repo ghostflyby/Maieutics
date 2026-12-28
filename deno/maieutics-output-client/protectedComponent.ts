@@ -2,13 +2,21 @@
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
 import {
+  channelToMessageEndpoint,
+  COMPONENT_PEER_LIMITS,
+  type ComponentChannel,
+  type ComponentDomCommand,
+  type ComponentHostRpc,
+  type ComponentStateSnapshot,
+  type ComponentWorkerRpc,
+} from "./componentProtocol.ts";
+import {
   type ActorConnection,
   createActorConnection,
   fromMessagePort,
+  type Remote,
 } from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
-import { ACTOR_WIRE_MAX_FRAME_BYTES } from "../maieutics-plugin-sdk/actor_wire.ts";
 import {
-  type ActorCallReply,
   type ActorCallRequest,
   ActorResultDecodingError,
   type ActorResultGraph,
@@ -18,6 +26,8 @@ import {
 } from "../maieutics-plugin-sdk/actor_result.ts";
 import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
 
+export type { ComponentChannel, ComponentStateSnapshot } from "./componentProtocol.ts";
+
 /** Only the host selects a plugin mount and the context shared with it. */
 export interface ComponentGrant {
   readonly http?: PluginHttpClient;
@@ -26,26 +36,13 @@ export interface ComponentGrant {
   readonly actor?: ComponentActorAccess;
   readonly context?: Readonly<Record<string, unknown>>;
   readonly emitAction?: (actionName: string, payload: unknown) => Promise<unknown>;
+  readonly subscribeState?: (signal: AbortSignal) => AsyncIterable<ComponentStateSnapshot>;
 }
 
 /** Host-issued actor lookup scope for one plugin component mount. Arguments and results
  * cross this API as binary-graph bytes without a JSON or structured-clone value conversion. */
 export interface ComponentActorAccess {
   call(request: ActorCallRequest, signal?: AbortSignal): Promise<ActorResultGraph>;
-}
-
-interface ComponentActorRpc {
-  plugin: {
-    invoke(request: ActorCallRequest): Promise<ActorCallReply>;
-  };
-}
-
-export interface ComponentChannel {
-  postMessage(message: unknown, transfer?: Transferable[]): void;
-  terminate(): void;
-  onmessage: ((event: MessageEvent) => void) | null;
-  onmessageerror: ((event: MessageEvent) => void) | null;
-  onerror: ((event: ErrorEvent) => void) | null;
 }
 
 const htmlTags = new Set(
@@ -236,7 +233,6 @@ export class ProtectedComponents {
     ]);
     let worker: ComponentChannel | undefined,
       generation = 0,
-      serial = 0,
       failed = false,
       mounted = false;
     let nodes = new Map<number, Node>(), messageCount = 0;
@@ -244,20 +240,23 @@ export class ProtectedComponents {
     let eventLifetime = new AbortController();
     let deadline: ReturnType<typeof setTimeout> | undefined,
       heartbeat: ReturnType<typeof setInterval> | undefined;
-    let actorConnection: ActorConnection<ComponentActorRpc> | undefined;
-    const pending = new Map<number, { resolve(): void; reject(error: Error): void }>();
+    let workerConnection: ActorConnection<ComponentWorkerRpc> | undefined;
+    let workerActor: (Remote<ComponentWorkerRpc["worker"]> & Disposable) | undefined;
+    let pendingOps = 0;
     const stopWorker = () => {
       generation++;
+      clearTimeout(deadline);
+      deadline = undefined;
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+      pendingOps = 0;
+      eventLifetime.abort();
+      workerActor = undefined;
+      workerConnection?.close();
+      if (workerConnection !== undefined) void workerConnection.completion.catch(() => {});
+      workerConnection = undefined;
       worker?.terminate();
       worker = undefined;
-      clearTimeout(deadline);
-      clearInterval(heartbeat);
-      eventLifetime.abort();
-      actorConnection?.close();
-      if (actorConnection !== undefined) void actorConnection.completion.catch(() => {});
-      actorConnection = undefined;
-      for (const entry of pending.values()) entry.reject(new Error("component_stopped"));
-      pending.clear();
       nodes.clear();
       listeners.clear();
     };
@@ -311,18 +310,32 @@ export class ProtectedComponents {
       }, { signal: joined });
       container.append(notice, retry);
     };
-    const request = (value: Record<string, unknown>, transfer?: Transferable[]) => {
-      if (!worker || joined.aborted) return Promise.reject(new Error("component_closed"));
-      if (pending.size >= 64) {
-        fail();
-        return Promise.reject(new Error("component_backpressure"));
+    const withWatchdog = async <T>(operation: () => Promise<T>): Promise<T> => {
+      if (!worker || !workerConnection || joined.aborted) {
+        throw new Error("component_closed");
       }
-      const id = ++serial;
-      const result = Promise.withResolvers<void>();
-      pending.set(id, result);
-      if (pending.size === 1) deadline = setTimeout(fail, 1500);
-      worker.postMessage({ ...value, id, version: 1 }, transfer);
-      return result.promise;
+      if (pendingOps >= 64) {
+        fail();
+        throw new Error("component_backpressure");
+      }
+      const opGeneration = generation;
+      pendingOps++;
+      if (pendingOps === 1) deadline = setTimeout(fail, 1500);
+      try {
+        const result = await operation();
+        if (opGeneration !== generation || joined.aborted) {
+          throw new Error("component_stopped");
+        }
+        return result;
+      } finally {
+        if (opGeneration === generation) {
+          pendingOps = Math.max(0, pendingOps - 1);
+          if (pendingOps === 0) {
+            clearTimeout(deadline);
+            deadline = undefined;
+          }
+        }
+      }
     };
     const start = async () => {
       stopWorker();
@@ -334,55 +347,15 @@ export class ProtectedComponents {
       const staging = document.createElement("div");
       nodes = new Map([[0, staging]]);
       eventLifetime = new AbortController();
-      worker = this.open();
+      const channel = this.open();
+      worker = channel;
       const actorLifetime = eventLifetime;
-      const serve = serveComponentFetch(grant?.http, eventLifetime.signal);
+      const serve = serveComponentFetch(grant?.http, actorLifetime.signal);
       const actorGrant = grant?.actor;
-      const channel = actorGrant === undefined ? undefined : new MessageChannel();
-      if (channel !== undefined && actorGrant !== undefined) {
-        const connection = createActorConnection<ComponentActorRpc>(
-          fromMessagePort(channel.port1, {
-            peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES },
-          }),
-          {
-            actors: {
-              plugin: {
-                invoke: async (request) => {
-                  if (!isActorCallRequest(request)) {
-                    return {
-                      ok: false,
-                      error: { code: "invalid_actor_call", message: "invalid_actor_call" },
-                    };
-                  }
-                  try {
-                    const result = await actorGrant.call(request, actorCallSignal);
-                    if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
-                    return { ok: true, result };
-                  } catch (error) {
-                    return { ok: false, error: serializeActorError(error) };
-                  }
-                },
-              },
-            },
-            maxPendingCalls: 8,
-          },
-        );
-        const actorCallSignal = AbortSignal.any([actorLifetime.signal, connection.signal]);
-        actorConnection = connection;
-        void connection.ready.catch(() => {
-          if (!actorLifetime.signal.aborted) fail();
-        });
-        void connection.closed.then(() => {
-          if (actorLifetime.signal.aborted) return;
-          fail();
-        });
-        void connection.completion.catch(() => {});
-      }
-      worker.onerror = (event) => {
+      channel.onerror = (event) => {
         event.preventDefault();
         fail();
       };
-      worker.onmessageerror = fail;
       let allocatedNodes = 0;
       const nodeText = new Map<number, number>();
       let allocatedText = 0;
@@ -399,193 +372,234 @@ export class ProtectedComponents {
         if (!node) throw new Error("component_unknown_node");
         return node;
       };
-      worker.onmessage = (event: MessageEvent) => {
+      const applyDomCommands = (commands: readonly ComponentDomCommand[]): void => {
         if (joined.aborted || current !== generation) return;
-        try {
-          const value = event.data;
-          if (!record(value) || value.version !== 1 || ++messageCount > 128) {
-            throw new Error("component_message_limit");
+        if (
+          ++messageCount > 128 || !Array.isArray(commands) || commands.length > 1024 ||
+          JSON.stringify(commands).length > 512_000
+        ) throw new Error("component_message_limit");
+        for (const raw of commands) {
+          if (!Array.isArray(raw) || raw.length > 5) {
+            throw new Error("component_command_policy");
           }
-          if (value.type === "fetch" && event.ports.length === 1) {
-            void serve(value, event.ports[0]).catch(fail);
-            return;
-          }
-          if (value.type === "failed") {
-            fail();
-            return;
-          }
-          if (value.type === "action") {
-            const actionId = value.actionId;
+          const [kind, id, a, b, c] = raw;
+          if (kind === "create") {
             if (
-              typeof actionId !== "number" || !Number.isSafeInteger(actionId) || actionId <= 0 ||
-              typeof value.actionName !== "string" || value.actionName.length === 0 ||
-              value.actionName.length > 64
-            ) throw new Error("component_action_policy");
-            const reply = (message: Record<string, unknown>) => {
-              if (!worker || joined.aborted || current !== generation) return;
-              try {
-                worker.postMessage({ ...message, version: 1, type: "action-result" });
-              } catch {
-                fail();
-              }
-            };
-            const emitAction = grant?.emitAction;
-            if (emitAction === undefined) {
-              reply({
-                actionId,
-                ok: false,
-                error: { code: "action_unavailable", message: "action_unavailable" },
-              });
-              return;
+              !Number.isSafeInteger(id) || id <= 0 || id > 1_000_000 || nodes.has(id) ||
+              nodes.size >= 4096 || typeof a !== "string" || typeof c !== "string"
+            ) throw new Error("component_node_limit");
+            let node: Node;
+            if (a === "#text") node = document.createTextNode(c);
+            else if (a === "#comment") node = document.createComment("");
+            else if (a === "#static") {
+              node = b === "svg"
+                ? document.createElementNS("http://www.w3.org/2000/svg", "g")
+                : document.createElement("span");
+              if (node instanceof HTMLElement) node.style.display = "contents";
+              node.appendChild(safeHtml(c, b === "svg"));
+            } else {
+              if (
+                !(b === "svg" ? svgTags : htmlTags).has(a.toLowerCase()) ||
+                !["", "svg"].includes(b)
+              ) throw new Error("component_element_policy");
+              node = b === "svg"
+                ? document.createElementNS("http://www.w3.org/2000/svg", a)
+                : document.createElement(a);
             }
-            const action = Promise.resolve().then(() =>
-              emitAction(value.actionName as string, value.payload)
-            );
-            void action.then(
-              (result) => reply({ actionId, ok: true, value: result ?? null }),
-              (error) =>
-                reply({
-                  actionId,
-                  ok: false,
-                  error: {
-                    code: typeof (error as { code?: unknown })?.code === "string"
-                      ? ((error as { code: string }).code.slice(0, 64))
-                      : "action_failed",
-                    message: error instanceof Error ? error.message.slice(0, 256) : "action_failed",
-                  },
-                }),
-            );
-            return;
-          }
-          if (value.type === "dom") {
-            if (
-              !Array.isArray(value.commands) || value.commands.length > 1024 ||
-              JSON.stringify(value).length > 512_000
-            ) throw new Error("component_message_limit");
-            for (const raw of value.commands) {
-              if (!Array.isArray(raw) || raw.length > 5) {
-                throw new Error("component_command_policy");
-              }
-              const [kind, id, a, b, c] = raw;
-              if (kind === "create") {
-                if (
-                  !Number.isSafeInteger(id) || id <= 0 || id > 1_000_000 || nodes.has(id) ||
-                  nodes.size >= 4096 || typeof a !== "string" || typeof c !== "string"
-                ) throw new Error("component_node_limit");
-                let node: Node;
-                if (a === "#text") node = document.createTextNode(c);
-                else if (a === "#comment") node = document.createComment("");
-                else if (a === "#static") {
-                  node = b === "svg"
-                    ? document.createElementNS("http://www.w3.org/2000/svg", "g")
-                    : document.createElement("span");
-                  if (node instanceof HTMLElement) node.style.display = "contents";
-                  node.appendChild(safeHtml(c, b === "svg"));
-                } else {
-                  if (
-                    !(b === "svg" ? svgTags : htmlTags).has(a.toLowerCase()) ||
-                    !["", "svg"].includes(b)
-                  ) throw new Error("component_element_policy");
-                  node = b === "svg"
-                    ? document.createElementNS("http://www.w3.org/2000/svg", a)
-                    : document.createElement(a);
-                }
-                const walker = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
-                let cost = 1;
-                while (walker.nextNode()) cost++;
-                allocatedNodes += cost;
-                if (allocatedNodes > 4096) throw new Error("component_node_limit");
-                accountText(id, c);
-                nodes.set(id, node);
-              } else if (kind === "insert") {
-                const node = get(id), parent = get(a, true), anchor = b === 0 ? null : get(b);
-                if (anchor && anchor.parentNode !== parent) {
-                  throw new Error("component_anchor_policy");
-                }
-                parent.insertBefore(node, anchor);
-              } else if (kind === "remove") get(id).parentNode?.removeChild(get(id));
-              else if (kind === "text" && typeof a === "string" && a.length <= 256_000) {
-                accountText(id, a);
-                get(id).textContent = a;
-              } else if (kind === "prop" && typeof a === "string") {
-                const node = get(id);
-                if (!(node instanceof Element)) throw new Error("component_property_policy");
-                setProp(node, a, b);
-              } else if (
-                kind === "listen" && typeof a === "string" && typeof b === "string" && events.has(b)
-              ) {
-                const node = get(id), key = `${id}:${a}`;
-                if (listeners.has(key)) continue;
-                if (!(node instanceof Element) || listeners.size >= 1024) {
-                  throw new Error("component_listener_limit");
-                }
-                listeners.add(key);
-                node.addEventListener(b, (event) => {
-                  if (event.type === "submit") event.preventDefault();
-                  const target = event.target as HTMLInputElement | HTMLSelectElement;
-                  const keyboard = event as KeyboardEvent;
-                  const selected = target instanceof HTMLSelectElement
-                    ? [...target.selectedOptions].slice(0, 128).map((option) => option.value)
-                    : [];
-                  messageCount = 0;
-                  void request({
-                    type: "event",
-                    node: id,
-                    key: a,
-                    event: {
-                      type: event.type,
-                      isComposing: event instanceof InputEvent && event.isComposing,
-                      value: String(target.value ?? "").slice(0, 64_000),
-                      checked: target instanceof HTMLInputElement && target.checked,
-                      multiple: target instanceof HTMLSelectElement && target.multiple,
-                      values: selected,
-                      key: keyboard.key,
-                      ctrlKey: keyboard.ctrlKey,
-                      metaKey: keyboard.metaKey,
-                      shiftKey: keyboard.shiftKey,
-                      altKey: keyboard.altKey,
-                    },
-                  }).catch(fail);
-                }, { signal: eventLifetime.signal });
-              } else throw new Error("component_command_policy");
+            const walker = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
+            let cost = 1;
+            while (walker.nextNode()) cost++;
+            allocatedNodes += cost;
+            if (allocatedNodes > 4096) throw new Error("component_node_limit");
+            accountText(id, c);
+            nodes.set(id, node);
+          } else if (kind === "insert") {
+            const node = get(id), parent = get(a, true), anchor = b === 0 ? null : get(b);
+            if (anchor && anchor.parentNode !== parent) {
+              throw new Error("component_anchor_policy");
             }
+            parent.insertBefore(node, anchor);
+          } else if (kind === "remove") get(id).parentNode?.removeChild(get(id));
+          else if (kind === "text" && typeof a === "string" && a.length <= 256_000) {
+            accountText(id, a);
+            get(id).textContent = a;
+          } else if (kind === "prop" && typeof a === "string") {
+            const node = get(id);
+            if (!(node instanceof Element)) throw new Error("component_property_policy");
+            setProp(node, a, b);
           } else if (
-            (value.type === "ready" || value.type === "pong") && Number.isSafeInteger(value.id)
+            kind === "listen" && typeof a === "string" && typeof b === "string" && events.has(b)
           ) {
-            const operation = pending.get(value.id as number);
-            if (!operation) throw new Error("component_unknown_operation");
-            pending.delete(value.id as number);
-            if (!pending.size) clearTimeout(deadline);
-            if (!mounted && value.type === "ready") {
-              container.replaceChildren(...staging.childNodes);
-              nodes.set(0, container);
-              mounted = true;
-              container.dataset.vueState = "mounted";
+            const node = get(id), key = `${id}:${a}`;
+            if (listeners.has(key)) continue;
+            if (!(node instanceof Element) || listeners.size >= 1024) {
+              throw new Error("component_listener_limit");
             }
-            operation.resolve();
-          } else throw new Error("component_message_policy");
-        } catch {
-          fail();
+            listeners.add(key);
+            node.addEventListener(b, (event) => {
+              if (event.type === "submit") event.preventDefault();
+              const target = event.target as HTMLInputElement | HTMLSelectElement;
+              const keyboard = event as KeyboardEvent;
+              const selected = target instanceof HTMLSelectElement
+                ? [...target.selectedOptions].slice(0, 128).map((option) => option.value)
+                : [];
+              messageCount = 0;
+              const activeWorker = workerActor;
+              if (!activeWorker) return;
+              void withWatchdog(() =>
+                activeWorker.event(id, a, {
+                  type: event.type,
+                  isComposing: event instanceof InputEvent && event.isComposing,
+                  value: String(target.value ?? "").slice(0, 64_000),
+                  checked: target instanceof HTMLInputElement && target.checked,
+                  multiple: target instanceof HTMLSelectElement && target.multiple,
+                  values: selected,
+                  key: keyboard.key,
+                  ctrlKey: keyboard.ctrlKey,
+                  metaKey: keyboard.metaKey,
+                  shiftKey: keyboard.shiftKey,
+                  altKey: keyboard.altKey,
+                })
+              ).catch(fail);
+            }, { signal: actorLifetime.signal });
+          } else throw new Error("component_command_policy");
         }
       };
-      await request(
-        {
-          type: "mount",
+      const hostApi: ComponentHostRpc["host"] = {
+        dom(commands) {
+          try {
+            applyDomCommands(commands);
+            return Promise.resolve();
+          } catch (error) {
+            fail();
+            return Promise.reject(error);
+          }
+        },
+        fetch(request, callerSignal) {
+          return serve(request, callerSignal);
+        },
+        async action(actionName, payload) {
+          if (
+            typeof actionName !== "string" || actionName.length === 0 ||
+            actionName.length > 64 || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(actionName)
+          ) {
+            fail();
+            throw new Error("component_action_policy");
+          }
+          const emitAction = grant?.emitAction;
+          if (emitAction === undefined) {
+            return {
+              ok: false,
+              error: { code: "action_unavailable", message: "action_unavailable" },
+            };
+          }
+          try {
+            const result = await emitAction(actionName, payload);
+            return { ok: true, value: result ?? null };
+          } catch (error) {
+            return {
+              ok: false,
+              error: {
+                code: typeof (error as { code?: unknown })?.code === "string"
+                  ? ((error as { code: string }).code.slice(0, 64))
+                  : "action_failed",
+                message: error instanceof Error ? error.message.slice(0, 256) : "action_failed",
+              },
+            };
+          }
+        },
+        async actorInvoke(request) {
+          if (actorGrant === undefined) {
+            return {
+              ok: false,
+              error: { code: "actor_access_unavailable", message: "actor_access_unavailable" },
+            };
+          }
+          if (!isActorCallRequest(request)) {
+            return {
+              ok: false,
+              error: { code: "invalid_actor_call", message: "invalid_actor_call" },
+            };
+          }
+          const actorCallSignal = AbortSignal.any([
+            actorLifetime.signal,
+            connection.signal,
+          ]);
+          try {
+            const result = await actorGrant.call(request, actorCallSignal);
+            if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
+            return { ok: true, result };
+          } catch (error) {
+            return { ok: false, error: serializeActorError(error) };
+          }
+        },
+        subscribeState(callerSignal) {
+          const streamSignal = callerSignal
+            ? AbortSignal.any([actorLifetime.signal, connection.signal, callerSignal])
+            : AbortSignal.any([actorLifetime.signal, connection.signal]);
+          if (grant?.subscribeState !== undefined) {
+            return Promise.resolve(grant.subscribeState(streamSignal));
+          }
+          const initial: ComponentStateSnapshot = {
+            ...(grant?.sessionId === undefined ? {} : { sessionId: grant.sessionId }),
+            ...(grant?.theme === undefined ? {} : { theme: grant.theme }),
+          };
+          const stream: AsyncIterable<ComponentStateSnapshot> = {
+            async *[Symbol.asyncIterator]() {
+              yield initial;
+              if (streamSignal.aborted) return;
+              await new Promise<void>((resolve) => {
+                streamSignal.addEventListener("abort", () => resolve(), { once: true });
+              });
+            },
+          };
+          return Promise.resolve(stream);
+        },
+        failed() {
+          fail();
+          return Promise.resolve();
+        },
+      };
+      const transport = fromMessagePort(channelToMessageEndpoint(channel), {
+        peerLimits: COMPONENT_PEER_LIMITS,
+      });
+      const connection = createActorConnection<ComponentWorkerRpc>(transport, {
+        actors: { host: hostApi },
+        handshakeTimeoutMs: 1500,
+        maxPendingCalls: 16,
+      });
+      workerConnection = connection;
+      void connection.closed.then(() => {
+        if (!actorLifetime.signal.aborted) fail();
+      });
+      void connection.completion.catch(() => {});
+      await withWatchdog(async () => {
+        await connection.ready;
+        if (current !== generation || joined.aborted) return;
+        const proxy = connection.actor("worker");
+        workerActor = proxy;
+        await proxy.mount(
           code,
-          setupKey: progressive?.setupKey,
-          context: grant && {
+          progressive?.setupKey,
+          grant && {
             ...(grant.context ?? {}),
             ...(grant.sessionId === undefined ? {} : { sessionId: grant.sessionId }),
             ...(grant.theme === undefined ? {} : { theme: grant.theme }),
           },
-          ...(channel === undefined ? {} : { actorPort: channel.port2 }),
-        },
-        channel === undefined ? undefined : [channel.port2],
-      );
-      if (current !== generation || joined.aborted) return;
+        );
+      });
+      if (current !== generation || joined.aborted || failed) return;
+      if (!mounted) {
+        container.replaceChildren(...staging.childNodes);
+        nodes.set(0, container);
+        mounted = true;
+        container.dataset.vueState = "mounted";
+      }
       heartbeat = setInterval(() => {
         messageCount = 0;
-        void request({ type: "ping" }).catch(fail);
+        const activeWorker = workerActor;
+        if (!activeWorker) return;
+        void withWatchdog(() => activeWorker.ping()).catch(fail);
       }, 1000);
     };
     const dispose: VueIslandDisposer = () => {
@@ -600,9 +614,12 @@ export class ProtectedComponents {
     dispose.state = () => failed ? "failed" : "mounted";
     if (progressive) {
       dispose.update = async (key, next) => {
-        if (key !== progressive.setupKey || next.length > 400_000 || failed) return false;
+        if (key !== progressive.setupKey || next.length > 400_000 || failed || !workerActor) {
+          return false;
+        }
         messageCount = 0;
-        await request({ type: "update", setupKey: key, code: next });
+        const activeWorker = workerActor;
+        await withWatchdog(() => activeWorker.update(key, next));
         return !failed && !joined.aborted;
       };
     }

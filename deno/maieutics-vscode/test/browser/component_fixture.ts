@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { createPluginHttpClient } from "../../../maieutics-output-client/pluginFetch.ts";
+import { attachPluginPageBridge } from "../../../maieutics-output-client/pluginPageBridge.ts";
 import { ProtectedComponents } from "../../../maieutics-output-client/protectedComponent.ts";
 import { encodeActorResultGraph } from "../../../maieutics-plugin-sdk/actor_values.ts";
 import { componentChannel } from "../../webview/componentChannel.ts";
@@ -24,6 +25,89 @@ export async function runBrowserConformance() {
   } finally {
     globalThis.removeEventListener("message", receive);
     frame.remove();
+  }
+  {
+    const bridgeFrame = document.createElement("iframe");
+    bridgeFrame.sandbox.add("allow-scripts");
+    const bridgeActions: string[] = [];
+    const bridge = attachPluginPageBridge(bridgeFrame, {
+      pluginId: "demo-page",
+      sessionId: "s1",
+      theme: "light",
+      permittedActions: ["ping"],
+      invokeAction(actionName, payload) {
+        bridgeActions.push(`${actionName}:${JSON.stringify(payload)}`);
+        return Promise.resolve("pong");
+      },
+    });
+    const report = Promise.withResolvers<string>();
+    const onReport = (event: MessageEvent) => {
+      if (
+        event.source === bridgeFrame.contentWindow &&
+        event.origin === "null" &&
+        typeof event.data === "string" &&
+        event.data.startsWith("bridge:")
+      ) {
+        report.resolve(event.data);
+      }
+    };
+    globalThis.addEventListener("message", onReport);
+    bridgeFrame.srcdoc = `<!doctype html><script>
+      window.addEventListener("message", (ev) => {
+        if (!ev.data || ev.data.type !== "maieutics:plugin-page-init" || ev.ports.length !== 1) return;
+        const port = ev.ports[0];
+        let step = 0;
+        port.onmessage = (m) => {
+          const d = m.data;
+          if (!d) return;
+          if (d.type === "actor:hello") {
+            port.postMessage({ type: "actor:hello", version: d.version, kind: d.kind, codecs: d.codecs, actors: [] });
+            const ch = new MessageChannel();
+            port.postMessage({ type: "__open-actor", name: "host", port: ch.port2 }, [ch.port2]);
+            ch.port1.onmessage = (r) => {
+              if (r.data && r.data.type === "response") {
+                if (step === 0) {
+                  step = 1;
+                  const state = r.data.value;
+                  ch.port1.postMessage({ type: "request", id: 2, method: "invokeAction", args: ["ping", { n: 1 }] });
+                  ch.port1.postMessage({ type: "request", id: 3, method: "invokeAction", args: ["blocked", {}] });
+                  window.__initialTheme = state.theme;
+                } else if (r.data.id === 2) {
+                  window.__allowed = r.data.value && r.data.value.ok ? r.data.value.value : "fail";
+                } else if (r.data.id === 3) {
+                  const deniedCode = r.data.value && !r.data.value.ok ? r.data.value.error.code : "allowed";
+                  parent.postMessage("bridge:" + window.origin + ":" + window.__initialTheme + ":" + window.__allowed + ":" + deniedCode, "*");
+                }
+              }
+            };
+            ch.port1.start();
+            ch.port1.postMessage({ type: "request", id: 1, method: "getState", args: [] });
+          }
+        };
+        port.start();
+      });
+    </script>`;
+    document.body.append(bridgeFrame);
+    try {
+      const outcome = await report.promise;
+      if (outcome !== "bridge:null:light:pong:action_denied") {
+        throw new Error("sandboxed iframe page bridge failed: " + outcome);
+      }
+      if (bridgeActions.length !== 1 || bridgeActions[0] !== 'ping:{"n":1}') {
+        throw new Error("unexpected bridge actions: " + bridgeActions.join(","));
+      }
+      bridge.revoke();
+      if (!bridge.disposed || bridgeFrame.src !== "about:blank") {
+        throw new Error("plugin page bridge revoke did not blank iframe");
+      }
+      passed.push(
+        "sandboxed plugin page iframe Actor bridge enforces opaque origin, allowlist, and revoke teardown",
+      );
+    } finally {
+      globalThis.removeEventListener("message", onReport);
+      bridge.dispose();
+      bridgeFrame.remove();
+    }
   }
   for (const mode of ["web", "webview"]) {
     const host = new ProtectedComponents(
@@ -166,6 +250,119 @@ export async function runBrowserConformance() {
       } finally {
         actorDispose();
         actorContainer.remove();
+      }
+      const reactiveContainer = document.createElement("div");
+      document.body.append(reactiveContainer);
+      let pushState:
+        | ((next: { sessionId?: string; theme?: "light" | "dark" | "high-contrast" }) => void)
+        | undefined;
+      const emittedActions: Array<{ name: string; payload: unknown }> = [];
+      const reactiveDispose = await host.mount(
+        reactiveContainer,
+        `return {
+          setup() {
+            const presenter = Maieutics.usePresenter();
+            const reply = Vue.ref("waiting");
+            presenter.emitAction("refresh", { ok: true }).then((v) => reply.value = String(v));
+            return { state: presenter.state, reply };
+          },
+          render() { return Vue.h("p", this.state.theme + ":" + this.reply); }
+        };`,
+        undefined,
+        owner.signal,
+        {
+          http,
+          sessionId: "test",
+          theme: "light",
+          emitAction(name, payload) {
+            emittedActions.push({ name, payload });
+            return Promise.resolve("ack");
+          },
+          subscribeState(signal) {
+            const queue: Array<{ sessionId?: string; theme?: "light" | "dark" | "high-contrast" }> =
+              [];
+            let wake: (() => void) | undefined;
+            pushState = (next) => {
+              queue.push(next);
+              wake?.();
+              wake = undefined;
+            };
+            signal?.addEventListener("abort", () => {
+              wake?.();
+              wake = undefined;
+            }, { once: true });
+            return {
+              async *[Symbol.asyncIterator]() {
+                while (!signal?.aborted) {
+                  if (queue.length > 0) {
+                    const next = queue.shift();
+                    if (next) yield next;
+                    continue;
+                  }
+                  await new Promise<void>((resolve) => {
+                    wake = resolve;
+                  });
+                }
+              },
+            };
+          },
+        },
+      );
+      try {
+        await new Promise<void>((resolve, reject) => {
+          if (reactiveContainer.textContent === "light:ack") return resolve();
+          const timeout = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  mode + " reactive initial state timed out: " + reactiveContainer.textContent,
+                ),
+              ),
+            1500,
+          );
+          const observer = new MutationObserver(() => {
+            if (reactiveContainer.textContent === "light:ack") {
+              clearTimeout(timeout);
+              observer.disconnect();
+              resolve();
+            }
+          });
+          observer.observe(reactiveContainer, {
+            subtree: true,
+            childList: true,
+            characterData: true,
+          });
+        });
+        pushState?.({ sessionId: "test", theme: "dark" });
+        await new Promise<void>((resolve, reject) => {
+          if (reactiveContainer.textContent === "dark:ack") return resolve();
+          const timeout = setTimeout(
+            () =>
+              reject(
+                new Error(mode + " live state push timed out: " + reactiveContainer.textContent),
+              ),
+            1500,
+          );
+          const observer = new MutationObserver(() => {
+            if (reactiveContainer.textContent === "dark:ack") {
+              clearTimeout(timeout);
+              observer.disconnect();
+              resolve();
+            }
+          });
+          observer.observe(reactiveContainer, {
+            subtree: true,
+            childList: true,
+            characterData: true,
+          });
+        });
+        if (emittedActions.length !== 1 || emittedActions[0].name !== "refresh") {
+          throw new Error(mode + " emitAction mismatch");
+        }
+        passed.push(mode + " streams live reactive state and typed actions over actor-runtime");
+      } finally {
+        reactiveDispose();
+        reactiveContainer.remove();
       }
     } finally {
       owner.abort();

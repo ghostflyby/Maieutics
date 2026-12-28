@@ -19,6 +19,9 @@ import { type ActorResultGraph, isActorResultGraph } from "../maieutics-plugin-s
 import {
   ACTOR_INVOKE_RESULT_WIRE_TYPE,
   ACTOR_INVOKE_WIRE_TYPE,
+  ACTOR_RELAY_CLOSE_WIRE_TYPE,
+  ACTOR_RELAY_FRAME_WIRE_TYPE,
+  ACTOR_RELAY_OPEN_WIRE_TYPE,
   ACTOR_WIRE_MAX_FRAME_BYTES,
   ACTOR_WIRE_VERSION,
   decodeActorWireFrame,
@@ -146,6 +149,9 @@ async function main(): Promise<void> {
       `${config.plugins?.length ?? 0} plugin(s).`,
   );
 
+  // Wire the binary relay sender through busHolder before connecting so an
+  // early host.actorRelayOpen frame cannot race the connectBusWithRetry return.
+  host.setActorRelaySender((frame) => busHolder.bus?.sendBinary(frame));
   // The control host (Kestrel in the composition root) may not be listening
   // yet when this process starts, so the bus connect is retried instead of
   // crashing the host. The first registry snapshot is sent once connected.
@@ -382,7 +388,36 @@ async function main(): Promise<void> {
       return;
     }
     const header = frame.header;
-    if (header.type !== ACTOR_INVOKE_WIRE_TYPE || header.version !== ACTOR_WIRE_VERSION) return;
+    if (header.version !== ACTOR_WIRE_VERSION) return;
+    if (header.type === ACTOR_RELAY_OPEN_WIRE_TYPE) {
+      if (
+        typeof header.relayId === "string" &&
+        typeof header.pluginId === "string" &&
+        typeof header.exportName === "string" &&
+        typeof header.actor === "string"
+      ) {
+        void host.openActorRelay(
+          header.relayId,
+          header.pluginId,
+          header.exportName,
+          header.actor,
+        );
+      }
+      return;
+    }
+    if (header.type === ACTOR_RELAY_FRAME_WIRE_TYPE) {
+      if (typeof header.relayId === "string") {
+        host.forwardActorRelayFrame(header.relayId, frame.payload);
+      }
+      return;
+    }
+    if (header.type === ACTOR_RELAY_CLOSE_WIRE_TYPE) {
+      if (typeof header.relayId === "string") {
+        host.closeActorRelay(header.relayId, false);
+      }
+      return;
+    }
+    if (header.type !== ACTOR_INVOKE_WIRE_TYPE) return;
     if (typeof header.correlationId !== "string" || header.correlationId.length === 0) return;
     const correlationId = header.correlationId;
     const pluginId = header.pluginId;

@@ -88,10 +88,14 @@ model-visible text:
 - `ToolPresenter` renders an optional `presentation` returned alongside a tool
   value. Tier 1 blocks (`markdown`, `keyValue`, `table`, `diff`, `code`) and MIME
   display bundles render directly in the conversation row; Tier 2 components run
-  in the shared sandboxed component worker inside Shadow DOM and communicate
-  through the kernel plugin-action endpoint. The row always keeps a raw JSON
-  toggle for arguments and results, and falls back to the static snapshot when a
-  plugin is disabled or revoked.
+  in the shared sandboxed component worker inside Shadow DOM over a
+  `peerLimits`-guarded `actor-runtime` worker channel (preserving the 1500 ms
+  liveness watchdog, batched DOM tuple commands, and native binary streaming
+  with custom codecs and callbacks disabled), exposing live reactive host state
+  (`usePresenter().state`) and typed actions (`emitAction`) through the kernel
+  plugin-action endpoint. The row always keeps a raw JSON toggle for arguments
+  and results, and falls back to the static snapshot when a plugin is disabled
+  or revoked.
 - `ArtifactPresenter` renders declared fenced languages or MIME-fenced blocks in
   assistant replies. `mode: "ssr"` runs the plugin worker offline and sanitizes
   returned HTML/SVG before substitution; `mode: "component"` mounts the declared

@@ -16,7 +16,10 @@ internal sealed record ActorWireHeader(
     string? Method = null,
     string? CallId = null,
     int? ArgumentCount = null,
-    string? Kind = null);
+    string? Kind = null,
+    string? RelayId = null,
+    string? Code = null,
+    string? Message = null);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -33,9 +36,13 @@ internal static class ActorWireProtocol
     internal const string ResultType = "actor.result";
     internal const string InvokeType = "host.actorInvoke";
     internal const string InvokeResultType = "host.actorResult";
+    internal const string RelayOpenType = "host.actorRelayOpen";
+    internal const string RelayFrameType = "host.actorRelayFrame";
+    internal const string RelayCloseType = "host.actorRelayClose";
     internal const int Version = 1;
     internal const int MaximumFrameBytes = 2 * 1024 * 1024;
     internal const int MaximumValueGraphBytes = 1024 * 1024;
+    internal const int MaximumRelayFrameBytes = 512 * 1024;
     private const int MaximumHeaderBytes = 64 * 1024;
 
     internal static byte[] Encode(ActorWireHeader header, ReadOnlySpan<byte> payload = default)

@@ -16,6 +16,11 @@ import type {
   VueRequest,
 } from "../maieutics-output-client/bridge.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
+import {
+  connectRelayedPluginActor,
+  type PluginActorRelayOptions,
+  type RelayedPluginActorClient,
+} from "../maieutics-output-client/pluginActorRelay.ts";
 import { type BrowserMessage, defaultLocalizer, formatMessage } from "./localize.ts";
 
 /** Typed boundary errors never contain credentials or complete request URLs. */
@@ -184,6 +189,27 @@ export class BrowserConnection {
     url.searchParams.set("sinceSeq", "0");
     url.searchParams.set("token", this.token);
     return openCommSocket(url.href, signal, (code, message) => new BrowserError(code, message));
+  }
+  /** Opens a Kestrel-relayed binary Actor WebSocket channel to an approved plugin worker export. */
+  pluginActorSocket<T extends Record<string, (...args: never[]) => unknown>>(
+    pluginId: string,
+    endpointName: string,
+    actorName: string,
+    signal: AbortSignal,
+    options: Omit<PluginActorRelayOptions, "signal"> & {
+      readonly sessionId?: string;
+      readonly workspaceRoot?: string;
+    } = {},
+  ): Promise<RelayedPluginActorClient<T>> {
+    const url = new URL(
+      `/v1/plugins/${encodeURIComponent(pluginId)}/actors/${encodeURIComponent(endpointName)}/ws`,
+      this.origin,
+    );
+    url.protocol = "ws:";
+    url.searchParams.set("token", this.token);
+    if (options.sessionId) url.searchParams.set("sessionId", options.sessionId);
+    if (options.workspaceRoot) url.searchParams.set("workspaceRoot", options.workspaceRoot);
+    return connectRelayedPluginActor<T>(new WebSocket(url), actorName, { ...options, signal });
   }
   /** The session-owned terminal plane: a bounded list plus one half-duplex screen
    * socket. Input and interrupt stay on POST routes, so the socket never carries

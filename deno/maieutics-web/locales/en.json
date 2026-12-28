@@ -233,6 +233,8 @@
   "permissionRuleSummary": "{0} · {1} allowed · {2} denied",
   "all": "all",
   "openPluginPage": "Open plugin page",
+  "closePluginPage": "Close plugin page",
+  "openPluginPageExternal": "Open in new tab",
   "plugins": "Plugins",
   "pluginSettings": "Plugin settings",
   "pluginDeclarationReview": "Plugin declaration review",

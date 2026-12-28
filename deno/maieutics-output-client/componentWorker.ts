@@ -1,34 +1,37 @@
 import { componentFetch } from "./componentFetch.ts";
+import {
+  COMPONENT_PEER_LIMITS,
+  type ComponentDomCommand,
+  type ComponentHostRpc,
+  type ComponentStateSnapshot,
+  type ComponentWorkerRpc,
+} from "./componentProtocol.ts";
 import * as Vue from "vue";
 import {
   type ActorConnection,
   createActorConnection,
   fromMessagePort,
+  type MessageEndpoint,
+  type Remote,
 } from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
-import { ACTOR_WIRE_MAX_FRAME_BYTES } from "../maieutics-plugin-sdk/actor_wire.ts";
 import {
   ACTOR_PROXY_BRAND,
   actorErrorFromPayload,
   decodeActorResultGraph,
   encodeActorArguments,
 } from "../maieutics-plugin-sdk/actor_values.ts";
-import type { ActorCallReply, ActorCallRequest } from "../maieutics-plugin-sdk/actor_result.ts";
 
 type Handler = (event: Record<string, unknown>) => unknown;
-type Command = readonly unknown[];
-const scope = globalThis as unknown as {
-  postMessage(value: unknown, transfer?: Transferable[]): void;
-  onmessage: ((event: MessageEvent) => unknown) | null;
-};
-const send = (value: Record<string, unknown>) => scope.postMessage({ ...value, version: 1 });
+type Command = ComponentDomCommand;
+const scope = globalThis as unknown as MessageEndpoint;
 const nodes = new Map<number, RemoteNode>();
-const pendingActions = new Map<
-  number,
-  { resolve: (value: unknown) => void; reject: (error: Error) => void }
->();
-let actionSerial = 0;
 let presenterContext: Readonly<Record<string, unknown>> = Object.freeze({});
+const presenterState = Vue.shallowRef<ComponentStateSnapshot>({});
+const readonlyPresenterState = Vue.readonly(presenterState);
 let serial = 0, queued = false, commands: Command[] = [];
+let flushChain: Promise<void> = Promise.resolve();
+let hostActor: (Remote<ComponentHostRpc["host"]> & Disposable) | undefined;
+let stateSubscription: AbortController | undefined;
 let app:
   | ReturnType<ReturnType<typeof Vue.createRenderer<RemoteNode, RemoteNode>>["createApp"]>
   | undefined;
@@ -38,7 +41,8 @@ let failed = false;
 function fail() {
   if (!failed) {
     failed = true;
-    send({ type: "failed" });
+    stateSubscription?.abort();
+    void hostActor?.failed().catch(() => {});
   }
 }
 function emit(command: Command) {
@@ -50,16 +54,21 @@ function emit(command: Command) {
   commands.push(command);
   if (!queued) {
     queued = true;
-    queueMicrotask(flush);
+    queueMicrotask(() => {
+      void flush();
+    });
   }
 }
-function flush() {
+function flush(): Promise<void> {
   queued = false;
-  if (commands.length && !failed) {
-    const batch = commands;
-    commands = [];
-    send({ type: "dom", commands: batch });
-  }
+  if (!commands.length || failed || !hostActor) return flushChain;
+  const batch = commands;
+  commands = [];
+  const target = hostActor;
+  flushChain = flushChain.then(() => target.dom(batch)).catch(() => {
+    fail();
+  });
+  return flushChain;
 }
 class RemoteNode {
   readonly id: number;
@@ -242,52 +251,47 @@ const workerVue = {
     updated: (el: RemoteNode, value: Vue.DirectiveBinding) => el.patch("hidden", !value.value),
   },
 };
-function emitAction(actionName: unknown, payload: unknown): Promise<unknown> {
+let pendingActionCount = 0;
+async function emitAction(actionName: unknown, payload: unknown): Promise<unknown> {
   if (
     typeof actionName !== "string" || actionName.length === 0 ||
     actionName.length > 64 || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(actionName)
   ) {
-    return Promise.reject(
-      Object.assign(new Error("component_action_policy"), { code: "component_action_policy" }),
-    );
+    throw Object.assign(new Error("component_action_policy"), { code: "component_action_policy" });
   }
-  if (pendingActions.size >= 16) {
-    return Promise.reject(
-      Object.assign(new Error("component_action_limit"), { code: "component_action_limit" }),
-    );
+  if (pendingActionCount >= 16) {
+    throw Object.assign(new Error("component_action_limit"), { code: "component_action_limit" });
   }
   let encoded: string;
   try {
     encoded = JSON.stringify(payload ?? null);
   } catch {
-    return Promise.reject(
-      Object.assign(new Error("component_action_payload"), { code: "component_action_payload" }),
-    );
+    throw Object.assign(new Error("component_action_payload"), {
+      code: "component_action_payload",
+    });
   }
   if (encoded.length > 131_072) {
-    return Promise.reject(
-      Object.assign(new Error("component_action_limit"), { code: "component_action_limit" }),
-    );
+    throw Object.assign(new Error("component_action_limit"), { code: "component_action_limit" });
   }
-  const actionId = ++actionSerial;
-  const result = Promise.withResolvers<unknown>();
-  pendingActions.set(actionId, result);
-  try {
-    send({
-      type: "action",
-      actionId,
-      actionName,
-      payload: payload === undefined ? null : JSON.parse(encoded),
+  if (!hostActor || failed) {
+    throw Object.assign(new Error("component_action_unavailable"), {
+      code: "component_action_unavailable",
     });
-  } catch {
-    pendingActions.delete(actionId);
-    return Promise.reject(
-      Object.assign(new Error("component_action_unavailable"), {
-        code: "component_action_unavailable",
-      }),
-    );
   }
-  return result.promise;
+  pendingActionCount++;
+  try {
+    const reply = await hostActor.action(
+      actionName,
+      payload === undefined ? null : JSON.parse(encoded),
+    );
+    if (reply.ok) return reply.value ?? null;
+    throw Object.assign(
+      new Error(reply.error?.message || "plugin_action_failed"),
+      { code: reply.error?.code || "plugin_action_failed" },
+    );
+  } finally {
+    pendingActionCount--;
+  }
 }
 
 const host = Vue.createRenderer<RemoteNode, RemoteNode>({
@@ -343,12 +347,10 @@ async function compile(code: string) {
   }
 }
 
-interface ComponentActorRpc {
-  plugin: { invoke(request: ActorCallRequest): Promise<ActorCallReply> };
-}
-
-function createImportActor(connection: ActorConnection<ComponentActorRpc> | undefined) {
-  if (connection === undefined) {
+function createImportActor(
+  actor: (Remote<ComponentHostRpc["host"]> & Disposable) | undefined,
+) {
+  if (actor === undefined) {
     return () =>
       new Proxy({} as Record<string, (...args: unknown[]) => Promise<never>>, {
         get(_target, property) {
@@ -367,7 +369,7 @@ function createImportActor(connection: ActorConnection<ComponentActorRpc> | unde
       throw new Error("invalid_actor_specifier");
     }
     const specifier = actorSpecifier.slice(0, separator);
-    const actor = actorSpecifier.slice(separator + 1);
+    const actorName = actorSpecifier.slice(separator + 1);
     return new Proxy({} as Record<string, (...args: unknown[]) => Promise<unknown>>, {
       get(_target, property) {
         if (property === ACTOR_PROXY_BRAND) return true;
@@ -389,12 +391,11 @@ function createImportActor(connection: ActorConnection<ComponentActorRpc> | unde
           }
           return (async () => {
             try {
-              await connection.ready;
-              let reply: ActorCallReply;
+              let reply;
               try {
-                reply = await connection.actor("plugin").invoke({
+                reply = await actor.actorInvoke({
                   specifier,
-                  actor,
+                  actor: actorName,
                   method: property,
                   argumentsGraph,
                   argumentCount: args.length,
@@ -420,123 +421,153 @@ function createImportActor(connection: ActorConnection<ComponentActorRpc> | unde
   };
 }
 
-scope.onmessage = async (event: MessageEvent) => {
-  if (failed) return;
-  const message = event.data;
-  try {
-    if (!message || message.version !== 1) throw new Error("component_protocol_version");
-    if (message.type === "ping") {
-      send({ type: "pong", id: message.id });
-      return;
-    }
-    if (message.type === "action-result") {
-      if (!Number.isSafeInteger(message.actionId)) throw new Error("component_action_policy");
-      const pending = pendingActions.get(message.actionId as number);
-      if (!pending) return;
-      pendingActions.delete(message.actionId as number);
-      if (message.ok === true) pending.resolve(message.value ?? null);
-      else {
-        const error = message.error as { code?: unknown; message?: unknown } | undefined;
-        const failure = Object.assign(
-          new Error(typeof error?.message === "string" ? error.message : "plugin_action_failed"),
-          { code: typeof error?.code === "string" ? error.code : "plugin_action_failed" },
-        );
-        pending.reject(failure);
+function startStateSubscription(target: Remote<ComponentHostRpc["host"]>): void {
+  stateSubscription?.abort();
+  const controller = new AbortController();
+  stateSubscription = controller;
+  void (async () => {
+    try {
+      const updates = await target.subscribeState(controller.signal);
+      for await (const snapshot of updates) {
+        if (controller.signal.aborted || failed) break;
+        presenterState.value = Object.freeze({
+          ...(snapshot.sessionId === undefined ? {} : { sessionId: snapshot.sessionId }),
+          ...(snapshot.theme === undefined ? {} : { theme: snapshot.theme }),
+        });
       }
-      return;
+    } catch {
+      /* Subscription ends cleanly when the mount is disposed or closed. */
     }
-    if (
-      message.type === "mount" && !app && typeof message.code === "string" &&
-      message.code.length <= 400_000
-    ) {
-      const actorConnection = message.actorPort instanceof MessagePort
-        ? createActorConnection<ComponentActorRpc>(
-          fromMessagePort(message.actorPort, {
-            peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES },
+  })();
+}
+
+const workerTransport = fromMessagePort(scope, { peerLimits: COMPONENT_PEER_LIMITS });
+const workerApi: ComponentWorkerRpc["worker"] = {
+  async mount(code, nextSetupKey, context) {
+    if (failed || app || typeof code !== "string" || code.length > 400_000) {
+      throw new Error("invalid_worker_operation");
+    }
+    await connection.ready;
+    const target = hostActor ??= connection.actor("host");
+    presenterContext = Object.freeze(context ?? {});
+    presenterState.value = Object.freeze({
+      ...(typeof presenterContext.sessionId === "string"
+        ? { sessionId: presenterContext.sessionId }
+        : {}),
+      ...(presenterContext.theme === "light" || presenterContext.theme === "dark" ||
+          presenterContext.theme === "high-contrast"
+        ? { theme: presenterContext.theme }
+        : {}),
+    });
+    startStateSubscription(target);
+    const presenterProps = presenterContext?.props &&
+        typeof presenterContext.props === "object" && !Array.isArray(presenterContext.props)
+      ? presenterContext.props as Record<string, unknown>
+      : {};
+    const component = (await compile(code))(
+      workerVue,
+      Object.freeze({
+        context: presenterContext,
+        state: readonlyPresenterState,
+        onReplyServerOnce: () => {},
+        importActor: createImportActor(target),
+        useFetch: () => {
+          if (!Vue.getCurrentInstance()) throw new Error("plugin_fetch_requires_setup");
+          const owner = new AbortController();
+          Vue.onScopeDispose(() => owner.abort());
+          return componentFetch(
+            (request, signal) => target.fetch(request, signal),
+            owner.signal,
+          );
+        },
+        emitAction,
+        usePresenter: () =>
+          Object.freeze({
+            context: presenterContext,
+            state: readonlyPresenterState,
+            emitAction,
           }),
-          { maxPendingCalls: 8 },
-        )
-        : undefined;
-      presenterContext = Object.freeze(message.context ?? {});
-      const presenterProps = presenterContext?.props &&
-          typeof presenterContext.props === "object" && !Array.isArray(presenterContext.props)
-        ? presenterContext.props as Record<string, unknown>
-        : {};
-      const component = (await compile(message.code))(
-        workerVue,
-        Object.freeze({
-          context: presenterContext,
-          onReplyServerOnce: () => {},
-          importActor: createImportActor(actorConnection),
-          useFetch: () => {
-            if (!Vue.getCurrentInstance()) throw new Error("plugin_fetch_requires_setup");
-            const owner = new AbortController();
-            Vue.onScopeDispose(() => owner.abort());
-            return componentFetch(
-              (message, port) => scope.postMessage(message, [port]),
-              owner.signal,
-            );
-          },
-          emitAction,
-          usePresenter: () =>
-            Object.freeze({
-              context: presenterContext,
-              emitAction,
-            }),
-        }),
-      );
-      setupKey = message.setupKey;
-      render = Vue.shallowRef(component.render);
-      component.render = function (...args: unknown[]) {
-        if (Array.isArray(args[1])) args[1].length = 0;
-        const node = render?.value.apply(this, args);
-        const deopt = (item: unknown) => {
-          if (!Vue.isVNode(item)) return;
-          item.patchFlag = -2;
-          if (Array.isArray(item.children)) { for (const child of item.children) deopt(child); }
-        };
-        deopt(node);
-        return node;
+      }),
+    );
+    setupKey = nextSetupKey;
+    render = Vue.shallowRef(component.render);
+    component.render = function (...args: unknown[]) {
+      if (Array.isArray(args[1])) args[1].length = 0;
+      const node = render?.value.apply(this, args);
+      const deopt = (item: unknown) => {
+        if (!Vue.isVNode(item)) return;
+        item.patchFlag = -2;
+        if (Array.isArray(item.children)) { for (const child of item.children) deopt(child); }
       };
-      app = host.createApp(component, presenterProps);
-      app.config.warnHandler = () => {};
-      app.config.errorHandler = fail;
-      const root = Object.create(RemoteNode.prototype) as RemoteNode;
-      Object.assign(root, {
-        id: 0,
-        tag: "#root",
-        parent: null,
-        children: [],
-        listeners: new Map(),
-        props: {},
-      });
-      nodes.set(0, root);
-      app.mount(root);
-    } else if (
-      message.type === "update" && app && render && message.setupKey === setupKey &&
-      typeof message.code === "string" && message.code.length <= 400_000
-    ) {
-      const next = (await compile(message.code))(workerVue);
-      if (typeof next !== "function") throw new Error("invalid_render_update");
-      render.value = next;
-    } else if (message.type === "event" && app) {
-      const node = nodes.get(message.node);
-      if (!node || typeof message.key !== "string") throw new Error("unknown_event_target");
-      const input = message.event as Record<string, unknown>;
-      const target = { ...input, id: node.id };
-      const delivered = {
-        ...input,
-        target,
-        currentTarget: target,
-        stopPropagation() {},
-        preventDefault() {},
-      };
-      for (const callback of node.listeners.get(message.key) ?? []) await callback(delivered);
-    } else throw new Error("invalid_worker_operation");
+      deopt(node);
+      return node;
+    };
+    app = host.createApp(component, presenterProps);
+    app.config.warnHandler = () => {};
+    app.config.errorHandler = fail;
+    const root = Object.create(RemoteNode.prototype) as RemoteNode;
+    Object.assign(root, {
+      id: 0,
+      tag: "#root",
+      parent: null,
+      children: [],
+      listeners: new Map(),
+      props: {},
+    });
+    nodes.set(0, root);
+    app.mount(root);
     await Vue.nextTick();
-    flush();
-    if (!failed) send({ type: "ready", id: message.id });
-  } catch {
-    fail();
-  }
+    await flush();
+  },
+  async update(nextSetupKey, code) {
+    if (
+      failed || !app || !render || nextSetupKey !== setupKey ||
+      typeof code !== "string" || code.length > 400_000
+    ) {
+      throw new Error("invalid_worker_operation");
+    }
+    const next = (await compile(code))(workerVue);
+    if (typeof next !== "function") throw new Error("invalid_render_update");
+    render.value = next;
+    await Vue.nextTick();
+    await flush();
+  },
+  async event(nodeId, key, input) {
+    if (failed || !app) throw new Error("invalid_worker_operation");
+    const node = nodes.get(nodeId);
+    if (!node || typeof key !== "string") throw new Error("unknown_event_target");
+    const target = { ...input, id: node.id };
+    const delivered = {
+      ...input,
+      target,
+      currentTarget: target,
+      stopPropagation() {},
+      preventDefault() {},
+    };
+    for (const callback of node.listeners.get(key) ?? []) await callback(delivered);
+    await Vue.nextTick();
+    await flush();
+  },
+  ping() {
+    if (failed) return Promise.reject(new Error("component_failed"));
+    return Promise.resolve(true as const);
+  },
 };
+
+const connection: ActorConnection<ComponentHostRpc> = createActorConnection<ComponentHostRpc>(
+  workerTransport,
+  {
+    actors: { worker: workerApi },
+    maxPendingCalls: 16,
+  },
+);
+void connection.ready.then(() => {
+  if (!failed) hostActor ??= connection.actor("host");
+}).catch(() => {
+  failed = true;
+});
+void connection.closed.then(() => {
+  failed = true;
+  stateSubscription?.abort();
+});
+void connection.completion.catch(() => {});

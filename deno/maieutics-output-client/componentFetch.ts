@@ -1,95 +1,129 @@
 /// <reference lib="dom" />
+import type { ComponentFetchRequest, ComponentFetchResponse } from "./componentProtocol.ts";
 import type { PluginFetch, PluginHttpClient } from "./types.d.ts";
 
 const limit = 8 * 1024 * 1024;
+const chunkLimit = 64 * 1024;
 
 export function componentFetch(
-  send: (message: unknown, port: MessagePort) => void,
+  invoke: (request: ComponentFetchRequest, signal?: AbortSignal) => Promise<ComponentFetchResponse>,
   lifetime: AbortSignal,
 ): PluginFetch {
   return async (path, init = {}) => {
     const request = new Request("https://component.invalid/", init);
     const signal = AbortSignal.any([lifetime, request.signal]);
     signal.throwIfAborted();
-    const body = request.body ? await request.arrayBuffer() : undefined;
+    const body = request.body ? new Uint8Array(await request.arrayBuffer()) : undefined;
     if (body && body.byteLength > limit) throw new RangeError("plugin_body_limit");
     signal.throwIfAborted();
-    return await new Promise<Response>((resolve, reject) => {
-      const { port1, port2 } = new MessageChannel();
-      const abort = () => {
-        port1.postMessage("abort");
-        port1.close();
-        reject(signal.reason);
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      port1.onmessage = ({ data }) => {
-        if (data.done) {
-          signal.removeEventListener("abort", abort);
-          port1.close();
-        } else if (data.status) {
-          resolve(new Response(data.body, { status: data.status, headers: data.headers }));
-        } else {
-          reject(new TypeError("plugin_fetch_unavailable"));
-        }
-      };
-      send({
-        version: 1,
-        type: "fetch",
+    let response: ComponentFetchResponse;
+    try {
+      response = await invoke({
         path,
         method: request.method,
-        body,
+        ...(body === undefined ? {} : { body }),
         accept: request.headers.get("accept"),
         contentType: request.headers.get("content-type"),
-      }, port2);
+      }, signal);
+    } catch {
+      if (signal.aborted) throw signal.reason;
+      throw new TypeError("plugin_fetch_unavailable");
+    }
+    if (response.body === null) {
+      return new Response(null, { status: response.status, headers: response.headers });
+    }
+    const iterator = response.body[Symbol.asyncIterator]();
+    let received = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (signal.aborted) {
+          await iterator.return?.().catch(() => {});
+          controller.error(signal.reason);
+          return;
+        }
+        try {
+          const next = await iterator.next();
+          if (next.done) {
+            controller.close();
+            return;
+          }
+          if (!(next.value instanceof Uint8Array)) {
+            throw new TypeError("plugin_fetch_unavailable");
+          }
+          received += next.value.byteLength;
+          if (received > limit) throw new RangeError("plugin_body_limit");
+          controller.enqueue(next.value);
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+      async cancel() {
+        await iterator.return?.().catch(() => {});
+      },
     });
+    return new Response(stream, { status: response.status, headers: response.headers });
   };
 }
 
 export function serveComponentFetch(http: PluginHttpClient | undefined, lifetime: AbortSignal) {
   let active = 0;
-  return async (message: Record<string, unknown>, port: MessagePort) => {
-    const controller = new AbortController();
-    const signal = AbortSignal.any([lifetime, controller.signal]);
-    port.onmessage = () => controller.abort();
+  return async (
+    message: ComponentFetchRequest,
+    callerSignal?: AbortSignal,
+  ): Promise<ComponentFetchResponse> => {
+    const signal = callerSignal ? AbortSignal.any([lifetime, callerSignal]) : lifetime;
+    signal.throwIfAborted();
     active++;
+    let streaming = false;
     try {
+      if (!message || typeof message !== "object") throw new Error("invalid_component_request");
       const { path, method, body, accept, contentType } = message;
       if (
         !http || active > 4 || typeof path !== "string" || path.length > 8192 ||
         typeof method !== "string" || !/^(GET|HEAD|POST|PUT|PATCH|DELETE)$/.test(method) ||
-        (body !== undefined && (!(body instanceof ArrayBuffer) || body.byteLength > limit))
+        (body !== undefined && (!(body instanceof Uint8Array) || body.byteLength > limit))
       ) {
         throw new Error("invalid_component_request");
       }
       const headers = new Headers();
       for (const [name, value] of [["Accept", accept], ["Content-Type", contentType]] as const) {
-        if (value === null) continue;
+        if (value === null || value === undefined) continue;
         if (typeof value !== "string" || value.length > 1024) throw new TypeError();
         headers.set(name, value);
       }
-      const response = await http.fetch(path, { method, headers, body, signal });
+      const requestBody = body === undefined ? undefined : new Uint8Array(body);
+      const response = await http.fetch(path, { method, headers, body: requestBody, signal });
       const type = response.headers.get("content-type");
-      const metadata = { status: response.status, headers: type ? { "content-type": type } : {} };
+      const responseHeaders: Record<string, string> = type ? { "content-type": type } : {};
       if (!response.body) {
-        port.postMessage({ ...metadata, body: null });
-        return;
+        return { status: response.status, headers: responseHeaders, body: null };
       }
-      let size = 0;
-      const stream = new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, output) {
-          size += chunk.length;
-          if (size > limit) throw new RangeError("plugin_body_limit");
-          output.enqueue(chunk);
+      const reader = response.body.getReader();
+      streaming = true;
+      const bodyStream: AsyncIterable<Uint8Array> = {
+        async *[Symbol.asyncIterator]() {
+          let size = 0;
+          try {
+            while (true) {
+              signal.throwIfAborted();
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!(value instanceof Uint8Array)) continue;
+              size += value.byteLength;
+              if (size > limit) throw new RangeError("plugin_body_limit");
+              for (let offset = 0; offset < value.byteLength; offset += chunkLimit) {
+                yield value.subarray(offset, Math.min(offset + chunkLimit, value.byteLength));
+              }
+            }
+          } finally {
+            active--;
+            await reader.cancel().catch(() => {});
+          }
         },
-      });
-      port.postMessage({ ...metadata, body: stream.readable }, [stream.readable]);
-      await response.body.pipeTo(stream.writable, { signal });
-    } catch {
-      port.postMessage({ error: true });
+      };
+      return { status: response.status, headers: responseHeaders, body: bodyStream };
     } finally {
-      active--;
-      port.postMessage({ done: true });
-      port.close();
+      if (!streaming) active--;
     }
   };
 }

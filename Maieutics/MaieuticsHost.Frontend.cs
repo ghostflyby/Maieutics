@@ -71,6 +71,7 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<FrontendHost>();
         builder.Services.AddSingleton<FrontendArtifactRenderer>();
         builder.Services.AddSingleton<FrontendPluginActionDispatcher>();
+        builder.Services.AddSingleton<FrontendPluginActorRelay>();
         builder.Services.AddSingleton<FrontendPresenterComponentCache>();
         builder.Services.AddSingleton<FrontendOutputRenderer>();
         builder.Services.AddSingleton<ISearchTextProjector, SearchTextProjector>();

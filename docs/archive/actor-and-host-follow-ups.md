@@ -1,6 +1,6 @@
 # Actor Runtime & Host Follow-Ups
 
-These contracts extend [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md). Untrusted and relayed Actor connections are covered separately in [Deferred JS Actor Boundaries](../deferred-js-actor-boundaries.md).
+These contracts extend [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md). Untrusted and relayed Actor connections are covered separately in [Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md).
 
 ## 1. VS Code Webview live state
 

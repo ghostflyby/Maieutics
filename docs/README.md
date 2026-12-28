@@ -16,11 +16,8 @@ Usage guides and Plugin SDK API reference for Maieutics.
 
 Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site.
 
-Completed plugin extensibility plans moved to the [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md).
+Completed plugin extensibility and JS Actor boundary plans moved to the [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md).
 
-Other active architecture notes:
-
-- [Deferred JS Actor Boundaries](https://github.com/ghostflyby/Maieutics/blob/main/docs/deferred-js-actor-boundaries.md) — confirmed deferred untrusted and Kestrel-relayed JS Actor adoption boundaries (component worker, sandboxed plugin page `iframe`, and Kestrel-relayed plugin worker ↔ frontend channels).
 - [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md) — completed GUI Agent design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059).
 
 ## Build the documentation

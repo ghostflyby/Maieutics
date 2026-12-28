@@ -1174,3 +1174,28 @@
   padding: 6px 12px;
   border-radius: var(--mui-control-radius);
 }
+
+.mweb-plugin-page-host {
+  margin-top: var(--mui-space-3);
+  border: 1px solid var(--mui-border);
+  border-radius: var(--mui-control-radius);
+  background: var(--mui-surface-elevated);
+  overflow: hidden;
+}
+
+.mweb-plugin-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mui-space-2);
+  padding: var(--mui-space-2) var(--mui-space-3);
+  border-bottom: 1px solid var(--mui-border-subtle);
+}
+
+.mweb-plugin-page-frame {
+  display: block;
+  width: 100%;
+  min-height: 360px;
+  border: 0;
+  background: var(--mui-surface);
+}

@@ -199,6 +199,10 @@ export function createActorConnection<T extends { [K in keyof T]: RpcApi }>(
             data.token as { __mux: "open"; ch: number },
           );
         serve(data.name, channel);
+        return;
+      }
+      if (limits) {
+        throw new ActorTransportError("protocol", "Unknown Actor connection frame");
       }
     } catch (error) {
       close(error);

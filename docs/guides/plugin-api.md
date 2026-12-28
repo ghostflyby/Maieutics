@@ -13,10 +13,10 @@ This reference documents the complete public plugin contract supported by the Ma
 
 A Maieutics plugin is a directory containing a `maieutics.json` manifest and an optional `deno.json` package file.
 
-- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `ssrFragments`, `actorRequester`, `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
+- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `ssrFragments`, `frontendActors`, `actorRequester`, `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
 - **`deno.json`** (package metadata and Deno runtime permissions): declares `name`, `imports`, and `permissions.default` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`). Exports in `deno.json` never start workers; only `maieutics.json` entrypoints do.
 - **Namespace**: Third-party plugin directory names cannot use the reserved `builtin:` prefix. Built-in plugins materialized by the kernel carry `builtin:<id>` identifiers (`builtin:agents-md`, `builtin:output-target`, `builtin:compaction`, `builtin:session-title`, `builtin:subagent-profiles`).
-- **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any declaration change — including entrypoints, dependencies, isolation, `ssrFragments`, `actorRequester`, capabilities, extensions, inspections, `settingsSchema`, `toolResultTransformFailurePolicy`, triggers, MCP servers, and Deno permissions — changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
+- **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any declaration change — including entrypoints, dependencies, isolation, `ssrFragments`, `frontendActors`, `actorRequester`, capabilities, extensions, inspections, `settingsSchema`, `toolResultTransformFailurePolicy`, triggers, MCP servers, and Deno permissions — changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
 
 ---
 
@@ -69,6 +69,9 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
   "ssrFragments": {
     "card": "./ui/card.vue"
   },
+  "frontendActors": {
+    "math": { "worker": "main", "actor": "math" }
+  },
   "actorRequester": "main",
   "isolation": "worker",
   "triggers": []
@@ -93,6 +96,7 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
 | `settingsSchema` | `object` | Optional bounded JSON Schema subset for declarative plugin settings: object/array/string/number/integer/boolean/null, properties, required, additionalProperties, items, default, enum, minimum, maximum, maxLength, description, title, writeOnly. Defaults fill missing keys, invalid settings fall back with diagnostics, and `writeOnly` values stay available to the worker but are masked from management/status snapshots. |
 | `dependencies` | `string[]` | Declared plugin package dependencies for cross-plugin Actor/service interop. |
 | `ssrFragments` | `Record<string, string>` | Named SSR Vue components at plugin-root-relative paths. The host exposes only declared files, for approved plugins, and includes the declaration in the approval fingerprint. |
+| `frontendActors` | `Record<string, { worker?: string; actor: string }>` | Named frontend-accessible Actor endpoints (max 16/plugin, lowercase ASCII names) relayed by Kestrel over binary WebSocket frames to the specified worker's `defineActor` export. `worker` defaults to the sole worker for single-worker plugins and must name a declared worker export. Reviewed in `%plugin review` and included in `PluginDeclarationFingerprint`. |
 | `actorRequester` | `string` | Worker export name that dispatches fragment Actor calls for a multi-worker plugin. Must name a declared worker export; joins the approval review and fingerprint. Single-worker plugins default to their sole worker. |
 | `isolation` | `string` | Worker isolation mode. |
 | `triggers` | `object[]` | Declarative activation triggers. |
@@ -260,6 +264,53 @@ that declaration has no requester and Actor calls remain unavailable.
 Actor calls are bounded by the render budget and the mount lifetime; cancellation is cooperative
 and an accepted method cannot be undone. Retrying an unknown Actor outcome can repeat side
 effects, so persistent mutations should use a business-level idempotency key.
+
+### Sandboxed plugin page `iframe` bridge
+
+Plugin HTTP UI pages (`/plugin-ui/{pluginId}/...`) render inside an opaque-origin `iframe`
+(`sandbox="allow-scripts"`, `Origin: null`) without bearer tokens, ambient cookies, or same-origin
+write permissions. After the `iframe` loads, the host page injects a private `MessagePort` via
+`postMessage` and both ends run `createActorConnection(fromMessagePort(port, { peerLimits }))`
+with custom codecs and callbacks disabled.
+
+Pages connect using `connectPluginPageHost()` from `@maieutics/plugin-sdk/ui`:
+
+```ts
+import { connectPluginPageHost } from "@maieutics/plugin-sdk/ui";
+
+const host = await connectPluginPageHost();
+// Reactive readonly Vue ref updated as theme/session change:
+console.log(host.state.value.theme, host.state.value.sessionId);
+// Actions are deny-by-default; only host-permitted action names succeed:
+await host.invokeAction("refresh", { scope: "panel" });
+```
+
+The host bridge rotates to a fresh `MessageChannel` on every `iframe` reload and tears down
+connections, ports, and the `iframe` (`about:blank`) immediately on unmount or approval revocation.
+
+### Kestrel-relayed plugin worker ↔ frontend Actor channels
+
+Approved plugins declaring `frontendActors` expose named `defineActor` worker exports directly to
+authenticated frontends over a Kestrel binary WebSocket frame relay:
+
+- **Route**: `GET /v1/plugins/{pluginId}/actors/{endpointName}/ws` (authenticated via bearer header
+  or `?token=...`, with optional `?sessionId=` or `?workspaceRoot=` workspace scoping).
+- **Wire encoding**: Native binary WebSocket frames carrying `BINARY_GRAPH_CODEC` Actor frames
+  end-to-end (`webSocketTransport(..., { codec: createBinaryGraphCodec(), peerLimits })`). Text
+  frames are rejected with `PolicyViolation`; binary payloads (`Uint8Array`, `ArrayBuffer`,
+  `AsyncIterable<T>`, `AbortSignal`) never use Base64 and require no C# Actor runtime.
+- **Kestrel boundary quotas**: Enforces binary-only frames, 512 KiB maximum frame size
+  (`MessageTooBig`), 128 inbound frames/second (`PolicyViolation`), 64-frame bounded outbound
+  backpressure (`PolicyViolation`), and concurrency limits (8 relays/plugin, 32 global — HTTP `429`
+  `relay_quota_exceeded`), in addition to endpoint `peerLimits` on both the frontend and plugin worker.
+- **Revocation and lifecycle teardown**: Every relay session is bound to the plugin's approved
+  declaration fingerprint, workspace scope, and worker lifecycle generation. Approval revocation,
+  manifest changes, plugin disablement, worker stop/reload, or host disconnect immediately closes
+  the WebSocket with `PolicyViolation` and releases the worker port.
+
+Frontends connect via `connectRelayedPluginActor(socket, actorName)` (from
+`maieutics-output-client/pluginActorRelay.ts`) or through `connection.pluginActorSocket(...)` /
+`client.pluginActorSocket(...)`.
 
 ---
 

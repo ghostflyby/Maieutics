@@ -3,6 +3,11 @@ import type { CommittedInput } from "../maieutics-frontend/frontendConversation.
 import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
 import { memoryClient } from "../maieutics-frontend/frontendMemory.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
+import {
+  connectRelayedPluginActor,
+  type PluginActorRelayOptions,
+  type RelayedPluginActorClient,
+} from "../maieutics-output-client/pluginActorRelay.ts";
 import { readRenderedMarkdown, RenderStyles } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
 import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts";
@@ -1269,6 +1274,27 @@ export class FrontendClient {
       options.signal,
       (code, message) => new FrontendError(code, 0, message),
     );
+  }
+
+  /** Opens a Kestrel-relayed binary Actor WebSocket channel to an approved plugin worker export. */
+  async pluginActorSocket<T extends Record<string, (...args: never[]) => unknown>>(
+    pluginId: string,
+    endpointName: string,
+    actorName: string,
+    options: PluginActorRelayOptions & {
+      readonly sessionId?: string;
+      readonly workspaceRoot?: string;
+    } = {},
+  ): Promise<RelayedPluginActorClient<T>> {
+    const url = new URL(
+      `/v1/plugins/${encodeURIComponent(pluginId)}/actors/${encodeURIComponent(endpointName)}/ws`,
+      this.baseUrl,
+    );
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("token", this.token);
+    if (options.sessionId) url.searchParams.set("sessionId", options.sessionId);
+    if (options.workspaceRoot) url.searchParams.set("workspaceRoot", options.workspaceRoot);
+    return await connectRelayedPluginActor<T>(new WebSocket(url), actorName, options);
   }
 
   private openSocket(

@@ -96,6 +96,11 @@ internal sealed class PluginHostConnection(ILogger logger)
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ReplDeriveOutcome>> _pendingDerives =
         new(StringComparer.Ordinal);
 
+    private Action<ActorWireHeader, byte[]>? _relayFrameHandler;
+
+    internal void SetRelayFrameHandler(Action<ActorWireHeader, byte[]>? handler) =>
+        Volatile.Write(ref _relayFrameHandler, handler);
+
     private const int OutboundCapacity = 512;
 
     private Channel<OutboundFrame>? _outbound;
@@ -649,6 +654,11 @@ internal sealed class PluginHostConnection(ILogger logger)
     internal void HandleBinaryMessage(byte[] bytes)
     {
         if (!ActorWireProtocol.TryDecode(bytes, out var header, out var payload) || header is null) return;
+        if (header.Type is ActorWireProtocol.RelayFrameType or ActorWireProtocol.RelayCloseType)
+        {
+            Volatile.Read(ref _relayFrameHandler)?.Invoke(header, payload);
+            return;
+        }
         if (header.Type != ActorWireProtocol.InvokeResultType ||
             header.CorrelationId is not { } correlationId ||
             !_pendingActorInvokes.TryRemove(correlationId, out var completion))

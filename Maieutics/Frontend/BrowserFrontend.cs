@@ -117,15 +117,14 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider cloc
         if (name == "component-worker.js")
             context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src blob:; " +
                 "connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'";
-        var assembly = typeof(BrowserFrontend).Assembly;
-        var stream = assembly.GetManifestResourceStream($"Browser/{name}.gz");
+        var stream = BundledAssets.OpenRead($"Browser/{name}.gz");
         if (stream is null) return Results.NotFound();
         var headers = context.Response.Headers;
         headers.Vary = "Accept-Encoding";
         if (chunk) headers.CacheControl = "public, max-age=31536000, immutable";
         else if (name != "index.html" && context.Request.Query.TryGetValue("v", out var version))
         {
-            using var hash = assembly.GetManifestResourceStream($"Browser/{name}.sha256");
+            using var hash = BundledAssets.OpenRead($"Browser/{name}.sha256");
             if (hash is not null)
             {
                 using var reader = new StreamReader(hash);

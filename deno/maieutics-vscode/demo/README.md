@@ -9,7 +9,7 @@ Real-editor conformance covers the conversation rendering bridge and saved files
 
 ```sh
 deno task --config deno/maieutics-vscode/deno.json build:media
-deno task --config deno/maieutics-vscode/deno.json test:vscode
+deno task --config deno/maieutics-vscode/deno.json test:host
 ```
 
 ## Template interpolation and producer updates

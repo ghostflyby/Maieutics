@@ -87,9 +87,9 @@ enumerate every live/zero-turn session. Sensitive drafts stay in memory.
 deno task check
 deno task test
 deno task test:browser
-deno task test:presentation
+deno task test:browser:presentation
 # The same isolated fixture can be opened in Safari:
-deno task test:presentation --serve
+deno task test:browser:presentation --serve
 deno task build
 ```
 

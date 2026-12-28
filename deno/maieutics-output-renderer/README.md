@@ -200,7 +200,7 @@ this directory after installing the workspace's locked dependencies:
 deno task check
 deno task test
 deno task build
-deno task smoke:offline
+deno task test:offline
 ```
 
 The build first extracts the selected upstream TypeScript directly from the checked-out VitePress
@@ -209,12 +209,12 @@ bundled grammars, and a representative fixture. The smoke command disables npm a
 resolution and denies network, child-process, filesystem read, and filesystem write access. It
 validates SSR, containers, TOC/custom anchors, alerts, highlighting, reference links, and inert
 document code. The generated bundle is an integration probe, not a shipped executable resource. The
-build also first builds a browser-ESM worker using the separate
-`deno.worker.json`/`deno.worker.lock`, embeds its JavaScript source into generated
-`dist/build/vue_worker_source.js`, and regenerates the generated `dist/runtime/service.js` embedded
-by the executable. The separate worker lock prevents its standalone bundle graph from pruning
-workspace dependencies. Offline smoke also executes real Vue SSR. MSBuild regenerates these ignored
-outputs when source or dependencies change; CI runs the offline behavior checks using Deno 2.9.6.
+build also first builds a browser-ESM worker using the separate Vite's `worker` mode
+(`vite.config.ts`), embeds its JavaScript source into generated `dist/build/vue_worker_source.js`,
+and regenerates the generated `dist/runtime/service.js` embedded by the executable. The separate
+worker lock prevents its standalone bundle graph from pruning workspace dependencies. Offline smoke
+also executes real Vue SSR. MSBuild regenerates these ignored outputs when source or dependencies
+change; CI runs the offline behavior checks using Deno 2.9.6.
 
 ## Deno permissions
 

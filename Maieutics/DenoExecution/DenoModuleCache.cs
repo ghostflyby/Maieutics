@@ -19,16 +19,14 @@ internal sealed class DenoModuleCache(ApplicationPaths paths)
 
     private static string Extract(string directory)
     {
-        var assembly = typeof(DenoModuleCache).Assembly;
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var name in assembly.GetManifestResourceNames())
+        foreach (var name in BundledAssets.List("Deno/"))
         {
-            if (!name.StartsWith("Deno/", StringComparison.Ordinal)) continue;
             var path = name["Deno/".Length..];
             if (path.Split('/')[0] is not ("maieutics-deno-repl" or "maieutics-plugin-host" or
                 "maieutics-plugin-sdk" or "maieutics-runtime" or "shared" or "maieutics-repl-client" or
                 "maieutics-builtin-plugins")) continue;
-            using var source = assembly.GetManifestResourceStream(name)
+            using var source = BundledAssets.OpenRead(name)
                 ?? throw new InvalidOperationException($"Missing resource '{name}'.");
             using var buffer = new MemoryStream();
             source.CopyTo(buffer);

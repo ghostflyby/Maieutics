@@ -96,7 +96,7 @@ and placeholders.
 CI repeats the display-language cases in an isolated Simplified Chinese editor profile. To set a
 local test language, pass `MAIEUTICS_VSCODE_TEST_LOCALE` and set
 `MAIEUTICS_VSCODE_TEST_LANGUAGE_PACK` to a Marketplace extension ID or a local VSIX path. Use
-`MAIEUTICS_VSCODE_TEST_FILTER='VS Code display language'` with `deno task test:vscode`.
+`MAIEUTICS_VSCODE_TEST_FILTER='VS Code display language'` with `deno task test:host`.
 
 Requires VS Code 1.101 or later, which provides the Node 22 runtime used by the Actor host.
 [VS Code 1.101 runtime update](https://code.visualstudio.com/updates/v1_101#_electron-35-update)
@@ -141,9 +141,9 @@ on VS Code's Node runtime and the conversation bundle runs in the webview.
 Debug: open this folder in VS Code and use "Run Extension" (F5) after `deno task build` —
 `launch.json` points the extension host at `dist/`.
 
-`deno task test:vscode` uses Microsoft's `@vscode/test-electron` to run the real editor with
-isolated settings and a scratch workspace. VS Code exits when its test host returns or reports a
-failure. On headless Linux, supply a display with `xvfb-run -a deno task test:vscode`.
+`deno task test:host` uses Microsoft's `@vscode/test-electron` to run the real editor with isolated
+settings and a scratch workspace. VS Code exits when its test host returns or reports a failure. On
+headless Linux, supply a display with `xvfb-run -a deno task test:host`.
 `MAIEUTICS_VSCODE_TIMEOUT_MS` bounds the suite inside the test host. Set
 `MAIEUTICS_VSCODE_DIAGNOSTICS_DIR` to preserve editor logs and the verdict before scratch cleanup.
 `MAIEUTICS_VSCODE_TEST_FILTER` selects scenarios by a case-sensitive name substring. Omit it for the

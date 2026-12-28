@@ -104,6 +104,26 @@ with tempfile.TemporaryDirectory(prefix="maieutics-up-to-date-") as directory:
         assert not disabled_outputs, "Disabled generation still declares frontend outputs"
         assert {key(item["Identity"]) for item in disabled_inputs} == resources
 
+    external_assets = collect(
+        PROJECT,
+        "PackageMaieuticsAssets",
+        "EmbeddedResource;Content",
+        {"BuildFrontend": "false", "AssetPackagingMode": "External"},
+    )
+    external_embedded = [
+        item.get("LogicalName", "")
+        for item in external_assets.get("EmbeddedResource", [])
+        if item.get("LogicalName", "").startswith(("Browser/", "Deno/", "Skills/"))
+    ]
+    assert not external_embedded, f"External packaging mode still embedded assets: {external_embedded}"
+    external_links = {item.get("Link", "").replace("\\", "/") for item in external_assets.get("Content", [])}
+    assert "share/maieutics/Browser/index.html.gz" in external_links, "Missing external browser asset"
+    assert "share/maieutics/Deno/maieutics-output-renderer/service.js.gz" in external_links, (
+        "Missing external output renderer asset"
+    )
+    assert "share/maieutics/Deno/maieutics-deno-repl/deno.json" in external_links, "Missing external Deno asset"
+    assert "share/maieutics/Skills/index.tsv" in external_links, "Missing external skill index"
+
     invalid = scratch / "invalid.md"
     invalid.write_text(
         "---\ndescription: Invalid guide\nmaieutics:\n  skill: sample\n  appliesTo:\n"

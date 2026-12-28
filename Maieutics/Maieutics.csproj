@@ -8,6 +8,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
     <PublishAot>true</PublishAot>
+    <!-- Asset packaging mode: 'Embedded' bakes Web UI, output renderer, Deno runtime modules,
+         and compiled built-in skills into the assembly (single-file NativeAOT default);
+         'External' copies them to share/maieutics/ alongside the binary for Unix/Homebrew packaging. -->
+    <AssetPackagingMode Condition="'$(AssetPackagingMode)' == ''">Embedded</AssetPackagingMode>
+    <AssetShareRelativeDir Condition="'$(AssetShareRelativeDir)' == ''">share/maieutics</AssetShareRelativeDir>
     <!-- SQLite provider mode: 'System' P/Invokes the OS sqlite3 (true single-file AOT,
          runtime dlopen resolves the OS library; load-extension APIs are absent from the
          Apple build but Microsoft.Data.Sqlite never calls them), 'Bundled' ships
@@ -68,19 +73,19 @@
     <DenoRuntimeModule Include="..\deno\maieutics-runtime\**\*.ts" Package="maieutics-runtime" Exclude="..\deno\maieutics-runtime\**\*_test.ts;..\deno\maieutics-runtime\test_fixtures\**"/>
     <DenoRuntimeModule Include="..\deno\shared\**\*.ts" Package="shared" Exclude="..\deno\shared\**\*_test.ts"/>
     <!-- RecursiveDir uses host separators; resource keys use '/' on every platform. -->
-    <EmbeddedResource Include="@(DenoRuntimeModule)" LogicalName="$([System.String]::Copy('Deno/%(Package)/%(RecursiveDir)%(Filename)%(Extension)').Replace('\', '/'))"/>
-    <EmbeddedResource Include="..\deno\maieutics-deno-repl\deno.json" LogicalName="Deno/maieutics-deno-repl/deno.json"/>
-    <EmbeddedResource Include="..\deno\deno.lock" LogicalName="Deno/maieutics-deno-repl/deno.lock"/>
-    <EmbeddedResource Include="..\deno\maieutics-plugin-sdk\deno.json" LogicalName="Deno/maieutics-plugin-sdk/deno.json"/>
-    <EmbeddedResource Include="..\deno\maieutics-plugin-sdk\actor-runtime\LICENSE" LogicalName="Deno/maieutics-plugin-sdk/actor-runtime/LICENSE"/>
-    <EmbeddedResource Include="..\deno\maieutics-plugin-sdk\actor-runtime\NOTICE" LogicalName="Deno/maieutics-plugin-sdk/actor-runtime/NOTICE"/>
+    <MaieuticsBundledAsset Include="@(DenoRuntimeModule)" LogicalName="$([System.String]::Copy('Deno/%(Package)/%(RecursiveDir)%(Filename)%(Extension)').Replace('\', '/'))"/>
+    <MaieuticsBundledAsset Include="..\deno\maieutics-deno-repl\deno.json" LogicalName="Deno/maieutics-deno-repl/deno.json"/>
+    <MaieuticsBundledAsset Include="..\deno\deno.lock" LogicalName="Deno/maieutics-deno-repl/deno.lock"/>
+    <MaieuticsBundledAsset Include="..\deno\maieutics-plugin-sdk\deno.json" LogicalName="Deno/maieutics-plugin-sdk/deno.json"/>
+    <MaieuticsBundledAsset Include="..\deno\maieutics-plugin-sdk\actor-runtime\LICENSE" LogicalName="Deno/maieutics-plugin-sdk/actor-runtime/LICENSE"/>
+    <MaieuticsBundledAsset Include="..\deno\maieutics-plugin-sdk\actor-runtime\NOTICE" LogicalName="Deno/maieutics-plugin-sdk/actor-runtime/NOTICE"/>
   </ItemGroup>
 
   <ItemGroup>
     <BuiltinPluginFile Include="..\deno\maieutics-builtin-plugins\**\*.ts;..\deno\maieutics-builtin-plugins\**\deno.json;..\deno\maieutics-builtin-plugins\**\maieutics.json"
                        Exclude="..\deno\maieutics-builtin-plugins\**\*_test.ts;..\deno\maieutics-builtin-plugins\**\node_modules\**"/>
-    <EmbeddedResource Include="@(BuiltinPluginFile)"
-                      LogicalName="$([System.String]::Copy('Deno/maieutics-builtin-plugins/%(RecursiveDir)%(Filename)%(Extension)').Replace('\', '/'))"/>
+    <MaieuticsBundledAsset Include="@(BuiltinPluginFile)"
+                           LogicalName="$([System.String]::Copy('Deno/maieutics-builtin-plugins/%(RecursiveDir)%(Filename)%(Extension)').Replace('\', '/'))"/>
   </ItemGroup>
 
   <UsingTask TaskName="CompileSkillGuides" TaskFactory="RoslynCodeTaskFactory"
@@ -94,14 +99,29 @@
     <GuideInput Include="@(GuidePage);../build/CompileSkillGuides.cs"/>
     <UpToDateCheckInput Include="@(GuideInput->'%(FullPath)')"/>
   </ItemGroup>
-  <Target Name="CompileDocumentationSkills" BeforeTargets="AssignTargetPaths">
+  <Target Name="CompileDocumentationSkills" BeforeTargets="PackageMaieuticsAssets">
     <CompileSkillGuides Pages="@(GuidePage)" Destination="$(IntermediateOutputPath)skills">
       <Output TaskParameter="Resources" ItemName="SkillResource"/>
     </CompileSkillGuides>
     <ItemGroup>
-      <EmbeddedResource Include="@(SkillResource)" LogicalName="Skills/%(Filename)%(Extension)"/>
+      <MaieuticsBundledAsset Include="@(SkillResource)" LogicalName="Skills/%(Filename)%(Extension)"/>
     </ItemGroup>
   </Target>
 
   <Import Project="../build/Frontend.targets" />
+
+  <Target Name="PackageMaieuticsAssets" BeforeTargets="AssignTargetPaths"
+          DependsOnTargets="CompileDocumentationSkills;GenerateFrontendResources">
+    <Error Condition="'$(AssetPackagingMode)' != 'Embedded' and '$(AssetPackagingMode)' != 'External'"
+           Text="AssetPackagingMode must be Embedded or External." />
+    <ItemGroup Condition="'$(AssetPackagingMode)' == 'Embedded'">
+      <EmbeddedResource Include="@(MaieuticsBundledAsset)" LogicalName="%(MaieuticsBundledAsset.LogicalName)" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(AssetPackagingMode)' == 'External'">
+      <Content Include="@(MaieuticsBundledAsset)"
+               Link="$(AssetShareRelativeDir)/%(MaieuticsBundledAsset.LogicalName)"
+               CopyToOutputDirectory="PreserveNewest"
+               CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

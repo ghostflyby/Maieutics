@@ -10,7 +10,7 @@ kernel, call a model, compile authored Vue, or implement the proposed backend pr
 From this directory:
 
 ```sh
-deno task demo
+deno task dev
 ```
 
 Open the loopback URL printed by the Vite development server. The application initially loads the
@@ -305,7 +305,7 @@ Mounting uses the injected source and explicit clipboard capability. Text is ren
 the prototype never selects executable output or needs `unsafe-eval`/remote assets.
 
 This module emits no standalone `dist/` build; consuming hosts (`maieutics-web`, `maieutics-vscode`)
-compile its TypeScript and `styles.css` directly. `deno task demo` runs Vite's development server
+compile its TypeScript and `styles.css` directly. `deno task dev` runs Vite's development server
 with build-tool permissions (`-A`) on loopback to serve the demo from source; Ctrl+C closes it.
 Theme installation belongs to the host's normal CSS loading; component imports/mounts perform no
 stylesheet I/O or automatic style injection. Unit tests require only `NODE_ENV` environment access

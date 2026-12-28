@@ -72,7 +72,7 @@ internal sealed class FrontendOutputRenderer(
         version == Styles.Value.Version ? new FrontendRenderStyles(Styles.Value.Css) : null;
 
     private static GZipStream OpenResource(string name) => new(
-        typeof(FrontendOutputRenderer).Assembly.GetManifestResourceStream($"Deno/maieutics-output-renderer/{name}.gz")
+        BundledAssets.OpenRead($"Deno/maieutics-output-renderer/{name}.gz")
         ?? throw Unavailable(), CompressionMode.Decompress);
 
     internal int? ProcessId

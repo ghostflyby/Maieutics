@@ -15,8 +15,8 @@
     "@types/markdown-it": "npm:@types/markdown-it@14.1.2"
   },
   "tasks": {
-    "check": "deno check mod.ts pluginActorRelay.ts componentTraffic.ts mod_test.ts componentFetch_test.ts pluginPageBridge_test.ts turnMarkup_test.ts test/",
-    "test": "deno test --allow-env=NODE_ENV",
+    "check": "deno check --frozen mod.ts pluginActorRelay.ts componentTraffic.ts mod_test.ts componentFetch_test.ts pluginPageBridge_test.ts turnMarkup_test.ts test/",
+    "test": "deno test --frozen --allow-env=NODE_ENV",
     "test:browser": "deno run --frozen --allow-run --allow-read --allow-write --allow-env --allow-net=127.0.0.1 test/browser_runner.ts"
   }
 }

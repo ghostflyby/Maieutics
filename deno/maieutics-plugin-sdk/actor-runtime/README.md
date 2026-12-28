@@ -125,9 +125,9 @@ most 128 outstanding pulls. Limits bound channels, shared inbound mailboxes, dec
 pending RPC calls, and WebSocket bytes. Admission/decode/send failures terminate the connection with
 `ActorTransportError`; a bad result rejects its correlated call before cleanup.
 
-Run `deno task test:actor:browser` from the SDK directory for real headless Chromium conformance.
-Set `MAIEUTICS_ACTOR_BROWSER` to a browser executable when it is not at a standard Chrome/Edge path.
-The runner owns an isolated profile, local server, process, and verdict channel, and removes them on
+Run `deno task test:browser` from the SDK directory for real headless Chromium conformance. Set
+`MAIEUTICS_ACTOR_BROWSER` to a browser executable when it is not at a standard Chrome/Edge path. The
+runner owns an isolated profile, local server, process, and verdict channel, and removes them on
 completion. Browser scenarios cover binary RPC, bidirectional capabilities, callbacks, stream
 backpressure, cancellation, errors, disconnect isolation, MessageChannel, and browser Workers,
 including uncloneable arguments, callback results, worker results, and plain JSON void replies. CI

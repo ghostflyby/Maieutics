@@ -66,3 +66,32 @@ Deno.test("assistant render requests carry their host-owned reply identity to th
     await bridge.dispose();
   }
 });
+
+Deno.test("tool presentation markup renders summary, badge, blocks and a raw JSON toggle", () => {
+  const html = renderTurn({
+    tools: [{
+      status: "ok",
+      tool: "analyze",
+      arguments: { path: "a" },
+      result: { status: "ok", value: 1 },
+      presentation: {
+        version: 1,
+        summary: "Trace complete",
+        badge: { label: "ok", tone: "success" },
+        blocks: [
+          { kind: "keyValue", items: [{ key: "count", value: "3" }] },
+          { kind: "table", columns: ["a", "b"], rows: [["1", "2"]] },
+          { kind: "diff", path: "x.ts", unified: "@@ -1 +1 @@\n-a\n+b\n" },
+          { kind: "code", language: "ts", code: "const x = 1;" },
+        ],
+      },
+    }],
+  });
+  assertEquals(html.includes("Trace complete"), true);
+  assertEquals(html.includes("presentation-badge tone-success"), true);
+  assertEquals(html.includes("<dt>count</dt><dd>3</dd>"), true);
+  assertEquals(html.includes("<table><thead><tr><th>a</th><th>b</th></tr>"), true);
+  assertEquals(html.includes("diffline add"), true);
+  assertEquals(html.includes("const x = 1;"), true);
+  assertEquals(html.includes("tool-raw"), true);
+});

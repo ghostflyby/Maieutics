@@ -34,6 +34,8 @@ internal static class ContributionKindCatalog
         new WorkerProviderKind(Control.ReplExtensionPointName.ContextProvider),
         new WorkerProviderKind(Control.ReplExtensionPointName.ResourceProvider),
         SandboxProfileContributionKind.Instance,
+        ToolPresenterContributionKind.Instance,
+        ArtifactPresenterContributionKind.Instance,
     ];
 
     /// <summary>The contract claiming the extensions kind (any spelling), or null when

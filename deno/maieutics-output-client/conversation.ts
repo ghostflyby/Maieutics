@@ -13,6 +13,16 @@ import { outputObjects, type PresentationResources } from "./resources.ts";
 /** Host-specific execution and form transports; message interpretation is shared. */
 export interface ConversationSurfaceOptions {
   readonly mountVueIsland?: OutputRendererOptions["mountVueIsland"];
+  readonly mountComponent?: (
+    element: HTMLElement,
+    component: {
+      readonly presenter: string;
+      readonly pluginId?: string;
+      readonly commId?: string;
+      readonly props: Readonly<Record<string, unknown>>;
+    },
+    signal: AbortSignal,
+  ) => Promise<(() => void) | void> | (() => void) | void;
   readonly forms?: ActorFormRenderer;
   readonly resources?: PresentationResources;
   readonly onCommit?: OutputRendererOptions["onCommit"];
@@ -60,7 +70,18 @@ export function createConversationSurfaces(
       let closed = false;
       let generation = 0;
       let formRoot: HTMLElement | undefined;
+      const componentDisposers = new Map<Element, () => void>();
+      const clearComponents = () => {
+        for (const [node, dispose] of componentDisposers) {
+          try {
+            dispose();
+          } catch { /* A stopped sandbox needs no further cleanup. */ }
+          node.remove();
+        }
+        componentDisposers.clear();
+      };
       const clear = () => {
+        clearComponents();
         if (id) {
           renderer.disposeOutput(id);
           forms.disposeOutput(id);
@@ -82,10 +103,23 @@ export function createConversationSurfaces(
             presentation?.version === 1 && presentation.kind === "assistant" ? "assistant" : "turn";
           let value: unknown = { text: content.text, streaming: entry.state === "open" };
           let nextFamily: SurfaceFamily = "output";
+          let componentPresentation: Record<string, unknown> | undefined;
           if (readonly && presentation?.version === 1 && presentation.kind === "snapshot-turn") {
             value = presentation.value;
           } else if (presentation?.version === 1 && presentation.kind === "tool") {
-            value = { nodeId: entry.id, tools: [presentation.value] };
+            const tool = record(presentation.value);
+            const toolPresentation = record(tool.presentation ?? entry.presentation);
+            componentPresentation = record(toolPresentation.component);
+            value = {
+              nodeId: entry.id,
+              tools: [{
+                ...tool,
+                ...(entry.presentation || tool.presentation
+                  ? { presentation: entry.presentation ?? tool.presentation }
+                  : {}),
+                readOnly: readonly,
+              }],
+            };
           } else if (presentation?.version === 1 && presentation.kind === "mime") {
             const bundle = record(presentation.value);
             const form = record(bundle[formMime]);
@@ -160,11 +194,71 @@ export function createConversationSurfaces(
               element,
               signal,
             );
+            if (
+              !readonly && componentPresentation !== undefined &&
+              typeof componentPresentation.presenter === "string" &&
+              options.mountComponent !== undefined
+            ) {
+              for (
+                const placeholder of element.querySelectorAll<HTMLElement>(
+                  ".presentation-component[data-presenter]",
+                )
+              ) {
+                if (
+                  placeholder.dataset.readonly === "true" ||
+                  componentDisposers.has(placeholder)
+                ) continue;
+                const presentationRecord = record(record(value).presentation);
+                const maxHeight = typeof presentationRecord.maxHeightPx === "number"
+                  ? presentationRecord.maxHeightPx
+                  : undefined;
+                if (maxHeight !== undefined) {
+                  placeholder.style.setProperty(
+                    "--mui-output-max-height",
+                    `${Math.max(80, Math.min(2400, maxHeight))}px`,
+                  );
+                }
+                const shadowHost = document.createElement("div");
+                shadowHost.className = "presentation-component-host";
+                const shadow = shadowHost.attachShadow({ mode: "open" });
+                const mountRoot = document.createElement("div");
+                shadow.append(mountRoot);
+                placeholder.append(shadowHost);
+                try {
+                  const dispose = await options.mountComponent(
+                    mountRoot,
+                    {
+                      presenter: String(componentPresentation.presenter),
+                      pluginId: typeof (componentPresentation.pluginId ??
+                          (value as { presentation?: { pluginId?: unknown } }).presentation
+                            ?.pluginId) ===
+                          "string"
+                        ? String(
+                          componentPresentation.pluginId ??
+                            (value as { presentation?: { pluginId?: unknown } }).presentation
+                              ?.pluginId,
+                        )
+                        : undefined,
+                      commId: typeof componentPresentation.commId === "string"
+                        ? componentPresentation.commId
+                        : undefined,
+                      props: record(componentPresentation.props),
+                    },
+                    signal,
+                  );
+                  if (typeof dispose === "function") componentDisposers.set(placeholder, dispose);
+                } catch {
+                  placeholder.dataset.readonly = "true";
+                  shadowHost.remove();
+                }
+              }
+            }
           }
         },
         dispose() {
           if (closed) return;
           closed = true;
+          clearComponents();
           clear();
         },
       };

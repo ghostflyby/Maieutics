@@ -9,6 +9,9 @@ namespace Maieutics.Frontend;
     AllowOutOfOrderMetadataProperties = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(FrontendEventFrame))]
+[JsonSerializable(typeof(FrontendViewToolPresentation))]
+[JsonSerializable(typeof(FrontendViewBadge))]
+[JsonSerializable(typeof(FrontendViewComponentRef))]
 [JsonSerializable(typeof(FrontendInputRequest))]
 [JsonSerializable(typeof(FrontendInputAnswer))]
 [JsonSerializable(typeof(FrontendIdeAnswer))]

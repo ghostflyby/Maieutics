@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Maieutics.Agent;
 using Microsoft.Data.Sqlite;
@@ -22,7 +23,7 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedReportStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 14;
+    private const int CurrentSchemaVersion = 15;
     private const string ChildReportSchema = """
         CREATE TABLE IF NOT EXISTS turn_child_reports (
             session_id TEXT NOT NULL,
@@ -39,6 +40,13 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             report TEXT NOT NULL,
             PRIMARY KEY (session_id, child_run_id));
         CREATE INDEX IF NOT EXISTS child_reports_by_run ON turn_child_reports(session_id, child_run_id);
+        CREATE TABLE IF NOT EXISTS turn_tool_presentations (
+            session_id TEXT NOT NULL,
+            turn_seq INTEGER NOT NULL,
+            transcript_call_id TEXT NOT NULL,
+            snapshot TEXT NOT NULL,
+            PRIMARY KEY (session_id, turn_seq, transcript_call_id),
+            FOREIGN KEY (session_id, turn_seq) REFERENCES turns(session_id, seq) ON DELETE CASCADE);
         """;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
@@ -62,25 +70,31 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     private readonly Dictionary<(AgentSessionId Session, AgentRunId Run), int> _boundaries = [];
     internal Action? BoundaryQueryStarted { get; init; }
     private readonly Func<AgentSessionId, string?>? _workspaceRootResolver;
+    private readonly ObjectStore _objectStore;
     private bool _disposed;
     private bool _initialized;
 
     public SqliteTranscriptStore(
         string databasePath,
-        Func<string?>? workspaceRootAccessor = null)
-        : this(databasePath, workspaceRootAccessor is null ? null : _ => workspaceRootAccessor())
+        Func<string?>? workspaceRootAccessor = null,
+        ObjectStore? objectStore = null)
+        : this(databasePath, workspaceRootAccessor is null ? null : _ => workspaceRootAccessor(), objectStore)
     {
     }
 
     internal SqliteTranscriptStore(
         string databasePath,
-        Func<AgentSessionId, string?>? workspaceRootResolver)
+        Func<AgentSessionId, string?>? workspaceRootResolver,
+        ObjectStore? objectStore = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         _workspaceRootResolver = workspaceRootResolver;
+        var fullPath = Path.GetFullPath(databasePath);
+        _objectStore = objectStore ?? new ObjectStore(
+            Path.Combine(Path.GetDirectoryName(fullPath) ?? ".", "objects"));
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = Path.GetFullPath(databasePath),
+            DataSource = fullPath,
             Pooling = false
         }.ToString());
     }
@@ -162,6 +176,21 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             ? JsonSerializer.SerializeToUtf8Bytes(input, AuthoredInputJsonContext.Default.AgentAuthoredInput)
             : null;
         var familyId = sessionId.Value.ToString("N");
+        var presentations = new List<(string CallId, string Snapshot, string? ObjectSha)>();
+        foreach (var item in turn.ToolPresentations)
+        {
+            var raw = item.Presentation.GetRawText();
+            if (Encoding.UTF8.GetByteCount(raw) > 131_072) continue;
+            if (Encoding.UTF8.GetByteCount(raw) <= 16_384)
+            {
+                presentations.Add((item.TranscriptCallId, raw, null));
+            }
+            else
+            {
+                var ingested = _objectStore.Ingest(new MemoryStream(Encoding.UTF8.GetBytes(raw), writable: false));
+                presentations.Add((item.TranscriptCallId, $"object://{ingested.Sha256}", ingested.Sha256));
+            }
+        }
         using var reservation = Reserve();
         lock (_gate)
         {
@@ -229,7 +258,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 : DBNull.Value);
             append.ExecuteNonQuery();
 
-            if (objectReferences.Count > 0 || !turn.ChildReports.IsDefaultOrEmpty)
+            if (objectReferences.Count > 0 || !turn.ChildReports.IsDefaultOrEmpty || presentations.Count > 0)
             {
                 var seq = _connection.CreateCommand();
                 seq.Transaction = transaction;
@@ -241,7 +270,11 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
 
                 var turnSeq = Convert.ToInt64(rawTurnSeq);
 
-                foreach (var sha256 in objectReferences.Distinct(StringComparer.Ordinal))
+                var referencedObjects = objectReferences
+                    .Concat(presentations.Where(static item => item.ObjectSha is not null)
+                        .Select(static item => item.ObjectSha!))
+                    .Distinct(StringComparer.Ordinal);
+                foreach (var sha256 in referencedObjects)
                 {
                     var reference = _connection.CreateCommand();
                     reference.Transaction = transaction;
@@ -271,6 +304,21 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                     save.Parameters.AddWithValue("$report",
                         JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport));
                     save.ExecuteNonQuery();
+                }
+
+                foreach (var presentation in presentations)
+                {
+                    using var insert = _connection.CreateCommand();
+                    insert.Transaction = transaction;
+                    insert.CommandText = """
+                        INSERT INTO turn_tool_presentations(session_id, turn_seq, transcript_call_id, snapshot)
+                        VALUES($id, $seq, $callId, $snapshot);
+                        """;
+                    insert.Parameters.AddWithValue("$id", familyId);
+                    insert.Parameters.AddWithValue("$seq", turnSeq);
+                    insert.Parameters.AddWithValue("$callId", presentation.CallId);
+                    insert.Parameters.AddWithValue("$snapshot", presentation.Snapshot);
+                    insert.ExecuteNonQuery();
                 }
             }
 
@@ -846,28 +894,78 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         turns.Parameters.AddWithValue("$id", id);
         turns.Parameters.AddWithValue("$start", start);
         turns.Parameters.AddWithValue("$end", end);
-        using var reader = turns.ExecuteReader();
+        List<(long Seq, AgentTranscriptTurn Turn)> loaded = [];
+        using (var reader = turns.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var seq = reader.GetInt64(0);
+                var runId = new AgentRunId(Guid.ParseExact(reader.GetString(1), "N"));
+                var truncated = reader.GetInt64(2) != 0;
+                var messages = AgentTranscriptEncoding.Decode((byte[])reader.GetValue(6));
+                AgentModelIdentity? identity = reader.IsDBNull(3)
+                    ? null
+                    : new AgentModelIdentity(
+                        new AgentModelProfileId(reader.GetString(3)),
+                        reader.GetString(4),
+                        reader.GetString(5));
+                var authoredInput = ReadAuthoredInput(reader, 7);
+                var summary = reader.GetInt64(8) != 0;
+                var usage = DecodeUsage(reader.GetValue(9));
+                loaded.Add((seq, new AgentTranscriptTurn(runId, messages, identity, truncated, summary, usage)
+                {
+                    AuthoredInput = authoredInput,
+                    SummaryRetainedTurns = reader.GetInt32(10),
+                    SummaryCoverage = ReadSummaryCoverage(reader, 11)
+                }));
+            }
+        }
+        foreach (var (seq, turn) in loaded)
+        {
+            var presentations = ReadToolPresentations(id, seq);
+            builder.Add(presentations.IsDefaultOrEmpty ? turn : turn with { ToolPresentations = presentations });
+        }
+    }
+
+    private ImmutableArray<AgentToolPresentation> ReadToolPresentations(string sessionId, long turnSeq)
+    {
+        using var query = _connection.CreateCommand();
+        query.CommandText = """
+            SELECT transcript_call_id, snapshot FROM turn_tool_presentations
+            WHERE session_id = $id AND turn_seq = $seq ORDER BY transcript_call_id;
+            """;
+        query.Parameters.AddWithValue("$id", sessionId);
+        query.Parameters.AddWithValue("$seq", turnSeq);
+        using var reader = query.ExecuteReader();
+        var results = ImmutableArray.CreateBuilder<AgentToolPresentation>();
         while (reader.Read())
         {
-            var runId = new AgentRunId(Guid.ParseExact(reader.GetString(1), "N"));
-            var truncated = reader.GetInt64(2) != 0;
-            var messages = AgentTranscriptEncoding.Decode((byte[])reader.GetValue(6));
-            AgentModelIdentity? identity = reader.IsDBNull(3)
-                ? null
-                : new AgentModelIdentity(
-                    new AgentModelProfileId(reader.GetString(3)),
-                    reader.GetString(4),
-                    reader.GetString(5));
-            var authoredInput = ReadAuthoredInput(reader, 7);
-            var summary = reader.GetInt64(8) != 0;
-            var usage = DecodeUsage(reader.GetValue(9));
-            builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated, summary, usage)
+            var callId = reader.GetString(0);
+            var snapshot = reader.GetString(1);
+            try
             {
-                AuthoredInput = authoredInput,
-                SummaryRetainedTurns = reader.GetInt32(10),
-                SummaryCoverage = ReadSummaryCoverage(reader, 11)
-            });
+                string raw;
+                if (snapshot.StartsWith("object://", StringComparison.Ordinal))
+                {
+                    var sha = snapshot["object://".Length..];
+                    using var stream = _objectStore.Open(sha);
+                    using var memory = new MemoryStream();
+                    stream.CopyTo(memory);
+                    if (memory.Length > 131_072) continue;
+                    raw = Encoding.UTF8.GetString(memory.ToArray());
+                }
+                else raw = snapshot;
+                using var document = JsonDocument.Parse(raw);
+                results.Add(new AgentToolPresentation(callId, document.RootElement.Clone()));
+            }
+            catch (Exception exception) when (
+                exception is JsonException or FileNotFoundException or IOException or InvalidOperationException)
+            {
+                // Presentation metadata is optional; a missing blob or malformed row never
+                // hides the committed transcript turn.
+            }
         }
+        return results.ToImmutable();
     }
 
     private static AgentSummaryCoverage? ReadSummaryCoverage(SqliteDataReader reader, int ordinal)

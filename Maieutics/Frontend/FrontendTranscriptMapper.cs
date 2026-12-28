@@ -78,7 +78,10 @@ internal static class FrontendTranscriptMapper
             ? new FrontendSummaryCoverage(
                 coverage.ReplacedRunIds.Select(static id => id.ToString("N")).ToArray(),
                 coverage.RetainedRunIds.Select(static id => id.ToString("N")).ToArray())
-            : null);
+            : null)
+    {
+        ToolPresentations = turn.ToolPresentations
+    };
 
     /// <summary>Projects a committed turn's usage onto the wire shape.</summary>
     internal static FrontendUsage? ToUsage(AgentTurnUsage? usage, AgentModelIdentity? model) => usage is null

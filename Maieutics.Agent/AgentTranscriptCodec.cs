@@ -35,7 +35,8 @@ internal static class AgentTranscriptCodec
         bool summary = false,
         AgentTurnUsage? usage = null,
         int summaryRetainedTurns = 0,
-        AgentSummaryCoverage? summaryCoverage = null)
+        AgentSummaryCoverage? summaryCoverage = null,
+        ImmutableArray<AgentToolPresentation> toolPresentations = default)
     {
         ArgumentNullException.ThrowIfNull(messages);
         ValidateMessages(messages);
@@ -56,7 +57,10 @@ internal static class AgentTranscriptCodec
             summary,
             usage,
             summaryRetainedTurns,
-            summaryCoverage);
+            summaryCoverage)
+        {
+            ToolPresentations = toolPresentations.IsDefault ? [] : toolPresentations
+        };
     }
 
     internal static ChatMessage DetachPrivateMessage(ChatMessage message)
@@ -233,7 +237,8 @@ internal static class AgentTranscriptCodec
             {
                 AuthoredInput = turn.AuthoredInput,
                 SummaryRetainedTurns = turn.SummaryRetainedTurns,
-                SummaryCoverage = turn.SummaryCoverage
+                SummaryCoverage = turn.SummaryCoverage,
+                ToolPresentations = turn.ToolPresentations
             });
 
         return new AgentTranscript(state.SessionId, state.Version, turns.ToImmutable());
@@ -493,6 +498,8 @@ internal sealed record AgentTranscriptStateTurn(
     int SummaryRetainedTurns = 0,
     AgentSummaryCoverage? SummaryCoverage = null)
 {
+    internal ImmutableArray<AgentToolPresentation> ToolPresentations { get; init; } = [];
+
     /// <summary>Gets the compact UTF-8 JSON byte size of the canonical messages; the history
     /// byte budget counts this per turn.</summary>
     internal int MessageByteCount => CanonicalBytes.Length;

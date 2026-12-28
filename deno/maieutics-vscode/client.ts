@@ -452,6 +452,47 @@ export class FrontendClient {
     return await this.get(query ? `/v1/plugins?${query}` : "/v1/plugins", signal);
   }
 
+  async presenterComponent(
+    pluginId: string,
+    presenterName: string,
+    signal?: AbortSignal,
+  ): Promise<
+    { readonly version: 1; readonly code: string; readonly css: string; readonly scopeId: string }
+  > {
+    return await this.get(
+      `/v1/plugins/${encodeURIComponent(pluginId)}/presenters/${
+        encodeURIComponent(presenterName)
+      }/component`,
+      signal,
+    );
+  }
+
+  async pluginAction(
+    sessionId: string,
+    request: {
+      readonly pluginId: string;
+      readonly presenterName: string;
+      readonly commId?: string;
+      readonly transcriptCallId?: string;
+      readonly actionName: string;
+      readonly payload: unknown;
+    },
+    signal?: AbortSignal,
+  ): Promise<
+    {
+      readonly ok: boolean;
+      readonly value?: unknown;
+      readonly code?: string;
+      readonly message?: string;
+    }
+  > {
+    return await this.post(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/plugin-actions`,
+      request,
+      signal,
+    );
+  }
+
   async changePluginView(
     sessionId: string,
     pluginId: string,

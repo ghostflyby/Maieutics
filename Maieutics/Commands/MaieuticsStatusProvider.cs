@@ -72,7 +72,9 @@ internal sealed class MaieuticsStatusProvider(
             prompts,
             profiles)
         {
-            PluginRecommendations = pluginRecommendations
+            PluginRecommendations = pluginRecommendations,
+            ToolPresenters = pluginHosts.ForWorkspace(workspaceRoot).SnapshotToolPresenters().Count,
+            ArtifactPresenters = pluginHosts.ForWorkspace(workspaceRoot).SnapshotArtifactPresenters().Count
         };
     }
 }
@@ -108,4 +110,8 @@ internal sealed record MaieuticsStatusSnapshot(
     SubagentProfileStatus[]? SubagentProfiles = null)
 {
     internal IReadOnlyList<PluginRecommendation> PluginRecommendations { get; init; } = [];
+
+    internal int ToolPresenters { get; init; }
+
+    internal int ArtifactPresenters { get; init; }
 }

@@ -34,6 +34,8 @@ export const ExtensionPoint: {
   readonly SessionTitle: symbol;
   readonly ModelProviderAuth: symbol;
   readonly ChatProvider: symbol;
+  readonly ToolPresenter: symbol;
+  readonly ArtifactPresenter: symbol;
 } = {
   McpDiscover: Symbol.for(`${NAMESPACE}/mcp.discover`),
   McpAdjust: Symbol.for(`${NAMESPACE}/mcp.adjust`),
@@ -57,6 +59,8 @@ export const ExtensionPoint: {
   SessionTitle: Symbol.for(`${NAMESPACE}/session.title`),
   ModelProviderAuth: Symbol.for(`${NAMESPACE}/model.provider.auth`),
   ChatProvider: Symbol.for(`${NAMESPACE}/model.provider.chat`),
+  ToolPresenter: Symbol.for(`${NAMESPACE}/tool.presenter`),
+  ArtifactPresenter: Symbol.for(`${NAMESPACE}/artifact.presenter`),
 };
 
 export type ExtensionPointName = keyof typeof ExtensionPoint;
@@ -843,6 +847,253 @@ export type PluginEventFunction = PluginEventFunctionInput & {
 export type PluginEventInput = PluginEventObjectInput | PluginEventFunctionInput;
 export type PluginEvent = PluginEventObject | PluginEventFunction;
 
+// —— Inline tool and artifact presenters ——
+
+/** Tone of a compact inline presentation badge. */
+export type ToolPresentationBadgeTone = "neutral" | "info" | "success" | "warning" | "error";
+
+/** Compact status badge rendered on a tool row. */
+export interface ToolPresentationBadge {
+  /** Short badge label (at most 64 characters). */
+  readonly label: string;
+  /** Semantic badge tone. */
+  readonly tone: ToolPresentationBadgeTone;
+}
+
+/** One bounded declarative block inside an inline tool card. */
+export type ToolPresentationBlock =
+  | {
+    /** Markdown text block. */ readonly kind: "markdown"; /** Bounded Markdown source. */
+    readonly text: string;
+  }
+  | {
+    /** Key-value rows block. */
+    readonly kind: "keyValue";
+    /** Ordered key-value entries. */
+    readonly items: readonly {
+      /** Entry key. */ readonly key: string; /** Entry value. */
+      readonly value: string;
+    }[];
+  }
+  | {
+    /** Grid table block. */
+    readonly kind: "table";
+    /** Column headers. */
+    readonly columns: readonly string[];
+    /** Row cell values. */
+    readonly rows: readonly (readonly string[])[];
+    /** Whether rows were truncated by the producer. */
+    readonly truncated?: boolean;
+  }
+  | {
+    /** Unified diff block. */
+    readonly kind: "diff";
+    /** Diff target path. */
+    readonly path: string;
+    /** Unified diff text. */
+    readonly unified: string;
+    /** Whether the diff was truncated by the producer. */
+    readonly truncated?: boolean;
+  }
+  | {
+    /** Source code block. */
+    readonly kind: "code";
+    /** Optional language hint. */
+    readonly language?: string;
+    /** Source code text. */
+    readonly code: string;
+    /** Whether the source was truncated by the producer. */
+    readonly truncated?: boolean;
+  };
+
+/** Reference to a sandboxed interactive component presenter. */
+export interface ToolComponentReference {
+  /** Declared component presenter name. */
+  readonly presenter: string;
+  /** JSON-serializable props passed to the component. */
+  readonly props: Readonly<Record<string, unknown>>;
+  /** Optional comm correlation identifier. */
+  readonly commId?: string;
+}
+
+/** Bounded declarative inline presentation attached to a tool response. */
+export interface ToolInlinePresentation {
+  /** Short one-line summary shown on the collapsed tool header (<= 200 characters). */
+  readonly summary?: string;
+  /** Optional status badge tone and label. */
+  readonly badge?: ToolPresentationBadge;
+  /** Bounded declarative blocks rendered inline inside the tool card. */
+  readonly blocks?: readonly ToolPresentationBlock[];
+  /** Optional MIME display bundle rendered by the host output renderer. */
+  readonly display?: Readonly<Record<string, unknown>>;
+  /** Optional interactive presenter reference (Tier 2). */
+  readonly component?: ToolComponentReference;
+}
+
+/** Result wrapper a tool handler may return to attach a presentation envelope. */
+export interface ToolResult<T = unknown> {
+  /** Model-visible JSON-serializable value. */
+  readonly value: T;
+  /** Optional presentation forwarded only to the frontend presentation stream. */
+  readonly presentation?: ToolInlinePresentation;
+}
+
+/** Request passed to a ToolPresenter export for an external tool result. */
+export interface ToolPresenterRequest {
+  /** Executed tool name. */
+  readonly toolName: string;
+  /** Detached tool arguments. */
+  readonly arguments: unknown;
+  /** Final tool result envelope. */
+  readonly result: unknown;
+  /** Owning Agent session identifier, when available. */
+  readonly sessionId?: string;
+  /** Owning Agent tool call identifier, when available. */
+  readonly callId?: string;
+}
+
+/** Function signature of a worker ToolPresenter export. */
+export type ToolPresenterDispatch = (
+  request: ToolPresenterRequest,
+) => ToolInlinePresentation | null | undefined | Promise<ToolInlinePresentation | null | undefined>;
+
+/** Object form of a ToolPresenter export. */
+export interface ToolPresenterObjectInput {
+  /** Computes the inline presentation for one external tool result. */
+  handler: (
+    request: ToolPresenterRequest,
+  ) =>
+    | ToolInlinePresentation
+    | null
+    | undefined
+    | Promise<ToolInlinePresentation | null | undefined>;
+}
+/** Marked object ToolPresenter implementation. */
+export interface ToolPresenterObject extends ToolPresenterObjectInput {
+  /** Extension point marker. */
+  readonly [ExtensionPoint.ToolPresenter]: true;
+}
+/** Marked function ToolPresenter implementation. */
+export type ToolPresenterFunction =
+  & ((
+    request: ToolPresenterRequest,
+  ) =>
+    | ToolInlinePresentation
+    | null
+    | undefined
+    | Promise<ToolInlinePresentation | null | undefined>)
+  & {
+    /** Extension point marker. */
+    readonly [ExtensionPoint.ToolPresenter]: true;
+  };
+/** Function form input of a ToolPresenter export. */
+export interface ToolPresenterFunctionInput {
+  /** Extension point marker. */
+  readonly [ExtensionPoint.ToolPresenter]: true;
+}
+/** Input accepted by defineExtensionPoint for ToolPresenter. */
+export type ToolPresenterInput =
+  | ToolPresenterObjectInput
+  | ((
+    request: ToolPresenterRequest,
+  ) =>
+    | ToolInlinePresentation
+    | null
+    | undefined
+    | Promise<ToolInlinePresentation | null | undefined>);
+/** Marked ToolPresenter implementation. */
+export type ToolPresenter = ToolPresenterObject | ToolPresenterFunction;
+
+/** Request passed to an ArtifactPresenter export for one assistant reply block. */
+export interface ArtifactPresenterRequest {
+  /** MIME type of the rendered artifact, when MIME-driven. */
+  readonly mimeType?: string;
+  /** Fenced code language, when fence-driven. */
+  readonly fenceLanguage?: string;
+  /** Raw artifact source text. */
+  readonly source: string;
+  /** Requested color theme. */
+  readonly theme?: string;
+  /** Maximum accepted source bytes. */
+  readonly maxBytes: number;
+  /** Optional session attribution metadata. */
+  readonly sessionId?: string;
+  /** Optional interaction attribution metadata. */
+  readonly interactionId?: string;
+  /** Optional message attribution metadata. */
+  readonly messageId?: string;
+}
+
+/** Result returned by an ArtifactPresenter export. */
+export interface ArtifactPresenterResult {
+  /** Sanitized HTML fragment. */
+  readonly html?: string;
+  /** Sanitized SVG fragment. */
+  readonly svg?: string;
+  /** Markdown fallback fragment. */
+  readonly markdown?: string;
+  /** Structured presentation blocks fallback. */
+  readonly blocks?: readonly ToolPresentationBlock[];
+  /** Plain-text fallback shown when rendering degrades. */
+  readonly plainTextFallback?: string;
+}
+
+/** Function signature of a worker ArtifactPresenter export. */
+export type ArtifactPresenterDispatch = (
+  request: ArtifactPresenterRequest,
+) =>
+  | ArtifactPresenterResult
+  | null
+  | undefined
+  | Promise<ArtifactPresenterResult | null | undefined>;
+
+/** Object form of an ArtifactPresenter export. */
+export interface ArtifactPresenterObjectInput {
+  /** Renders one bounded artifact block. */
+  handler: (
+    request: ArtifactPresenterRequest,
+  ) =>
+    | ArtifactPresenterResult
+    | null
+    | undefined
+    | Promise<ArtifactPresenterResult | null | undefined>;
+}
+/** Marked object ArtifactPresenter implementation. */
+export interface ArtifactPresenterObject extends ArtifactPresenterObjectInput {
+  /** Extension point marker. */
+  readonly [ExtensionPoint.ArtifactPresenter]: true;
+}
+/** Marked function ArtifactPresenter implementation. */
+export type ArtifactPresenterFunction =
+  & ((
+    request: ArtifactPresenterRequest,
+  ) =>
+    | ArtifactPresenterResult
+    | null
+    | undefined
+    | Promise<ArtifactPresenterResult | null | undefined>)
+  & {
+    /** Extension point marker. */
+    readonly [ExtensionPoint.ArtifactPresenter]: true;
+  };
+/** Function form input of an ArtifactPresenter export. */
+export interface ArtifactPresenterFunctionInput {
+  /** Extension point marker. */
+  readonly [ExtensionPoint.ArtifactPresenter]: true;
+}
+/** Input accepted by defineExtensionPoint for ArtifactPresenter. */
+export type ArtifactPresenterInput =
+  | ArtifactPresenterObjectInput
+  | ((
+    request: ArtifactPresenterRequest,
+  ) =>
+    | ArtifactPresenterResult
+    | null
+    | undefined
+    | Promise<ArtifactPresenterResult | null | undefined>);
+/** Marked ArtifactPresenter implementation. */
+export type ArtifactPresenter = ArtifactPresenterObject | ArtifactPresenterFunction;
+
 // —— Model-callable tools (the Tool extension point) ——
 
 /** What the kernel sends to describe one tool export. */
@@ -887,7 +1138,11 @@ export interface PluginToolApprovalScope {
 
 /** The call response. `ok` values are rendered as the tool result's `value`. */
 export type ToolResponse =
-  | { readonly outcome: "ok"; readonly value: unknown }
+  | {
+    readonly outcome: "ok";
+    readonly value: unknown;
+    readonly presentation?: ToolInlinePresentation;
+  }
   | { readonly outcome: "error"; readonly code: string; readonly message: string };
 
 /**
@@ -1084,6 +1339,8 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "SessionTitle" ? SessionTitleContext
     : K extends "ModelProviderAuth" ? ModelProviderAuthContext
     : K extends "ChatProvider" ? PluginChatStreamRequest
+    : K extends "ToolPresenter" ? ToolPresenterRequest
+    : K extends "ArtifactPresenter" ? ArtifactPresenterRequest
     : ToolPostInvokeContext;
   input: K extends "McpDiscover" ? McpDiscoverInput
     : K extends "McpAdjust" ? McpAdjustInput
@@ -1109,6 +1366,8 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "SessionTitle" ? SessionTitleInput
     : K extends "ModelProviderAuth" ? ModelProviderAuthInput
     : K extends "ChatProvider" ? ChatProviderInput
+    : K extends "ToolPresenter" ? ToolPresenterInput
+    : K extends "ArtifactPresenter" ? ArtifactPresenterInput
     : ToolPostInvokeInput;
   impl: K extends "McpDiscover" ? McpDiscover
     : K extends "McpAdjust" ? McpAdjust
@@ -1151,6 +1410,8 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "SessionTitle" ? SessionTitle
     : K extends "ModelProviderAuth" ? ModelProviderAuth
     : K extends "ChatProvider" ? ChatProvider
+    : K extends "ToolPresenter" ? ToolPresenter
+    : K extends "ArtifactPresenter" ? ArtifactPresenter
     : ToolPostInvoke;
 }
 

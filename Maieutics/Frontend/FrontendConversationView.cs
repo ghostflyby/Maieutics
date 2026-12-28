@@ -10,7 +10,9 @@ namespace Maieutics.Frontend;
 /// one lock; HTTP pages never move a client's stream watermark. Discarding this cache starts
 /// a new epoch, rebuilt from the authoritative transcript.
 /// </summary>
-internal sealed class FrontendConversationView(string sessionId)
+internal sealed class FrontendConversationView(
+    string sessionId,
+    Func<string, string, bool>? isComponentApproved = null)
 {
     private const int MaximumEntries = 100_000;
     private const int MaximumTextCharacters = 64_000;
@@ -59,6 +61,11 @@ internal sealed class FrontendConversationView(string sessionId)
         lock (_gate)
         {
             foreach (var turn in transcript.Turns)
+            {
+                var presentations = new Dictionary<string, FrontendViewToolPresentation>(StringComparer.Ordinal);
+                foreach (var item in turn.ToolPresentations)
+                    if (FrontendToolPresentation.Read(item.Presentation) is { } presentation)
+                        presentations[item.TranscriptCallId] = presentation;
                 for (var index = 0; index < turn.Messages.Count; index++)
                 {
                     var message = turn.Messages[index];
@@ -117,14 +124,22 @@ internal sealed class FrontendConversationView(string sessionId)
                         if (part.Kind == "tool_call")
                             PutToolLocked(id, turn.RunId, new FrontendViewTool(part.CallId ?? "", part.Name ?? "tool", "ok", part.Value), []);
                         else if (part.Kind == "tool_result")
-                            PutToolLocked(id, turn.RunId, ReadTool(id) with
+                        {
+                            var current = ReadTool(id);
+                            PutToolLocked(id, turn.RunId, current with
                             {
                                 Status = ToolStatus(part.Value),
                                 Result = part.Value,
-                                Note = part.Note
+                                Note = part.Note,
+                                Presentation = part.CallId is not null &&
+                                    presentations.TryGetValue(part.CallId, out var presentation)
+                                        ? presentation
+                                        : current.Presentation
                             }, []);
+                        }
                     }
                 }
+            }
             _publishedRevision = _revision;
         }
     }
@@ -209,17 +224,40 @@ internal sealed class FrontendConversationView(string sessionId)
                     }
                     break;
                 case "tool.started":
-                    PutToolLocked(toolId, run, new FrontendViewTool(frame.CallId ?? "", frame.Tool ?? "tool", "running", frame.Arguments), operations);
+                    PutToolLocked(toolId, run, new FrontendViewTool(frame.CallId ?? "", frame.Tool ?? "tool", "running", frame.Arguments)
+                    {
+                        Presentation = FrontendToolPresentation.Normalize(frame.Presentation)
+                    }, operations);
                     if (_byId.TryGetValue(toolId, out var started)) started.TranscriptCallId = frame.TranscriptCallId;
                     break;
                 case "tool.finished":
                     var finished = ReadTool(toolId);
+                    var finishedPresentation = frame.Presentation is not null
+                        ? FrontendToolPresentation.Normalize(frame.Presentation)
+                        : finished.Presentation;
                     PutToolLocked(toolId, run, finished with
                     {
                         Status = ToolStatus(frame.Result),
                         Result = frame.Result,
-                        Note = frame.Note
+                        Note = frame.Note,
+                        Presentation = finishedPresentation
                     }, operations);
+                    if (_byId.TryGetValue(toolId, out var finishedRow) &&
+                        (frame.TranscriptCallId ?? frame.WireTranscriptCallId) is { } finishedCallId)
+                        finishedRow.TranscriptCallId = finishedCallId;
+                    break;
+                case "tool.presentation":
+                    var presentingRow = _byId.GetValueOrDefault(toolId);
+                    if (presentingRow?.Truncated == true) break;
+                    var existing = ReadTool(toolId);
+                    if (existing.Status == "missing") break;
+                    PutToolLocked(toolId, run, existing with
+                    {
+                        Presentation = FrontendToolPresentation.Normalize(frame.Presentation) ?? existing.Presentation
+                    }, operations);
+                    if (_byId.TryGetValue(toolId, out var presentedRow) &&
+                        (frame.TranscriptCallId ?? frame.WireTranscriptCallId) is { } presentedCallId)
+                        presentedRow.TranscriptCallId = presentedCallId;
                     break;
                 case "tool.progress" when frame.Content is { } content:
                     var tool = _byId.GetValueOrDefault(toolId);
@@ -485,7 +523,7 @@ internal sealed class FrontendConversationView(string sessionId)
         return true;
     }
 
-    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null, string? statusKey = null, FrontendFetchDiagnostics? fetch = null)
+    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null, string? statusKey = null, FrontendFetchDiagnostics? fetch = null, FrontendViewToolPresentation? toolPresentation = null)
     {
         var row = _byId.GetValueOrDefault(id);
         if (row is null && _rows.Count >= MaximumEntries - 1)
@@ -511,7 +549,8 @@ internal sealed class FrontendConversationView(string sessionId)
         var entry = new FrontendViewEntry(id, row?.Entry.Ordinal ?? _rows.Count, run, kind,
             contentRevision, text[..Math.Min(text.Length, 240)], state,
             kind == "input" ? branch : null, usage ?? row?.Entry.Usage, statusKey, truncated,
-            kind == "tool" ? fetch : null);
+            kind == "tool" ? fetch : null,
+            kind == "tool" ? toolPresentation : null);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
         else { row.Entry = entry; row.TextBuilder = new StringBuilder(text); row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }
@@ -552,6 +591,10 @@ internal sealed class FrontendConversationView(string sessionId)
 
     private void PutToolLocked(string id, string run, FrontendViewTool tool, List<FrontendViewOperation> operations)
     {
+        if (tool.Presentation is { Component: { } component } presentation &&
+            isComponentApproved is not null &&
+            !isComponentApproved(presentation.PluginId ?? string.Empty, component.Presenter))
+            tool = tool with { Presentation = presentation with { Component = null } };
         // A truncated row has discarded its structured identity; only seal its retained preview.
         if (_byId.TryGetValue(id, out var row) && row.Truncated)
         {
@@ -562,13 +605,20 @@ internal sealed class FrontendConversationView(string sessionId)
             }
             return;
         }
-        var text = string.IsNullOrWhiteSpace(tool.Note)
-            ? $"{tool.Tool}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}"
-            : $"{tool.Tool}\n{tool.Note}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}";
+        List<string> lines = [];
+        if (tool.Presentation is { Summary: { Length: > 0 } summary }) lines.Add(summary);
+        lines.Add(tool.Tool);
+        if (tool.Presentation?.Badge is { Label.Length: > 0 } badge) lines.Add(badge.Label);
+        if (!string.IsNullOrWhiteSpace(tool.Note)) lines.Add(tool.Note);
+        lines.Add(tool.Arguments?.ToString() ?? "");
+        lines.Add(tool.Progress ?? "");
+        lines.Add(tool.Result?.ToString() ?? "");
+        var text = string.Join("\n", lines);
         PutLocked(id, run, "tool", text,
             tool.Status == "running" ? "open" : "sealed", operations,
             new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool)),
-            fetch: ReadFetchDiagnostics(tool));
+            fetch: ReadFetchDiagnostics(tool),
+            toolPresentation: tool.Presentation);
     }
 
     private static FrontendFetchDiagnostics? ReadFetchDiagnostics(FrontendViewTool tool)

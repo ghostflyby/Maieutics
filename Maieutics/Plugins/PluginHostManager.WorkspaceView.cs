@@ -57,6 +57,23 @@ internal sealed partial class PluginHostManager
         internal AgentToolPostInvokeTransformHook? CaptureToolPostInvokeTransformHook() =>
             ActiveHost.CaptureToolPostInvokeTransformHookCore(WorkspaceRoot);
 
+        internal AgentToolPresentationHook? CaptureToolPresentationHook() =>
+            ActiveHost.CaptureToolPresentationHookCore(WorkspaceRoot);
+
+        internal IReadOnlyList<ActiveToolPresenter> SnapshotToolPresenters() =>
+            ActiveHost.SnapshotToolPresentersCore(WorkspaceRoot);
+
+        internal IReadOnlyList<ActiveArtifactPresenter> SnapshotArtifactPresenters() =>
+            ActiveHost.SnapshotArtifactPresentersCore(WorkspaceRoot);
+
+        internal Task<ExtensionCallOutcome> InvokeToolPresenterAsync(
+            ActiveToolPresenter presenter, JsonElement request, CancellationToken cancellationToken) =>
+            ActiveHost.InvokeToolPresenterCore(presenter, request, cancellationToken);
+
+        internal Task<ExtensionCallOutcome> InvokeArtifactPresenterAsync(
+            ActiveArtifactPresenter presenter, JsonElement request, CancellationToken cancellationToken) =>
+            ActiveHost.InvokeArtifactPresenterCore(presenter, request, cancellationToken);
+
         internal IReadOnlyList<Provider> Providers(string point) =>
             ActiveHost.ProvidersCore(point, WorkspaceRoot);
 
@@ -160,6 +177,16 @@ internal sealed partial class PluginHostManager
         {
             var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
             return host.GetOwnUiFormTemplate(pluginId, WorkspaceRoot);
+        }
+
+        internal async Task<PluginComponentSource?> GetComponentSourceAsync(
+            string pluginId,
+            string componentName,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
+            return await host.GetComponentSourceCoreAsync(pluginId, componentName, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         internal async Task<PluginSsrFragmentSource?> GetSsrFragmentAsync(

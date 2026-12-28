@@ -125,6 +125,35 @@ export type SessionSurface = {
     revision: string,
     signal?: AbortSignal,
   ): Rpc<ViewContent>;
+  presenterComponent(
+    pluginId: string,
+    presenterName: string,
+    signal?: AbortSignal,
+  ): Rpc<{
+    readonly version: 1;
+    readonly code: string;
+    readonly css: string;
+    readonly scopeId: string;
+    readonly sourceHash: string;
+  }>;
+  pluginAction(
+    request: {
+      readonly pluginId: string;
+      readonly presenterName: string;
+      readonly commId?: string;
+      readonly transcriptCallId?: string;
+      readonly actionName: string;
+      readonly payload: unknown;
+    },
+    signal?: AbortSignal,
+  ): Rpc<
+    {
+      readonly ok: boolean;
+      readonly value?: unknown;
+      readonly code?: string;
+      readonly message?: string;
+    }
+  >;
   submit(input: StructuredInput, signal?: AbortSignal): Rpc<SubmitAnswer | null>;
   cancel(runId?: string, signal?: AbortSignal): Rpc<void>;
   copy(text: string): Rpc<void>;

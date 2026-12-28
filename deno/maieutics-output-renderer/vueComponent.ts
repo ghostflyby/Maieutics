@@ -58,14 +58,48 @@ function moduleBody(source: string, ssr = false): string {
         changes.push({ start: node.start, end: node.end, text: bindings });
         continue;
       }
-      if (node.source.value !== "vue") throw new VueComponentError("unsupported_import");
-      const bindings = node.specifiers.map((item) => {
-        if (item.type === "ImportNamespaceSpecifier") return `const ${item.local.name}=Vue;`;
-        if (item.type !== "ImportSpecifier") throw new VueComponentError("unsupported_import");
-        const name = item.imported.type === "Identifier" ? item.imported.name : item.imported.value;
-        return `const ${item.local.name}=Vue[${JSON.stringify(name)}];`;
-      }).join("\n");
-      changes.push({ start: node.start, end: node.end, text: bindings });
+      if (node.source.value === "vue") {
+        const bindings = node.specifiers.map((item) => {
+          if (item.type === "ImportNamespaceSpecifier") return `const ${item.local.name}=Vue;`;
+          if (item.type !== "ImportSpecifier") throw new VueComponentError("unsupported_import");
+          const name = item.imported.type === "Identifier"
+            ? item.imported.name
+            : item.imported.value;
+          return `const ${item.local.name}=Vue[${JSON.stringify(name)}];`;
+        }).join("\n");
+        changes.push({ start: node.start, end: node.end, text: bindings });
+        continue;
+      }
+      if (node.source.value === "@maieutics/plugin-sdk/ui") {
+        const allowed = new Set([
+          "ref",
+          "shallowRef",
+          "reactive",
+          "readonly",
+          "computed",
+          "watch",
+          "watchEffect",
+          "nextTick",
+          "onMounted",
+          "onBeforeUnmount",
+          "onUnmounted",
+          "onScopeDispose",
+          "provide",
+          "inject",
+          "defineComponent",
+        ]);
+        const bindings = node.specifiers.map((item) => {
+          if (item.type !== "ImportSpecifier") throw new VueComponentError("unsupported_import");
+          const name = String(
+            item.imported.type === "Identifier" ? item.imported.name : item.imported.value,
+          );
+          if (!allowed.has(name)) throw new VueComponentError("unsupported_import");
+          return `const ${item.local.name}=Vue[${JSON.stringify(name)}];`;
+        }).join("\n");
+        changes.push({ start: node.start, end: node.end, text: bindings });
+        continue;
+      }
+      throw new VueComponentError("unsupported_import");
     } else if (node.type === "ExportNamedDeclaration" && node.declaration) {
       changes.push({ start: node.start, end: node.declaration.start, text: "" });
     } else if (node.type.startsWith("Export")) {

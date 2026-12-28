@@ -109,6 +109,63 @@ export class BrowserPresentation {
           },
         },
         resources: this.resources,
+        mountComponent: async (mountRoot, component, signal) => {
+          if (!component.pluginId) throw new Error("component_unavailable");
+          const compiled = await connection.request<{
+            version: number;
+            code: string;
+            css: string;
+            scopeId: string;
+          }>(
+            `/v1/plugins/${encodeURIComponent(component.pluginId)}/presenters/${
+              encodeURIComponent(component.presenter)
+            }/component`,
+            signal,
+          );
+          if (
+            compiled?.version !== 1 || typeof compiled.code !== "string" ||
+            compiled.code.length === 0 || compiled.code.length > 400_000 ||
+            typeof compiled.css !== "string" || compiled.css.length > 48_000
+          ) throw new Error("component_invalid");
+          if (compiled.css.length > 0) {
+            const style = document.createElement("style");
+            style.textContent = compiled.css;
+            mountRoot.append(style);
+          }
+          const context = Object.freeze({
+            presenter: component.presenter,
+            pluginId: component.pluginId,
+            commId: component.commId,
+            props: component.props,
+          });
+          const dispose = await this.components.mount(
+            mountRoot,
+            compiled.code,
+            undefined,
+            signal,
+            {
+              sessionId,
+              context,
+              emitAction: async (actionName, payload) =>
+                await connection.request(
+                  `/v1/agent/sessions/${encodeURIComponent(sessionId)}/plugin-actions`,
+                  this.lifetime.signal,
+                  "POST",
+                  {
+                    pluginId: component.pluginId,
+                    presenterName: component.presenter,
+                    commId: component.commId,
+                    transcriptCallId: typeof component.props.transcriptCallId === "string"
+                      ? component.props.transcriptCallId
+                      : undefined,
+                    actionName,
+                    payload: payload ?? null,
+                  },
+                ),
+            },
+          );
+          return () => dispose();
+        },
       },
     );
     this.host = {

@@ -21,6 +21,7 @@ public sealed record AgentSessionOptions
     internal AgentToolPreInvokeHook? ToolPreInvoke { get; init; }
     internal AgentTurnStopHook? TurnStop { get; init; }
     internal AgentToolPostInvokeTransformHook? ToolPostInvokeTransform { get; init; }
+    internal AgentToolPresentationHook? ToolPresentation { get; init; }
     internal Func<AgentCompactionComposeRequest, CancellationToken, Task<string>>? ComposeCompactionInstructions { get; init; }
     internal AIFunction? SessionTitleTool { get; init; }
 

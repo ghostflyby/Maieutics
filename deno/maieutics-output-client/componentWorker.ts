@@ -402,6 +402,20 @@ scope.onmessage = async (event: MessageEvent) => {
               owner.signal,
             );
           },
+          emitAction: (actionName: unknown, payload: unknown) => {
+            if (
+              typeof actionName !== "string" || actionName.length === 0 ||
+              actionName.length > 64 || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(actionName)
+            ) throw new Error("component_action_policy");
+            const encoded = JSON.stringify(payload ?? null);
+            if (encoded.length > 131_072) throw new Error("component_action_limit");
+            send({
+              type: "action",
+              actionName,
+              payload: payload === undefined ? null : JSON.parse(encoded),
+            });
+            return Promise.resolve();
+          },
         }),
       );
       setupKey = message.setupKey;

@@ -69,6 +69,22 @@ const STYLE = `
   border-left: 2px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
 }
 .maieutics-turn .subagent-head { opacity: 0.85; margin-bottom: 2px; }
+.maieutics-turn .presentation { margin: 4px 0; }
+.maieutics-turn .presentation-heading { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.maieutics-turn .presentation-badge { font-size: 0.8em; padding: 1px 6px; border-radius: 8px; background: var(--vscode-badge-background, #8883); }
+.maieutics-turn .presentation-badge.tone-success { background: var(--vscode-testing-iconPassed, #388a34); color: #fff; }
+.maieutics-turn .presentation-badge.tone-warning { background: var(--vscode-editorWarning-foreground, #9a6700); color: #fff; }
+.maieutics-turn .presentation-badge.tone-error { background: var(--vscode-errorForeground, #c74e39); color: #fff; }
+.maieutics-turn .presentation-badge.tone-info { background: var(--vscode-textLink-foreground, #1a85ff); color: #fff; }
+.maieutics-turn .presentation-summary { font-weight: 500; }
+.maieutics-turn .presentation table { border-collapse: collapse; margin: 4px 0; }
+.maieutics-turn .presentation th, .maieutics-turn .presentation td { border: 1px solid var(--vscode-panel-border, #8885); padding: 2px 6px; text-align: left; }
+.maieutics-turn .presentation-key-value { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; margin: 4px 0; }
+.maieutics-turn .presentation-key-value dt { opacity: 0.8; }
+.maieutics-turn .presentation-key-value dd { margin: 0; }
+.maieutics-turn .presentation-component { margin-top: 4px; }
+.maieutics-turn .tool-raw { margin-top: 4px; }
+.maieutics-turn .tool-raw > summary { cursor: pointer; opacity: 0.8; }
 `;
 
 function escapeHtml(value) {
@@ -158,10 +174,147 @@ function plainMarkdown(text) {
   return `<pre class="markdown-unavailable">${escapeHtml(text)}</pre>`;
 }
 
+function toolPresentationRecord(tool) {
+  const value = tool && typeof tool.presentation === "object" && tool.presentation !== null &&
+      !Array.isArray(tool.presentation)
+    ? tool.presentation
+    : null;
+  return value;
+}
+
+function presentationBlockHtml(block, t, markdownToHtml) {
+  if (!block || typeof block !== "object") return "";
+  switch (block.kind) {
+    case "markdown":
+      return typeof block.text === "string"
+        ? `<div class="presentation-markdown">${markdownToHtml(block.text)}</div>`
+        : "";
+    case "keyValue":
+      return Array.isArray(block.items)
+        ? `<dl class="presentation-key-value">${
+          block.items.slice(0, 256).map((item) =>
+            item && typeof item === "object"
+              ? `<dt>${escapeHtml(String(item.key ?? ""))}</dt><dd>${
+                escapeHtml(String(item.value ?? ""))
+              }</dd>`
+              : ""
+          ).join("")
+        }</dl>`
+        : "";
+    case "table": {
+      if (!Array.isArray(block.columns) || !Array.isArray(block.rows)) return "";
+      const columns = block.columns.slice(0, 64).map((column) =>
+        `<th>${escapeHtml(String(column ?? ""))}</th>`
+      ).join("");
+      const rows = block.rows.slice(0, 1000).map((row) =>
+        `<tr>${
+          (Array.isArray(row) ? row : []).slice(0, 64).map((cell) =>
+            `<td>${escapeHtml(String(cell ?? ""))}</td>`
+          ).join("")
+        }</tr>`
+      ).join("");
+      return `<div class="presentation-table"><table><thead><tr>${columns}</tr></thead><tbody>${rows}</tbody></table>${
+        block.truncated === true
+          ? `<div class="note">${escapeHtml(t(messages.toolTruncated))}</div>`
+          : ""
+      }</div>`;
+    }
+    case "diff":
+      if (typeof block.unified !== "string") return "";
+      return `<div class="presentation-diff"><div class="detail-label">${
+        escapeHtml(String(block.path ?? ""))
+      }</div>${diffHtml({ unified: block.unified, truncated: block.truncated === true }, t)}</div>`;
+    case "code":
+      if (typeof block.code !== "string") return "";
+      return `<pre class="code presentation-code"><code${
+        typeof block.language === "string" && block.language.length > 0
+          ? ` class="language-${escapeHtml(block.language.slice(0, 64))}"`
+          : ""
+      }>${escapeHtml(block.code)}</code></pre>${
+        block.truncated === true
+          ? `<div class="note">${escapeHtml(t(messages.toolTruncated))}</div>`
+          : ""
+      }`;
+    default:
+      return "";
+  }
+}
+
+function presentationHtml(tool, t, markdownToHtml) {
+  const presentation = toolPresentationRecord(tool);
+  if (!presentation) return "";
+  const parts = [];
+  const summary = typeof presentation.summary === "string"
+    ? presentation.summary.slice(0, 200)
+    : "";
+  const badge = presentation.badge && typeof presentation.badge === "object" &&
+      typeof presentation.badge.label === "string"
+    ? presentation.badge
+    : null;
+  if (summary || badge) {
+    parts.push(
+      `<div class="presentation-heading">${
+        badge
+          ? `<span class="presentation-badge tone-${
+            escapeHtml(String(badge.tone ?? "neutral").replace(/[^a-z]/g, ""))
+          }">${escapeHtml(badge.label.slice(0, 64))}</span>`
+          : ""
+      }${summary ? `<span class="presentation-summary">${escapeHtml(summary)}</span>` : ""}</div>`,
+    );
+  }
+  if (Array.isArray(presentation.blocks)) {
+    parts.push(
+      presentation.blocks.slice(0, 32).map((block) =>
+        presentationBlockHtml(block, t, markdownToHtml)
+      ).join(""),
+    );
+  }
+  const display = presentation.displayBundle && typeof presentation.displayBundle === "object"
+    ? presentation.displayBundle
+    : presentation.display && typeof presentation.display === "object"
+    ? presentation.display
+    : null;
+  if (display) {
+    if (typeof display["text/markdown"] === "string") {
+      parts.push(
+        `<div class="presentation-display">${markdownToHtml(display["text/markdown"])}</div>`,
+      );
+    } else if (typeof display["text/plain"] === "string") {
+      parts.push(`<pre class="presentation-display">${escapeHtml(display["text/plain"])}</pre>`);
+    } else {
+      parts.push(
+        `<pre class="json presentation-display">${
+          escapeHtml(JSON.stringify(display, null, 2))
+        }</pre>`,
+      );
+    }
+  }
+  if (
+    presentation.component && typeof presentation.component === "object" &&
+    typeof presentation.component.presenter === "string"
+  ) {
+    const component = presentation.component;
+    parts.push(
+      `<div class="presentation-component" data-presenter="${
+        escapeHtml(component.presenter.slice(0, 64))
+      }" data-plugin-id="${
+        escapeHtml(String(presentation.pluginId ?? "").slice(0, 128))
+      }" data-comm-id="${
+        escapeHtml(String(component.commId ?? "").slice(0, 128))
+      }" data-readonly="${tool.readOnly === true ? "true" : "false"}">${
+        tool.readOnly === true
+          ? `<div class="note presentation-readonly">${escapeHtml(t(messages.collapsed))}</div>`
+          : `<div class="note presentation-interactive">${escapeHtml(t(messages.expand))}</div>`
+      }</div>`,
+    );
+  }
+  return `<div class="presentation">${parts.join("")}</div>`;
+}
+
 /** One tool row of a timeline (parent or subagent): status mark, name,
  * argument/duration detail, and the colorized diff body. All fields are
  * escaped — tool arguments are untrusted model output. */
-function toolLi(tool, t) {
+function toolLi(tool, t, markdownToHtml = plainMarkdown) {
   const diff = tool && typeof tool.diff === "object" && tool.diff !== null ? tool.diff : null;
   const detail = [
     typeof tool.argsSummary === "string" && tool.argsSummary.length > 0
@@ -176,33 +329,37 @@ function toolLi(tool, t) {
       ? `<span class="detail">${escapeHtml(formatDuration(tool.durationMs))}</span>`
       : "",
   ].filter((part) => part !== "").join(" · ");
-  return `<li class="${escapeHtml(tool.status)}">${escapeHtml(tool.tool)}${
-    detail === "" ? "" : ` · ${detail}`
-  }${
+  const raw = [
     tool.arguments !== undefined
       ? `<div class="detail-label">${escapeHtml(t(messages.arguments))}</div><pre class="json">${
         escapeHtml(JSON.stringify(tool.arguments, null, 2))
       }</pre>`
-      : ""
-  }${
+      : "",
     tool.progress
       ? `<div class="detail-label">${escapeHtml(t(messages.progress))}</div><pre class="original">${
         escapeHtml(tool.progress)
       }</pre>`
-      : ""
-  }${
+      : "",
     tool.result !== undefined
       ? `<div class="detail-label">${escapeHtml(t(messages.result))}</div><pre class="json">${
         escapeHtml(JSON.stringify(tool.result, null, 2))
       }</pre>`
-      : ""
-  }${
+      : "",
     typeof tool.note === "string" && tool.note.length > 0
       ? `<div class="detail-label">${escapeHtml(t(messages.toolNote))}</div><div class="note">${
         escapeHtml(tool.note)
       }</div>`
-      : ""
-  }${diff !== null ? diffHtml(diff, t) : ""}${
+      : "",
+  ].join("");
+  const presentation = presentationHtml(tool, t, markdownToHtml);
+  const rawDetails = raw === ""
+    ? ""
+    : `<details class="tool-raw"><summary>${escapeHtml(t(messages.arguments))} / ${
+      escapeHtml(t(messages.result))
+    }</summary>${raw}</details>`;
+  return `<li class="${escapeHtml(tool.status)}">${escapeHtml(tool.tool)}${
+    detail === "" ? "" : ` · ${detail}`
+  }${presentation}${diff !== null ? diffHtml(diff, t) : ""}${rawDetails}${
     tool.detailsTruncated ? `<div class="note">${escapeHtml(t(messages.toolTruncated))}</div>` : ""
   }</li>`;
 }
@@ -222,8 +379,8 @@ function reasoningHtml(summaries, t) {
   ) + note;
 }
 
-function toolListHtml(tools, t) {
-  return `<ul class="tools">${tools.map((tool) => toolLi(tool, t)).join("")}</ul>`;
+function toolListHtml(tools, t, markdownToHtml = plainMarkdown) {
+  return `<ul class="tools">${tools.map((tool) => toolLi(tool, t, markdownToHtml)).join("")}</ul>`;
 }
 
 function continuationsHtml(continuations, t) {
@@ -268,7 +425,7 @@ function subagentsHtml(
   const sections = subagents.map((child, index) => {
     const body = [reasoningHtml(child.reasoning, t)];
     if (Array.isArray(child.tools) && child.tools.length > 0) {
-      body.push(toolListHtml(child.tools, t));
+      body.push(toolListHtml(child.tools, t, markdownToHtml));
     }
     if (typeof child.text === "string" && child.text.length > 0) {
       body.push(`<div class="text">${markdownToHtml(child.text)}</div>`);
@@ -300,7 +457,7 @@ function renderExpanded(turn, markdownToHtml = plainMarkdown, t = formatOutputMe
     const reasoning = reasoningHtml(turn.reasoning, t);
     if (reasoning) parts.push(reasoning);
     if (Array.isArray(turn.tools) && turn.tools.length > 0) {
-      parts.push(toolListHtml(turn.tools, t));
+      parts.push(toolListHtml(turn.tools, t, markdownToHtml));
     }
     if (Array.isArray(turn.subagents) && turn.subagents.length > 0) {
       parts.push(subagentsHtml(turn.subagents, turn.subagentsOverflow === true, markdownToHtml, t));
@@ -356,7 +513,7 @@ function timelineHtml(turn, markdownToHtml, t) {
         t,
       );
     } else if (entry.kind === "tool" && turn.tools?.[entry.index]) {
-      body = toolListHtml([turn.tools[entry.index]], t);
+      body = toolListHtml([turn.tools[entry.index]], t, markdownToHtml);
     } else if (entry.kind === "subagent" && turn.subagents?.[entry.index]) {
       body = subagentsHtml([turn.subagents[entry.index]], false, markdownToHtml, t);
     }
@@ -485,9 +642,16 @@ function render(turn, markdownToHtml = plainMarkdown, t = formatOutputMessage) {
       }
     } else if (entry.kind === "tool" && turn.tools?.[entry.index]) {
       const tool = turn.tools[entry.index];
+      const presentation = toolPresentationRecord(tool);
+      const summary = typeof presentation?.summary === "string" && presentation.summary.length > 0
+        ? presentation.summary
+        : tool.tool;
+      const badge = presentation?.badge && typeof presentation.badge.label === "string"
+        ? ` · ${presentation.badge.label}`
+        : "";
       title = `${
         tool.status === "running" ? "⏳" : tool.status === "error" ? "❌" : "✅"
-      } ${tool.tool}`;
+      } ${summary}${badge}`;
       preview = [
         toolPreview(tool),
         typeof tool.durationMs === "number" ? formatDuration(tool.durationMs) : "",

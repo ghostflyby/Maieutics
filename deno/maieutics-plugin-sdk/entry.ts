@@ -31,7 +31,7 @@ export {
 
 // —— Model-callable tools (schema + handler in one declaration) ——
 
-export { defineTool, schema, ToolError } from "./tools.ts";
+export { defineTool, schema, ToolError, toolResult } from "./tools.ts";
 
 // —— Scriptable model providers (Tier 2) and dynamic provider auth ——
 
@@ -245,7 +245,36 @@ export type {
   WorkspaceText,
 } from "./mod.ts";
 
-export type { InferShape, Tool, ToolCallContext, ToolOptions, ToolSchema } from "./tools.ts";
+export type {
+  InferShape,
+  Tool,
+  ToolCallContext,
+  ToolOptions,
+  ToolResult,
+  ToolSchema,
+} from "./tools.ts";
+export type {
+  ArtifactPresenter,
+  ArtifactPresenterFunction,
+  ArtifactPresenterFunctionInput,
+  ArtifactPresenterInput,
+  ArtifactPresenterObject,
+  ArtifactPresenterObjectInput,
+  ArtifactPresenterRequest,
+  ArtifactPresenterResult,
+  ToolComponentReference,
+  ToolInlinePresentation,
+  ToolPresentationBadge,
+  ToolPresentationBadgeTone,
+  ToolPresentationBlock,
+  ToolPresenter,
+  ToolPresenterFunction,
+  ToolPresenterFunctionInput,
+  ToolPresenterInput,
+  ToolPresenterObject,
+  ToolPresenterObjectInput,
+  ToolPresenterRequest,
+} from "./mod.ts";
 export type { ToolAnnotations } from "./tools.ts";
 export type {
   ToolCallRequest,

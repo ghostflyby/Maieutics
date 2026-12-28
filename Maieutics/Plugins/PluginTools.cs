@@ -339,13 +339,26 @@ internal static partial class PluginToolProtocol
     /// <see cref="AgentToolException"/>. The Agent owns envelope construction: returning a
     /// pre-built envelope here would double-wrap it. A malformed response is a
     /// <c>tool_failed</c> failure — a plugin bug must not abort the turn.</summary>
+    internal const int MaximumPresentationBytes = 131_072;
+    internal const int MaximumPresentationSummaryCharacters = 200;
+    internal const int MaximumPresentationBlocks = 32;
+
     internal static bool TryReadCallResponse(
         JsonElement? value,
         out JsonElement? result,
         out string code,
-        out string message)
+        out string message) =>
+        TryReadCallResponse(value, out result, out code, out message, out _);
+
+    internal static bool TryReadCallResponse(
+        JsonElement? value,
+        out JsonElement? result,
+        out string code,
+        out string message,
+        out JsonElement? presentation)
     {
         result = null;
+        presentation = null;
         code = "tool_failed";
         message = "The plugin tool returned a malformed response.";
         if (value is not { ValueKind: JsonValueKind.Object } payload)
@@ -360,6 +373,8 @@ internal static partial class PluginToolProtocol
             result = payload.TryGetProperty("value", out var valueElement)
                 ? valueElement.Clone()
                 : null;
+            if (payload.TryGetProperty("presentation", out var presentationElement))
+                presentation = NormalizePresentation(presentationElement);
             code = string.Empty;
             message = string.Empty;
             return true;
@@ -384,6 +399,120 @@ internal static partial class PluginToolProtocol
 
         message = "The plugin tool returned an unknown outcome.";
         return false;
+    }
+
+    internal static JsonElement WithPluginIdentity(JsonElement presentation, string pluginId)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(presentation.GetRawText())!.AsObject();
+        if (!node.ContainsKey("pluginId")) node["pluginId"] = pluginId;
+        using var document = JsonDocument.Parse(node.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    /// <summary>Validates the optional bounded presentation envelope and strips invalid
+    /// blocks or component references without changing the model-visible result.</summary>
+    internal static JsonElement? NormalizePresentation(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return null;
+        if (Encoding.UTF8.GetByteCount(value.GetRawText()) > MaximumPresentationBytes) return null;
+        var builder = new System.Text.Json.Nodes.JsonObject();
+        if (value.TryGetProperty("summary", out var summary))
+        {
+            if (summary.ValueKind != JsonValueKind.String) return null;
+            var text = summary.GetString() ?? string.Empty;
+            if (text.Length > 0)
+                builder["summary"] = text.Length <= MaximumPresentationSummaryCharacters
+                    ? text
+                    : text[..(MaximumPresentationSummaryCharacters - 1)] + "…";
+        }
+        if (value.TryGetProperty("badge", out var badge))
+        {
+            if (badge.ValueKind != JsonValueKind.Object ||
+                !badge.TryGetProperty("label", out var label) ||
+                label.ValueKind != JsonValueKind.String ||
+                label.GetString() is not { } labelText ||
+                labelText.Length is 0 or > 64 ||
+                !badge.TryGetProperty("tone", out var tone) ||
+                tone.ValueKind != JsonValueKind.String ||
+                tone.GetString() is not ("neutral" or "info" or "success" or "warning" or "error"))
+                return null;
+            builder["badge"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["label"] = labelText,
+                ["tone"] = tone.GetString()
+            };
+        }
+        if (value.TryGetProperty("blocks", out var blocks))
+        {
+            if (blocks.ValueKind != JsonValueKind.Array ||
+                blocks.GetArrayLength() > MaximumPresentationBlocks) return null;
+            var copy = new System.Text.Json.Nodes.JsonArray();
+            foreach (var block in blocks.EnumerateArray())
+            {
+                if (!IsValidBlock(block)) return null;
+                copy.Add(System.Text.Json.Nodes.JsonNode.Parse(block.GetRawText()));
+            }
+            builder["blocks"] = copy;
+        }
+        if (value.TryGetProperty("display", out var display))
+        {
+            if (display.ValueKind != JsonValueKind.Object) return null;
+            builder["display"] = System.Text.Json.Nodes.JsonNode.Parse(display.GetRawText());
+        }
+        if (value.TryGetProperty("component", out var component) &&
+            component.ValueKind == JsonValueKind.Object &&
+            component.TryGetProperty("presenter", out var presenter) &&
+            presenter.ValueKind == JsonValueKind.String &&
+            presenter.GetString() is { } presenterName &&
+            presenterName.Length is 1 and <= 64 &&
+            component.TryGetProperty("props", out var props) &&
+            props.ValueKind == JsonValueKind.Object)
+        {
+            var normalized = new System.Text.Json.Nodes.JsonObject
+            {
+                ["presenter"] = presenterName,
+                ["props"] = System.Text.Json.Nodes.JsonNode.Parse(props.GetRawText())
+            };
+            if (component.TryGetProperty("commId", out var commId) &&
+                commId.ValueKind == JsonValueKind.String &&
+                commId.GetString() is { } commText &&
+                commText.Length is 1 and <= 128)
+                normalized["commId"] = commText;
+            builder["component"] = normalized;
+        }
+        using var document = JsonDocument.Parse(builder.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    private static bool IsValidBlock(JsonElement block)
+    {
+        if (block.ValueKind != JsonValueKind.Object ||
+            !block.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String)
+            return false;
+        switch (kind.GetString())
+        {
+            case "markdown":
+                return block.TryGetProperty("text", out var markdown) && markdown.ValueKind == JsonValueKind.String;
+            case "keyValue":
+                return block.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array &&
+                    items.EnumerateArray().All(item => item.ValueKind == JsonValueKind.Object &&
+                        item.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String &&
+                        item.TryGetProperty("value", out var itemValue) && itemValue.ValueKind == JsonValueKind.String);
+            case "table":
+                return block.TryGetProperty("columns", out var columns) && columns.ValueKind == JsonValueKind.Array &&
+                    columns.EnumerateArray().All(column => column.ValueKind == JsonValueKind.String) &&
+                    block.TryGetProperty("rows", out var rows) && rows.ValueKind == JsonValueKind.Array &&
+                    rows.EnumerateArray().All(row => row.ValueKind == JsonValueKind.Array &&
+                        row.EnumerateArray().All(cell => cell.ValueKind == JsonValueKind.String));
+            case "diff":
+                return block.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String &&
+                    block.TryGetProperty("unified", out var unified) && unified.ValueKind == JsonValueKind.String;
+            case "code":
+                return block.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&
+                    (!block.TryGetProperty("language", out var language) || language.ValueKind is JsonValueKind.String or JsonValueKind.Null);
+            default:
+                return false;
+        }
     }
 }
 
@@ -534,8 +663,11 @@ internal sealed class PluginToolAIFunction(
 
         // The Agent wraps the returned value as {"status":"ok","value":...}; returning an
         // envelope here would double-wrap it.
-        if (!PluginToolProtocol.TryReadCallResponse(outcome.Value, out var result, out var code, out var message))
+        if (!PluginToolProtocol.TryReadCallResponse(
+                outcome.Value, out var result, out var code, out var message, out var presentation))
             throw new AgentToolException(code, message);
+        if (presentation is { } snapshot)
+            context.ToolPresentation = PluginToolProtocol.WithPluginIdentity(snapshot, definition.PluginId);
 
         return result;
     }
@@ -658,6 +790,26 @@ internal sealed class PluginToolCoordinator(
                 .ThenBy(static definition => definition.ExportName, StringComparer.Ordinal)
                 .Select(definition => (AIFunction)new PluginToolAIFunction(definition, _invoke))
                 .ToArray();
+        }
+    }
+
+    internal bool IsOwnTool(string pluginId, string toolName)
+    {
+        lock (_gate)
+        {
+            return _definitions.Values.Any(definition =>
+                string.Equals(definition.PluginId, pluginId, StringComparison.Ordinal) &&
+                string.Equals(definition.Name, toolName, StringComparison.Ordinal));
+        }
+    }
+
+    internal bool HasOwnToolMatching(string pluginId, IReadOnlyList<string> patterns)
+    {
+        lock (_gate)
+        {
+            return _definitions.Values.Any(definition =>
+                string.Equals(definition.PluginId, pluginId, StringComparison.Ordinal) &&
+                patterns.Any(pattern => PluginHostManager.MatchesToolPattern(pattern, definition.Name)));
         }
     }
 

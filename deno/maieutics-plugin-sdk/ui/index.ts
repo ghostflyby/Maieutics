@@ -1,5 +1,21 @@
 /** Declarative forms. Vue components live in the shared browser output client. */
 import { readonly, type Ref, shallowRef } from "../vue_reactivity.ts";
+export {
+  computed,
+  getCurrentScope,
+  isRef,
+  markRaw,
+  onScopeDispose,
+  reactive,
+  readonly,
+  ref,
+  shallowReactive,
+  shallowRef,
+  toRaw,
+  unref,
+  watch,
+} from "../vue_reactivity.ts";
+export type { ComputedRef, Ref, ShallowRef, WatchHandle } from "../vue_reactivity.ts";
 import { type FormDef, type FormHandlers, type FormState, formState } from "./form.ts";
 export * from "./form.ts";
 

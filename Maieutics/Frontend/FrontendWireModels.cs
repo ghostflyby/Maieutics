@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Agent;
 
 namespace Maieutics.Frontend;
 
@@ -141,7 +142,9 @@ internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, str
     FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins,
     FrontendSandboxStatus? Sandbox = null, FrontendPromptOrchestration? Prompts = null,
     FrontendSubagentProfile[]? SubagentProfiles = null,
-    FrontendPluginRecommendation[]? PluginRecommendations = null);
+    FrontendPluginRecommendation[]? PluginRecommendations = null,
+    int ToolPresenters = 0,
+    int ArtifactPresenters = 0);
 
 internal sealed record FrontendSubagentProfile(
     string Name,
@@ -379,7 +382,8 @@ internal sealed record FrontendViewEntry(string Id, int Ordinal, string Interact
     [property: JsonPropertyName("truncated")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     bool Truncated = false,
-    FrontendFetchDiagnostics? Fetch = null);
+    FrontendFetchDiagnostics? Fetch = null,
+    FrontendViewToolPresentation? Presentation = null);
 
 internal sealed record FrontendFetchDiagnostics(
     string ContentType, bool Truncated, bool BodyTruncated, bool ContentTruncated);
@@ -428,9 +432,32 @@ internal sealed record FrontendViewContent(string EntryId, string Revision, stri
 /// <summary>Host-selected rendering lane; source text remains in the containing content record.</summary>
 internal sealed record FrontendViewPresentation(int Version, string Kind, JsonElement? Value = null);
 
+/// <summary>One status badge rendered on an inline tool presentation.</summary>
+internal sealed record FrontendViewBadge(
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("tone")] string Tone);
+
+/// <summary>A sandboxed component presenter reference carried by an inline presentation.</summary>
+internal sealed record FrontendViewComponentRef(
+    [property: JsonPropertyName("presenter")] string Presenter,
+    [property: JsonPropertyName("props")] JsonElement Props,
+    [property: JsonPropertyName("commId")] string? CommId = null);
+
+/// <summary>Bounded static inline presentation attached to a tool row.</summary>
+internal sealed record FrontendViewToolPresentation(
+    [property: JsonPropertyName("version")] int Version,
+    [property: JsonPropertyName("summary")] string? Summary = null,
+    [property: JsonPropertyName("badge")] FrontendViewBadge? Badge = null,
+    [property: JsonPropertyName("blocks")] JsonElement? Blocks = null,
+    [property: JsonPropertyName("displayBundle")] JsonElement? DisplayBundle = null,
+    [property: JsonPropertyName("component")] FrontendViewComponentRef? Component = null,
+    [property: JsonPropertyName("pluginId")] string? PluginId = null,
+    [property: JsonPropertyName("maxHeightPx")] int? MaxHeightPx = null);
+
 /// <summary>Structured tool activity, shared across revisions without flattening arguments or results.</summary>
 internal sealed record FrontendViewTool(string CallId, string Tool, string Status, JsonElement? Arguments = null,
-    JsonElement? Result = null, string? Progress = null, string? Note = null);
+    JsonElement? Result = null, string? Progress = null, string? Note = null,
+    FrontendViewToolPresentation? Presentation = null);
 
 /// <summary>Structured live and replayed verification-continuation metadata for localized display.</summary>
 internal sealed record FrontendContinuationPresentation(int Attempt, int MaxContinuations,
@@ -468,7 +495,12 @@ internal sealed record FrontendViewFrame(string Type, FrontendViewPage? Page = n
 internal sealed record FrontendRenderingCapability(int Version, int? TemplateVersion = null, int? VueVersion = null, int? AssistantVersion = null, int? ProgressiveVersion = null);
 
 /// <summary>A stateless display request; it does not submit a turn or change canonical history.</summary>
-internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null, string? ActorPluginId = null, string? ActorGrant = null, string? ActorRenderId = null, string? ActorWorkspaceRoot = null);
+internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null, string? ActorPluginId = null, string? ActorGrant = null, string? ActorRenderId = null, string? ActorWorkspaceRoot = null, string? SessionId = null, string? InteractionId = null, string? MessageId = null, string? Theme = null, FrontendArtifactPlaceholder[]? Artifacts = null);
+
+/// <summary>One kernel-sanitized artifact fragment substituted for a matching fenced block.</summary>
+internal sealed record FrontendArtifactPlaceholder(
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("html")] string Html);
 
 /// <summary>Batched Markdown-to-visible-text projection for committed history search.</summary>
 internal sealed record FrontendMarkdownProjectionRequest(int Version, string[] Sources);
@@ -966,7 +998,10 @@ internal sealed record FrontendTranscriptTurn(
     FrontendStructuredInput? AuthoredInput = null,
     bool Summary = false,
     FrontendUsage? Usage = null,
-    FrontendSummaryCoverage? SummaryCoverage = null);
+    FrontendSummaryCoverage? SummaryCoverage = null)
+{
+    internal IReadOnlyList<AgentToolPresentation> ToolPresentations { get; init; } = [];
+}
 
 /// <summary>The authoritative committed history of one session.</summary>
 internal sealed record FrontendTranscript(
@@ -1049,6 +1084,10 @@ internal sealed record FrontendEventFrame(
     internal bool SupportsImageDelivery { get; init; }
     internal int? TranscriptIndex { get; init; }
     internal string? TranscriptCallId { get; init; }
+    [property: JsonPropertyName("transcriptCallId")]
+    public string? WireTranscriptCallId { get; init; }
+    [property: JsonPropertyName("presentation")]
+    public FrontendViewToolPresentation? Presentation { get; init; }
 }
 
 internal sealed record FrontendImageAttachment(string Sha256, long Size, string MediaType, string Href, string? Uri);

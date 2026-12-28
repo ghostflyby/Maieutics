@@ -380,7 +380,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(14, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(15, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Theory]

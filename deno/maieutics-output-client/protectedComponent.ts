@@ -20,10 +20,12 @@ import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
 
 /** Only the host selects a plugin mount and the context shared with it. */
 export interface ComponentGrant {
-  readonly http: PluginHttpClient;
+  readonly http?: PluginHttpClient;
   readonly sessionId?: string;
   readonly theme?: "light" | "dark" | "high-contrast";
   readonly actor?: ComponentActorAccess;
+  readonly context?: Readonly<Record<string, unknown>>;
+  readonly emitAction?: (actionName: string, payload: unknown) => Promise<unknown>;
 }
 
 /** Host-issued actor lookup scope for one plugin component mount. Arguments and results
@@ -412,6 +414,19 @@ export class ProtectedComponents {
             fail();
             return;
           }
+          if (value.type === "action") {
+            if (
+              typeof value.actionName !== "string" || value.actionName.length === 0 ||
+              value.actionName.length > 64
+            ) throw new Error("component_action_policy");
+            if (grant?.emitAction !== undefined) {
+              void grant.emitAction(value.actionName, value.payload).catch((error) => {
+                if (!joined.aborted) fail();
+                return error;
+              });
+            }
+            return;
+          }
           if (value.type === "dom") {
             if (
               !Array.isArray(value.commands) || value.commands.length > 1024 ||
@@ -528,7 +543,11 @@ export class ProtectedComponents {
           type: "mount",
           code,
           setupKey: progressive?.setupKey,
-          context: grant && { sessionId: grant.sessionId, theme: grant.theme },
+          context: grant && {
+            ...(grant.context ?? {}),
+            ...(grant.sessionId === undefined ? {} : { sessionId: grant.sessionId }),
+            ...(grant.theme === undefined ? {} : { theme: grant.theme }),
+          },
           ...(channel === undefined ? {} : { actorPort: channel.port2 }),
         },
         channel === undefined ? undefined : [channel.port2],

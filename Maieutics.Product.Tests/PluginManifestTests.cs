@@ -756,7 +756,7 @@ public sealed class PluginManifestTests
             $"{SessionTitleContributionKind.ExtensionKind}, {InstructionSurfaceContributionKind.ExtensionKind}, " +
             $"{ExternalHookCommandContributionKind.ExtensionKind}, " +
             $"{ModelProviderContributionKind.Instance.KindName}, {SubagentProfileContributionKind.ExtensionKind}, " +
-            "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile",
+            "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile, ToolPresenter, ArtifactPresenter",
             diagnostic);
         Assert.DoesNotContain("recommended", diagnostic);
 
@@ -770,7 +770,7 @@ public sealed class PluginManifestTests
             $"{SessionTitleContributionKind.ExtensionKind}, {InstructionSurfaceContributionKind.ExtensionKind}, " +
             $"{ExternalHookCommandContributionKind.ExtensionKind}, " +
             $"{ModelProviderContributionKind.Instance.KindName}, {SubagentProfileContributionKind.ExtensionKind}, " +
-            "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile).",
+            "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile, ToolPresenter, ArtifactPresenter).",
             diagnostic);
     }
 

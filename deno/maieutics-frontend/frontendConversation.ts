@@ -1,3 +1,47 @@
+export interface ToolPresentationBadge {
+  readonly label: string;
+  readonly tone: "neutral" | "info" | "success" | "warning" | "error";
+}
+export type ToolPresentationBlock =
+  | { readonly kind: "markdown"; readonly text: string }
+  | {
+    readonly kind: "keyValue";
+    readonly items: readonly { readonly key: string; readonly value: string }[];
+  }
+  | {
+    readonly kind: "table";
+    readonly columns: readonly string[];
+    readonly rows: readonly (readonly string[])[];
+    readonly truncated?: boolean;
+  }
+  | {
+    readonly kind: "diff";
+    readonly path: string;
+    readonly unified: string;
+    readonly truncated?: boolean;
+  }
+  | {
+    readonly kind: "code";
+    readonly language?: string;
+    readonly code: string;
+    readonly truncated?: boolean;
+  };
+export interface ToolComponentRef {
+  readonly presenter: string;
+  readonly props: Readonly<Record<string, unknown>>;
+  readonly commId?: string;
+}
+export interface ToolPresentation {
+  readonly version: 1;
+  readonly summary?: string;
+  readonly badge?: ToolPresentationBadge;
+  readonly blocks?: readonly ToolPresentationBlock[];
+  readonly displayBundle?: Readonly<Record<string, unknown>>;
+  readonly display?: Readonly<Record<string, unknown>>;
+  readonly component?: ToolComponentRef;
+  readonly pluginId?: string;
+  readonly maxHeightPx?: number;
+}
 /** Conversation projection wire v1. This contract contains no Vue or VS Code objects. */
 export interface ViewEntry {
   id: string;
@@ -24,6 +68,8 @@ export interface ViewEntry {
   /** The completed turn's usage, attached once the run settles. */
   usage?: import("./frontendProtocol.ts").UsageSummary;
   fetch?: FetchDiagnostics;
+  /** Optional inline tool presenter snapshot carried on tool rows. */
+  presentation?: ToolPresentation;
 }
 
 export interface FetchDiagnostics {

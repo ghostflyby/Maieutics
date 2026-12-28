@@ -708,6 +708,9 @@ export class ConversationPanel {
       },
       page: (offset, limit, signal) => this.run("page", { offset, limit }, signal),
       content: (id, revision, signal) => this.run("content", { id, revision }, signal),
+      presenterComponent: (pluginId, presenterName, signal) =>
+        this.run("presenterComponent", { pluginId, presenterName }, signal),
+      pluginAction: (request, signal) => this.run("pluginAction", { request }, signal),
       submit: (input, signal) => this.run("submit", { input }, signal),
       cancel: (runId, signal) => this.run("cancel", runId === undefined ? {} : { runId }, signal),
       copy: (text) => this.run("copy", { text }),
@@ -927,6 +930,40 @@ export class ConversationPanel {
         this.sessionId,
         id,
         params.body as import("../maieutics-frontend/frontendProtocol.ts").PluginViewRequest,
+        signal,
+      );
+    }
+    if (request.method === "presenterComponent") {
+      const pluginId = text(params.pluginId, 128);
+      const presenterName = text(params.presenterName, 64);
+      if (!pluginId || !/^[a-z][a-z0-9-]{0,63}$/.test(presenterName)) {
+        throw new Error("invalid_presenter");
+      }
+      return await client.presenterComponent(pluginId, presenterName, signal);
+    }
+    if (request.method === "pluginAction") {
+      const raw = params.request as Record<string, unknown> | undefined;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("invalid_plugin_action");
+      }
+      const pluginId = text(raw.pluginId, 128);
+      const presenterName = text(raw.presenterName, 64);
+      const actionName = text(raw.actionName, 64);
+      if (!pluginId || !/^[a-z][a-z0-9-]{0,63}$/.test(presenterName) || !actionName) {
+        throw new Error("invalid_plugin_action");
+      }
+      return await client.pluginAction(
+        this.sessionId,
+        {
+          pluginId,
+          presenterName,
+          actionName,
+          payload: raw.payload ?? null,
+          ...(typeof raw.commId === "string" ? { commId: raw.commId } : {}),
+          ...(typeof raw.transcriptCallId === "string"
+            ? { transcriptCallId: raw.transcriptCallId }
+            : {}),
+        },
         signal,
       );
     }

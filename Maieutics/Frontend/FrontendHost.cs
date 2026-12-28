@@ -57,6 +57,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private readonly IdeRequestRegistry? _ideRequests;
     private readonly FrontendIdeSockets? _ideSockets;
     private readonly FrontendOutputRenderer? _outputRenderer;
+    private readonly FrontendPluginActionDispatcher? _pluginActions;
+    private FrontendPresenterComponentCache? _componentCache;
     private readonly AgentRequestRegistry? _inputRequests;
     private readonly FrontendManagement? _management;
     private readonly TaskResourceProvider? _taskResources;
@@ -89,7 +91,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         PluginHostManager pluginHosts,
         ChatGptAuthService chatGptAuth,
         ProviderConfigurationService providerConfig,
-        AgentObjectStoreSlot objectStore)
+        AgentObjectStoreSlot objectStore,
+        FrontendPluginActionDispatcher pluginActions,
+        FrontendPresenterComponentCache componentCache)
         : this(
             options,
             service,
@@ -114,7 +118,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             pluginHosts,
             chatGptAuth,
             providerConfig,
-            testing: false)
+            testing: false,
+            pluginActions: pluginActions,
+            componentCache: componentCache)
     {
         _workspaces = workspaces;
     }
@@ -140,7 +146,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         TerminalRegistry? terminals = null,
         PluginHostManager? pluginHosts = null,
         ChatGptAuthService? chatGptAuth = null,
-        ProviderConfigurationService? providerConfig = null) =>
+        ProviderConfigurationService? providerConfig = null,
+        FrontendPluginActionDispatcher? pluginActions = null,
+        FrontendPresenterComponentCache? componentCache = null) =>
         new(
             options,
             service,
@@ -163,7 +171,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             pluginHosts,
             chatGptAuth,
             providerConfig,
-            testing: true);
+            testing: true,
+            pluginActions: pluginActions,
+            componentCache: componentCache);
 
     private FrontendHost(
         FrontendOptions options,
@@ -187,7 +197,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         PluginHostManager? pluginHosts,
         ChatGptAuthService? chatGptAuth,
         ProviderConfigurationService? providerConfig,
-        bool testing)
+        bool testing,
+        FrontendPluginActionDispatcher? pluginActions = null,
+        FrontendPresenterComponentCache? componentCache = null)
     {
         _ = testing;
         _service = service;
@@ -199,6 +211,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _inputRequests = inputRequests;
         _management = management;
         _pluginHosts = pluginHosts;
+        _pluginActions = pluginActions;
+        _componentCache = componentCache ?? (outputRenderer is null ? null : new FrontendPresenterComponentCache(outputRenderer));
         _taskResources = taskResources;
         _terminals = terminals;
         _chatGptAuth = chatGptAuth;
@@ -592,6 +606,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             HandlePluginSsrFragmentRender);
         frontend.MapPost("/v1/plugins/{pluginId}/actor-calls", HandlePluginActorCall);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugins/{pluginId}/views", HandlePluginView);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/plugin-actions", HandlePluginAction);
+        frontend.MapPost("/v1/sessions/{sessionId}/plugin-actions", HandlePluginAction);
+        frontend.MapGet("/v1/plugins/{pluginId}/presenters/{presenterName}/component", HandlePresenterComponent);
         endpoints.MapMethods("/plugin-ui/{pluginId}/{**path}", ["GET", "HEAD"], HandlePluginUi)
             .WithMetadata(new PluginUiRoute());
         frontend.MapMethods("/v1/plugins/{pluginId}/ui/{**path}",
@@ -789,6 +806,44 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 FrontendPluginJsonContext.Default.FrontendPluginSettingsResponse);
         }).ConfigureAwait(false);
     }
+
+    private Task HandlePluginAction(HttpContext context, string sessionId) => GuardAsync(context, async () =>
+    {
+        var request = await ReadJsonAsync(context,
+            FrontendPluginActionJsonContext.Default.FrontendPluginActionRequest);
+        if (request is null) return Results.Empty;
+        if (_pluginActions is null)
+            throw new FrontendFailureException("plugin_actions_unavailable", "Plugin presenter actions are unavailable.");
+        var result = await _pluginActions.DispatchAsync(sessionId, request, context.RequestAborted)
+            .ConfigureAwait(false);
+        return Results.Json(result, FrontendPluginActionJsonContext.Default.FrontendPluginActionResult);
+    });
+
+    private Task HandlePresenterComponent(HttpContext context, string pluginId, string presenterName) =>
+        GuardAsync(context, async () =>
+        {
+            if (_pluginHosts is null || _outputRenderer is null ||
+                string.IsNullOrWhiteSpace(pluginId) || pluginId.Length > 128 ||
+                string.IsNullOrWhiteSpace(presenterName) || presenterName.Length > 64)
+                return Results.NotFound();
+            var workspaceRoot = ResolveQueryWorkspaceRoot(context);
+            string? componentName = _pluginHosts.ForWorkspace(workspaceRoot).SnapshotToolPresenters()
+                .FirstOrDefault(item => item.PluginId == pluginId && item.Presenter.Name == presenterName)
+                is { Presenter.Component: { } declared } ? declared : null;
+            if (componentName is null)
+            {
+                var artifact = _pluginHosts.ForWorkspace(workspaceRoot).SnapshotArtifactPresenters()
+                    .FirstOrDefault(item => item.PluginId == pluginId && item.Presenter.Name == presenterName);
+                if (artifact is { Presenter.Mode: "component" }) componentName = artifact.Presenter.Name;
+            }
+            if (componentName is null) return Results.NotFound();
+            var source = await _pluginHosts.ForWorkspace(workspaceRoot)
+                .GetComponentSourceAsync(pluginId, componentName, context.RequestAborted).ConfigureAwait(false);
+            if (source is null) return Results.NotFound();
+            var compiled = await _componentCache!.CompileAsync(source, context.RequestAborted).ConfigureAwait(false);
+            if (compiled is null) return Results.NotFound();
+            return Results.Json(compiled, FrontendPresentationJsonContext.Default.FrontendCompiledPresenterComponent);
+        });
 
     private Task HandlePluginSsrFragment(
         HttpContext context,

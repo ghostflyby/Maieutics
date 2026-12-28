@@ -64,6 +64,8 @@ public sealed class AgentToolContext
 
     internal IReadOnlyList<AgentObjectDescriptor> Images => _images;
 
+    internal JsonElement? ToolPresentation { get; set; }
+
     internal void AttachImage(AgentObjectDescriptor image)
     {
         if (_images.Count < AgentMedia.MaximumImages && _images.All(existing => existing.Sha256 != image.Sha256))
@@ -274,6 +276,12 @@ public sealed record AgentToolFinished : AgentEvent
     public string? Note { get; init; }
 
     internal bool SupportsImageDelivery { get; init; }
+
+    /// <summary>Gets the optional validated presentation snapshot for this call.</summary>
+    internal JsonElement? Presentation { get; init; }
+
+    /// <summary>Gets the provider call identifier used by the canonical transcript.</summary>
+    internal string? TranscriptCallId { get; init; }
 }
 
 file static class AgentToolContent

@@ -55,7 +55,6 @@ Deno.test("watchPluginPageLease delays activation until active event is confirme
     pluginId: "demo-plugin",
     sessionId: "s1",
     workspaceRoot: "/ws/alpha",
-    fallbackUrl: validGrantUrl,
     expectedFingerprint: "fp-1",
     timeoutMs: 5_000,
     signal: lifetime.signal,
@@ -101,7 +100,6 @@ Deno.test("watchPluginPageLease rejects HTTP denials, init revocations, mismatch
       fetchLease: () => Promise.resolve(new Response(null, { status: 404 })),
       pluginId: "demo-plugin",
       sessionId: "s1",
-      fallbackUrl: validGrantUrl,
       signal: lifetime.signal,
       onActive: () => activeCalls++,
       onRevoked: (reason) => revoked.push(reason),
@@ -126,7 +124,6 @@ Deno.test("watchPluginPageLease rejects HTTP denials, init revocations, mismatch
         ),
       pluginId: "demo-plugin",
       sessionId: "s1",
-      fallbackUrl: validGrantUrl,
       signal: lifetime.signal,
       onActive: () => activeCalls++,
       onRevoked: (reason) => revoked.push(reason),
@@ -137,8 +134,34 @@ Deno.test("watchPluginPageLease rejects HTTP denials, init revocations, mismatch
     assertEquals(revoked, ["plugin_approval_revoked"]);
   }
 
-  // 3. Fingerprint / workspace mismatch
-  {
+  // 3. Fingerprint / workspace mismatch and missing required workspaceRoot or pageUrl
+  for (
+    const invalidPayload of [
+      {
+        pluginId: "demo-plugin",
+        workspaceRoot: "/ws/alpha",
+        fingerprint: "fp-stale",
+        pageUrl: validGrantUrl,
+      },
+      // Missing workspaceRoot when caller requested a workspace
+      {
+        pluginId: "demo-plugin",
+        fingerprint: "fp-expected",
+        pageUrl: validGrantUrl,
+      },
+      // Missing pageUrl
+      {
+        pluginId: "demo-plugin",
+        workspaceRoot: "/ws/alpha",
+        fingerprint: "fp-expected",
+      },
+      // Missing both workspaceRoot and pageUrl
+      {
+        pluginId: "demo-plugin",
+        fingerprint: "fp-expected",
+      },
+    ]
+  ) {
     const sse = createControlledSse();
     const lifetime = new AbortController();
     let activeCalls = 0;
@@ -154,18 +177,12 @@ Deno.test("watchPluginPageLease rejects HTTP denials, init revocations, mismatch
       pluginId: "demo-plugin",
       sessionId: "s1",
       workspaceRoot: "/ws/alpha",
-      fallbackUrl: validGrantUrl,
       expectedFingerprint: "fp-expected",
       signal: lifetime.signal,
       onActive: () => activeCalls++,
       onRevoked: (reason) => revoked.push(reason),
     });
-    await sse.send("active", {
-      pluginId: "demo-plugin",
-      workspaceRoot: "/ws/alpha",
-      fingerprint: "fp-stale",
-      pageUrl: validGrantUrl,
-    });
+    await sse.send("active", invalidPayload);
     await task;
     assertEquals(activeCalls, 0);
     assertEquals(revoked, ["plugin_lease_mismatch"]);
@@ -187,7 +204,6 @@ Deno.test("watchPluginPageLease rejects HTTP denials, init revocations, mismatch
         ),
       pluginId: "demo-plugin",
       sessionId: "s1",
-      fallbackUrl: validGrantUrl,
       timeoutMs: 30,
       signal: lifetime.signal,
       onActive: () => activeCalls++,

@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
+import { createComponentTrafficBudget } from "./componentTraffic.ts";
 import {
   channelToMessageEndpoint,
   COMPONENT_PEER_LIMITS,
@@ -350,7 +351,8 @@ export class ProtectedComponents {
       const channel = this.open();
       worker = channel;
       const actorLifetime = eventLifetime;
-      const serve = serveComponentFetch(grant?.http, actorLifetime.signal);
+      const traffic = createComponentTrafficBudget();
+      const serve = serveComponentFetch(grant?.http, actorLifetime.signal, traffic);
       const actorGrant = grant?.actor;
       channel.onerror = (event) => {
         event.preventDefault();

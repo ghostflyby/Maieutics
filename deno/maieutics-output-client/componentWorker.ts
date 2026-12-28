@@ -1,4 +1,5 @@
 import { componentFetch } from "./componentFetch.ts";
+import { createComponentTrafficBudget } from "./componentTraffic.ts";
 import {
   COMPONENT_PEER_LIMITS,
   type ComponentDomCommand,
@@ -31,6 +32,7 @@ const readonlyPresenterState = Vue.readonly(presenterState);
 let serial = 0, queued = false, commands: Command[] = [];
 let flushChain: Promise<void> = Promise.resolve();
 let hostActor: (Remote<ComponentHostRpc["host"]> & Disposable) | undefined;
+const connectionTraffic = createComponentTrafficBudget();
 let stateSubscription: AbortController | undefined;
 let app:
   | ReturnType<ReturnType<typeof Vue.createRenderer<RemoteNode, RemoteNode>>["createApp"]>
@@ -478,6 +480,7 @@ const workerApi: ComponentWorkerRpc["worker"] = {
           return componentFetch(
             (request, signal) => target.fetch(request, signal),
             owner.signal,
+            connectionTraffic,
           );
         },
         emitAction,

@@ -622,10 +622,9 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
         </ul>
         <PluginPageHost
           v-if="activePage"
-          :key="`${activePage.id}:${activePage.url}:${activePage.workspaceRoot ?? ''}:${activePage.fingerprint ?? ''}`"
+          :key="`${activePage.id}:${activePage.workspaceRoot ?? ''}:${activePage.fingerprint ?? ''}`"
           :plugin-id="activePage.id"
           :name="activePage.name"
-          :url="activePage.url"
           :session-id="sessionId"
           :workspace-root="activePage.workspaceRoot"
           :expected-fingerprint="activePage.fingerprint"

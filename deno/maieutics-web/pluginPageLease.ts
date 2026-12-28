@@ -12,7 +12,6 @@ export interface WatchPluginPageLeaseOptions {
   readonly pluginId: string;
   readonly sessionId: string;
   readonly workspaceRoot?: string;
-  readonly fallbackUrl?: string;
   readonly expectedFingerprint?: string;
   readonly timeoutMs?: number;
   readonly signal: AbortSignal;
@@ -67,19 +66,15 @@ function validateActivePayload(
       record.workspaceRoot.length > 0
     ? record.workspaceRoot
     : undefined;
-  if (
-    options.workspaceRoot !== undefined &&
-    serverWorkspace !== undefined &&
-    serverWorkspace !== options.workspaceRoot
-  ) {
+  if (options.workspaceRoot !== undefined && serverWorkspace !== options.workspaceRoot) {
     return undefined;
   }
-  const candidateUrl = typeof record.pageUrl === "string" ? record.pageUrl : options.fallbackUrl;
-  const validatedUrl = pluginPagePath(candidateUrl, options.pluginId);
+  if (typeof record.pageUrl !== "string") return undefined;
+  const validatedUrl = pluginPagePath(record.pageUrl, options.pluginId);
   if (!validatedUrl) return undefined;
   return {
     pluginId: options.pluginId,
-    workspaceRoot: serverWorkspace ?? options.workspaceRoot,
+    workspaceRoot: serverWorkspace,
     fingerprint: record.fingerprint,
     pageUrl: validatedUrl,
   };

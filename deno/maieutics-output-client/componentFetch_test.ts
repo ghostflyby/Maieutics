@@ -5,6 +5,7 @@ import {
   fromMessagePort,
 } from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
 import { componentFetch, serveComponentFetch } from "./componentFetch.ts";
+import { createComponentTrafficBudget } from "./componentTraffic.ts";
 import {
   COMPONENT_PEER_LIMITS,
   type ComponentFetchRequest,
@@ -316,4 +317,94 @@ Deno.test("createHostStateStream installs observer before first yield and cleans
   assertEquals(initial, { value: { theme: "light" }, done: false });
   await earlyIterator.return?.();
   assertEquals(earlyDisposed, true);
+});
+
+Deno.test("componentFetch handles concurrent bidirectional POST and response transfers on shared connection budget", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const lifetime = new AbortController();
+  const hostTraffic = createComponentTrafficBudget();
+  const workerTraffic = createComponentTrafficBudget();
+
+  const http: PluginHttpClient = {
+    async fetch(_path, init = {}) {
+      const body = init.body instanceof Uint8Array
+        ? init.body
+        : init.body
+        ? new Uint8Array(await new Response(init.body).arrayBuffer())
+        : new Uint8Array(0);
+      const echoed = new Uint8Array(body.byteLength);
+      for (let i = 0; i < body.byteLength; i++) echoed[i] = body[i] ^ 0x5a;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(echoed);
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    },
+    install() {},
+    dispose() {},
+  };
+
+  const hostTransport = fromMessagePort(port1, { peerLimits: COMPONENT_PEER_LIMITS });
+  const workerTransport = fromMessagePort(port2, { peerLimits: COMPONENT_PEER_LIMITS });
+  const hostConn = createActorConnection<Record<string, never>>(hostTransport, {
+    actors: { host: { fetch: serveComponentFetch(http, lifetime.signal, hostTraffic) } },
+    signal: lifetime.signal,
+  });
+  const workerConn = createActorConnection<FetchHostRpc>(workerTransport, {
+    signal: lifetime.signal,
+  });
+
+  try {
+    await Promise.all([hostConn.ready, workerConn.ready]);
+    const hostActor = workerConn.actor("host");
+
+    // Exercise the exact concurrent bidirectional matrix (2x8 MiB, 3x6 MiB, 4x4 MiB, 4x8 MiB),
+    // using distinct componentFetch instances sharing one connection-level workerTraffic budget
+    // just like multiple useFetch() calls inside a single component worker.
+    for (
+      const [concurrency, sizeMiB] of [
+        [2, 8],
+        [3, 6],
+        [4, 4],
+        [4, 8],
+      ] as const
+    ) {
+      const byteLength = sizeMiB * 1024 * 1024;
+      const results = await Promise.all(
+        Array.from({ length: concurrency }, async (_, index) => {
+          const fetchFn = componentFetch(
+            (req, sig) => hostActor.fetch(req, sig),
+            lifetime.signal,
+            workerTraffic,
+          );
+          const payload = new Uint8Array(byteLength);
+          const tag = (index + 1) & 0xff;
+          payload[0] = tag;
+          payload[byteLength - 1] = tag ^ 0x33;
+          const res = await fetchFn(`/echo-${concurrency}-${sizeMiB}-${index}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: payload,
+          });
+          assertEquals(res.status, 200);
+          const received = new Uint8Array(await res.arrayBuffer());
+          assertEquals(received.byteLength, byteLength);
+          assertEquals(received[0], tag ^ 0x5a);
+          assertEquals(received[byteLength - 1], (tag ^ 0x33) ^ 0x5a);
+          return received.byteLength;
+        }),
+      );
+      assertEquals(results.length, concurrency);
+    }
+  } finally {
+    lifetime.abort();
+    workerConn.close();
+    hostConn.close();
+    await Promise.allSettled([workerConn.completion, hostConn.completion]);
+  }
 });

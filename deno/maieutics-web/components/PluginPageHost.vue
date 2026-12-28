@@ -10,7 +10,6 @@ import { type ConfirmedPluginPageLease, watchPluginPageLease } from "../pluginPa
 const props = defineProps<{
   pluginId: string;
   name: string;
-  url: string;
   sessionId: string;
   workspaceRoot?: string;
   expectedFingerprint?: string;
@@ -99,7 +98,6 @@ if (props.fetchLease) {
     pluginId: props.pluginId,
     sessionId: props.sessionId,
     workspaceRoot: props.workspaceRoot,
-    fallbackUrl: props.url,
     expectedFingerprint: props.expectedFingerprint,
     timeoutMs: props.leaseTimeoutMs,
     signal: lifetime.signal,

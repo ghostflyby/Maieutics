@@ -162,6 +162,7 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider cloc
         headers["Cross-Origin-Opener-Policy"] = "same-origin";
         headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
             $"connect-src 'self' ws://127.0.0.1:{options.Port}; img-src 'self' blob: data:; " +
+            $"frame-src http://127.0.0.1:{options.Port}/plugin-ui/; " +
             "worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
     }
 }

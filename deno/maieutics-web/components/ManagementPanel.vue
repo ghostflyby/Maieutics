@@ -2,6 +2,7 @@
 import { pluginApprovalActive, pluginPagePath } from "../../maieutics-frontend/pluginPage.ts";
 import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { type ConversationLocalizer, PluginSettingsForm, UiIcon } from "../../maieutics-ui/mod.ts";
+import PluginPageHost from "./PluginPageHost.vue";
 import {
   type ApprovalEntry,
   type CheckpointReview,
@@ -29,6 +30,7 @@ import { safeError } from "../session.ts";
 const props = defineProps<{
   sessionId: string;
   request: ManagementRequest;
+  fetchLease?: (path: string, signal: AbortSignal) => Promise<Response>;
   mode: "status" | "changes";
   runId?: string;
   onFork?: (id: string) => void;
@@ -52,20 +54,65 @@ const allowPattern = ref("");
 const denyKind = ref("write");
 const denyPattern = ref("");
 const plugin = shallowRef<PluginDeclaration>();
-const pages = shallowRef(new Map<string, string>());
+const pages = shallowRef(new Map<string, { url: string; fingerprint?: string }>());
+const activePage = shallowRef<{
+  id: string;
+  name: string;
+  url: string;
+  workspaceRoot?: string;
+  fingerprint?: string;
+}>();
+const closePluginPage = (_reason = "plugin_page_closed") => {
+  activePage.value = undefined;
+};
+const openPluginPage = (id: string, name: string) => {
+  const entry = pages.value.get(id);
+  if (!entry) return;
+  if (activePage.value?.id === id) {
+    closePluginPage("plugin_page_closed");
+    return;
+  }
+  activePage.value = {
+    id,
+    name,
+    url: entry.url,
+    workspaceRoot: snapshot.value?.workspaceRoot,
+    fingerprint: entry.fingerprint,
+  };
+};
 const loadPages = async () => {
   const result = await props.request<
-    { plugins: { id: string; pageUrl?: string; approvalState: string }[] }
+    {
+      plugins: {
+        id: string;
+        pageUrl?: string;
+        approvalState: string;
+        approvalFingerprint?: string;
+      }[];
+    }
   >(
     `/v1/plugins?sessionId=${encodeURIComponent(props.sessionId)}`,
     owner.signal,
   );
-  const links = new Map<string, string>();
+  const links = new Map<string, { url: string; fingerprint?: string }>();
   for (const item of result.plugins ?? []) {
     const path = pluginPagePath(item.pageUrl, item.id);
-    if (pluginApprovalActive(item.approvalState) && path) links.set(item.id, path);
+    if (pluginApprovalActive(item.approvalState) && path) {
+      links.set(item.id, { url: path, fingerprint: item.approvalFingerprint });
+    }
   }
   pages.value = links;
+  const activeEntry = activePage.value ? links.get(activePage.value.id) : undefined;
+  if (
+    activePage.value &&
+    (!activeEntry ||
+      activePage.value.workspaceRoot !== snapshot.value?.workspaceRoot ||
+      (activeEntry.fingerprint !== undefined &&
+        activePage.value.fingerprint !== undefined &&
+        activeEntry.fingerprint !== activePage.value.fingerprint))
+  ) {
+    closePluginPage("plugin_approval_revoked");
+  }
 };
 const files = shallowRef<FileChange[]>();
 const file = shallowRef<FileReview>();
@@ -100,6 +147,7 @@ const run = async (work: (activeClient: ReturnType<typeof client>) => Promise<vo
 const reload = () => {
   operationId++;
   busy.value = false;
+  closePluginPage("session_reloaded");
   snapshot.value = undefined;
   plugin.value = undefined;
   files.value = undefined;
@@ -250,6 +298,7 @@ const revokeApproval = (entry: ApprovalEntry) => {
 
 const revokePlugin = (id: string, name: string) => {
   if (!confirm(t("confirmRevokePluginApproval", name))) return;
+  if (activePage.value?.id === id) closePluginPage("plugin_approval_revoked");
   void run(async (activeClient) => {
     plugin.value = await activeClient.revokePlugin(id);
     await loadPages();
@@ -536,12 +585,19 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
               :disabled="busy"
               @click="openPlugin(entry.id)"
             >{{ `${entry.name} · ${entry.state}` }}</button>
+            <button
+              v-if="pages.has(entry.id)"
+              type="button"
+              class="mweb-ghost"
+              :disabled="busy"
+              @click="openPluginPage(entry.id, entry.name)"
+            >{{ activePage?.id === entry.id ? t("closePluginPage") : t("openPluginPage") }}</button>
             <a
               v-if="pages.has(entry.id)"
-              :href="pages.get(entry.id)"
+              :href="pages.get(entry.id)?.url"
               target="_blank"
               rel="noopener noreferrer"
-            >{{ t("openPluginPage") }}</a>
+            >{{ t("openPluginPageExternal") }}</a>
             <button
               v-if="entry.state === 'Approved'"
               type="button"
@@ -564,6 +620,18 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
             </details>
           </li>
         </ul>
+        <PluginPageHost
+          v-if="activePage"
+          :key="`${activePage.id}:${activePage.workspaceRoot ?? ''}:${activePage.fingerprint ?? ''}`"
+          :plugin-id="activePage.id"
+          :name="activePage.name"
+          :session-id="sessionId"
+          :workspace-root="activePage.workspaceRoot"
+          :expected-fingerprint="activePage.fingerprint"
+          :close-label="t('closePluginPage')"
+          :fetch-lease="fetchLease"
+          :on-close="closePluginPage"
+        />
       </section>
 
       <section

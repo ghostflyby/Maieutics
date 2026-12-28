@@ -180,6 +180,40 @@ export async function runBrowserConformance(): Promise<string[]> {
     passed.push(
       "progressive browser revisions preserve the mounted worker and reactive setup state",
     );
+    document.documentElement.dataset.theme = "light";
+    await show(
+      `<script setup>import {ref} from 'vue';import {usePresenter} from '@maieutics/output-client';const {state} = usePresenter();const count = ref(0);</script>\n\n<button class="theme-count" @click="count++">{{state.theme}}:{{count}}</button>`,
+    );
+    await waitFor(
+      () => find(root, ".theme-count")?.textContent === "light:0",
+      "live presenter state component did not mount with initial theme",
+    );
+    const themeButton = find(root, ".theme-count");
+    assert(themeButton instanceof HTMLButtonElement, "theme probe button missing");
+    themeButton.click();
+    await waitFor(
+      () => find(root, ".theme-count")?.textContent === "light:1",
+      "live presenter state button click did not increment local state",
+    );
+    document.documentElement.dataset.theme = "dark";
+    await waitFor(
+      () => find(root, ".theme-count")?.textContent === "dark:1",
+      "live presenter state did not receive dark theme without remounting",
+    );
+    document.documentElement.dataset.theme = "high-contrast";
+    await waitFor(
+      () => find(root, ".theme-count")?.textContent === "high-contrast:1",
+      "live presenter state did not receive high-contrast theme without remounting",
+    );
+    equal(
+      find(root, ".theme-count"),
+      themeButton,
+      "theme update remounted the protected component",
+    );
+    delete document.documentElement.dataset.theme;
+    passed.push(
+      "BrowserPresentation streams live host theme changes to mounted components without remounting",
+    );
     await show(
       `<script setup>import {ref} from 'vue';const values=ref([]);const choice=ref('a');const visible=ref(false)</script>
 

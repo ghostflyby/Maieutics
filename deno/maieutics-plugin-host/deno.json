@@ -7,6 +7,6 @@
   },
   "tasks": {
     "check": "deno check .",
-    "test": "deno test --allow-env --allow-read --allow-write --allow-net --allow-run --unstable-worker-options"
+    "test": "deno test --allow-env --allow-read --allow-write --allow-net --allow-run --allow-import --unstable-worker-options"
   }
 }

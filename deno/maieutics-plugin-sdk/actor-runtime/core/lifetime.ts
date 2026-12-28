@@ -11,7 +11,9 @@ export interface Lifetime {
 
 /** A typed failure at an Actor transport boundary. */
 export class ActorTransportError extends Error {
+  /** Creates a transport boundary error with its category code and message. */
   constructor(
+    /** Category code classifying the transport failure. */
     readonly code: "closed" | "protocol" | "capacity" | "decode" | "send",
     message: string,
     options?: ErrorOptions,

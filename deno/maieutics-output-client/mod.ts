@@ -34,6 +34,18 @@ export {
   type ComponentGrant,
   ProtectedComponents,
 } from "./protectedComponent.ts";
+export {
+  attachPluginPageBridge,
+  PLUGIN_PAGE_HANDSHAKE_TYPE,
+  PLUGIN_PAGE_HANDSHAKE_VERSION,
+  PLUGIN_PAGE_PEER_LIMITS,
+  type PluginPageActionReply,
+  type PluginPageBridgeHandle,
+  type PluginPageBridgeOptions,
+  type PluginPageHostRpc,
+  type PluginPageHostState,
+  type PluginPageTheme,
+} from "./pluginPageBridge.ts";
 export { mountVueIsland, vueUpdatesComplete } from "./vueIslands.ts";
 export { createFormRenderer } from "./forms.ts";
 export { formatOutputMessage } from "./localization.ts";

@@ -233,6 +233,8 @@
   "permissionRuleSummary": "{0} · 允许 {1} · 拒绝 {2}",
   "all": "全部",
   "openPluginPage": "打开插件页面",
+  "closePluginPage": "关闭插件页面",
+  "openPluginPageExternal": "在新标签页打开",
   "plugins": "插件",
   "pluginSettings": "插件设置",
   "pluginDeclarationReview": "插件声明审查",

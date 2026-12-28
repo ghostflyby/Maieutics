@@ -19,6 +19,8 @@ namespace Maieutics.Frontend;
 [JsonSerializable(typeof(FrontendPluginViewResponse))]
 [JsonSerializable(typeof(FrontendPluginFragmentRenderRequest))]
 [JsonSerializable(typeof(FrontendPluginsResponse))]
+[JsonSerializable(typeof(FrontendPluginPageLeaseActiveEvent))]
+[JsonSerializable(typeof(FrontendPluginPageLeaseRevokedEvent))]
 [JsonSerializable(typeof(FrontendPluginFormPublished))]
 [JsonSerializable(typeof(FrontendUiFormState))]
 [JsonSerializable(typeof(FrontendUiFormAnnouncement))]

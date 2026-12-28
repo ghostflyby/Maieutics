@@ -207,7 +207,7 @@ requester stays stable. A fragment with no worker must still render static marku
 ### Reuse the restricted Actor runtime on private ports
 
 Typed component calls meet the adoption condition in
-[Deferred JS Actor Boundaries](../deferred-js-actor-boundaries.md). Both the SSR and browser
+[Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md). Both the SSR and browser
 workers use one
 [`createActorConnection`](../../deno/maieutics-plugin-sdk/actor-runtime/core/connection.ts)
 over `fromMessagePort(port, { peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES } })`

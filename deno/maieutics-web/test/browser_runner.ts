@@ -42,6 +42,10 @@ let stopped: string | undefined;
 let unknown = false;
 const routeStarted = Promise.withResolvers<void>();
 const routeReleased = Promise.withResolvers<void>();
+const pluginPageUrl = `/plugin-ui/demo-plugin/1-${"a".repeat(64)}/`;
+const pluginPageLeaseActivators = new Set<() => void>();
+const pluginPageLeaseRevokers = new Set<() => void>();
+let pluginPageLeaseOpened = Promise.withResolvers<void>();
 const send = (sockets: Set<WebSocket>, frame: unknown) => {
   for (const socket of sockets) {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
@@ -90,6 +94,41 @@ const result = await runInBrowser({
           return new Response(await Deno.readFile(new URL(path.split("/").at(-1) ?? "", dist)), {
             headers: { "content-type": "text/css" },
           });
+        }
+        if (path === pluginPageUrl) {
+          return new Response(
+            `<!doctype html><script>
+              window.addEventListener("message", (ev) => {
+                if (!ev.data || ev.data.type !== "maieutics:plugin-page-init" || ev.ports.length !== 1) return;
+                const port = ev.ports[0];
+                port.onmessage = (m) => {
+                  const d = m.data;
+                  if (!d) return;
+                  if (d.type === "actor:hello") {
+                    port.postMessage({ type: "actor:hello", version: d.version, kind: d.kind, codecs: d.codecs, actors: [] });
+                    const ch = new MessageChannel();
+                    port.postMessage({ type: "__open-actor", name: "host", port: ch.port2 }, [ch.port2]);
+                    ch.port1.onmessage = (r) => {
+                      if (r.data && r.data.type === "response" && r.data.id === 1) {
+                        const s = r.data.value;
+                        parent.postMessage("plugin-page-ready:" + window.origin + ":" + s.pluginId + ":" + s.theme, "*");
+                      }
+                    };
+                    ch.port1.start();
+                    ch.port1.postMessage({ type: "request", id: 1, method: "getState", args: [] });
+                  }
+                };
+                port.start();
+              });
+            </script>`,
+            {
+              headers: {
+                "content-type": "text/html",
+                "content-security-policy":
+                  "sandbox allow-scripts; default-src 'none'; base-uri 'none'; frame-ancestors 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'none'; worker-src 'none'",
+              },
+            },
+          );
         }
         if (path === "/ui/bootstrap") {
           return Response.json({ version: 1, url: url.origin, token, pid: 1 });
@@ -181,6 +220,18 @@ const result = await runInBrowser({
             });
           }
           if (path.endsWith("/uncertain")) unknown = true;
+          if (path.endsWith("/wait-plugin-page-lease")) {
+            await pluginPageLeaseOpened.promise;
+          }
+          if (path.endsWith("/activate-plugin-page")) {
+            for (const activate of [...pluginPageLeaseActivators]) activate();
+            pluginPageLeaseActivators.clear();
+          }
+          if (path.endsWith("/revoke-plugin-page")) {
+            for (const revoke of [...pluginPageLeaseRevokers]) revoke();
+            pluginPageLeaseRevokers.clear();
+            pluginPageLeaseOpened = Promise.withResolvers<void>();
+          }
           return Response.json({
             turns,
             queued: queued.length,
@@ -273,10 +324,123 @@ const result = await runInBrowser({
             inputRequests: { version: 1 },
             outputMedia: { version: 1 },
             inputMedia: { version: 1, media: ["text", "image", "document"] },
+            management: { version: 1 },
           });
         }
         if (path === "/v1/skills") {
           return Response.json({ skills: [{ name: "alpha", description: "" }] });
+        }
+        if (path === "/v1/plugins") {
+          return Response.json({
+            plugins: [{
+              id: "demo-plugin",
+              approvalState: "Approved",
+              approvalFingerprint: "fp-1",
+              pageUrl: pluginPageUrl,
+            }],
+          });
+        }
+        if (path === "/v1/plugins/demo-plugin/page-lease") {
+          const encoder = new TextEncoder();
+          let activateLease: (() => void) | undefined;
+          let revokeLease: (() => void) | undefined;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              let closed = false;
+              activateLease = () => {
+                if (closed) return;
+                try {
+                  controller.enqueue(
+                    encoder.encode(
+                      `event: active\ndata: ${
+                        JSON.stringify({
+                          pluginId: "demo-plugin",
+                          workspaceRoot: "fixture",
+                          fingerprint: "fp-1",
+                          pageUrl: pluginPageUrl,
+                        })
+                      }\n\n`,
+                    ),
+                  );
+                } catch {
+                  // Stream already closed by client abort.
+                }
+              };
+              revokeLease = () => {
+                if (closed) return;
+                closed = true;
+                try {
+                  controller.enqueue(
+                    encoder.encode('event: revoked\ndata: {"reason":"approval_revoked"}\n\n'),
+                  );
+                  controller.close();
+                } catch {
+                  // Stream already closed by client abort.
+                }
+              };
+              pluginPageLeaseActivators.add(activateLease);
+              pluginPageLeaseRevokers.add(revokeLease);
+              pluginPageLeaseOpened.resolve();
+            },
+            cancel() {
+              if (activateLease) pluginPageLeaseActivators.delete(activateLease);
+              if (revokeLease) pluginPageLeaseRevokers.delete(revokeLease);
+            },
+          });
+          return new Response(body, {
+            headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+          });
+        }
+        if (path === "/v1/model/sources") {
+          return Response.json([]);
+        }
+        if (path === "/v1/sandbox/status") {
+          return Response.json({
+            mode: "off",
+            launcherAvailable: false,
+            detail: "",
+            writableRoots: [],
+            protectedReadPaths: [],
+          });
+        }
+        if (path.endsWith("/management")) {
+          return Response.json({
+            configurationVersion: 1,
+            reloadOutcome: "ok",
+            reloadAttempt: 0,
+            profile: { id: session.profileId, provider: "fixture", model: "fake" },
+            workspaceRoot: "fixture",
+            projects: [],
+            mcp: [],
+            permissions: [],
+            pluginHostState: "Running",
+            plugins: [{
+              id: "demo-plugin",
+              name: "Demo Plugin",
+              state: "Approved",
+              source: "local",
+              version: "1.0.0",
+            }],
+            pluginRecommendations: [{
+              name: "Recommended Plugin",
+              source: "example/recommended",
+              installed: false,
+              approved: false,
+            }],
+          });
+        }
+        if (path.endsWith("/permissions")) {
+          return Response.json({
+            sessionId: id,
+            preset: "default",
+            configuredPreset: "default",
+            presetOverridden: false,
+            hasSessionOverride: false,
+            rules: [],
+          });
+        }
+        if (path.endsWith("/approvals")) {
+          return Response.json({ approvals: [] });
         }
         if (path === "/v1/prompts") {
           return Response.json({

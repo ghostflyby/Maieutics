@@ -1179,7 +1179,18 @@ internal sealed record FrontendPluginInfo(
     string? PageUrl = null,
     string? Scope = null,
     IReadOnlyList<string>? Slots = null,
-    bool HasSubmitTool = false);
+    bool HasSubmitTool = false,
+    [property: JsonPropertyName("approvalFingerprint")]
+    string? ApprovalFingerprint = null);
+
+internal sealed record FrontendPluginPageLeaseActiveEvent(
+    [property: JsonPropertyName("pluginId")] string PluginId,
+    [property: JsonPropertyName("workspaceRoot")] string? WorkspaceRoot,
+    [property: JsonPropertyName("fingerprint")] string Fingerprint,
+    [property: JsonPropertyName("pageUrl")] string PageUrl);
+
+internal sealed record FrontendPluginPageLeaseRevokedEvent(
+    [property: JsonPropertyName("reason")] string Reason);
 
 internal sealed record FrontendPluginViewRequest(string Action, string? ViewId = null, JsonElement? Values = null);
 internal sealed record FrontendPluginViewResponse(string ViewId, string State, JsonElement? Result = null);

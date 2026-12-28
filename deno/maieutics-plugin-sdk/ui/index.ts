@@ -148,6 +148,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export interface PresenterContext {
   /** Host-provided presenter identity and props. */
   readonly context: Readonly<Record<string, unknown>>;
+  /** Readonly reactive host state (`sessionId`, `theme`) when running inside a live mount. */
+  readonly state?: Readonly<
+    Ref<{
+      readonly sessionId?: string;
+      readonly theme?: "light" | "dark" | "high-contrast";
+    }>
+  >;
   /** Sends one typed action to the kernel dispatcher and awaits its result. */
   emitAction(actionName: string, payload?: unknown): Promise<unknown>;
 }
@@ -161,3 +168,18 @@ export function usePresenter(): PresenterContext {
 export function emitAction(_actionName: string, _payload?: unknown): Promise<unknown> {
   return Promise.reject(new Error("component_action_unavailable"));
 }
+
+export {
+  connectPluginPageHost,
+  PLUGIN_PAGE_HANDSHAKE_TYPE,
+  PLUGIN_PAGE_HANDSHAKE_VERSION,
+  PLUGIN_PAGE_PEER_LIMITS,
+} from "../page_bridge.ts";
+export type {
+  ConnectPluginPageOptions,
+  PluginPageActionReply,
+  PluginPageHostClient,
+  PluginPageHostRpc,
+  PluginPageHostState,
+  PluginPageTheme,
+} from "../page_bridge.ts";

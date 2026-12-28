@@ -58,6 +58,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private readonly FrontendIdeSockets? _ideSockets;
     private readonly FrontendOutputRenderer? _outputRenderer;
     private readonly FrontendPluginActionDispatcher? _pluginActions;
+    private readonly FrontendPluginActorRelay? _pluginActorRelay;
     private FrontendPresenterComponentCache? _componentCache;
     private readonly AgentRequestRegistry? _inputRequests;
     private readonly FrontendManagement? _management;
@@ -93,7 +94,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         ProviderConfigurationService providerConfig,
         AgentObjectStoreSlot objectStore,
         FrontendPluginActionDispatcher pluginActions,
-        FrontendPresenterComponentCache componentCache)
+        FrontendPresenterComponentCache componentCache,
+        FrontendPluginActorRelay pluginActorRelay)
         : this(
             options,
             service,
@@ -120,7 +122,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             providerConfig,
             testing: false,
             pluginActions: pluginActions,
-            componentCache: componentCache)
+            componentCache: componentCache,
+            pluginActorRelay: pluginActorRelay)
     {
         _workspaces = workspaces;
     }
@@ -148,7 +151,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         ChatGptAuthService? chatGptAuth = null,
         ProviderConfigurationService? providerConfig = null,
         FrontendPluginActionDispatcher? pluginActions = null,
-        FrontendPresenterComponentCache? componentCache = null) =>
+        FrontendPresenterComponentCache? componentCache = null,
+        FrontendPluginActorRelay? pluginActorRelay = null) =>
         new(
             options,
             service,
@@ -173,7 +177,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             providerConfig,
             testing: true,
             pluginActions: pluginActions,
-            componentCache: componentCache);
+            componentCache: componentCache,
+            pluginActorRelay: pluginActorRelay);
 
     private FrontendHost(
         FrontendOptions options,
@@ -199,7 +204,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         ProviderConfigurationService? providerConfig,
         bool testing,
         FrontendPluginActionDispatcher? pluginActions = null,
-        FrontendPresenterComponentCache? componentCache = null)
+        FrontendPresenterComponentCache? componentCache = null,
+        FrontendPluginActorRelay? pluginActorRelay = null)
     {
         _ = testing;
         _service = service;
@@ -212,6 +218,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _management = management;
         _pluginHosts = pluginHosts;
         _pluginActions = pluginActions;
+        _pluginActorRelay = pluginActorRelay;
         _componentCache = componentCache ?? (outputRenderer is null ? null : new FrontendPresenterComponentCache(outputRenderer));
         _taskResources = taskResources;
         _terminals = terminals;
@@ -241,6 +248,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     {
         _service.BeginShutdown();
         _outputRenderer?.BeginShutdown();
+        _pluginActorRelay?.BeginShutdown();
         _ = ObserveShutdownCancelAsync();
     }
 
@@ -605,6 +613,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             "/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}/render",
             HandlePluginSsrFragmentRender);
         frontend.MapPost("/v1/plugins/{pluginId}/actor-calls", HandlePluginActorCall);
+        frontend.MapGet("/v1/plugins/{pluginId}/actors/{endpointName}/ws", HandlePluginActorRelay)
+            .WithMetadata(FrontendQueryTokenMetadata.Instance);
+        frontend.MapGet("/v1/plugins/{pluginId}/page-lease", HandlePluginPageLease);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugins/{pluginId}/views", HandlePluginView);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugin-actions", HandlePluginAction);
         frontend.MapPost("/v1/sessions/{sessionId}/plugin-actions", HandlePluginAction);
@@ -704,6 +715,125 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         return token.Length > 0;
     }
 
+    private async Task HandlePluginActorRelay(HttpContext context, string pluginId, string endpointName)
+    {
+        if (_pluginActorRelay is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await context.Response.WriteAsJsonAsync(
+                new FrontendError(FrontendErrors.NotFound, "Plugin actor relay is unavailable."),
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
+            return;
+        }
+
+        string? workspaceRoot;
+        try
+        {
+            workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        }
+        catch (FrontendFailureException failure)
+        {
+            context.Response.StatusCode = failure.Code == FrontendErrors.NotFound
+                ? StatusCodes.Status404NotFound
+                : StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(
+                new FrontendError(failure.Code, failure.Message),
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
+            return;
+        }
+
+        await _pluginActorRelay.HandleWebSocketAsync(context, pluginId, endpointName, workspaceRoot)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Streams approval/lifecycle revocation notices for an active sandboxed plugin page
+    /// iframe so external revocations (`%plugin revoke`, another client, or manifest changes) tear
+    /// down the page bridge immediately.</summary>
+    private async Task HandlePluginPageLease(HttpContext context, string pluginId)
+    {
+        if (_pluginHosts is null || _pluginSurface is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        string? workspaceRoot;
+        try
+        {
+            workspaceRoot = ResolveQueryWorkspaceRoot(context);
+        }
+        catch (FrontendFailureException failure)
+        {
+            context.Response.StatusCode = failure.Code == FrontendErrors.NotFound
+                ? StatusCodes.Status404NotFound
+                : StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(
+                new FrontendError(failure.Code, failure.Message),
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
+            return;
+        }
+
+        var surface = await _pluginSurface.TryGetPluginSurfaceAsync(pluginId, workspaceRoot, context.RequestAborted)
+            .ConfigureAwait(false);
+        if (surface is null || PluginMount(surface) is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        using var lease = await _pluginHosts.ForWorkspace(workspaceRoot)
+            .AcquirePluginPageLeaseAsync(pluginId, context.RequestAborted)
+            .ConfigureAwait(false);
+        if (lease is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var activePageUrl = PluginPagePath(
+            surface,
+            _pluginReadKey,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            lease.WorkspaceRoot ?? workspaceRoot);
+        if (activePageUrl is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["X-Accel-Buffering"] = "no";
+        context.Response.ContentType = "text/event-stream; charset=utf-8";
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            context.RequestAborted,
+            _lifetime.Token);
+        try
+        {
+            var activePayload = JsonSerializer.Serialize(
+                new FrontendPluginPageLeaseActiveEvent(
+                    lease.PluginId,
+                    lease.WorkspaceRoot,
+                    lease.Fingerprint,
+                    activePageUrl),
+                FrontendPluginJsonContext.Default.FrontendPluginPageLeaseActiveEvent);
+            await context.Response.WriteAsync($"event: active\ndata: {activePayload}\n\n", linked.Token)
+                .ConfigureAwait(false);
+            await context.Response.Body.FlushAsync(linked.Token).ConfigureAwait(false);
+
+            var reason = await lease.Revoked.WaitAsync(linked.Token).ConfigureAwait(false);
+            var revokedPayload = JsonSerializer.Serialize(
+                new FrontendPluginPageLeaseRevokedEvent(reason),
+                FrontendPluginJsonContext.Default.FrontendPluginPageLeaseRevokedEvent);
+            await context.Response.WriteAsync($"event: revoked\ndata: {revokedPayload}\n\n", linked.Token)
+                .ConfigureAwait(false);
+            await context.Response.Body.FlushAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
     private async Task HandlePluginView(HttpContext context, string sessionId, string pluginId)
     {
         var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginViewRequest);
@@ -735,20 +865,33 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
         var surfaces = await _pluginSurface.GetPluginSurfacesAsync(workspaceRoot, context.RequestAborted)
             .ConfigureAwait(false);
-        var plugins = surfaces.Select(surface => new FrontendPluginInfo(
-            surface.Id,
-            surface.Name,
-            surface.ApprovalState,
-            surface.Form is null
-                ? null
-                : new FrontendUiFormState(
-                    surface.Form.Title,
-                    surface.Form.Fields,
-                    surface.Form.SubmitLabel,
-                    surface.Form.CancelLabel),
-            surface.FormError,
-            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), workspaceRoot),
-            surface.Scope, surface.Slots, surface.HasSubmitTool)).ToArray();
+        var plugins = new FrontendPluginInfo[surfaces.Count];
+        for (var i = 0; i < surfaces.Count; i++)
+        {
+            var surface = surfaces[i];
+            var fingerprint = _pluginHosts is { } pluginHosts
+                ? await pluginHosts.ForWorkspace(workspaceRoot)
+                    .GetApprovedFingerprintAsync(surface.Id, context.RequestAborted)
+                    .ConfigureAwait(false)
+                : null;
+            plugins[i] = new FrontendPluginInfo(
+                surface.Id,
+                surface.Name,
+                surface.ApprovalState,
+                surface.Form is null
+                    ? null
+                    : new FrontendUiFormState(
+                        surface.Form.Title,
+                        surface.Form.Fields,
+                        surface.Form.SubmitLabel,
+                        surface.Form.CancelLabel),
+                surface.FormError,
+                PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), workspaceRoot),
+                surface.Scope,
+                surface.Slots,
+                surface.HasSubmitTool,
+                fingerprint);
+        }
         return Results.Json(
             new FrontendPluginsResponse(plugins),
             FrontendPluginJsonContext.Default.FrontendPluginsResponse);

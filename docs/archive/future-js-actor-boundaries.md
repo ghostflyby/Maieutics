@@ -1,6 +1,6 @@
 # Future JS Actor Boundaries
 
-This document records the untrusted-peer `actor-runtime` connection-limit architecture alongside the additional JS-to-JS bidirectional boundaries deferred outside [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md). The untrusted-peer `peerLimits` transport and connection controls are implemented; the remaining deferred adoption boundaries are tracked in [Deferred JS Actor Boundaries](../deferred-js-actor-boundaries.md). Across all boundaries below, Base64-encoding binary byte streams inside JSON or text frames is forbidden—binary data must travel over native binary channels (structured-clone `ArrayBuffer`/`Uint8Array` or transferable `ReadableStream`, or binary WebSocket frames).
+This document records the untrusted-peer `actor-runtime` connection-limit architecture alongside the additional JS-to-JS bidirectional boundaries deferred outside [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md). Both the untrusted-peer `peerLimits` transport/connection controls and the subsequent deferred adoption boundaries are implemented; see [Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md). Across all boundaries below, Base64-encoding binary byte streams inside JSON or text frames is forbidden—binary data must travel over native binary channels (structured-clone `ArrayBuffer`/`Uint8Array` or transferable `ReadableStream`, or binary WebSocket frames).
 
 ## Connection limits for untrusted peers
 

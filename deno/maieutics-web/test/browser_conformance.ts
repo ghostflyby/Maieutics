@@ -610,6 +610,57 @@ export async function runBrowserConformance(): Promise<string[]> {
       root.textContent?.includes("Model profile updated for the next run."),
       "the active confirmation was not translated after changing locale",
     );
+    await waitFor(
+      () =>
+        [...root.querySelectorAll<HTMLButtonElement>("button")].some((el) =>
+          el.textContent === "Open plugin page" && !el.disabled
+        ),
+      "management panel did not render approved plugin page trigger",
+    );
+    const pluginReady = Promise.withResolvers<string>();
+    const onPluginReady = (event: MessageEvent) => {
+      if (typeof event.data === "string" && event.data.startsWith("plugin-page-ready:")) {
+        pluginReady.resolve(event.data);
+      }
+    };
+    globalThis.addEventListener("message", onPluginReady);
+    try {
+      button(root, "Open plugin page").click();
+      await fetch("/fixture/wait-plugin-page-lease");
+      equal(
+        root.querySelectorAll(".mweb-plugin-page-frame").length,
+        0,
+        "plugin page iframe mounted before lease active confirmation",
+      );
+      await fetch("/fixture/activate-plugin-page");
+      await waitFor(
+        () => root.querySelectorAll(".mweb-plugin-page-frame").length === 1,
+        "plugin page host did not mount iframe after active lease confirmation",
+      );
+      equal(
+        root.querySelectorAll(".mweb-plugin-page-frame").length,
+        1,
+        "duplicate plugin page iframes mounted when recommendations were present",
+      );
+      const ready = await guarded(
+        pluginReady.promise,
+        "sandboxed plugin page did not complete MessagePort actor handshake",
+      );
+      assert(
+        ready.startsWith("plugin-page-ready:null:demo-plugin:"),
+        `unexpected plugin page handshake payload: ${ready}`,
+      );
+      await fetch("/fixture/revoke-plugin-page");
+      await waitFor(
+        () => root.querySelectorAll(".mweb-plugin-page-frame").length === 0,
+        "revoking plugin page lease did not immediately destroy the iframe",
+      );
+    } finally {
+      globalThis.removeEventListener("message", onPluginReady);
+    }
+    passed.push(
+      "management panel gates plugin page iframe on verified lease activation, mounts once, completes handshake, and tears down on revocation",
+    );
     language.value = "zh-CN";
     language.dispatchEvent(new Event("change", { bubbles: true }));
     await app.navigate(`/ui/sessions/${"1".repeat(32)}`);

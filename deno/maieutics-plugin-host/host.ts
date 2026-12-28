@@ -19,6 +19,13 @@ import { reactiveRefCodec } from "../maieutics-plugin-sdk/reactive_ref.ts";
 import { httpCodec } from "../maieutics-plugin-sdk/http_codec.ts";
 import { HTTP_AGGREGATOR_SPECIFIER } from "../maieutics-plugin-sdk/http.ts";
 import type { AdmissionRequestFrame } from "../maieutics-plugin-sdk/admission.ts";
+import {
+  ACTOR_RELAY_CLOSE_WIRE_TYPE,
+  ACTOR_RELAY_FRAME_WIRE_TYPE,
+  ACTOR_RELAY_MAX_FRAME_BYTES,
+  ACTOR_WIRE_VERSION,
+  encodeActorWireFrame,
+} from "../maieutics-plugin-sdk/actor_wire.ts";
 import { STORAGE_FRAME_TYPE } from "../maieutics-runtime/storage_channel.ts";
 import { HttpGateway } from "./http.ts";
 import { PluginStoragePool } from "./storage_pool.ts";
@@ -295,6 +302,28 @@ export class PluginHost {
   #idleSince = new Map<string, number>();
   #starting = new Map<string, Promise<void>>();
   #idleMonitor: ReturnType<typeof setInterval> | undefined;
+  /** Live Kestrel-relayed frontend actor channels keyed by kernel relayId.
+   * Registered synchronously as `"opening"` before awaiting worker startup so
+   * early frames buffer in FIFO order and early close cancels cleanly without
+   * leaking ports or `#openChannels` counts. */
+  #actorRelays = new Map<
+    string,
+    | {
+      readonly state: "opening";
+      readonly relayId: string;
+      readonly workerKey: string;
+      readonly pendingFrames: Uint8Array<ArrayBuffer>[];
+      pendingBytes: number;
+      closed: boolean;
+    }
+    | {
+      readonly state: "open";
+      readonly relayId: string;
+      readonly workerKey: string;
+      readonly port: MessagePort;
+    }
+  >();
+  #actorRelaySender: ((frame: Uint8Array) => void) | undefined;
   /** Trigger delivery sinks (ADR 0036), wired by mod.ts before startAll. */
   #triggerSinks: TriggerSinks | undefined;
   #triggerDisposers: Array<() => void> = [];
@@ -330,6 +359,246 @@ export class PluginHost {
       | undefined,
   ): void {
     this.#capabilityCaller = caller;
+  }
+
+  /** Wires the binary control-bus sender for relayed frontend actor frames. */
+  setActorRelaySender(sender: ((frame: Uint8Array) => void) | undefined): void {
+    this.#actorRelaySender = sender;
+  }
+
+  /** Opens one binary Actor relay channel directly to a worker's exported actor surface. */
+  async openActorRelay(
+    relayId: string,
+    pluginId: string,
+    exportName: string,
+    actorName: string,
+  ): Promise<void> {
+    if (
+      this.#disposed || relayId.length === 0 || this.#actorRelays.has(relayId) ||
+      this.#actorRelays.size >= 64
+    ) {
+      this.#sendActorRelayClose(relayId, "relay_unavailable", "Actor relay could not be opened.");
+      return;
+    }
+    const key = workerKey(pluginId, exportName);
+    if (!this.#workers.has(key)) {
+      this.#sendActorRelayClose(
+        relayId,
+        "actor_not_found",
+        "Target plugin worker is not registered.",
+      );
+      return;
+    }
+    const opening = {
+      state: "opening" as const,
+      relayId,
+      workerKey: key,
+      pendingFrames: [] as Uint8Array<ArrayBuffer>[],
+      pendingBytes: 0,
+      closed: false,
+    };
+    this.#actorRelays.set(relayId, opening);
+    try {
+      await this.#ensureStarted(key);
+    } catch (error: unknown) {
+      if (this.#actorRelays.get(relayId) === opening) {
+        this.#actorRelays.delete(relayId);
+        opening.pendingFrames.length = 0;
+        if (!opening.closed) {
+          opening.closed = true;
+          this.#sendActorRelayClose(
+            relayId,
+            "relay_unavailable",
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+      return;
+    }
+    if (opening.closed || this.#disposed || this.#actorRelays.get(relayId) !== opening) {
+      if (this.#actorRelays.get(relayId) === opening) this.#actorRelays.delete(relayId);
+      opening.pendingFrames.length = 0;
+      if (!opening.closed) {
+        opening.closed = true;
+        this.#sendActorRelayClose(relayId, "relay_unavailable", "Actor relay was cancelled.");
+      }
+      return;
+    }
+    const handle = this.#workers.get(key);
+    if (handle === undefined || handle.state !== State.Running || handle.worker === undefined) {
+      this.#actorRelays.delete(relayId);
+      opening.pendingFrames.length = 0;
+      opening.closed = true;
+      this.#sendActorRelayClose(
+        relayId,
+        "relay_unavailable",
+        "Target plugin worker is not running.",
+      );
+      return;
+    }
+
+    const { port1, port2 } = new MessageChannel();
+    const entry = { state: "open" as const, relayId, workerKey: key, port: port1 };
+    this.#actorRelays.set(relayId, entry);
+    this.#openChannels.set(key, (this.#openChannels.get(key) ?? 0) + 1);
+    port1.onmessage = (event: MessageEvent<unknown>) => {
+      const data = event.data;
+      if (data instanceof Uint8Array) {
+        if (data.byteLength > ACTOR_RELAY_MAX_FRAME_BYTES) {
+          this.closeActorRelay(relayId, true, "relay_protocol_error", "Relay frame exceeds limit.");
+          return;
+        }
+        try {
+          this.#actorRelaySender?.(encodeActorWireFrame({
+            version: ACTOR_WIRE_VERSION,
+            type: ACTOR_RELAY_FRAME_WIRE_TYPE,
+            relayId,
+          }, data));
+        } catch {
+          this.closeActorRelay(relayId, true, "relay_send_failed", "Failed to relay actor frame.");
+        }
+        return;
+      }
+      if (data !== null && typeof data === "object" && "close" in data) {
+        const info = data as { code?: unknown; message?: unknown };
+        this.closeActorRelay(
+          relayId,
+          true,
+          typeof info.code === "string" ? info.code : "relay_closed",
+          typeof info.message === "string" ? info.message : undefined,
+        );
+        return;
+      }
+      this.closeActorRelay(relayId, true, "relay_protocol_error", "Invalid worker relay frame.");
+    };
+    port1.onmessageerror = () => {
+      this.closeActorRelay(relayId, true, "relay_protocol_error", "Worker relay port error.");
+    };
+    port1.start();
+
+    try {
+      handle.worker.postMessage(
+        {
+          type: "maieutics-actor-relay-open",
+          relayId,
+          actor: actorName,
+          port: port2,
+        },
+        { transfer: [port2] },
+      );
+    } catch {
+      port2.close();
+      opening.pendingFrames.length = 0;
+      this.closeActorRelay(
+        relayId,
+        true,
+        "relay_unavailable",
+        "Worker could not accept relay port.",
+      );
+      return;
+    }
+
+    const buffered = opening.pendingFrames.splice(0);
+    for (const queued of buffered) {
+      if (this.#actorRelays.get(relayId) !== entry) break;
+      try {
+        port1.postMessage(queued, { transfer: [queued.buffer] });
+      } catch {
+        this.closeActorRelay(relayId, true, "relay_closed", "Worker relay port closed.");
+        break;
+      }
+    }
+  }
+
+  /** Forwards one binary Actor frame from Kestrel to the worker's relay port. */
+  forwardActorRelayFrame(relayId: string, payload: Uint8Array): void {
+    const entry = this.#actorRelays.get(relayId);
+    if (entry === undefined) {
+      this.#sendActorRelayClose(relayId, "relay_not_found", "Unknown actor relay.");
+      return;
+    }
+    if (payload.byteLength > ACTOR_RELAY_MAX_FRAME_BYTES) {
+      this.closeActorRelay(relayId, true, "relay_protocol_error", "Relay frame exceeds limit.");
+      return;
+    }
+    const copy = new Uint8Array(payload);
+    if (entry.state === "opening") {
+      if (
+        entry.pendingFrames.length >= 64 ||
+        entry.pendingBytes + copy.byteLength > 2 * 1024 * 1024
+      ) {
+        this.closeActorRelay(
+          relayId,
+          true,
+          "relay_protocol_error",
+          "Relay opening buffer exceeded.",
+        );
+        return;
+      }
+      entry.pendingBytes += copy.byteLength;
+      entry.pendingFrames.push(copy);
+      return;
+    }
+    try {
+      entry.port.postMessage(copy, { transfer: [copy.buffer] });
+    } catch {
+      this.closeActorRelay(relayId, true, "relay_closed", "Worker relay port closed.");
+    }
+  }
+
+  /** Closes one active or opening actor relay and optionally notifies Kestrel. */
+  closeActorRelay(
+    relayId: string,
+    notifyKernel = false,
+    code = "relay_closed",
+    message?: string,
+  ): void {
+    const entry = this.#actorRelays.get(relayId);
+    if (entry === undefined) return;
+    this.#actorRelays.delete(relayId);
+    if (entry.state === "opening") {
+      entry.closed = true;
+      entry.pendingFrames.length = 0;
+      if (notifyKernel) this.#sendActorRelayClose(relayId, code, message);
+      return;
+    }
+    const count = this.#openChannels.get(entry.workerKey) ?? 0;
+    if (count <= 1) this.#openChannels.delete(entry.workerKey);
+    else this.#openChannels.set(entry.workerKey, count - 1);
+    entry.port.onmessage = null;
+    entry.port.onmessageerror = null;
+    try {
+      entry.port.postMessage(null);
+    } catch {
+      /* Port already closed. */
+    }
+    try {
+      entry.port.close();
+    } catch {
+      /* Port already closed. */
+    }
+    if (notifyKernel) this.#sendActorRelayClose(relayId, code, message);
+  }
+
+  #closeActorRelaysForWorker(key: string, code: string, message: string): void {
+    for (const [relayId, entry] of [...this.#actorRelays]) {
+      if (entry.workerKey === key) this.closeActorRelay(relayId, true, code, message);
+    }
+  }
+
+  #sendActorRelayClose(relayId: string, code: string, message?: string): void {
+    if (relayId.length === 0) return;
+    try {
+      this.#actorRelaySender?.(encodeActorWireFrame({
+        version: ACTOR_WIRE_VERSION,
+        type: ACTOR_RELAY_CLOSE_WIRE_TYPE,
+        relayId,
+        code,
+        ...(message === undefined ? {} : { message }),
+      }));
+    } catch {
+      /* Control bus already gone. */
+    }
   }
 
   /** The plugin HTTP gateway (aggregator + router), created on first use. */
@@ -1001,6 +1270,9 @@ export class PluginHost {
       clearInterval(this.#idleMonitor);
       this.#idleMonitor = undefined;
     }
+    for (const relayId of [...this.#actorRelays.keys()]) {
+      this.closeActorRelay(relayId, true, "host_disposed", "Plugin host disposed.");
+    }
     this.#httpStopping = this.#http?.dispose();
     void this.#httpStopping?.catch(() =>
       console.error("[plugin-host] HTTP gateway shutdown failed")
@@ -1402,6 +1674,7 @@ export class PluginHost {
       return;
     }
     handle.generation += 1;
+    this.#closeActorRelaysForWorker(key, "worker_stopped", "Plugin worker stopped.");
     // Before the worker dies, tell every dependency it contributes to that this
     // provider is gone, so the definers drop its remote contributions (the
     // provider's change stream would otherwise hang and the value would linger).

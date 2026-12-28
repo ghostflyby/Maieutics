@@ -11,7 +11,36 @@ import {
 } from "../maieutics-ui/mod.ts";
 import { BrowserConnection } from "./transport.ts";
 import { ProtectedComponents } from "../maieutics-output-client/protectedComponent.ts";
+import { createHostStateStream } from "../maieutics-output-client/componentProtocol.ts";
 import { PresentationResources } from "../maieutics-output-client/resources.ts";
+
+function readBrowserTheme(): "light" | "dark" | "high-contrast" {
+  const root = document.querySelector<HTMLElement>(".mweb-application");
+  const mode = root?.dataset.theme ?? document.documentElement.dataset.theme;
+  if (mode === "high-contrast") return "high-contrast";
+  if (mode === "dark") return "dark";
+  if (mode === "light") return "light";
+  return globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function observeBrowserTheme(notify: () => void): () => void {
+  const observer = new MutationObserver(() => notify());
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+  const appRoot = document.querySelector<HTMLElement>(".mweb-application");
+  if (appRoot && appRoot !== document.documentElement) {
+    observer.observe(appRoot, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+  const media = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
+  const onMediaChange = () => notify();
+  media?.addEventListener?.("change", onMediaChange);
+  return () => {
+    observer.disconnect();
+    media?.removeEventListener?.("change", onMediaChange);
+  };
+}
 
 /** The browser owns transport and execution capabilities, while presentation semantics are shared. */
 export class BrowserPresentation {
@@ -112,7 +141,16 @@ export class BrowserPresentation {
       (text) => navigator.clipboard.writeText(text),
       {
         mountVueIsland: (element, code, progressive, signal) =>
-          this.components.mount(element, code, progressive, signal),
+          this.components.mount(element, code, progressive, signal, {
+            sessionId: this.sessionId,
+            theme: readBrowserTheme(),
+            subscribeState: (subSignal) =>
+              createHostStateStream(
+                () => ({ sessionId: this.sessionId, theme: readBrowserTheme() }),
+                observeBrowserTheme,
+                subSignal,
+              ),
+          }),
         forms: {
           ...formRenderer,
           dispose: () => {
@@ -186,6 +224,13 @@ export class BrowserPresentation {
     });
     const dispose = await this.components.mount(mountRoot, compiled.code, undefined, signal, {
       sessionId: this.sessionId,
+      theme: readBrowserTheme(),
+      subscribeState: (subSignal) =>
+        createHostStateStream(
+          () => ({ sessionId: this.sessionId, theme: readBrowserTheme() }),
+          observeBrowserTheme,
+          subSignal,
+        ),
       context,
       emitAction: async (actionName, payload) => {
         const result = await this.connection.request<{

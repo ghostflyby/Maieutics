@@ -16,6 +16,7 @@ import {
 import { type OutputMessage, renderMarkdownPreview } from "../../maieutics-output-client/mod.ts";
 import type { ViewAddress, ViewFrame, ViewPage } from "../conversationProtocol.ts";
 import { ProtectedComponents } from "../../maieutics-output-client/protectedComponent.ts";
+import { createHostStateStream } from "../../maieutics-output-client/componentProtocol.ts";
 import { componentChannel } from "./componentChannel.ts";
 import { createConversationSurfaces } from "./presentation.ts";
 import { createActorConnection, messageTransport } from "@maieutics/plugin-sdk/actor/browser";
@@ -99,6 +100,23 @@ const forms = config.readonly
     localize,
     log: (message) => console.warn(message),
   });
+function readVscodeTheme(): "light" | "dark" | "high-contrast" {
+  const classes = document.body.classList;
+  if (
+    classes.contains("vscode-high-contrast") ||
+    classes.contains("vscode-high-contrast-light")
+  ) {
+    return "high-contrast";
+  }
+  return classes.contains("vscode-dark") ? "dark" : "light";
+}
+
+function observeVscodeTheme(notify: () => void): () => void {
+  const observer = new MutationObserver(() => notify());
+  observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  return () => observer.disconnect();
+}
+
 async function mountPresenterComponent(
   mountRoot: HTMLElement,
   component: {
@@ -140,6 +158,13 @@ async function mountPresenterComponent(
     signal,
     {
       sessionId: config.sessionId,
+      theme: readVscodeTheme(),
+      subscribeState: (subSignal) =>
+        createHostStateStream(
+          () => ({ sessionId: config.sessionId, theme: readVscodeTheme() }),
+          observeVscodeTheme,
+          subSignal,
+        ),
       context,
       emitAction: async (actionName, payload) => {
         const result = await session.pluginAction({
@@ -177,7 +202,16 @@ const surfaces = createConversationSurfaces(
   (text) => session.copy(text),
   {
     mountVueIsland: (element, code, progressive, signal) =>
-      components.mount(element, code, progressive, signal),
+      components.mount(element, code, progressive, signal, {
+        sessionId: config.sessionId,
+        theme: readVscodeTheme(),
+        subscribeState: (subSignal) =>
+          createHostStateStream(
+            () => ({ sessionId: config.sessionId, theme: readVscodeTheme() }),
+            observeVscodeTheme,
+            subSignal,
+          ),
+      }),
     mountComponent: (mountRoot, component, signal) =>
       mountPresenterComponent(mountRoot, component, signal),
     forms,

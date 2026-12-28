@@ -310,6 +310,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             ? reservedToolNames.ToHashSet(StringComparer.Ordinal)
             : BuiltInToolClassifications.ReservedToolNames;
         _connection = new PluginHostConnection(_logger);
+        _connection.SetRelayFrameHandler(HandleRelayBinaryFrame);
         _contributions = new ContributionCoordinator(_logger);
         _invocations = new ContributionCoordinator.Invocations(_contributions, _gate,
             id => IsContributionsEnabledCore(_overlayWorkspaceRoot) && !_lifetime.IsCancellationRequested && IsPluginActiveLock(id),
@@ -349,6 +350,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private void NotifyApprovalSnapshotChangedLock()
     {
         var snapshot = _approvals.SnapshotLock();
+        InvalidateRelaysForApprovalSnapshot(snapshot);
         ApprovalSnapshotChanged?.Invoke(_overlayWorkspaceRoot, snapshot);
         _parentApprovalChanged?.Invoke(_overlayWorkspaceRoot, snapshot);
     }
@@ -1266,8 +1268,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private long PluginLifecycleLock(string pluginId) =>
         _pluginLifecycleVersions.TryGetValue(pluginId, out var version) ? version : 0;
 
-    private void BumpPluginLifecycleLock(string pluginId) =>
+    private void BumpPluginLifecycleLock(string pluginId)
+    {
         _pluginLifecycleVersions[pluginId] = ++_pluginLifecycleCounter;
+        InvalidateRelaysForPlugin(pluginId, "plugin_lifecycle_changed");
+    }
 
     private void BumpAllPluginLifecyclesLock()
     {
@@ -1984,6 +1989,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 if (_workspaceContributionsEnabled.TryGetValue(normalized, out var current) && current == enabled)
                     return;
                 _workspaceContributionsEnabled[normalized] = enabled;
+                if (!enabled)
+                    InvalidateRelaysForWorkspace(normalized, "plugins_disabled");
             }
             else
             {
@@ -2213,6 +2220,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _readiness.TrySetCanceled();
         CompleteInitialRegistryApplied();
         await _lifetime.CancelAsync().ConfigureAwait(false);
+        InvalidateAllRelays("host_stopping");
         _connection.FailPending("The plugin host is stopping.");
         await _watcher.StopAsync(shutdownBudget.Token).ConfigureAwait(false);
         await StopAllOverlayHostsAsync(shutdownBudget.Token, permanent: _externallyStopped).ConfigureAwait(false);
@@ -2841,6 +2849,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// reconnecting host re-registers the pid with the same cached policy.</summary>
     private void ReleaseHostReplRegistrations()
     {
+        InvalidateAllRelays("host_disconnected");
         foreach (var pid in _hostReplSessions.Keys)
         {
             if (!_hostReplSessions.TryRemove(pid, out var sessionId)) continue;

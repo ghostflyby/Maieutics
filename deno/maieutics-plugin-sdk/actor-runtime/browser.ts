@@ -5,6 +5,7 @@ export { webSocketTransport } from "./core/websocket.ts";
 export type { WebSocketTransportOptions, WireCodec } from "./core/websocket.ts";
 export { createMux, fromMessagePort, messageTransport } from "./core/transport.ts";
 export type {
+  MessageEndpoint,
   MessageTransport,
   MessageTransportOptions,
   Transport,

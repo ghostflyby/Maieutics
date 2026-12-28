@@ -1557,6 +1557,10 @@ export class BrowserApplication {
         ? {
           sessionId: current.state.info.id,
           request: this.managementRequest,
+          fetchLease: (path: string, signal: AbortSignal) =>
+            this.connection
+              ? this.connection.stream(path, signal)
+              : Promise.reject(new Error("connection_unavailable")),
         }
         : undefined,
       pluginNotice: this.pendingPlugins.length > 0 && !this.pluginsDismissed

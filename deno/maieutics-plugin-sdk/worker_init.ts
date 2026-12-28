@@ -17,7 +17,16 @@ import {
   setSpecifierAcquire,
 } from "./actor_ref.ts";
 
-import { type LinkHandle, serveWorker } from "./actor-runtime/mod.ts";
+import {
+  ActorTransportError,
+  createActorConnection,
+  createBinaryGraphCodec,
+  DEFAULT_PEER_LIMITS,
+  type LinkHandle,
+  messageTransport,
+  serveWorker,
+} from "./actor-runtime/mod.ts";
+import { ACTOR_RELAY_MAX_FRAME_BYTES } from "./actor_wire.ts";
 import { ExtensionPoint } from "./extension_points.ts";
 import { cancelCapabilities, handleCapabilityResponse } from "./capabilities.ts";
 import {
@@ -164,6 +173,24 @@ export async function initPluginWorker(): Promise<void> {
   });
 
   scope.addEventListener("message", handleCapabilityResponse);
+
+  scope.addEventListener("message", (event: MessageEvent): void => {
+    const frame = event.data as {
+      type?: string;
+      relayId?: unknown;
+      actor?: unknown;
+      port?: unknown;
+    };
+    if (frame?.type !== "maieutics-actor-relay-open") return;
+    const port = frame.port instanceof MessagePort
+      ? frame.port
+      : event.ports[0] instanceof MessagePort
+      ? event.ports[0]
+      : undefined;
+    if (port === undefined) return;
+    const actorName = typeof frame.actor === "string" ? frame.actor : "";
+    openFrontendActorRelay(port, actorName);
+  });
 
   // Admission verdicts (ADR 0021 decision 9): when this worker defines a
   // contract, the host relays providers' `__admit` frames here. The hook runs
@@ -358,12 +385,128 @@ function scanExports(namespace: Record<string, unknown>): void {
   }
   extensionPoints = extensions;
   contractExportIdentities = contractExports;
+  exportedActors.clear();
   for (const [name, surface] of actors) {
     // The defineActor proxy exposes the real surface via __surface so the
     // owner can flatten it (a Proxy cannot be Object.entries-enumerated).
     const realSurface = (surface as { __surface?: object }).__surface ?? surface;
     registerActorExport(name, ownSpecifier(), realSurface);
+    const methods: Record<string, (...args: unknown[]) => unknown> = {};
+    for (const [method, fn] of Object.entries(realSurface)) {
+      if (typeof fn === "function") methods[method] = fn as (...args: unknown[]) => unknown;
+    }
+    exportedActors.set(name, methods);
   }
+}
+
+const exportedActors = new Map<string, Record<string, (...args: unknown[]) => unknown>>();
+const activeFrontendRelays = new Set<() => void>();
+
+function openFrontendActorRelay(port: MessagePort, actorName: string): void {
+  const surface = exportedActors.get(actorName);
+  if (surface === undefined) {
+    try {
+      port.postMessage({
+        close: true,
+        code: "actor_not_found",
+        message: "The requested frontend actor is not exported by this worker.",
+      });
+    } catch {
+      /* Port already closed. */
+    }
+    port.close();
+    return;
+  }
+
+  let closed = false;
+  const binaryCodec = createBinaryGraphCodec({ maxBytes: ACTOR_RELAY_MAX_FRAME_BYTES });
+  const transport = messageTransport({
+    peerLimits: DEFAULT_PEER_LIMITS,
+    maxPendingBytes: DEFAULT_PEER_LIMITS.maxFrameBytes * 4,
+    messageSize(message): number {
+      const size = message instanceof Uint8Array
+        ? message.byteLength
+        : message instanceof ArrayBuffer
+        ? message.byteLength
+        : -1;
+      if (size < 0 || size > ACTOR_RELAY_MAX_FRAME_BYTES) {
+        throw new ActorTransportError("capacity", "Actor relay frame exceeds maximum size.");
+      }
+      return size;
+    },
+    send(value) {
+      const encoded = binaryCodec.encode(value);
+      if (encoded.byteLength > ACTOR_RELAY_MAX_FRAME_BYTES) {
+        throw new ActorTransportError(
+          "capacity",
+          "Actor relay outbound frame exceeds maximum size.",
+        );
+      }
+      const copy = encoded.buffer instanceof ArrayBuffer &&
+          encoded.byteOffset === 0 &&
+          encoded.byteLength === encoded.buffer.byteLength
+        ? encoded
+        : new Uint8Array(encoded);
+      port.postMessage(copy, { transfer: [copy.buffer] });
+    },
+    decode(message, signal) {
+      if (!(message instanceof Uint8Array || message instanceof ArrayBuffer)) {
+        throw new ActorTransportError("protocol", "Unsupported Actor relay frame.");
+      }
+      return binaryCodec.decode(message, signal);
+    },
+  });
+
+  const connection = createActorConnection(transport, {
+    actors: { [actorName]: surface },
+    maxPendingCalls: DEFAULT_PEER_LIMITS.maxConcurrentCalls,
+  });
+
+  const teardown = (code = "relay_closed", message?: string) => {
+    if (closed) return;
+    closed = true;
+    activeFrontendRelays.delete(disposeEntry);
+    port.onmessage = null;
+    port.onmessageerror = null;
+    if (!transport.closed) transport.close(new ActorTransportError("closed", message ?? code));
+    try {
+      port.postMessage({ close: true, code, message });
+    } catch {
+      /* Port already closed. */
+    }
+    port.close();
+  };
+
+  const disposeEntry = () => teardown("worker_disposed", "Plugin worker disposed.");
+  activeFrontendRelays.add(disposeEntry);
+
+  transport.onClose((reason) => {
+    const code = reason instanceof ActorTransportError &&
+        (reason.code === "protocol" || reason.code === "capacity" || reason.code === "decode")
+      ? "relay_protocol_error"
+      : "relay_closed";
+    const message = reason instanceof Error ? reason.message : undefined;
+    teardown(code, message);
+  });
+
+  port.onmessage = (ev: MessageEvent<unknown>) => {
+    if (closed) return;
+    const data = ev.data;
+    if (data === null || (typeof data === "object" && data !== null && "close" in data)) {
+      transport.close(new ActorTransportError("closed", "Relay closed by host."));
+      return;
+    }
+    if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
+      transport.deliver(data);
+      return;
+    }
+    transport.close(new ActorTransportError("protocol", "Unsupported Actor relay frame."));
+  };
+  port.onmessageerror = () => {
+    transport.close(new ActorTransportError("decode", "Actor relay port message error."));
+  };
+  port.start?.();
+  void connection.closed.catch(() => {});
 }
 
 /**
@@ -622,6 +765,9 @@ interface ContractExportIdentity {
 let contractExportIdentities: ContractExportIdentity[] = [];
 
 function disposePlugin(): void {
+  for (const closeRelay of [...activeFrontendRelays]) closeRelay();
+  activeFrontendRelays.clear();
+  exportedActors.clear();
   // Stop every remote pull loop; each stop unregisters its contribution.
   for (const byName of remoteContributions.values()) {
     for (const contribution of byName.values()) contribution.stop();

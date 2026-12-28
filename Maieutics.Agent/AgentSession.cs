@@ -1854,8 +1854,8 @@ public sealed class AgentSession : IAgentSession
                 try
                 {
                     presentation = await hook(new AgentToolPresentationRequest(
-                        owner.Id, run.Id, record.CallId, record.ProviderCallId,
-                        record.Function.Name, record.Arguments.Clone(), envelope.Clone()), cancellationToken)
+                        owner.Id, record.CallId, record.Function.Name,
+                        record.Arguments.Clone(), envelope.Clone()), cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

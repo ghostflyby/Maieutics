@@ -6,7 +6,6 @@ namespace Maieutics.Plugins.Contributions;
 
 /// <summary>One validated manifest ArtifactPresenter declaration.</summary>
 internal sealed record PluginArtifactPresenterDescriptor(
-    string PluginId,
     string Name,
     IReadOnlyList<string> Fences,
     IReadOnlyList<string> MimeTypes,
@@ -25,7 +24,7 @@ internal sealed partial class ArtifactPresenterContributionKind : ContributionKi
 
     public override string KindName => ExtensionKind;
     public override string? DataEntryName => null;
-    public override string? ExtensionPointName => ReplExtensionPointName.ArtifactPresenter;
+    public override string ExtensionPointName => ReplExtensionPointName.ArtifactPresenter;
     public override bool HasComputeForm => true;
     public override bool HasPublishForm => false;
     public override string? PublishCapability => null;
@@ -42,7 +41,7 @@ internal sealed partial class ArtifactPresenterContributionKind : ContributionKi
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,31}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}\z", RegexOptions.CultureInvariant)]
     private static partial Regex MimePattern();
 
-    internal static PluginArtifactPresenterDescriptor Parse(string pluginId, JsonElement entry)
+    internal static PluginArtifactPresenterDescriptor Parse(JsonElement entry)
     {
         if (entry.ValueKind != JsonValueKind.Object)
             throw new JsonException("ArtifactPresenter entries must be objects.");
@@ -111,7 +110,7 @@ internal sealed partial class ArtifactPresenterContributionKind : ContributionKi
                 actions.Add(new PluginPresenterActionDescriptor(actionName, tool));
             }
         }
-        return new PluginArtifactPresenterDescriptor(pluginId, name, fences, mimeTypes, provider, mode, actions);
+        return new PluginArtifactPresenterDescriptor(name, fences, mimeTypes, provider, mode, actions);
     }
 
     private static IReadOnlyList<string> ReadTargets(

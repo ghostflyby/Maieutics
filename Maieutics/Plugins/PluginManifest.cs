@@ -572,7 +572,7 @@ internal static class PluginManifest
 
         var toolPresenters = extensions
             .Where(static entry => entry.Kind == Contributions.ToolPresenterContributionKind.ExtensionKind)
-            .Select(entry => Contributions.ToolPresenterContributionKind.Parse(id, entry.Data))
+            .Select(entry => Contributions.ToolPresenterContributionKind.Parse(entry.Data))
             .ToArray();
         foreach (var presenter in toolPresenters)
         {
@@ -591,7 +591,7 @@ internal static class PluginManifest
         }
         var allArtifactPresenters = extensions
             .Where(static entry => entry.Kind == Contributions.ArtifactPresenterContributionKind.ExtensionKind)
-            .Select(entry => Contributions.ArtifactPresenterContributionKind.Parse(id, entry.Data))
+            .Select(entry => Contributions.ArtifactPresenterContributionKind.Parse(entry.Data))
             .ToArray();
         foreach (var presenter in allArtifactPresenters)
         {
@@ -1238,7 +1238,7 @@ internal static class PluginManifest
                         Contributions.ToolPresenterContributionKind.MaximumPresenters)
                         throw new JsonException(
                             $"A plugin can declare up to {Contributions.ToolPresenterContributionKind.MaximumPresenters} tool presenters.");
-                    _ = Contributions.ToolPresenterContributionKind.Parse("manifest", entry);
+                    _ = Contributions.ToolPresenterContributionKind.Parse(entry);
                 }
                 if (extensionContract is Contributions.ArtifactPresenterContributionKind)
                 {
@@ -1246,7 +1246,7 @@ internal static class PluginManifest
                         Contributions.ArtifactPresenterContributionKind.MaximumPresenters)
                         throw new JsonException(
                             $"A plugin can declare up to {Contributions.ArtifactPresenterContributionKind.MaximumPresenters} artifact presenters.");
-                    _ = Contributions.ArtifactPresenterContributionKind.Parse("manifest", entry);
+                    _ = Contributions.ArtifactPresenterContributionKind.Parse(entry);
                 }
                 entries.Add(new PluginExtensionEntry(extensionContract.KindName, entry.Clone()));
             }

@@ -74,7 +74,7 @@ public sealed class AgentSessionTests
     {
         var tool = CreateTool(
             "echo_presented",
-            (context, arguments, _) =>
+            (context, _, _) =>
             {
                 context.ToolPresentation = ParseJson(
                     """{"version":1,"summary":"Echo card","badge":{"label":"ok","tone":"success"},"blocks":[{"kind":"code","code":"hello"}]}""");

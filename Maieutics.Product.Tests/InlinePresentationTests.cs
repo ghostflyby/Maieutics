@@ -26,9 +26,10 @@ public sealed class InlinePresentationTests
             response.RootElement, out var result, out _, out _, out var presentation));
         Assert.Equal(1, result?.GetProperty("answer").GetInt32());
         Assert.NotNull(presentation);
-        Assert.Equal(1, presentation?.GetProperty("version").GetInt32());
-        Assert.Equal("Sorted", presentation?.GetProperty("summary").GetString());
-        Assert.False(presentation?.TryGetProperty("component", out _));
+        var presentationValue = presentation.GetValueOrDefault();
+        Assert.Equal(1, presentationValue.GetProperty("version").GetInt32());
+        Assert.Equal("Sorted", presentationValue.GetProperty("summary").GetString());
+        Assert.False(presentationValue.TryGetProperty("component", out _));
 
         var valid = PluginToolProtocol.NormalizePresentation(JsonSerializer.SerializeToElement(new
         {
@@ -42,12 +43,13 @@ public sealed class InlinePresentationTests
             display = new Dictionary<string, object?> { ["image/svg+xml"] = "<svg onload=x()><rect /></svg>" }
         }));
         Assert.NotNull(valid);
-        Assert.Equal(1, valid?.GetProperty("version").GetInt32());
-        Assert.Equal("trace-card", valid?.GetProperty("component").GetProperty("presenter").GetString());
-        Assert.Equal("worker-comm-1", valid?.GetProperty("component").GetProperty("commId").GetString());
-        var projected = FrontendToolPresentation.Read(Assert.IsType<JsonElement>(valid));
+        var validPresentation = valid.GetValueOrDefault();
+        Assert.Equal(1, validPresentation.GetProperty("version").GetInt32());
+        Assert.Equal("trace-card", validPresentation.GetProperty("component").GetProperty("presenter").GetString());
+        Assert.Equal("worker-comm-1", validPresentation.GetProperty("component").GetProperty("commId").GetString());
+        var projected = FrontendToolPresentation.Read(validPresentation);
         Assert.NotNull(projected);
-        var display = projected?.DisplayBundle?.GetProperty("image/svg+xml").GetString();
+        var display = projected.DisplayBundle?.GetProperty("image/svg+xml").GetString();
         Assert.NotNull(display);
         Assert.DoesNotContain("onload", display, StringComparison.OrdinalIgnoreCase);
 
@@ -206,9 +208,9 @@ public sealed class InlinePresentationTests
     [Fact]
     public void RevokedComponentIsStrippedFromCachedConversationView()
     {
-        var active = true;
+        var active = new[] { true };
         var view = new FrontendConversationView("session", (pluginId, presenter) =>
-            active && pluginId == "demo" && presenter == "trace-card");
+            active[0] && pluginId == "demo" && presenter == "trace-card");
         view.Start("run", "question");
         view.Publish(new FrontendEventFrame("tool.started", RunId: "run", CallId: "call", Tool: "read"));
         view.Publish(new FrontendEventFrame("tool.finished", RunId: "run", CallId: "call",
@@ -220,7 +222,7 @@ public sealed class InlinePresentationTests
         });
         Assert.NotNull(Assert.Single(view.Page(null, 80, null).Entries, e => e.Kind == "tool")
             .Presentation?.Component);
-        active = false;
+        active[0] = false;
         var row = Assert.Single(view.Page(null, 80, null).Entries, entry => entry.Kind == "tool");
         Assert.NotNull(row.Presentation);
         Assert.Null(row.Presentation.Component);
@@ -510,7 +512,7 @@ public sealed class InlinePresentationTests
             Assert.Equal(420, presenter.MaxHeightPx);
             Assert.Equal("refresh", Assert.Single(presenter.Actions).Name);
             Assert.Single(descriptor.ArtifactPresenters);
-            var component = Assert.Single(descriptor.Components);
+            Assert.Equal("trace-card", Assert.Single(descriptor.Components).Name);
             var first = PluginDeclarationFingerprint.Compute(descriptor);
 
             File.WriteAllText(Path.Combine(directory, "ui", "TraceCard.vue"),

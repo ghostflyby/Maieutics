@@ -8,9 +8,7 @@ internal sealed record AgentToolPresentation(string TranscriptCallId, JsonElemen
 /// <summary>Captured inputs of the host-owned tool presentation hook.</summary>
 internal sealed record AgentToolPresentationRequest(
     AgentSessionId SessionId,
-    AgentRunId RunId,
     AgentToolCallId CallId,
-    string TranscriptCallId,
     string Tool,
     JsonElement Arguments,
     JsonElement Envelope);

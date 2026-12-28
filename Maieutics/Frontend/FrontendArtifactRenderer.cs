@@ -129,7 +129,7 @@ internal sealed partial class FrontendArtifactRenderer(
                 }
                 break;
             }
-            ActiveArtifactPresenter? presenter = null;
+            ActiveArtifactPresenter? presenter;
             var kind = "fence";
             if (!presenters.Fences.TryGetValue(language, out presenter) &&
                 language.Contains('/') &&

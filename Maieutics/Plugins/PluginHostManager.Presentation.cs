@@ -26,7 +26,6 @@ internal sealed record ActiveToolPresenter(
 
 internal sealed record ActiveArtifactPresenter(
     string PluginId,
-    PluginDescriptor Descriptor,
     PluginArtifactPresenterDescriptor Presenter);
 
 internal sealed partial class PluginHostManager
@@ -104,7 +103,7 @@ internal sealed partial class PluginHostManager
                     !descriptor.ContentAccess.CanReadAssistantOutput)
                     continue;
                 foreach (var presenter in descriptor.ArtifactPresenters)
-                    result.Add(new ActiveArtifactPresenter(descriptor.Id, descriptor, presenter));
+                    result.Add(new ActiveArtifactPresenter(descriptor.Id, presenter));
             }
             return result.OrderBy(item => item.PluginId, StringComparer.Ordinal)
                 .ThenBy(item => item.Presenter.Name, StringComparer.Ordinal)
@@ -248,8 +247,6 @@ internal sealed partial class PluginHostManager
 }
 
 internal sealed record PluginComponentSource(
-    string PluginId,
-    string ComponentName,
     string Source,
     string SourceHash);
 
@@ -287,7 +284,7 @@ internal sealed partial class PluginHostManager
             var hash = Convert.ToHexStringLower(
                 System.Security.Cryptography.SHA256.HashData(bytes));
             if (!string.Equals(hash, component.SourceHash, StringComparison.Ordinal)) return null;
-            return new PluginComponentSource(pluginId, componentName,
+            return new PluginComponentSource(
                 System.Text.Encoding.UTF8.GetString(bytes), hash);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or UriFormatException)

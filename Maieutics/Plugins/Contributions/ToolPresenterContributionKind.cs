@@ -9,7 +9,6 @@ internal sealed record PluginPresenterActionDescriptor(string Name, string? Tool
 
 /// <summary>One validated manifest ToolPresenter declaration.</summary>
 internal sealed record PluginToolPresenterDescriptor(
-    string PluginId,
     string Name,
     IReadOnlyList<string> Tools,
     string? Provider,
@@ -28,7 +27,7 @@ internal sealed partial class ToolPresenterContributionKind : ContributionKindCo
 
     public override string KindName => ExtensionKind;
     public override string? DataEntryName => null;
-    public override string? ExtensionPointName => ReplExtensionPointName.ToolPresenter;
+    public override string ExtensionPointName => ReplExtensionPointName.ToolPresenter;
     public override bool HasComputeForm => true;
     public override bool HasPublishForm => false;
     public override string? PublishCapability => null;
@@ -42,7 +41,7 @@ internal sealed partial class ToolPresenterContributionKind : ContributionKindCo
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_-]{0,63}\z", RegexOptions.CultureInvariant)]
     private static partial Regex ActionPattern();
 
-    internal static PluginToolPresenterDescriptor Parse(string pluginId, JsonElement entry)
+    internal static PluginToolPresenterDescriptor Parse(JsonElement entry)
     {
         if (entry.ValueKind != JsonValueKind.Object)
             throw new JsonException("ToolPresenter entries must be objects.");
@@ -130,6 +129,6 @@ internal sealed partial class ToolPresenterContributionKind : ContributionKindCo
                 actions.Add(new PluginPresenterActionDescriptor(actionName, tool));
             }
         }
-        return new PluginToolPresenterDescriptor(pluginId, name, tools, provider, component, maxHeight, actions);
+        return new PluginToolPresenterDescriptor(name, tools, provider, component, maxHeight, actions);
     }
 }

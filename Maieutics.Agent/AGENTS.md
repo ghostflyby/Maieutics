@@ -1,11 +1,10 @@
 # Maieutics.Agent instructions
 
-Use `.agents/skills/maieutics-agent-runtime/SKILL.md` and
-`.agents/skills/maieutics-structured-concurrency/SKILL.md` for cross-project behavior.
+Use `.agents/skills/maieutics-structured-concurrency/SKILL.md` for cross-project behavior.
 
 ## Ownership
 
-This project owns the Jupyter-independent Agent facade and runtime: session/run lifecycle, canonical transcript,
+This project owns the host-neutral Agent facade and runtime: session/run lifecycle, canonical transcript,
 provider-neutral content and events, model profile contracts, capability checks, limits, tool contracts and invocation,
 cancellation, and atomic turn commit.
 
@@ -14,11 +13,11 @@ contract. `FunctionInvokingChatClient` and the recording decorator are internal 
 
 ## Forbidden dependencies
 
-- Do not reference the extracted JupyterSharp libraries, any ZeroMQ implementation, the executable, or a provider SDK.
+- Do not reference the executable or a provider SDK.
 - Do not reference Microsoft Agent Framework or expose provider response, authentication, or SDK types from Maieutics
   contracts.
 - Do not introduce a parallel model abstraction that duplicates `IChatClient`.
-- Do not put executable configuration lookup, DI registration, or notebook rendering here.
+- Do not put executable configuration lookup or DI registration here.
 
 ## Run and transcript lifecycle
 

@@ -1,16 +1,12 @@
 # Maieutics.Product.Tests instructions
 
-Use `.agents/skills/maieutics-dotnet-testing/SKILL.md` for shared xUnit,
-assertion, deadline, socket, process, and verification rules.
-
 ## Ownership
 
 This project owns tests for the `Maieutics` executable and its product
 composition: the frontend web API and process smoke surfaces, provider adapters,
 configuration reload, permissions, processes, Deno execution/REPL, plugins,
 control plane, commands, and persistence. It references `Maieutics` and
-`Maieutics.Agent` and must not reference the extracted JupyterSharp libraries;
-Agent runtime-only unit tests belong in `Maieutics.Agent.Tests`.
+`Maieutics.Agent`; Agent runtime-only unit tests belong in `Maieutics.Agent.Tests`.
 
 ## Coverage ownership
 

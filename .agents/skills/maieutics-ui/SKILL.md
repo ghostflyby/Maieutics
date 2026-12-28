@@ -65,6 +65,6 @@ Keep the core semantic structure identical across targets while adapting chrome,
 
 ## Verification
 
-- Format and lint with `deno fmt` and `deno lint`, and type-check every affected module (`deno task check`, plus `check:conversation` in `maieutics-vscode`).
+- Format and lint with `deno fmt` and `deno lint`, and type-check every affected module (`deno task check`, plus `check:webview` in `maieutics-vscode`).
 - Run unit tests in affected Deno modules (`deno task test`), including localization catalog parity checks and VS Code l10n bundle generation.
 - Verify shared UI edits against both Web (`deno/maieutics-web`) and VS Code (`deno/maieutics-vscode`) builds and check light/dark themes plus shallow DOM structure (no broken theme tokens, no leaked resets, no redundant wrapper chrome).

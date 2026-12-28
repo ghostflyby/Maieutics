@@ -1,7 +1,5 @@
 # Maieutics.Agent.Tests instructions
 
-Use `.agents/skills/maieutics-dotnet-testing/SKILL.md` for shared xUnit, assertion, deadline, and verification rules.
-
 ## Ownership
 
 This project owns deterministic unit tests for `Maieutics.Agent`. It does not own frontend, socket, executable, or

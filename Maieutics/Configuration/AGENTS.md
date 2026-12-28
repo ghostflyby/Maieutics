@@ -1,7 +1,6 @@
 # Maieutics.Configuration instructions
 
-Use `.agents/skills/maieutics-agent-runtime/SKILL.md` for run-profile semantics and
-`.agents/skills/maieutics-structured-concurrency/SKILL.md` for generation/reload lifetimes.
+Use `.agents/skills/maieutics-structured-concurrency/SKILL.md` for generation/reload lifetimes.
 
 ## Ownership
 
@@ -11,8 +10,8 @@ session-level profile selection, and reference-counted provider generation lifet
 ## Configuration rules
 
 - Select exactly one active `maieutics.json`: `--config`, then `MAIEUTICS_CONFIG`, then an existing file beside the
-  executable, otherwise the platform user application-data path. Never implicitly load the notebook working directory.
-- MCP server configuration no longer lives beside `maieutics.json` (ADR 0033): a plugin declares a data entry point in
+  executable, otherwise the platform user application-data path. Never implicitly load the current working directory.
+- MCP server configuration lives in plugins rather than beside `maieutics.json`: a plugin declares a data entry point in
   its manifest (`"entrypoints": { "mcp": "<path>" }` — the only form, no implicit file pickup) and
   `Maieutics.Mcp` (`McpServerFile`) interprets it into the plugin descriptor. Configuration-domain code does not parse
   it; `MAIEUTICS_PLUGINS_ROOT` relocates the plugin workspace and is read once at composition-root time.

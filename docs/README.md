@@ -14,11 +14,9 @@ Usage guides and Plugin SDK API reference for Maieutics.
 
 ## Internal design documents (repository only)
 
-Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site. Remaining next-wave plugin extensibility plans (building on the completed [Agent Hooks, User Submission Plane, and Loop Governance](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/agent-hooks-and-loop-governance.md)):
+Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site.
 
-1. [Inline Tool Presenters and Assistant Artifact Rendering](https://github.com/ghostflyby/Maieutics/blob/main/docs/inline-tool-and-artifact-rendering.md) — two-tier inline `ToolPresenter` (declarative zero-JS blocks + sandboxed interactive `component-worker.js` Vue components via dedicated `FrontendPluginActionDispatcher`), atomic snapshot persistence with `TranscriptCallId` correlation, and cached/content-gated `ArtifactPresenter` across Web and VS Code.
-
-Completed foreign plugin compatibility work moved to the [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md).
+Completed plugin extensibility plans moved to the [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md).
 
 Other active architecture notes:
 

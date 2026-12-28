@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { releaseAbortSignal } from "../maieutics-plugin-sdk/actor-runtime/codecs.ts";
 import type { ComponentFetchRequest, ComponentFetchResponse } from "./componentProtocol.ts";
 import {
   coalesceReadableStream,
@@ -50,45 +51,81 @@ export function componentFetch(
 ): PluginFetch {
   return async (path, init = {}) => {
     const request = new Request("https://component.invalid/", init);
-    const signal = AbortSignal.any([lifetime, request.signal]);
-    signal.throwIfAborted();
+    const parentSignal = AbortSignal.any([lifetime, request.signal]);
+    parentSignal.throwIfAborted();
     const body = request.body ? new Uint8Array(await request.arrayBuffer()) : undefined;
     if (body && body.byteLength > limit) throw new RangeError("plugin_body_limit");
-    signal.throwIfAborted();
+    parentSignal.throwIfAborted();
+
+    const requestScope = new AbortController();
+    const onParentAbort = () => requestScope.abort(parentSignal.reason);
+    if (parentSignal.aborted) requestScope.abort(parentSignal.reason);
+    else parentSignal.addEventListener("abort", onParentAbort, { once: true });
+
     let response: ComponentFetchResponse;
     try {
-      await traffic.consume(3, signal);
+      await traffic.consume(3, requestScope.signal);
       response = await invoke({
         path,
         method: request.method,
-        ...(body === undefined ? {} : { body: streamChunkedBytes(body, signal, traffic) }),
+        ...(body === undefined
+          ? {}
+          : { body: streamChunkedBytes(body, requestScope.signal, traffic) }),
         accept: request.headers.get("accept"),
         contentType: request.headers.get("content-type"),
-      }, signal);
+      }, requestScope.signal);
     } catch {
-      if (signal.aborted) throw signal.reason;
+      parentSignal.removeEventListener("abort", onParentAbort);
+      releaseAbortSignal(requestScope.signal);
+      if (parentSignal.aborted) throw parentSignal.reason;
       throw new TypeError("plugin_fetch_unavailable");
     }
     if (response.body === null) {
+      parentSignal.removeEventListener("abort", onParentAbort);
+      releaseAbortSignal(requestScope.signal);
       return new Response(null, { status: response.status, headers: response.headers });
     }
     const remoteBody = response.body;
     const iterator = remoteBody[Symbol.asyncIterator]();
     let received = 0;
+    let streamClosed = false;
+    const closeStream = async (abortRemote: boolean): Promise<void> => {
+      if (streamClosed) return;
+      streamClosed = true;
+      parentSignal.removeEventListener("abort", onParentAbort);
+      requestScope.signal.removeEventListener("abort", onRequestAbort);
+      if (abortRemote && !requestScope.signal.aborted) {
+        requestScope.abort("component_fetch_cancelled");
+      }
+      try {
+        await iterator.return?.().catch(() => {});
+      } finally {
+        releaseAbortSignal(requestScope.signal);
+      }
+    };
+    const onRequestAbort = () => {
+      void closeStream(true);
+    };
+    if (requestScope.signal.aborted) {
+      void closeStream(true);
+    } else {
+      requestScope.signal.addEventListener("abort", onRequestAbort, { once: true });
+    }
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         // Keep remoteBody reachable while the iterator is active so actor-runtime's
         // FinalizationRegistry does not release the stream channel mid-transfer.
         void remoteBody;
-        if (signal.aborted) {
-          await iterator.return?.().catch(() => {});
-          controller.error(signal.reason);
+        if (requestScope.signal.aborted) {
+          await closeStream(true);
+          controller.error(requestScope.signal.reason);
           return;
         }
         try {
-          await traffic.consume(1, signal);
+          await traffic.consume(1, requestScope.signal);
           const next = await iterator.next();
           if (next.done) {
+            await closeStream(false);
             controller.close();
             return;
           }
@@ -99,11 +136,12 @@ export function componentFetch(
           if (received > limit) throw new RangeError("plugin_body_limit");
           controller.enqueue(next.value);
         } catch (error) {
+          await closeStream(true);
           controller.error(error);
         }
       },
       async cancel() {
-        await iterator.return?.().catch(() => {});
+        await closeStream(true);
       },
     });
     return new Response(stream, { status: response.status, headers: response.headers });
@@ -147,23 +185,44 @@ export function serveComponentFetch(
       const response = await http.fetch(path, { method, headers, body: requestBody, signal });
       const type = response.headers.get("content-type");
       const responseHeaders: Record<string, string> = type ? { "content-type": type } : {};
-      await traffic.consume(2, signal);
+      try {
+        await traffic.consume(2, signal);
+      } catch (error) {
+        await response.body?.cancel().catch(() => {});
+        throw error;
+      }
       if (!response.body) {
         return { status: response.status, headers: responseHeaders, body: null };
       }
       const reader = response.body.getReader();
+      let released = false;
+      const releaseResponse = () => {
+        if (released) return;
+        released = true;
+        signal.removeEventListener("abort", onAbort);
+        active--;
+        void reader.cancel().catch(() => {});
+        if (callerSignal) releaseAbortSignal(callerSignal);
+      };
+      const onAbort = () => releaseResponse();
+      signal.addEventListener("abort", onAbort, { once: true });
       streaming = true;
+      if (signal.aborted) {
+        releaseResponse();
+        throw signal.reason;
+      }
       const bodyStream = coalesceReadableStream(reader, {
         maxBytes: limit,
         signal,
         traffic,
-        onFinally: () => {
-          active--;
-        },
+        onFinally: releaseResponse,
       });
       return { status: response.status, headers: responseHeaders, body: bodyStream };
     } finally {
-      if (!streaming) active--;
+      if (!streaming) {
+        active--;
+        if (callerSignal) releaseAbortSignal(callerSignal);
+      }
     }
   };
 }

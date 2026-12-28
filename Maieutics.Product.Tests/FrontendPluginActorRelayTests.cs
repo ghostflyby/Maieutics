@@ -473,6 +473,8 @@ public sealed class FrontendPluginActorRelayTests
         Assert.Equal("event: active", eventLine);
         Assert.NotNull(dataLine);
         Assert.Contains("\"pluginId\":\"demo\"", dataLine);
+        Assert.Contains("\"fingerprint\":", dataLine);
+        Assert.Contains("\"pageUrl\":\"/plugin-ui/demo/", dataLine);
 
         // External revocation (e.g. %plugin revoke or another client) immediately pushes event: revoked
         await fixture.RevokePluginAsync("demo", deadline.Token);
@@ -482,6 +484,63 @@ public sealed class FrontendPluginActorRelayTests
         Assert.Equal("event: revoked", revokedEvent);
         Assert.NotNull(revokedData);
         Assert.Contains("approval_revoked", revokedData);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task Relay_OutboundBackpressureOverflow_WithBlockingWebSocket_ClosesWithPolicyViolation()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await FakeHostRelayFixture.StartAsync(
+            time,
+            maxRelaysPerPlugin: 4,
+            maxRelaysGlobal: 8,
+            maxFrameBytes: 64 * 1024,
+            maxMessagesPerSecond: 128,
+            outboundQueueCapacity: 1,
+            deadline.Token);
+
+        await fixture.ApprovePluginAsync("demo", deadline.Token);
+        var target = await fixture.ResolveTargetAsync("demo", "math", deadline.Token);
+        Assert.NotNull(target);
+
+        const string relayId = "deterministic-backpressure-relay";
+        using var socket = new BlockingSendWebSocket();
+        var sessionTask = fixture.Relay.RunRelayWebSocketAsync(socket, target, relayId, deadline.Token);
+
+        var openFrame = await fixture.ReadHostFrameAsync(deadline.Token);
+        Assert.Equal(ActorWireProtocol.RelayOpenType, openFrame.Header.Type);
+        Assert.Equal(relayId, openFrame.Header.RelayId);
+
+        // Frame 1 enters WriteOutboundAsync and blocks deterministically inside BlockingSendWebSocket.SendAsync.
+        var payload = new byte[] { 0x01, 0x02, 0x03, 0x04 };
+        await fixture.SendHostFrameAsync(
+            new ActorWireHeader(ActorWireProtocol.Version, ActorWireProtocol.RelayFrameType, RelayId: relayId),
+            payload,
+            deadline.Token);
+        await socket.FirstSendStarted.WaitAsync(deadline.Token);
+
+        // Frame 2 fills the single bounded channel slot; frame 3 deterministically saturates TryWrite.
+        await fixture.SendHostFrameAsync(
+            new ActorWireHeader(ActorWireProtocol.Version, ActorWireProtocol.RelayFrameType, RelayId: relayId),
+            payload,
+            deadline.Token);
+        await fixture.SendHostFrameAsync(
+            new ActorWireHeader(ActorWireProtocol.Version, ActorWireProtocol.RelayFrameType, RelayId: relayId),
+            payload,
+            deadline.Token);
+
+        await sessionTask.WaitAsync(deadline.Token);
+
+        Assert.Equal(WebSocketCloseStatus.PolicyViolation, socket.CloseStatus);
+        Assert.Contains("backpressure", socket.CloseStatusDescription ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        var closeFrame = await fixture.ReadHostFrameAsync(deadline.Token);
+        Assert.Equal(ActorWireProtocol.RelayCloseType, closeFrame.Header.Type);
+        Assert.Equal(relayId, closeFrame.Header.RelayId);
+        Assert.Contains("backpressure", closeFrame.Header.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact(Timeout = 60_000)]
@@ -740,6 +799,14 @@ public sealed class FrontendPluginActorRelayTests
             _dataRoot = dataRoot;
         }
 
+        internal FrontendPluginActorRelay Relay => _relay;
+
+        internal Task<FrontendActorRelayTarget?> ResolveTargetAsync(
+            string pluginId,
+            string endpoint,
+            CancellationToken cancellationToken) =>
+            _manager.ResolveOwnFrontendActorTargetAsync(pluginId, endpoint, null, cancellationToken);
+
         internal Uri RelayUri(string pluginId, string endpoint) =>
             new($"ws://127.0.0.1:{new Uri(FrontendBaseUrl).Port}/v1/plugins/{pluginId}/actors/{endpoint}/ws?token={Uri.EscapeDataString(Token)}");
 
@@ -977,5 +1044,76 @@ public sealed class FrontendPluginActorRelayTests
             string pluginId,
             string? workspaceRoot,
             CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    private sealed class BlockingSendWebSocket : WebSocket
+    {
+        private readonly TaskCompletionSource _firstSendStarted =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseSend =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _closed =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private WebSocketState _state = WebSocketState.Open;
+        private WebSocketCloseStatus? _closeStatus;
+        private string? _closeStatusDescription;
+
+        internal Task FirstSendStarted => _firstSendStarted.Task;
+
+        public override WebSocketCloseStatus? CloseStatus => _closeStatus;
+        public override string? CloseStatusDescription => _closeStatusDescription;
+        public override WebSocketState State => _state;
+        public override string? SubProtocol => null;
+
+        public override void Abort()
+        {
+            _state = WebSocketState.Aborted;
+            _releaseSend.TrySetCanceled();
+            _closed.TrySetResult();
+        }
+
+        public override Task CloseAsync(
+            WebSocketCloseStatus closeStatus,
+            string? statusDescription,
+            CancellationToken cancellationToken) =>
+            CloseOutputAsync(closeStatus, statusDescription, cancellationToken);
+
+        public override Task CloseOutputAsync(
+            WebSocketCloseStatus closeStatus,
+            string? statusDescription,
+            CancellationToken cancellationToken)
+        {
+            _closeStatus ??= closeStatus;
+            _closeStatusDescription ??= statusDescription;
+            _state = WebSocketState.Closed;
+            _releaseSend.TrySetCanceled();
+            _closed.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public override void Dispose() => Abort();
+
+        public override async Task<WebSocketReceiveResult> ReceiveAsync(
+            ArraySegment<byte> buffer,
+            CancellationToken cancellationToken)
+        {
+            await _closed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new WebSocketReceiveResult(
+                0,
+                WebSocketMessageType.Close,
+                true,
+                _closeStatus ?? WebSocketCloseStatus.NormalClosure,
+                _closeStatusDescription);
+        }
+
+        public override async Task SendAsync(
+            ArraySegment<byte> buffer,
+            WebSocketMessageType messageType,
+            bool endOfMessage,
+            CancellationToken cancellationToken)
+        {
+            _firstSendStarted.TrySetResult();
+            await _releaseSend.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 }

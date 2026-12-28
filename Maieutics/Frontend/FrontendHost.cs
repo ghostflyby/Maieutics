@@ -790,6 +790,17 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             return;
         }
 
+        var activePageUrl = PluginPagePath(
+            surface,
+            _pluginReadKey,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            lease.WorkspaceRoot ?? workspaceRoot);
+        if (activePageUrl is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["X-Accel-Buffering"] = "no";
         context.Response.ContentType = "text/event-stream; charset=utf-8";
@@ -799,13 +810,23 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             _lifetime.Token);
         try
         {
-            var activeEvent = $"event: active\ndata: {{\"pluginId\":{JsonSerializer.Serialize(lease.PluginId, FrontendCoreJsonContext.Default.String)},\"fingerprint\":{JsonSerializer.Serialize(lease.Fingerprint, FrontendCoreJsonContext.Default.String)}}}\n\n";
-            await context.Response.WriteAsync(activeEvent, linked.Token).ConfigureAwait(false);
+            var activePayload = JsonSerializer.Serialize(
+                new FrontendPluginPageLeaseActiveEvent(
+                    lease.PluginId,
+                    lease.WorkspaceRoot,
+                    lease.Fingerprint,
+                    activePageUrl),
+                FrontendPluginJsonContext.Default.FrontendPluginPageLeaseActiveEvent);
+            await context.Response.WriteAsync($"event: active\ndata: {activePayload}\n\n", linked.Token)
+                .ConfigureAwait(false);
             await context.Response.Body.FlushAsync(linked.Token).ConfigureAwait(false);
 
             var reason = await lease.Revoked.WaitAsync(linked.Token).ConfigureAwait(false);
-            var revokedEvent = $"event: revoked\ndata: {{\"reason\":{JsonSerializer.Serialize(reason, FrontendCoreJsonContext.Default.String)}}}\n\n";
-            await context.Response.WriteAsync(revokedEvent, linked.Token).ConfigureAwait(false);
+            var revokedPayload = JsonSerializer.Serialize(
+                new FrontendPluginPageLeaseRevokedEvent(reason),
+                FrontendPluginJsonContext.Default.FrontendPluginPageLeaseRevokedEvent);
+            await context.Response.WriteAsync($"event: revoked\ndata: {revokedPayload}\n\n", linked.Token)
+                .ConfigureAwait(false);
             await context.Response.Body.FlushAsync(linked.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -844,20 +865,33 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         var workspaceRoot = ResolveQueryWorkspaceRoot(context);
         var surfaces = await _pluginSurface.GetPluginSurfacesAsync(workspaceRoot, context.RequestAborted)
             .ConfigureAwait(false);
-        var plugins = surfaces.Select(surface => new FrontendPluginInfo(
-            surface.Id,
-            surface.Name,
-            surface.ApprovalState,
-            surface.Form is null
-                ? null
-                : new FrontendUiFormState(
-                    surface.Form.Title,
-                    surface.Form.Fields,
-                    surface.Form.SubmitLabel,
-                    surface.Form.CancelLabel),
-            surface.FormError,
-            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), workspaceRoot),
-            surface.Scope, surface.Slots, surface.HasSubmitTool)).ToArray();
+        var plugins = new FrontendPluginInfo[surfaces.Count];
+        for (var i = 0; i < surfaces.Count; i++)
+        {
+            var surface = surfaces[i];
+            var fingerprint = _pluginHosts is { } pluginHosts
+                ? await pluginHosts.ForWorkspace(workspaceRoot)
+                    .GetApprovedFingerprintAsync(surface.Id, context.RequestAborted)
+                    .ConfigureAwait(false)
+                : null;
+            plugins[i] = new FrontendPluginInfo(
+                surface.Id,
+                surface.Name,
+                surface.ApprovalState,
+                surface.Form is null
+                    ? null
+                    : new FrontendUiFormState(
+                        surface.Form.Title,
+                        surface.Form.Fields,
+                        surface.Form.SubmitLabel,
+                        surface.Form.CancelLabel),
+                surface.FormError,
+                PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), workspaceRoot),
+                surface.Scope,
+                surface.Slots,
+                surface.HasSubmitTool,
+                fingerprint);
+        }
         return Results.Json(
             new FrontendPluginsResponse(plugins),
             FrontendPluginJsonContext.Default.FrontendPluginsResponse);

@@ -200,12 +200,21 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
         string relayId)
     {
         using var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        await RunRelayWebSocketAsync(socket, target, relayId, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    internal async Task RunRelayWebSocketAsync(
+        WebSocket socket,
+        FrontendActorRelayTarget target,
+        string relayId,
+        CancellationToken requestAborted)
+    {
         using var downlinkCts = CancellationTokenSource.CreateLinkedTokenSource(
-            context.RequestAborted,
+            requestAborted,
             _lifetime.Token,
             target.HostLifetime);
         using var uplinkCts = CancellationTokenSource.CreateLinkedTokenSource(
-            context.RequestAborted,
+            requestAborted,
             _lifetime.Token,
             target.HostLifetime);
         // BoundedChannelFullMode.Wait makes non-blocking TryWrite return false on saturation

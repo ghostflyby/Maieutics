@@ -243,6 +243,14 @@ internal sealed partial class PluginHostManager
             return host.AcquireOwnPluginPageLease(pluginId, WorkspaceRoot);
         }
 
+        internal async Task<string?> GetApprovedFingerprintAsync(
+            string pluginId,
+            CancellationToken cancellationToken)
+        {
+            var host = await EnsureHostReadyAsync(cancellationToken).ConfigureAwait(false);
+            return host.GetOwnApprovedFingerprint(pluginId, WorkspaceRoot);
+        }
+
         internal Task<JsonElement?> InvokeProviderAsync(
             Provider provider,
             PluginProviderRequest request,

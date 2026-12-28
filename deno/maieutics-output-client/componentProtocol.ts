@@ -88,8 +88,6 @@ export function createHostStateStream(
   return {
     async *[Symbol.asyncIterator]() {
       if (signal?.aborted) return;
-      let last = readState();
-      yield last;
       const queue: ComponentStateSnapshot[] = [];
       let wake: (() => void) | undefined;
       let closed = false;
@@ -98,15 +96,20 @@ export function createHostStateStream(
         wake = undefined;
         resolve?.();
       };
+      let last: ComponentStateSnapshot | undefined;
       const push = () => {
         if (closed || signal?.aborted) return;
         const next = readState();
-        if (next.sessionId === last.sessionId && next.theme === last.theme) return;
+        if (last !== undefined && next.sessionId === last.sessionId && next.theme === last.theme) {
+          return;
+        }
         last = next;
         if (queue.length >= 16) queue.shift();
         queue.push(next);
         wakeUp();
       };
+      // Register the observer before reading and yielding the first snapshot so changes
+      // occurring while the generator is paused on the first yield are never dropped.
       const stopObserving = observe(push);
       const onAbort = () => {
         closed = true;
@@ -114,6 +117,12 @@ export function createHostStateStream(
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
+        if (closed || signal?.aborted) return;
+        const initial = readState();
+        if (last === undefined) {
+          last = initial;
+          yield initial;
+        }
         while (!closed && !signal?.aborted) {
           while (queue.length > 0) {
             const item = queue.shift();

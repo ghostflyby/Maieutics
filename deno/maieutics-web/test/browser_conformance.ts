@@ -626,9 +626,16 @@ export async function runBrowserConformance(): Promise<string[]> {
     globalThis.addEventListener("message", onPluginReady);
     try {
       button(root, "Open plugin page").click();
+      await fetch("/fixture/wait-plugin-page-lease");
+      equal(
+        root.querySelectorAll(".mweb-plugin-page-frame").length,
+        0,
+        "plugin page iframe mounted before lease active confirmation",
+      );
+      await fetch("/fixture/activate-plugin-page");
       await waitFor(
         () => root.querySelectorAll(".mweb-plugin-page-frame").length === 1,
-        "plugin page host did not mount iframe",
+        "plugin page host did not mount iframe after active lease confirmation",
       );
       equal(
         root.querySelectorAll(".mweb-plugin-page-frame").length,
@@ -652,7 +659,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       globalThis.removeEventListener("message", onPluginReady);
     }
     passed.push(
-      "management panel mounts a single sandboxed plugin page host, completes the MessagePort handshake, and tears down on live lease revocation",
+      "management panel gates plugin page iframe on verified lease activation, mounts once, completes handshake, and tears down on revocation",
     );
     language.value = "zh-CN";
     language.dispatchEvent(new Event("change", { bubbles: true }));

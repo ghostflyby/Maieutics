@@ -9,6 +9,8 @@ import {
   COMPONENT_PEER_LIMITS,
   type ComponentFetchRequest,
   type ComponentFetchResponse,
+  type ComponentStateSnapshot,
+  createHostStateStream,
 } from "./componentProtocol.ts";
 import type { PluginHttpClient } from "./types.d.ts";
 
@@ -96,4 +98,222 @@ Deno.test("componentFetch streams 3 MiB binary request and response bodies under
     hostConn.close();
     await Promise.allSettled([workerConn.completion, hostConn.completion]);
   }
+});
+
+Deno.test("componentFetch coalesces 8 MiB small-chunk responses (64 KiB and 16 KiB) without tripping rate limits", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const lifetime = new AbortController();
+  const totalSize = 8 * 1024 * 1024;
+
+  const http: PluginHttpClient = {
+    fetch(path) {
+      const chunkBytes = path === "/chunk-16k" ? 16 * 1024 : 64 * 1024;
+      let offset = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= totalSize) {
+            controller.close();
+            return;
+          }
+          const len = Math.min(chunkBytes, totalSize - offset);
+          const part = new Uint8Array(len);
+          for (let i = 0; i < len; i++) part[i] = (offset + i) & 0xff;
+          offset += len;
+          controller.enqueue(part);
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      );
+    },
+    install() {},
+    dispose() {},
+  };
+
+  const hostTransport = fromMessagePort(port1, { peerLimits: COMPONENT_PEER_LIMITS });
+  const workerTransport = fromMessagePort(port2, { peerLimits: COMPONENT_PEER_LIMITS });
+  const hostConn = createActorConnection<Record<string, never>>(hostTransport, {
+    actors: { host: { fetch: serveComponentFetch(http, lifetime.signal) } },
+    signal: lifetime.signal,
+  });
+  const workerConn = createActorConnection<FetchHostRpc>(workerTransport, {
+    signal: lifetime.signal,
+  });
+
+  try {
+    await Promise.all([hostConn.ready, workerConn.ready]);
+    const hostActor = workerConn.actor("host");
+    const fetchFn = componentFetch((req, sig) => hostActor.fetch(req, sig), lifetime.signal);
+
+    for (const path of ["/chunk-64k", "/chunk-16k"]) {
+      const response = await fetchFn(path);
+      assertEquals(response.status, 200);
+      const received = new Uint8Array(await response.arrayBuffer());
+      assertEquals(received.byteLength, totalSize);
+      assertEquals(received[0], 0);
+      assertEquals(received[123_456], 123_456 & 0xff);
+      assertEquals(received[totalSize - 1], (totalSize - 1) & 0xff);
+    }
+  } finally {
+    lifetime.abort();
+    workerConn.close();
+    hostConn.close();
+    await Promise.allSettled([workerConn.completion, hostConn.completion]);
+  }
+});
+
+Deno.test("componentFetch delivers small streaming chunks promptly and paces concurrent small-chunk streams", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const lifetime = new AbortController();
+  const secondChunkGate = Promise.withResolvers<void>();
+  const concurrentSize = 4 * 1024 * 1024;
+
+  const http: PluginHttpClient = {
+    fetch(path) {
+      if (path === "/live") {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode("first-event\n"));
+            await secondChunkGate.promise;
+            controller.enqueue(encoder.encode("second-event\n"));
+            controller.close();
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/plain" },
+          }),
+        );
+      }
+
+      const tag = Number(path.slice(1)) & 0xff;
+      let offset = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= concurrentSize) {
+            controller.close();
+            return;
+          }
+          const len = Math.min(16 * 1024, concurrentSize - offset);
+          const part = new Uint8Array(len);
+          part.fill(tag);
+          offset += len;
+          controller.enqueue(part);
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      );
+    },
+    install() {},
+    dispose() {},
+  };
+
+  const hostTransport = fromMessagePort(port1, { peerLimits: COMPONENT_PEER_LIMITS });
+  const workerTransport = fromMessagePort(port2, { peerLimits: COMPONENT_PEER_LIMITS });
+  const hostConn = createActorConnection<Record<string, never>>(hostTransport, {
+    actors: { host: { fetch: serveComponentFetch(http, lifetime.signal) } },
+    signal: lifetime.signal,
+  });
+  const workerConn = createActorConnection<FetchHostRpc>(workerTransport, {
+    signal: lifetime.signal,
+  });
+
+  try {
+    await Promise.all([hostConn.ready, workerConn.ready]);
+    const hostActor = workerConn.actor("host");
+    const fetchFn = componentFetch((req, sig) => hostActor.fetch(req, sig), lifetime.signal);
+
+    // 1. Live streaming response delivers first small chunk before the second chunk is produced.
+    const liveResponse = await fetchFn("/live");
+    if (!liveResponse.body) throw new Error("missing live response body");
+    const liveReader = liveResponse.body.getReader();
+    const decoder = new TextDecoder();
+    const first = await liveReader.read();
+    assertEquals(first.done, false);
+    assertEquals(decoder.decode(first.value), "first-event\n");
+    secondChunkGate.resolve();
+    const second = await liveReader.read();
+    assertEquals(second.done, false);
+    assertEquals(decoder.decode(second.value), "second-event\n");
+    const end = await liveReader.read();
+    assertEquals(end.done, true);
+    liveReader.releaseLock();
+
+    // 2. Four concurrent 4 MiB streams in 16 KiB chunks (1024 upstream chunks total) stay within limits.
+    const results = await Promise.all(
+      [1, 2, 3, 4].map(async (id) => {
+        const res = await fetchFn(`/${id}`);
+        assertEquals(res.status, 200);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        assertEquals(bytes.byteLength, concurrentSize);
+        assertEquals(bytes[0], id);
+        assertEquals(bytes[bytes.byteLength - 1], id);
+        return bytes.byteLength;
+      }),
+    );
+    assertEquals(results, [concurrentSize, concurrentSize, concurrentSize, concurrentSize]);
+  } finally {
+    secondChunkGate.resolve();
+    lifetime.abort();
+    workerConn.close();
+    hostConn.close();
+    await Promise.allSettled([workerConn.completion, hostConn.completion]);
+  }
+});
+
+Deno.test("createHostStateStream installs observer before first yield and cleans up on early return", async () => {
+  let theme: ComponentStateSnapshot["theme"] = "light";
+  let notify: (() => void) | undefined;
+  let observerInstalled = false;
+  let observerDisposed = false;
+
+  const stream = createHostStateStream(
+    () => ({ theme }),
+    (listener) => {
+      observerInstalled = true;
+      notify = listener;
+      return () => {
+        observerDisposed = true;
+        notify = undefined;
+      };
+    },
+  );
+
+  const iterator = stream[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  assertEquals(first, { value: { theme: "light" }, done: false });
+  assertEquals(observerInstalled, true);
+
+  // Trigger a theme change while the generator is paused right after the first yield.
+  theme = "dark";
+  notify?.();
+
+  const second = await iterator.next();
+  assertEquals(second, { value: { theme: "dark" }, done: false });
+
+  await iterator.return?.();
+  assertEquals(observerDisposed, true);
+
+  // Early cancellation immediately after the initial yield must also dispose the observer.
+  let earlyDisposed = false;
+  const earlyStream = createHostStateStream(
+    () => ({ theme: "light" }),
+    () => () => {
+      earlyDisposed = true;
+    },
+  );
+  const earlyIterator = earlyStream[Symbol.asyncIterator]();
+  const initial = await earlyIterator.next();
+  assertEquals(initial, { value: { theme: "light" }, done: false });
+  await earlyIterator.return?.();
+  assertEquals(earlyDisposed, true);
 });

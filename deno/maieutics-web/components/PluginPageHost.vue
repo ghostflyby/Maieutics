@@ -5,6 +5,7 @@ import {
   type PluginPageBridgeHandle,
   type PluginPageTheme,
 } from "../../maieutics-output-client/pluginPageBridge.ts";
+import { type ConfirmedPluginPageLease, watchPluginPageLease } from "../pluginPageLease.ts";
 
 const props = defineProps<{
   pluginId: string;
@@ -12,12 +13,15 @@ const props = defineProps<{
   url: string;
   sessionId: string;
   workspaceRoot?: string;
+  expectedFingerprint?: string;
+  leaseTimeoutMs?: number;
   closeLabel: string;
   fetchLease?: (path: string, signal: AbortSignal) => Promise<Response>;
   onClose: (reason: string) => void;
 }>();
 
 const frame = ref<HTMLIFrameElement>();
+const confirmedLease = ref<ConfirmedPluginPageLease>();
 const lifetime = new AbortController();
 let bridge: PluginPageBridgeHandle | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -35,61 +39,13 @@ const currentHostTheme = (): PluginPageTheme => {
 const teardown = (reason: string, notifyParent: boolean) => {
   if (closed) return;
   closed = true;
+  confirmedLease.value = undefined;
   themeObserver?.disconnect();
   themeObserver = undefined;
   bridge?.revoke(reason);
   bridge = undefined;
   if (!lifetime.signal.aborted) lifetime.abort(reason);
   if (notifyParent) props.onClose(reason);
-};
-
-const watchPageLease = async (
-  fetchLease: (path: string, signal: AbortSignal) => Promise<Response>,
-  pluginId: string,
-  sessionId: string,
-  workspaceRoot: string | undefined,
-  signal: AbortSignal,
-) => {
-  const params = new URLSearchParams();
-  if (workspaceRoot) params.set("workspaceRoot", workspaceRoot);
-  else if (sessionId) params.set("sessionId", sessionId);
-  const query = params.toString();
-  const path = `/v1/plugins/${encodeURIComponent(pluginId)}/page-lease${query ? `?${query}` : ""}`;
-  let response: Response;
-  try {
-    response = await fetchLease(path, signal);
-  } catch {
-    if (!signal.aborted) teardown("plugin_lease_unavailable", true);
-    return;
-  }
-  if (!response.ok || !response.body) {
-    if (!signal.aborted) teardown("plugin_approval_revoked", true);
-    return;
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  try {
-    while (!signal.aborted) {
-      const next = await reader.read();
-      if (next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-      const blocks = buffer.split("\n\n");
-      buffer = blocks.pop() ?? "";
-      for (const block of blocks) {
-        if (block.includes("event: revoked")) {
-          teardown("plugin_approval_revoked", true);
-          return;
-        }
-      }
-    }
-    if (!signal.aborted) teardown("plugin_approval_revoked", true);
-  } catch {
-    if (!signal.aborted) teardown("plugin_lease_disconnected", true);
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
 };
 
 watch(
@@ -99,10 +55,10 @@ watch(
     themeObserver = undefined;
     bridge?.dispose();
     bridge = undefined;
-    if (!element || closed) return;
+    if (!element || !confirmedLease.value || closed) return;
 
     const currentBridge = attachPluginPageBridge(element, {
-      pluginId: props.pluginId,
+      pluginId: confirmedLease.value.pluginId,
       sessionId: props.sessionId,
       theme: currentHostTheme(),
       signal: lifetime.signal,
@@ -138,13 +94,22 @@ watch(
 );
 
 if (props.fetchLease) {
-  void watchPageLease(
-    props.fetchLease,
-    props.pluginId,
-    props.sessionId,
-    props.workspaceRoot,
-    lifetime.signal,
-  );
+  void watchPluginPageLease({
+    fetchLease: props.fetchLease,
+    pluginId: props.pluginId,
+    sessionId: props.sessionId,
+    workspaceRoot: props.workspaceRoot,
+    fallbackUrl: props.url,
+    expectedFingerprint: props.expectedFingerprint,
+    timeoutMs: props.leaseTimeoutMs,
+    signal: lifetime.signal,
+    onActive: (lease) => {
+      if (!closed) confirmedLease.value = lease;
+    },
+    onRevoked: (reason) => teardown(reason, true),
+  });
+} else {
+  teardown("plugin_lease_unavailable", true);
 }
 
 onScopeDispose(() => teardown("plugin_page_unmounted", false));
@@ -161,10 +126,11 @@ onScopeDispose(() => teardown("plugin_page_unmounted", false));
       >{{ closeLabel }}</button>
     </header>
     <iframe
+      v-if="confirmedLease"
       ref="frame"
       class="mweb-plugin-page-frame"
       :title="name"
-      :src="url"
+      :src="confirmedLease.pageUrl"
       sandbox="allow-scripts"
       referrerpolicy="no-referrer"
     />

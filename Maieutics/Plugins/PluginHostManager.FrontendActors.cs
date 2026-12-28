@@ -22,7 +22,75 @@ internal sealed partial class PluginHostManager
     private readonly ConcurrentDictionary<string, PluginPageLease> _activePageLeases =
         new(StringComparer.Ordinal);
 
-    internal sealed class PluginPageLease : IDisposable
+    private interface IPluginAuthorizationLease
+    {
+        string PluginId { get; }
+        string? WorkspaceRoot { get; }
+        string Fingerprint { get; }
+        void SignalRevoked(string reason);
+    }
+
+    private sealed record AuthorizedPluginSnapshot(
+        PluginDescriptor Descriptor,
+        string Fingerprint,
+        long LifecycleVersion);
+
+    private AuthorizedPluginSnapshot? TrySnapshotAuthorizedPluginLock(
+        string pluginId,
+        string? effectiveWorkspace)
+    {
+        if (!IsContributionsEnabledLock(effectiveWorkspace) || _lifetime.IsCancellationRequested)
+            return null;
+        var descriptor = TryGetDescriptorLock(pluginId);
+        if (descriptor is null ||
+            !descriptor.Scope.IsVisibleToWorkspace(descriptor.WorkspaceRoot, effectiveWorkspace) ||
+            !IsPluginActiveLock(descriptor))
+            return null;
+        var state = _approvals.StateLock(pluginId);
+        if (state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn))
+            return null;
+        var fingerprint = _approvals.FingerprintLock(pluginId);
+        if (string.IsNullOrEmpty(fingerprint)) return null;
+        return new AuthorizedPluginSnapshot(descriptor, fingerprint, PluginLifecycleLock(pluginId));
+    }
+
+    private bool IsAuthorizedPluginSnapshotCurrentLock(
+        string pluginId,
+        string? effectiveWorkspace,
+        string fingerprint,
+        long lifecycleVersion,
+        out PluginDescriptor? descriptor)
+    {
+        var current = TrySnapshotAuthorizedPluginLock(pluginId, effectiveWorkspace);
+        if (current is null ||
+            !string.Equals(current.Fingerprint, fingerprint, StringComparison.Ordinal) ||
+            current.LifecycleVersion != lifecycleVersion)
+        {
+            descriptor = null;
+            return false;
+        }
+        descriptor = current.Descriptor;
+        return true;
+    }
+
+    private IEnumerable<IPluginAuthorizationLease> EnumerateActiveLeases()
+    {
+        foreach (var entry in _activeRelays)
+            yield return entry.Value;
+        foreach (var entry in _activePageLeases)
+            yield return entry.Value;
+    }
+
+    internal string? GetOwnApprovedFingerprint(string pluginId, string? callerWorkspaceRoot)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId)) return null;
+        var effectiveWorkspace = callerWorkspaceRoot ?? _overlayWorkspaceRoot;
+        if (!IsContributionsEnabledCore(effectiveWorkspace)) return null;
+        lock (_gate)
+            return TrySnapshotAuthorizedPluginLock(pluginId, effectiveWorkspace)?.Fingerprint;
+    }
+
+    internal sealed class PluginPageLease : IDisposable, IPluginAuthorizationLease
     {
         private readonly PluginHostManager _owner;
         private readonly TaskCompletionSource<string> _revoked =
@@ -44,12 +112,12 @@ internal sealed partial class PluginHostManager
         }
 
         internal string LeaseId { get; }
-        internal string PluginId { get; }
-        internal string? WorkspaceRoot { get; }
-        internal string Fingerprint { get; }
+        public string PluginId { get; }
+        public string? WorkspaceRoot { get; }
+        public string Fingerprint { get; }
         internal Task<string> Revoked => _revoked.Task;
 
-        internal void SignalRevoked(string reason) => _revoked.TrySetResult(reason);
+        public void SignalRevoked(string reason) => _revoked.TrySetResult(reason);
 
         public void Dispose()
         {
@@ -67,43 +135,20 @@ internal sealed partial class PluginHostManager
         var effectiveWorkspace = callerWorkspaceRoot ?? _overlayWorkspaceRoot;
         if (!IsContributionsEnabledCore(effectiveWorkspace)) return null;
 
-        string? fingerprint;
-        long lifecycleVersion;
+        AuthorizedPluginSnapshot? snapshot;
         lock (_gate)
-        {
-            if (!IsContributionsEnabledLock(effectiveWorkspace) || _lifetime.IsCancellationRequested)
-                return null;
-            var descriptor = TryGetDescriptorLock(pluginId);
-            if (descriptor is null ||
-                !descriptor.Scope.IsVisibleToWorkspace(descriptor.WorkspaceRoot, effectiveWorkspace) ||
-                !IsPluginActiveLock(descriptor))
-                return null;
-            var state = _approvals.StateLock(pluginId);
-            if (state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn))
-                return null;
-            fingerprint = _approvals.FingerprintLock(pluginId);
-            if (string.IsNullOrEmpty(fingerprint)) return null;
-            lifecycleVersion = PluginLifecycleLock(pluginId);
-        }
+            snapshot = TrySnapshotAuthorizedPluginLock(pluginId, effectiveWorkspace);
+        if (snapshot is null) return null;
 
         var leaseId = Guid.NewGuid().ToString("N");
-        var lease = new PluginPageLease(this, leaseId, pluginId, effectiveWorkspace, fingerprint);
+        var lease = new PluginPageLease(this, leaseId, pluginId, effectiveWorkspace, snapshot.Fingerprint);
         if (!_activePageLeases.TryAdd(leaseId, lease))
             return null;
 
-        var valid = false;
+        bool valid;
         lock (_gate)
-        {
-            var descriptor = TryGetDescriptorLock(pluginId);
-            var state = _approvals.StateLock(pluginId);
-            valid = IsContributionsEnabledLock(effectiveWorkspace) &&
-                    !_lifetime.IsCancellationRequested &&
-                    descriptor is not null &&
-                    IsPluginActiveLock(descriptor) &&
-                    state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn &&
-                    string.Equals(_approvals.FingerprintLock(pluginId), fingerprint, StringComparison.Ordinal) &&
-                    PluginLifecycleLock(pluginId) == lifecycleVersion;
-        }
+            valid = IsAuthorizedPluginSnapshotCurrentLock(
+                pluginId, effectiveWorkspace, snapshot.Fingerprint, snapshot.LifecycleVersion, out _);
 
         if (!valid)
         {
@@ -114,7 +159,7 @@ internal sealed partial class PluginHostManager
         return lease;
     }
 
-    internal sealed class FrontendActorRelayRegistration : IDisposable
+    internal sealed class FrontendActorRelayRegistration : IDisposable, IPluginAuthorizationLease
     {
         private readonly PluginHostManager _owner;
         private readonly Action<ActorWireHeader, byte[]> _onFrame;
@@ -139,9 +184,9 @@ internal sealed partial class PluginHostManager
         }
 
         internal string RelayId { get; }
-        internal string PluginId { get; }
-        internal string? WorkspaceRoot { get; }
-        internal string Fingerprint { get; }
+        public string PluginId { get; }
+        public string? WorkspaceRoot { get; }
+        public string Fingerprint { get; }
         internal Task<string> Revoked => _revoked.Task;
 
         internal void DeliverFrame(ActorWireHeader header, byte[] payload)
@@ -150,7 +195,7 @@ internal sealed partial class PluginHostManager
             _onFrame(header, payload);
         }
 
-        internal void SignalRevoked(string reason) => _revoked.TrySetResult(reason);
+        public void SignalRevoked(string reason) => _revoked.TrySetResult(reason);
 
         public void Dispose()
         {
@@ -208,29 +253,16 @@ internal sealed partial class PluginHostManager
         var effectiveWorkspace = callerWorkspaceRoot ?? _overlayWorkspaceRoot;
         if (!IsContributionsEnabledCore(effectiveWorkspace)) return null;
 
-        PluginDescriptor? descriptor;
+        AuthorizedPluginSnapshot? snapshot;
         PluginFrontendActorDescriptor? endpoint;
-        string? fingerprint;
-        long lifecycleVersion;
         CancellationToken hostLifetime;
         lock (_gate)
         {
-            if (!IsContributionsEnabledLock(effectiveWorkspace) || _lifetime.IsCancellationRequested)
-                return null;
-            descriptor = TryGetDescriptorLock(pluginId);
-            if (descriptor is null ||
-                !descriptor.Scope.IsVisibleToWorkspace(descriptor.WorkspaceRoot, effectiveWorkspace) ||
-                !IsPluginActiveLock(descriptor))
-                return null;
-            var state = _approvals.StateLock(pluginId);
-            if (state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn))
-                return null;
-            fingerprint = _approvals.FingerprintLock(pluginId);
-            if (string.IsNullOrEmpty(fingerprint)) return null;
-            endpoint = descriptor.FrontendActors
+            snapshot = TrySnapshotAuthorizedPluginLock(pluginId, effectiveWorkspace);
+            if (snapshot is null) return null;
+            endpoint = snapshot.Descriptor.FrontendActors
                 .FirstOrDefault(candidate => string.Equals(candidate.Name, endpointName, StringComparison.Ordinal));
             if (endpoint is null) return null;
-            lifecycleVersion = PluginLifecycleLock(pluginId);
             hostLifetime = _lifetime.Token;
         }
 
@@ -248,9 +280,9 @@ internal sealed partial class PluginHostManager
             endpoint.Name,
             endpoint.Worker,
             endpoint.Actor,
-            fingerprint,
+            snapshot.Fingerprint,
             effectiveWorkspace,
-            lifecycleVersion,
+            snapshot.LifecycleVersion,
             hostLifetime);
     }
 
@@ -273,18 +305,16 @@ internal sealed partial class PluginHostManager
         if (!_activeRelays.TryAdd(relayId, registration))
             return null;
 
-        var valid = false;
+        bool valid;
         lock (_gate)
         {
-            var descriptor = TryGetDescriptorLock(target.PluginId);
-            var state = _approvals.StateLock(target.PluginId);
-            valid = IsContributionsEnabledLock(target.WorkspaceRoot ?? _overlayWorkspaceRoot) &&
-                    !_lifetime.IsCancellationRequested &&
+            valid = IsAuthorizedPluginSnapshotCurrentLock(
+                        target.PluginId,
+                        target.WorkspaceRoot ?? _overlayWorkspaceRoot,
+                        target.Fingerprint,
+                        target.PluginLifecycleVersion,
+                        out var descriptor) &&
                     descriptor is not null &&
-                    IsPluginActiveLock(descriptor) &&
-                    state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn &&
-                    string.Equals(_approvals.FingerprintLock(target.PluginId), target.Fingerprint, StringComparison.Ordinal) &&
-                    PluginLifecycleLock(target.PluginId) == target.PluginLifecycleVersion &&
                     descriptor.FrontendActors.Any(candidate =>
                         string.Equals(candidate.Name, target.EndpointName, StringComparison.Ordinal) &&
                         string.Equals(candidate.Worker, target.WorkerExportName, StringComparison.Ordinal) &&
@@ -321,50 +351,28 @@ internal sealed partial class PluginHostManager
 
     private void InvalidateRelaysForPlugin(string pluginId, string reason)
     {
-        foreach (var entry in _activeRelays)
+        foreach (var lease in EnumerateActiveLeases())
         {
-            if (string.Equals(entry.Value.PluginId, pluginId, StringComparison.Ordinal))
-                entry.Value.SignalRevoked(reason);
-        }
-        foreach (var entry in _activePageLeases)
-        {
-            if (string.Equals(entry.Value.PluginId, pluginId, StringComparison.Ordinal))
-                entry.Value.SignalRevoked(reason);
+            if (string.Equals(lease.PluginId, pluginId, StringComparison.Ordinal))
+                lease.SignalRevoked(reason);
         }
     }
 
     private void InvalidateRelaysForWorkspace(string workspaceRoot, string reason)
     {
-        foreach (var entry in _activeRelays)
+        foreach (var lease in EnumerateActiveLeases())
         {
-            if (entry.Value.WorkspaceRoot is { } relayWorkspace &&
-                Execution.WorkspacePaths.Equals(relayWorkspace, workspaceRoot))
-                entry.Value.SignalRevoked(reason);
-        }
-        foreach (var entry in _activePageLeases)
-        {
-            if (entry.Value.WorkspaceRoot is { } leaseWorkspace &&
+            if (lease.WorkspaceRoot is { } leaseWorkspace &&
                 Execution.WorkspacePaths.Equals(leaseWorkspace, workspaceRoot))
-                entry.Value.SignalRevoked(reason);
+                lease.SignalRevoked(reason);
         }
     }
 
     private void InvalidateRelaysForApprovalSnapshot(
         IReadOnlyDictionary<string, (PluginApprovalState State, string? Fingerprint)> snapshot)
     {
-        foreach (var entry in _activeRelays)
+        foreach (var lease in EnumerateActiveLeases())
         {
-            var registration = entry.Value;
-            if (!snapshot.TryGetValue(registration.PluginId, out var current) ||
-                current.State is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn) ||
-                !string.Equals(current.Fingerprint, registration.Fingerprint, StringComparison.Ordinal))
-            {
-                registration.SignalRevoked("approval_revoked");
-            }
-        }
-        foreach (var entry in _activePageLeases)
-        {
-            var lease = entry.Value;
             if (!snapshot.TryGetValue(lease.PluginId, out var current) ||
                 current.State is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn) ||
                 !string.Equals(current.Fingerprint, lease.Fingerprint, StringComparison.Ordinal))
@@ -376,9 +384,7 @@ internal sealed partial class PluginHostManager
 
     private void InvalidateAllRelays(string reason)
     {
-        foreach (var entry in _activeRelays)
-            entry.Value.SignalRevoked(reason);
-        foreach (var entry in _activePageLeases)
-            entry.Value.SignalRevoked(reason);
+        foreach (var lease in EnumerateActiveLeases())
+            lease.SignalRevoked(reason);
     }
 }

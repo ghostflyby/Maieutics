@@ -1,17 +1,15 @@
 using System.Text.RegularExpressions;
-using Maieutics.DenoRepl;
 using Maieutics.Plugins;
 
 namespace Maieutics.Product.Tests;
 
 /// <summary>
-///     The Deno runtime packages are batch-embedded by glob and materialized by
-///     enumerating the assembly manifest (the resource name IS the package-relative
-///     path). These guards keep the pipeline omission-proof: every expected package
-///     is present in the manifest, and after materialization every relative import
-///     inside the materialized tree resolves to a file that was actually written —
-///     a new module file that the pipeline somehow misses fails here, not at
-///     runtime inside a Deno child.
+///     The Deno runtime packages are batch-packaged by glob (embedded or under
+///     <c>share/maieutics/</c>) and materialized by enumerating <see cref="BundledAssets" />
+///     (the logical asset path IS the package-relative path). These guards keep the pipeline
+///     omission-proof: every expected package is present, and after materialization every relative
+///     import inside the materialized tree resolves to a file that was actually written — a new
+///     module file that the pipeline somehow misses fails here, not at runtime inside a Deno child.
 /// </summary>
 public sealed partial class DenoEmbeddedModulesTests
 {
@@ -29,9 +27,7 @@ public sealed partial class DenoEmbeddedModulesTests
     [Fact]
     public void EveryRuntimePackageIsEmbedded()
     {
-        var names = typeof(DenoReplModule).Assembly.GetManifestResourceNames()
-            .Where(name => name.StartsWith("Deno/", StringComparison.Ordinal))
-            .ToArray();
+        var names = BundledAssets.List("Deno/");
         Assert.DoesNotContain(names, name => name.Contains('\\'));
 
         foreach (var package in ExpectedPackages)

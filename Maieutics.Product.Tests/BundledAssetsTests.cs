@@ -62,60 +62,87 @@ public sealed class BundledAssetsTests
     }
 
     [Fact]
-    public void OpenReadAndList_ReadExternalShareAndRejectPathTraversal()
+    public void OpenReadAndList_MergeExternalAndEmbeddedFixturesAndRejectPathTraversal()
     {
+        var testAssembly = typeof(BundledAssetsTests).Assembly;
         var tempRoot = Path.Combine(Path.GetTempPath(), $"mc-assets-read-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempRoot);
         try
         {
-            var denoFile = Path.Combine(tempRoot, "Deno", "shared", "sample.ts");
-            var skillFile = Path.Combine(tempRoot, "Skills", "index.tsv");
-            Directory.CreateDirectory(Path.GetDirectoryName(denoFile) ?? tempRoot);
-            Directory.CreateDirectory(Path.GetDirectoryName(skillFile) ?? tempRoot);
-            File.WriteAllText(denoFile, "export const value = 42;", Encoding.UTF8);
-            File.WriteAllText(skillFile, "demo\tdesc\t\t\t\n", Encoding.UTF8);
+            var externalOnlyFile = Path.Combine(tempRoot, "BundledTest", "external-only.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(externalOnlyFile) ?? tempRoot);
+            File.WriteAllText(externalOnlyFile, "external-only-content", Encoding.UTF8);
 
-            var listed = BundledAssets.List("Deno/", tempRoot, typeof(BundledAssets).Assembly);
-            Assert.Contains("Deno/shared/sample.ts", listed);
-            Assert.Contains("Deno/maieutics-deno-repl/deno.json", listed);
-            Assert.Equal(listed.Count, listed.Distinct(StringComparer.Ordinal).Count());
+            var listed = BundledAssets.List("BundledTest/", tempRoot, testAssembly);
+            Assert.Equal(
+                ["BundledTest/embedded-only.txt", "BundledTest/external-only.txt", "BundledTest/shared.txt"],
+                listed);
 
-            using var stream = BundledAssets.OpenRead("Skills/index.tsv", tempRoot, typeof(BundledAssets).Assembly);
-            Assert.NotNull(stream);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            Assert.Equal("demo\tdesc\t\t\t\n", reader.ReadToEnd());
+            // External file resolves from disk, while unoverridden siblings fall back per-file to embedded fixtures.
+            Assert.Equal("external-only-content", ReadText(BundledAssets.OpenRead("BundledTest/external-only.txt", tempRoot, testAssembly)));
+            Assert.Equal("embedded-only-content", ReadText(BundledAssets.OpenRead("BundledTest/embedded-only.txt", tempRoot, testAssembly)).TrimEnd());
+            Assert.Equal("embedded-default-content", ReadText(BundledAssets.OpenRead("BundledTest/shared.txt", tempRoot, testAssembly)).TrimEnd());
 
-            // Partial external override still falls back per-file to embedded siblings.
-            using var embeddedSibling = BundledAssets.OpenRead(
-                "Deno/maieutics-deno-repl/deno.json",
-                tempRoot,
-                typeof(BundledAssets).Assembly);
-            Assert.NotNull(embeddedSibling);
-
-            // Duplicate external override of an existing embedded name appears once in List
-            // and OpenRead returns the external copy.
-            var replOverride = Path.Combine(tempRoot, "Deno", "maieutics-deno-repl", "deno.json");
-            Directory.CreateDirectory(Path.GetDirectoryName(replOverride) ?? tempRoot);
-            File.WriteAllText(replOverride, "{\"override\":true}", Encoding.UTF8);
-            var merged = BundledAssets.List("Deno/", tempRoot, typeof(BundledAssets).Assembly);
-            Assert.Single(merged, name => name == "Deno/maieutics-deno-repl/deno.json");
-            using var overrideStream = BundledAssets.OpenRead(
-                "Deno/maieutics-deno-repl/deno.json",
-                tempRoot,
-                typeof(BundledAssets).Assembly);
-            Assert.NotNull(overrideStream);
-            using var overrideReader = new StreamReader(overrideStream, Encoding.UTF8);
-            Assert.Equal("{\"override\":true}", overrideReader.ReadToEnd());
+            // Overriding an embedded name deduplicates in List and prefers the external file in OpenRead.
+            var sharedOverride = Path.Combine(tempRoot, "BundledTest", "shared.txt");
+            File.WriteAllText(sharedOverride, "external-override-content", Encoding.UTF8);
+            var merged = BundledAssets.List("BundledTest/", tempRoot, testAssembly);
+            Assert.Equal(
+                ["BundledTest/embedded-only.txt", "BundledTest/external-only.txt", "BundledTest/shared.txt"],
+                merged);
+            Assert.Equal("external-override-content", ReadText(BundledAssets.OpenRead("BundledTest/shared.txt", tempRoot, testAssembly)));
 
             Assert.Throws<InvalidDataException>(() =>
-                BundledAssets.OpenRead("../escape.txt", tempRoot, typeof(BundledAssets).Assembly));
+                BundledAssets.OpenRead("../escape.txt", tempRoot, testAssembly));
             Assert.Throws<InvalidDataException>(() =>
-                BundledAssets.OpenRead(@"Deno\shared\sample.ts", tempRoot, typeof(BundledAssets).Assembly));
+                BundledAssets.OpenRead(@"BundledTest\shared.txt", tempRoot, testAssembly));
         }
         finally
         {
             if (Directory.Exists(tempRoot))
                 Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [Fact]
+    public void ProductAssets_AreResolvedConsistentlyForActivePackagingMode()
+    {
+        var embeddedNames = typeof(BundledAssets).Assembly.GetManifestResourceNames()
+            .Where(static name =>
+                name.StartsWith("Browser/", StringComparison.Ordinal) ||
+                name.StartsWith("Deno/", StringComparison.Ordinal) ||
+                name.StartsWith("Skills/", StringComparison.Ordinal))
+            .ToArray();
+        var externalShareRoot = BundledAssets.ResolveExternalRoot(
+            configuredShareDir: null,
+            processPath: Environment.ProcessPath,
+            baseDirectory: AppContext.BaseDirectory);
+
+        if (embeddedNames.Length == 0)
+        {
+            // External packaging mode: product assets live under share/maieutics/ with no embedded copies.
+            Assert.NotNull(externalShareRoot);
+            Assert.True(File.Exists(Path.Combine(externalShareRoot, "Skills", "index.tsv")));
+            Assert.True(File.Exists(Path.Combine(externalShareRoot, "Deno", "maieutics-deno-repl", "deno.json")));
+        }
+        else
+        {
+            // Embedded packaging mode: product assets are embedded in the host assembly.
+            Assert.Contains("Skills/index.tsv", embeddedNames);
+            Assert.Contains("Deno/maieutics-deno-repl/deno.json", embeddedNames);
+        }
+
+        Assert.Contains("Skills/index.tsv", BundledAssets.List("Skills/"));
+        Assert.Contains("Deno/maieutics-deno-repl/deno.json", BundledAssets.List("Deno/"));
+        using var skillsIndex = BundledAssets.OpenRead("Skills/index.tsv");
+        Assert.NotNull(skillsIndex);
+    }
+
+    private static string ReadText(Stream? stream)
+    {
+        Assert.NotNull(stream);
+        using (stream)
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
+            return reader.ReadToEnd();
     }
 }

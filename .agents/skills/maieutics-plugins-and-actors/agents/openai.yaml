@@ -1,0 +1,4 @@
+interface:
+  display_name: "Maieutics Plugins and Actors"
+  short_description: "Plugin manifests, approval leases, sandboxed UI, and Actor relays"
+  default_prompt: "Apply the Maieutics plugin security, lease, and Actor transport boundaries to this change."

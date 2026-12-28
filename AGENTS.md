@@ -1,36 +1,46 @@
 # AGENTS.md
 
+## Architecture
+
+- Maieutics is a **single-process, one-to-many monolithic web application** — one long-lived
+  `maieutics` host serves multiple workspaces, multiple concurrent sessions, and multiple Web / VS
+  Code frontend connections simultaneously. Never design features as a per-session or per-invocation
+  CLI, never store session/workspace state in process globals, and never assume process `cwd` is the
+  workspace.
+
 ## Layout
 
-- `Maieutics/` — NativeAOT executable
+- `Maieutics/` — NativeAOT host executable (config, frontend, plugins, permissions, Deno, persistence)
 - `Maieutics.Agent/` — provider- and host-neutral Agent runtime
-- `Maieutics.Agent.Tests/` — Agent runtime unit tests
+- `Maieutics.Agent.Tests/` — deterministic Agent runtime unit tests
 - `Maieutics.Product.Tests/` — executable and product integration tests
-- `deno/` — TypeScript/Deno modules (REPL client, plugin SDK/host, renderer, web & VS Code frontends)
+- `deno/` — TypeScript/Deno workspace (REPL, plugin SDK/host, renderer, shared UI, Web & VS Code)
 
-Read the nearest nested `AGENTS.md` when working inside a subdirectory.
+Read the nearest nested `AGENTS.md` when working in a subdirectory. Load `.agents/skills/*/SKILL.md`
+on demand when working on structured concurrency, UI authoring, or plugin/Actor boundaries.
 
-## Rules
+## Hard Rules
 
-- A comment is either API XML doc (consumer semantics) or a note on special /
-  intent-obscuring usage; nothing else.
-- Comments and docs are not logs: no implementation, testing, or experiment
-  records; no batch/stage bookkeeping.
-- No invented numbering (D2, P3b, fix-3); no quoting conversation content.
-- The repository language is English. Commit messages follow the same rules.
-- C#: no null-forgiving operator (`!`); use `System.Threading.Lock` instead of
-  `object`; use source-generated JSON on NativeAOT/protocol paths; keep
-  constructors side-effect free; never hold locks across awaits or swallow
-  background exceptions.
-- Never log secrets, authorization headers, or bearer tokens.
-- Tests: wait on completion signals, never fixed delays or polling; share no
-  mutable state; never suppress warnings to hide platform variance.
+- **Comments & docs**: API XML docs (consumer semantics) or brief notes on non-obvious intent only.
+  Never write implementation/test/experiment logs, batch/stage bookkeeping, invented IDs (`D2`,
+  `P3b`, `fix-3`), or quoted conversation content. Repository language (including commits) is English.
+- **C#**: no null-forgiving operator (`!`); use `System.Threading.Lock` (never `object`); use
+  source-generated JSON on protocol/NativeAOT paths (no reflection scanning); keep constructors
+  side-effect free; never hold locks across `await`; never swallow background exceptions.
+- **Static analysis gates (CI-enforced)**:
+  - **InspectCode zero warnings/errors**: leave no unused usings/symbols, dead branches, redundant
+    qualifiers, or short-lived `HttpClient` allocations.
+  - **CodeQL clean**: validate/confine filesystem paths against traversal, sanitize untrusted
+    inputs/headers/URLs, bound untrusted reads/payloads, and never log secrets, authorization headers,
+    or bearer tokens.
+- **Tests**: wait on deterministic completion signals — never fixed delays or polling; share no
+  mutable state; never contact real model services or external networks; never suppress warnings to
+  hide platform variance.
 
 ## Verification
 
-- Build (`dotnet build Maieutics.slnx -warnaserror`) to quickly verify changes.
-- Run the tests relevant to the change for further verification.
-- After committing and before pushing, run formatting (`dotnet format` /
-  `deno fmt`); if anything changes, confirm there are no semantic changes,
-  amend the commit, then push and open a PR.
-- Prefer letting CI run full-suite tests and NativeAOT publish checks.
+- .NET quick check: `dotnet build Maieutics.slnx -warnaserror` and run targeted tests.
+- Deno quick check: `cd deno && deno task build && deno task check && deno task fmt && deno task lint`
+  plus targeted `deno task test` / `test:browser` / `test:offline`.
+- Before pushing: run formatting (`dotnet format` / `deno fmt`), confirm no semantic drift, amend if
+  needed, then push and open a PR. Let CI run full-suite and NativeAOT publish checks.

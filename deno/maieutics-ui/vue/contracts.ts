@@ -29,6 +29,17 @@ export interface ConversationHost {
   /** Appends a continuation turn after the interrupted run. */
   continueTurn?(runId: string): void;
   mountBlock?(element: HTMLElement): ConversationBlockSurface;
+  /** Mounts one sandboxed interactive presenter component in a caller-provided mount root. */
+  mountPresenterComponent?(
+    element: HTMLElement,
+    component: {
+      readonly presenter: string;
+      readonly pluginId?: string;
+      readonly commId?: string;
+      readonly props: Readonly<Record<string, unknown>>;
+    },
+    signal: AbortSignal,
+  ): Promise<(() => void) | void> | (() => void) | void;
   /** Committed-history find support; hosts without it do not expose the find surface. */
   find?: {
     search(

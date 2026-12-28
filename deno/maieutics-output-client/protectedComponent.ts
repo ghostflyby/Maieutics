@@ -415,16 +415,46 @@ export class ProtectedComponents {
             return;
           }
           if (value.type === "action") {
+            const actionId = value.actionId;
             if (
+              typeof actionId !== "number" || !Number.isSafeInteger(actionId) || actionId <= 0 ||
               typeof value.actionName !== "string" || value.actionName.length === 0 ||
               value.actionName.length > 64
             ) throw new Error("component_action_policy");
-            if (grant?.emitAction !== undefined) {
-              void grant.emitAction(value.actionName, value.payload).catch((error) => {
-                if (!joined.aborted) fail();
-                return error;
+            const reply = (message: Record<string, unknown>) => {
+              if (!worker || joined.aborted || current !== generation) return;
+              try {
+                worker.postMessage({ ...message, version: 1, type: "action-result" });
+              } catch {
+                fail();
+              }
+            };
+            const emitAction = grant?.emitAction;
+            if (emitAction === undefined) {
+              reply({
+                actionId,
+                ok: false,
+                error: { code: "action_unavailable", message: "action_unavailable" },
               });
+              return;
             }
+            const action = Promise.resolve().then(() =>
+              emitAction(value.actionName as string, value.payload)
+            );
+            void action.then(
+              (result) => reply({ actionId, ok: true, value: result ?? null }),
+              (error) =>
+                reply({
+                  actionId,
+                  ok: false,
+                  error: {
+                    code: typeof (error as { code?: unknown })?.code === "string"
+                      ? ((error as { code: string }).code.slice(0, 64))
+                      : "action_failed",
+                    message: error instanceof Error ? error.message.slice(0, 256) : "action_failed",
+                  },
+                }),
+            );
             return;
           }
           if (value.type === "dom") {

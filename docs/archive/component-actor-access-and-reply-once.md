@@ -45,7 +45,7 @@ resource paths, streaming bodies and standard Fetch semantics. Use the Actor bri
 named, structured Actor methods. Its JSON headers contain only routing, correlation and
 result-kind metadata; Actor values travel as bounded binary graphs on native binary frames.
 Tool execution and approval stay with the
-[presenter action dispatcher design](inline-tool-and-artifact-rendering.md). This proposal
+[presenter action dispatcher design](../inline-tool-and-artifact-rendering.md). This proposal
 does not add a generic tool invocation capability, a plugin iframe bridge or an arbitrary
 binary file relay.
 

@@ -16,6 +16,8 @@ import { PresentationResources } from "../maieutics-output-client/resources.ts";
 /** The browser owns transport and execution capabilities, while presentation semantics are shared. */
 export class BrowserPresentation {
   readonly host: ConversationHost;
+  private readonly connection: BrowserConnection;
+  private readonly sessionId: string;
   private readonly lifetime = new AbortController();
   private readonly bridge: OutputRenderingBridge;
   private readonly forms: UiBridge;
@@ -32,6 +34,8 @@ export class BrowserPresentation {
     localize: Localizer = defaultLocalizer,
     localizeShared: ConversationLocalizer = formatConversationMessage,
   ) {
+    this.connection = connection;
+    this.sessionId = sessionId;
     this.components = new ProtectedComponents(localize);
     this.resources = new PresentationResources(async (hash, signal) => {
       const response = await connection.fetch(`/v1/objects/${hash}`, signal);
@@ -72,6 +76,14 @@ export class BrowserPresentation {
             (!progressive?.streaming || capabilities.rendering.progressiveVersion === 1),
           capabilities.rendering.progressiveVersion === 1 ? progressive : undefined,
           replyId,
+          {
+            sessionId,
+            ...(replyId ? { interactionId: replyId } : {}),
+            theme: document.documentElement.dataset.theme === "dark" ||
+                globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light",
+          },
         );
       },
       post: (message) => this.surfaces.receive(message),
@@ -109,63 +121,8 @@ export class BrowserPresentation {
           },
         },
         resources: this.resources,
-        mountComponent: async (mountRoot, component, signal) => {
-          if (!component.pluginId) throw new Error("component_unavailable");
-          const compiled = await connection.request<{
-            version: number;
-            code: string;
-            css: string;
-            scopeId: string;
-          }>(
-            `/v1/plugins/${encodeURIComponent(component.pluginId)}/presenters/${
-              encodeURIComponent(component.presenter)
-            }/component`,
-            signal,
-          );
-          if (
-            compiled?.version !== 1 || typeof compiled.code !== "string" ||
-            compiled.code.length === 0 || compiled.code.length > 400_000 ||
-            typeof compiled.css !== "string" || compiled.css.length > 48_000
-          ) throw new Error("component_invalid");
-          if (compiled.css.length > 0) {
-            const style = document.createElement("style");
-            style.textContent = compiled.css;
-            mountRoot.append(style);
-          }
-          const context = Object.freeze({
-            presenter: component.presenter,
-            pluginId: component.pluginId,
-            commId: component.commId,
-            props: component.props,
-          });
-          const dispose = await this.components.mount(
-            mountRoot,
-            compiled.code,
-            undefined,
-            signal,
-            {
-              sessionId,
-              context,
-              emitAction: async (actionName, payload) =>
-                await connection.request(
-                  `/v1/agent/sessions/${encodeURIComponent(sessionId)}/plugin-actions`,
-                  this.lifetime.signal,
-                  "POST",
-                  {
-                    pluginId: component.pluginId,
-                    presenterName: component.presenter,
-                    commId: component.commId,
-                    transcriptCallId: typeof component.props.transcriptCallId === "string"
-                      ? component.props.transcriptCallId
-                      : undefined,
-                    actionName,
-                    payload: payload ?? null,
-                  },
-                ),
-            },
-          );
-          return () => dispose();
-        },
+        mountComponent: (mountRoot, component, signal) =>
+          this.mountPresenterComponent(mountRoot, component, signal),
       },
     );
     this.host = {
@@ -183,8 +140,86 @@ export class BrowserPresentation {
           },
         };
       },
+      mountPresenterComponent: (element, component, signal) =>
+        this.mountPresenterComponent(element, component, signal),
     };
   }
+  async mountPresenterComponent(
+    mountRoot: HTMLElement,
+    component: {
+      readonly presenter: string;
+      readonly pluginId?: string;
+      readonly commId?: string;
+      readonly props: Readonly<Record<string, unknown>>;
+    },
+    signal: AbortSignal,
+  ): Promise<() => void> {
+    if (!this.connection || !component.pluginId) throw new Error("component_unavailable");
+    const compiled = await this.connection.request<{
+      version: number;
+      code: string;
+      css: string;
+      scopeId: string;
+    }>(
+      `/v1/plugins/${encodeURIComponent(component.pluginId)}/presenters/${
+        encodeURIComponent(component.presenter)
+      }/component`,
+      signal,
+    );
+    if (
+      compiled?.version !== 1 || typeof compiled.code !== "string" ||
+      compiled.code.length === 0 || compiled.code.length > 400_000 ||
+      typeof compiled.css !== "string" || compiled.css.length > 48_000
+    ) throw new Error("component_invalid");
+    if (compiled.css.length > 0) {
+      const style = document.createElement("style");
+      style.textContent = compiled.css;
+      const root = mountRoot.getRootNode();
+      if (root instanceof ShadowRoot) root.append(style);
+      else mountRoot.append(style);
+    }
+    const context = Object.freeze({
+      presenter: component.presenter,
+      pluginId: component.pluginId,
+      commId: component.commId,
+      props: component.props,
+    });
+    const dispose = await this.components.mount(mountRoot, compiled.code, undefined, signal, {
+      sessionId: this.sessionId,
+      context,
+      emitAction: async (actionName, payload) => {
+        const result = await this.connection.request<{
+          ok: boolean;
+          value?: unknown;
+          code?: string;
+          message?: string;
+        }>(
+          `/v1/agent/sessions/${encodeURIComponent(this.sessionId)}/plugin-actions`,
+          signal,
+          "POST",
+          {
+            pluginId: component.pluginId,
+            presenterName: component.presenter,
+            commId: component.commId,
+            transcriptCallId: typeof component.props.transcriptCallId === "string"
+              ? component.props.transcriptCallId
+              : undefined,
+            actionName,
+            payload: payload ?? null,
+          },
+        );
+        if (!result.ok) {
+          throw Object.assign(
+            new Error(result.message ?? result.code ?? "plugin_action_failed"),
+            { code: result.code ?? "plugin_action_failed" },
+          );
+        }
+        return result.value;
+      },
+    });
+    return () => dispose();
+  }
+
   dispose(): Promise<void> {
     return this.closing ??= this.close();
   }

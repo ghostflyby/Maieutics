@@ -149,6 +149,10 @@ Register worker extension points with `defineExtensionPoint(kind, handler)` (or 
 | `TurnStop` | `inspections.agentHooks` (assistant text needs `assistantOutputRead` or `contentReadAll`; children need `turnStopSubagents`) | After a completed assistant response, returns `{ decision: "accept" }` or `{ decision: "continue", feedback, reason? }` to request another in-run model pass. `feedback` and `reason` are bounded, observations are fail-open, and continuations share model/tool/response/duration budgets and honor `MaxTurnStopContinuations` (default 2, max 5). |
 | `SessionLifecycle` | `inspections.agentHooks` | Observational hook receiving `created`, `resumed`, `forked`, `turn.beforeSubmit`, `turn.completed`, `subagent.started`, `subagent.settled`, `compaction.before`, and `compaction.after`. |
 | `ToolPreInvoke` / `ToolPostInvoke` | Worker export | REPL/control-bus tool lifecycle hooks. |
+| `ToolPresenter` | Static manifest entries (`name`, `tools`, optional `provider`, `component`, `maxHeightPx`, `actions`) | Renders bounded inline cards or sandboxed Vue components for tool results. Presenting a plugin's own tool is implicit; external tool patterns, including wildcards, require `inspections.contentReadAll: true`. Tool results carry an optional `presentation` envelope (`summary`, `badge`, `blocks`, `display`, `component`) that is excluded from model input. Declared `actions` dispatch through the kernel `FrontendPluginActionDispatcher`. |
+| `ArtifactPresenter` | Static manifest entries (`name`, `fences`, `mimeTypes`, optional `provider`, `mode: "ssr" | "component"`, `actions`) | Renders assistant code fences and declared MIME blocks offline. Requires `inspections.assistantOutputRead: true` (or `inspections.contentReadAll: true`); otherwise the presenter is inactive with a diagnostic. SSR output is sanitized, cached by content and plugin generation, and bounded by timeout and per-session quotas. |
+
+Tool and artifact presenters are part of `PluginDeclarationFingerprint`; changing declarations or a Vue component's source invalidates approval. The SDK exposes `toolResult(value, presentation)` (or a static `presentation` on `defineTool`) and the UI helpers `usePresenter()` / `emitAction()` inside compiled components. Both frontends render the same presentation blocks and sandboxed components, including a raw JSON inspection toggle and static read-only replay when a plugin is disabled or revoked.
 
 #### Kernel-hashed `approvalScope` for plugin tools
 
@@ -304,11 +308,22 @@ Operators configure built-in and third-party plugin behavior in the host `maieut
         "MaxConcurrentPerPlugin": 2,
         "MaxOutputTokens": 2048,
         "TimeoutSeconds": 15
+      },
+      "Rendering": {
+        "Enabled": true,
+        "InteractiveComponents": true,
+        "MaxPayloadBytes": 131072,
+        "SsrTimeoutMs": 2000,
+        "FenceOverrides": {
+          "mermaid": "my-plugin/architecture-diagram"
+        }
       }
     }
   }
 }
 ```
+
+`Maieutics:Plugins:Rendering` controls inline presentation bounds and hot-reloads with the rest of the host configuration. `FenceOverrides` selects an active plugin presenter over a built-in or contested fence target; duplicate claims otherwise resolve deterministically by ordinal plugin id with diagnostics.
 
 `Maieutics:Plugins:Settings.<pluginId>` holds declarative raw JSON settings. When a plugin declares `settingsSchema`, the kernel validates and types these values (including defaults, enums, bounds, arrays, and nested objects), overlays legacy `Maieutics:Prompts:Contributors.<pluginId>.Options` for prompt contributors, and accepts case-insensitive environment/CLI overrides such as `MAIEUTICS__Plugins__Settings__my-plugin__mode=fast`. Legacy `Prompts:Contributors.<pluginId>.Options` environment/CLI overrides use the same typed coercion (scalars, whole objects and arrays, and array index paths) and configuration fingerprint inputs as plugin settings. Invalid overrides are diagnosed and ignored; rejected hot-reload files keep the last-known-good settings snapshot and never leak into live resolution. The resolved settings are delivered to workers as `context.options`, and management snapshots mask `writeOnly` fields (including nested object properties and array item schemas). The Web management panel and VS Code Plugin Settings view render schema-driven forms from `plugins[].settingsSchema` and `plugins[].settings`; `PUT /v1/plugins/{pluginId}/settings` validates submitted values against the schema and active legacy/environment overrides, writes `Maieutics:Plugins:Settings.<pluginId>`, removes omitted ordinary fields (subject to schema defaults), preserves omitted `writeOnly` values in nested objects and matching array items, rejects changes—including secret rotations—that legacy or environment configuration would immediately override, and returns masked settings. Invalid legacy/environment override diagnostics are logged and ignored without blocking unrelated settings updates. Configuration changes participate in the runtime generation/fingerprint, so pending submissions re-evaluate prompt hooks after a plugin enablement or settings change.
 

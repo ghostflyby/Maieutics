@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Configuration;
+using Maieutics.DenoExecution;
 using Maieutics.Plugins;
 
 namespace Maieutics.Frontend;
@@ -23,6 +24,7 @@ internal sealed partial class FrontendPresentationJsonContext : JsonSerializerCo
 /// <summary>Compiles and caches presenter Vue SFC bundles through the output renderer compiler.</summary>
 internal sealed class FrontendPresenterComponentCache
 {
+    private const int MaximumCachedComponents = 64;
     private static readonly Lock Gate = new();
     private readonly FrontendOutputRenderer _renderer;
     private readonly IMaieuticsRuntimeConfiguration? _configuration;
@@ -31,12 +33,14 @@ internal sealed class FrontendPresenterComponentCache
     public FrontendPresenterComponentCache(
         FrontendOutputRenderer renderer,
         ApplicationPaths? paths = null,
-        IMaieuticsRuntimeConfiguration? configuration = null)
+        IMaieuticsRuntimeConfiguration? configuration = null,
+        DenoModuleCache? moduleCache = null)
     {
         _renderer = renderer;
         _configuration = configuration;
-        _cacheRoot = Path.Combine(paths?.CacheRoot ?? Path.Combine(Path.GetTempPath(), "maieutics-presentation"),
-            "plugin-components");
+        _cacheRoot = moduleCache?.PresenterComponentRoot ??
+            Path.Combine(paths?.CacheRoot ?? Path.Combine(Path.GetTempPath(), "maieutics-presentation"),
+                "plugin-components");
     }
 
     internal async Task<FrontendCompiledPresenterComponent?> CompileAsync(
@@ -89,6 +93,7 @@ internal sealed class FrontendPresenterComponentCache
                     }
                 }
                 Directory.Move(staging, target);
+                PruneCache(target);
             }
             catch (IOException) when (TryRead(target, sourceHash) is not null)
             {
@@ -102,6 +107,26 @@ internal sealed class FrontendPresenterComponentCache
             }
         }
         return compiled;
+    }
+
+    private void PruneCache(string keep)
+    {
+        try
+        {
+            var entries = Directory.GetDirectories(_cacheRoot);
+            if (entries.Length <= MaximumCachedComponents) return;
+            foreach (var entry in entries
+                         .Where(path => !string.Equals(path, keep, StringComparison.Ordinal))
+                         .OrderBy(static path => Directory.GetLastWriteTimeUtc(path))
+                         .Take(entries.Length - MaximumCachedComponents))
+            {
+                try { Directory.Delete(entry, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static FrontendCompiledPresenterComponent? TryRead(string directory, string expectedHash)

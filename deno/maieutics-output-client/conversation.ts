@@ -31,7 +31,7 @@ export interface ConversationSurfaceOptions {
 const templateMime = "application/vnd.maieutics.template+json";
 const vueMime = "application/vnd.maieutics.vue+json";
 const formMime = "application/vnd.maieutics.form+json";
-type SurfaceFamily = "output" | "form" | "text" | "objects";
+type SurfaceFamily = "output" | "form" | "text" | "svg" | "objects";
 
 /** A shared output surface per virtual conversation row. */
 export function createConversationSurfaces(
@@ -76,7 +76,8 @@ export function createConversationSurfaces(
           try {
             dispose();
           } catch { /* A stopped sandbox needs no further cleanup. */ }
-          node.remove();
+          node.querySelector(":scope > .presentation-component-host")?.remove();
+          delete (node as HTMLElement).dataset.mounted;
         }
         componentDisposers.clear();
       };
@@ -104,12 +105,20 @@ export function createConversationSurfaces(
           let value: unknown = { text: content.text, streaming: entry.state === "open" };
           let nextFamily: SurfaceFamily = "output";
           let componentPresentation: Record<string, unknown> | undefined;
+          let componentPluginId: string | undefined;
+          let componentMaxHeightPx: number | undefined;
           if (readonly && presentation?.version === 1 && presentation.kind === "snapshot-turn") {
             value = presentation.value;
           } else if (presentation?.version === 1 && presentation.kind === "tool") {
             const tool = record(presentation.value);
             const toolPresentation = record(tool.presentation ?? entry.presentation);
             componentPresentation = record(toolPresentation.component);
+            componentPluginId = typeof toolPresentation.pluginId === "string"
+              ? toolPresentation.pluginId
+              : undefined;
+            componentMaxHeightPx = typeof toolPresentation.maxHeightPx === "number"
+              ? toolPresentation.maxHeightPx
+              : undefined;
             value = {
               nodeId: entry.id,
               tools: [{
@@ -132,6 +141,9 @@ export function createConversationSurfaces(
             } else if (!readonly && record(bundle[templateMime]).version === 1) {
               kind = "template";
               value = bundle[templateMime];
+            } else if (typeof bundle["image/svg+xml"] === "string") {
+              nextFamily = "svg";
+              value = bundle["image/svg+xml"];
             } else if (
               typeof bundle["text/markdown"] !== "string" &&
               typeof bundle["text/plain"] === "string"
@@ -175,6 +187,20 @@ export function createConversationSurfaces(
             plain.className = "maieutics-plain-output";
             plain.textContent = String(value);
             element.replaceChildren(plain);
+          } else if (family === "svg") {
+            const host = document.createElement("div");
+            host.className = "maieutics-svg-output";
+            try {
+              const parsed = new DOMParser().parseFromString(String(value), "image/svg+xml");
+              const svg = parsed.documentElement;
+              if (svg.localName !== "svg" || parsed.querySelector("parsererror")) {
+                throw new Error("svg");
+              }
+              host.append(document.importNode(svg, true));
+            } catch {
+              host.textContent = String(value);
+            }
+            element.replaceChildren(host);
           } else if (family === "output") {
             await renderer.render(
               {
@@ -194,11 +220,7 @@ export function createConversationSurfaces(
               element,
               signal,
             );
-            if (
-              !readonly && componentPresentation !== undefined &&
-              typeof componentPresentation.presenter === "string" &&
-              options.mountComponent !== undefined
-            ) {
+            if (!readonly && options.mountComponent !== undefined) {
               for (
                 const placeholder of element.querySelectorAll<HTMLElement>(
                   ".presentation-component[data-presenter]",
@@ -208,11 +230,30 @@ export function createConversationSurfaces(
                   placeholder.dataset.readonly === "true" ||
                   componentDisposers.has(placeholder)
                 ) continue;
-                const presentationRecord = record(record(value).presentation);
-                const maxHeight = typeof presentationRecord.maxHeightPx === "number"
-                  ? presentationRecord.maxHeightPx
-                  : undefined;
-                if (maxHeight !== undefined) {
+                const presenter = placeholder.dataset.presenter;
+                const pluginId = placeholder.dataset.pluginId || componentPluginId;
+                if (!presenter || !pluginId) {
+                  placeholder.dataset.readonly = "true";
+                  continue;
+                }
+                let props: Record<string, unknown> = {};
+                try {
+                  props = record(JSON.parse(placeholder.dataset.props ?? "{}"));
+                } catch {
+                  props = record(componentPresentation?.props);
+                }
+                if (
+                  componentPresentation !== undefined && placeholder.dataset.props === undefined
+                ) {
+                  props = record(componentPresentation.props);
+                }
+                const commId = placeholder.dataset.commId ||
+                  (typeof componentPresentation?.commId === "string"
+                    ? componentPresentation.commId
+                    : undefined);
+                const maxHeight = componentMaxHeightPx ??
+                  Number(placeholder.dataset.maxHeight);
+                if (Number.isFinite(maxHeight)) {
                   placeholder.style.setProperty(
                     "--mui-output-max-height",
                     `${Math.max(80, Math.min(2400, maxHeight))}px`,
@@ -224,31 +265,17 @@ export function createConversationSurfaces(
                 const mountRoot = document.createElement("div");
                 shadow.append(mountRoot);
                 placeholder.append(shadowHost);
+                placeholder.dataset.mounted = "true";
                 try {
                   const dispose = await options.mountComponent(
                     mountRoot,
-                    {
-                      presenter: String(componentPresentation.presenter),
-                      pluginId: typeof (componentPresentation.pluginId ??
-                          (value as { presentation?: { pluginId?: unknown } }).presentation
-                            ?.pluginId) ===
-                          "string"
-                        ? String(
-                          componentPresentation.pluginId ??
-                            (value as { presentation?: { pluginId?: unknown } }).presentation
-                              ?.pluginId,
-                        )
-                        : undefined,
-                      commId: typeof componentPresentation.commId === "string"
-                        ? componentPresentation.commId
-                        : undefined,
-                      props: record(componentPresentation.props),
-                    },
+                    { presenter, pluginId, commId, props },
                     signal,
                   );
                   if (typeof dispose === "function") componentDisposers.set(placeholder, dispose);
                 } catch {
                   placeholder.dataset.readonly = "true";
+                  delete placeholder.dataset.mounted;
                   shadowHost.remove();
                 }
               }

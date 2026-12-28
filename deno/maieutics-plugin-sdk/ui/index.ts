@@ -143,3 +143,21 @@ export class FormController {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/** Presenter context and action reply surface available to sandboxed components. */
+export interface PresenterContext {
+  /** Host-provided presenter identity and props. */
+  readonly context: Readonly<Record<string, unknown>>;
+  /** Sends one typed action to the kernel dispatcher and awaits its result. */
+  emitAction(actionName: string, payload?: unknown): Promise<unknown>;
+}
+
+/** Returns the presenter context and action sender for the current component mount. */
+export function usePresenter(): PresenterContext {
+  throw new Error("presenter_context_unavailable");
+}
+
+/** Sends one typed action from a mounted presenter component. */
+export function emitAction(_actionName: string, _payload?: unknown): Promise<unknown> {
+  return Promise.reject(new Error("component_action_unavailable"));
+}

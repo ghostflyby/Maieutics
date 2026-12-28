@@ -255,6 +255,12 @@ export class FrontendClient {
     assistant = false,
     progressive?: { compileOnly: boolean },
     replyId?: string,
+    attribution?: {
+      readonly sessionId?: string;
+      readonly interactionId?: string;
+      readonly messageId?: string;
+      readonly theme?: string;
+    },
   ): Promise<RenderedMarkdown> {
     const body = await this.post<unknown>(
       assistant
@@ -273,6 +279,10 @@ export class FrontendClient {
         ...(vue ? { vue } : {}),
         ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
         ...(replyId ? { replyId } : {}),
+        ...(attribution?.sessionId ? { sessionId: attribution.sessionId } : {}),
+        ...(attribution?.interactionId ? { interactionId: attribution.interactionId } : {}),
+        ...(attribution?.messageId ? { messageId: attribution.messageId } : {}),
+        ...(attribution?.theme ? { theme: attribution.theme } : {}),
       },
       signal,
     );

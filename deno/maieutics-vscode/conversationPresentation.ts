@@ -56,6 +56,15 @@ export class ConversationPresentation {
             (!progressive?.streaming || capabilities.rendering.progressiveVersion === 1),
           capabilities.rendering.progressiveVersion === 1 ? progressive : undefined,
           replyId,
+          {
+            sessionId: options.sessionId,
+            ...(replyId ? { interactionId: replyId } : {}),
+            theme: document.body.classList.contains("vscode-high-contrast")
+              ? "high-contrast"
+              : document.body.classList.contains("vscode-dark")
+              ? "dark"
+              : "light",
+          },
         );
       },
       post: (message) => options.actors.postView("presentation", message as OutputResponse),

@@ -46,5 +46,8 @@
   "objectUnavailable": "不可用或超过展示上限",
   "objectDisplayLimit": "此输出仅展示前四个引用对象。",
   "cachedTokens": "{0} 缓存",
-  "estimatedCost": "~${0}"
+  "estimatedCost": "~${0}",
+  "presentationRawJson": "原始 JSON",
+  "presentationReadonly": "交互视图不可用",
+  "presentationInteractive": "交互视图"
 }

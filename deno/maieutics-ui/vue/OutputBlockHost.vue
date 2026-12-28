@@ -170,7 +170,7 @@ const activity = computed(() => !!entry.value && !props.host.mountBlock && isAct
 const collapsed = computed(() => activity.value && !expanded.value);
 const writing = computed(() => entry.value?.state === "open");
 const rich = computed(() =>
-  !!(entry.value && props.host.mountBlock && content.value?.presentation &&
+  !nativeTool.value && !!(entry.value && props.host.mountBlock && content.value?.presentation &&
     entry.value.kind !== "unavailable" && entry.value.kind !== "continuation")
 );
 const continuationValue = computed(() => {
@@ -206,6 +206,192 @@ const textValue = computed(() => {
   if (collapsed.value) return current.preview;
   return content.value?.text;
 });
+const toolRecord = computed<Record<string, unknown> | undefined>(() => {
+  const value = content.value?.presentation?.kind === "tool"
+    ? content.value.presentation.value
+    : undefined;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+});
+const toolPresentation = computed<Record<string, unknown> | undefined>(() => {
+  const fromTool = toolRecord.value?.presentation;
+  if (fromTool && typeof fromTool === "object" && !Array.isArray(fromTool)) {
+    return fromTool as Record<string, unknown>;
+  }
+  const fromEntry = entry.value?.presentation;
+  return fromEntry && typeof fromEntry === "object"
+    ? fromEntry as unknown as Record<string, unknown>
+    : undefined;
+});
+const nativeTool = computed(() =>
+  entry.value?.kind === "tool" && toolPresentation.value !== undefined
+);
+const presentationSummary = computed(() =>
+  typeof toolPresentation.value?.summary === "string" ? toolPresentation.value.summary : undefined
+);
+const presentationBadge = computed(() => {
+  const badge = toolPresentation.value?.badge;
+  if (!badge || typeof badge !== "object" || Array.isArray(badge)) return undefined;
+  const record = badge as Record<string, unknown>;
+  return typeof record.label === "string" && typeof record.tone === "string"
+    ? { label: record.label, tone: record.tone }
+    : undefined;
+});
+const presentationBlocks = computed(() => {
+  const blocks = toolPresentation.value?.blocks;
+  return Array.isArray(blocks)
+    ? blocks.filter((block): block is Record<string, unknown> =>
+      !!block && typeof block === "object" && !Array.isArray(block)
+    ).slice(0, 32)
+    : [];
+});
+const displayBundle = computed<Record<string, unknown> | undefined>(() => {
+  const bundle = toolPresentation.value?.displayBundle ?? toolPresentation.value?.display;
+  return bundle && typeof bundle === "object" && !Array.isArray(bundle)
+    ? bundle as Record<string, unknown>
+    : undefined;
+});
+const componentRef = computed(() => {
+  const component = toolPresentation.value?.component;
+  if (!component || typeof component !== "object" || Array.isArray(component)) return undefined;
+  const record = component as Record<string, unknown>;
+  if (typeof record.presenter !== "string") return undefined;
+  return {
+    presenter: record.presenter,
+    commId: typeof record.commId === "string" ? record.commId : undefined,
+    props: record.props && typeof record.props === "object" && !Array.isArray(record.props)
+      ? record.props as Readonly<Record<string, unknown>>
+      : Object.freeze({}),
+  };
+});
+const componentPluginId = computed(() =>
+  typeof toolPresentation.value?.pluginId === "string" ? toolPresentation.value.pluginId : undefined
+);
+const componentMountKey = computed(() => {
+  const component = componentRef.value;
+  const pluginId = componentPluginId.value;
+  return component && pluginId
+    ? JSON.stringify([pluginId, component.presenter, component.commId ?? null, component.props])
+    : undefined;
+});
+const presentationRawJson = computed(() =>
+  JSON.stringify(
+    {
+      arguments: toolRecord.value?.arguments ?? null,
+      result: toolRecord.value?.result ?? null,
+    },
+    null,
+    2,
+  )
+);
+const displayHost = ref<HTMLElement>();
+const componentHost = ref<HTMLElement>();
+const markdownHosts = new Map<number, HTMLElement>();
+const bindMarkdownHost = (index: number, element: unknown) => {
+  if (element instanceof HTMLElement) markdownHosts.set(index, element);
+  else markdownHosts.delete(index);
+};
+watch(
+  [
+    presentationBlocks,
+    () => entry.value?.id,
+    () => content.value?.revision,
+    () => props.host.mountBlock,
+  ],
+  async ([blocks, entryId, , mount], _, onCleanup) => {
+    const current = entry.value;
+    if (!nativeTool.value || mount === undefined || !current || entryId === undefined) return;
+    const controller = new AbortController();
+    const surfaces: ConversationBlockSurface[] = [];
+    onCleanup(() => {
+      controller.abort();
+      for (const surface of surfaces) surface.dispose();
+    });
+    for (const [index, element] of [...markdownHosts.entries()].sort((a, b) => a[0] - b[0])) {
+      const block = blocks[index];
+      if (!block || block.kind !== "markdown" || typeof block.text !== "string") continue;
+      try {
+        const surface = mount(element);
+        surfaces.push(surface);
+        await surface.render(current, {
+          entryId: current.id,
+          revision: content.value?.revision ?? current.contentRevision,
+          text: block.text,
+          presentation: { version: 1, kind: "markdown" },
+        }, controller.signal);
+      } catch {
+        if (!controller.signal.aborted) element.textContent = String(block.text);
+      }
+    }
+  },
+  { flush: "post" },
+);
+watch(
+  [displayHost, displayBundle],
+  async ([element, bundle], _, onCleanup) => {
+    if (!element || !bundle || !props.host.mountBlock || !entry.value) {
+      element?.replaceChildren();
+      return;
+    }
+    const controller = new AbortController();
+    const surface = props.host.mountBlock(element);
+    onCleanup(() => {
+      controller.abort();
+      surface.dispose();
+    });
+    const current = entry.value;
+    try {
+      await surface.render(current, {
+        entryId: current.id,
+        revision: content.value?.revision ?? current.contentRevision,
+        text: content.value?.text ?? "",
+        presentation: { version: 1, kind: "mime", value: bundle },
+      }, controller.signal);
+    } catch {
+      if (!controller.signal.aborted) element.dataset.unavailable = "true";
+    }
+  },
+  { flush: "post" },
+);
+watch(
+  [componentHost, componentMountKey],
+  async ([element, mountKey], _, onCleanup) => {
+    const component = componentRef.value;
+    const pluginId = componentPluginId.value;
+    if (
+      !element || !component || !pluginId || !mountKey || !props.host.mountPresenterComponent
+    ) return;
+    const controller = new AbortController();
+    const hostElement = document.createElement("div");
+    hostElement.className = "mui-presentation-component-isolation";
+    const shadow = hostElement.attachShadow({ mode: "open" });
+    const mountRoot = document.createElement("div");
+    shadow.append(mountRoot);
+    element.replaceChildren(hostElement);
+    delete element.dataset.readonly;
+    let dispose: (() => void) | undefined;
+    onCleanup(() => {
+      controller.abort();
+      dispose?.();
+    });
+    try {
+      const result = await props.host.mountPresenterComponent(mountRoot, {
+        ...component,
+        pluginId,
+      }, controller.signal);
+      if (controller.signal.aborted) {
+        if (typeof result === "function") result();
+      } else if (typeof result === "function") dispose = result;
+    } catch {
+      if (!controller.signal.aborted) {
+        element.dataset.readonly = "true";
+        element.textContent = localize(messages.presentationReadonly);
+      }
+    }
+  },
+  { flush: "post" },
+);
 const fetchDetails = computed(() => fetchDiagnosticText(entry.value?.fetch, localize));
 const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
 const usage = computed(() => usageIndicator(entry.value?.usage));
@@ -269,7 +455,18 @@ const measureRef = (element: unknown) => {
     tabindex="-1"
   >
     <header v-if="showHeading" class="mui-block-heading">
-      <h3 v-if="!joinsPreviousTool" class="mui-role">{{ localize(labels[entry.kind]) }}</h3>
+      <h3 v-if="!joinsPreviousTool" class="mui-role">
+        <template v-if="nativeTool">
+          <span
+            v-if="presentationBadge"
+            class="mui-presentation-badge"
+            :data-tone="presentationBadge.tone"
+          >{{ presentationBadge.label }}</span>
+          <span
+            class="mui-presentation-summary">{{ presentationSummary ?? localize(labels.tool) }}</span>
+        </template>
+        <template v-else>{{ localize(labels[entry.kind]) }}</template>
+      </h3>
       <span
         v-if="navigation && navigation.total > 1"
         class="mui-branch-switcher"
@@ -323,7 +520,59 @@ const measureRef = (element: unknown) => {
       <span v-if="usage" class="mui-usage" :title="usage.title">{{ usage.text }}</span>
     </header>
     <p v-if="fetchDetails" class="mui-truncated">{{ fetchDetails }}</p>
-    <div v-if="rich" ref="body" class="mui-rendered" />
+    <div v-if="nativeTool" class="mui-presentation">
+      <template v-for="(block, blockIndex) in presentationBlocks" :key="blockIndex">
+        <div
+          v-if="block.kind === 'markdown'"
+          :ref="(element) => bindMarkdownHost(blockIndex, element)"
+          class="mui-presentation-markdown"
+        >{{ block.text }}</div>
+        <dl v-else-if="block.kind === 'keyValue'" class="mui-presentation-key-value">
+          <template v-if="Array.isArray(block.items)">
+            <template v-for="(item, itemIndex) in block.items" :key="itemIndex">
+              <dt>{{ (item as Record<string, unknown>)?.key }}</dt>
+              <dd>{{ (item as Record<string, unknown>)?.value }}</dd>
+            </template>
+          </template>
+        </dl>
+        <div v-else-if="block.kind === 'table'" class="mui-presentation-table">
+          <table>
+            <thead>
+              <tr>
+                <th
+                  v-for="(column, columnIndex) in (Array.isArray(block.columns) ? block.columns : [])"
+                  :key="columnIndex">{{ column }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, rowIndex) in (Array.isArray(block.rows) ? block.rows : [])"
+                :key="rowIndex">
+                <td v-for="(cell, cellIndex) in (Array.isArray(row) ? row : [])"
+                  :key="cellIndex">{{ cell }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else-if="block.kind === 'diff'" class="mui-presentation-diff">
+          <div class="mui-presentation-diff-path">{{ block.path }}</div>
+          <pre>{{ block.unified }}</pre>
+        </div>
+        <pre v-else-if="block.kind === 'code'"
+          class="mui-presentation-code"><code>{{ block.code }}</code></pre>
+      </template>
+      <div v-if="displayBundle" ref="displayHost" class="mui-presentation-display" />
+      <div
+        v-if="componentRef && host.mountPresenterComponent"
+        ref="componentHost"
+        class="mui-presentation-component"
+      />
+      <p v-else-if="componentRef" class="mui-note">{{ localize(messages.presentationReadonly) }}</p>
+      <details class="mui-presentation-raw">
+        <summary>{{ localize(messages.presentationRawJson) }}</summary>
+        <pre>{{ presentationRawJson }}</pre>
+      </details>
+    </div>
+    <div v-else-if="rich" ref="body" class="mui-rendered" />
     <div
       v-else-if="textValue !== undefined"
       class="mui-text"

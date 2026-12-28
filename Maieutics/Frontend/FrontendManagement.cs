@@ -159,7 +159,11 @@ internal sealed class FrontendManagement(
                 .ToArray(),
             pluginRecommendations,
             snapshot.ToolPresenters,
-            snapshot.ArtifactPresenters);
+            snapshot.ArtifactPresenters,
+            snapshot.Presenters
+                .Select(static presenter => new FrontendPresenterRegistration(
+                    presenter.PluginId, presenter.Kind, presenter.Name))
+                .ToArray());
     }
 
     private static FrontendPromptOrchestration ToPromptOrchestration(

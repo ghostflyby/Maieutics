@@ -99,20 +99,17 @@ const forms = config.readonly
     localize,
     log: (message) => console.warn(message),
   });
-const surfaces = createConversationSurfaces(
-  (message) => {
-    void rendering.deliver(message as OutputMessage).catch((error) => {
-      console.warn(`Output rendering delivery failed: ${error}`);
-    });
+async function mountPresenterComponent(
+  mountRoot: HTMLElement,
+  component: {
+    readonly presenter: string;
+    readonly pluginId?: string;
+    readonly commId?: string;
+    readonly props: Readonly<Record<string, unknown>>;
   },
-  outputThemeHref,
-  localize,
-  config.readonly,
-  (text) => session.copy(text),
-  {
-    mountVueIsland: (element, code, progressive, signal) =>
-      components.mount(element, code, progressive, signal),
-    mountComponent: async (mountRoot, component, signal) => {
+  signal: AbortSignal,
+): Promise<() => void> {
+
       if (!component.pluginId) throw new Error("component_unavailable");
       const compiled = await session.presenterComponent(
         component.pluginId,
@@ -127,7 +124,9 @@ const surfaces = createConversationSurfaces(
       if (compiled.css.length > 0) {
         const style = document.createElement("style");
         style.textContent = compiled.css;
-        mountRoot.append(style);
+        const root = mountRoot.getRootNode();
+        if (root instanceof ShadowRoot) root.append(style);
+        else mountRoot.append(style);
       }
       const context = Object.freeze({
         presenter: component.presenter,
@@ -143,9 +142,9 @@ const surfaces = createConversationSurfaces(
         {
           sessionId: config.sessionId,
           context,
-          emitAction: async (actionName, payload) =>
-            await session.pluginAction({
-              pluginId: component.pluginId!,
+          emitAction: async (actionName, payload) => {
+            const result = await session.pluginAction({
+              pluginId: component.pluginId ?? "",
               presenterName: component.presenter,
               ...(component.commId === undefined ? {} : { commId: component.commId }),
               ...(typeof component.props.transcriptCallId === "string"
@@ -153,11 +152,35 @@ const surfaces = createConversationSurfaces(
                 : {}),
               actionName,
               payload: payload ?? null,
-            }, signal),
+            }, signal);
+            if (!result.ok) {
+              throw Object.assign(
+                new Error(result.message ?? result.code ?? "plugin_action_failed"),
+                { code: result.code ?? "plugin_action_failed" },
+              );
+            }
+            return result.value;
+          },
         },
       );
       return () => dispose();
-    },
+}
+
+const surfaces = createConversationSurfaces(
+  (message) => {
+    void rendering.deliver(message as OutputMessage).catch((error) => {
+      console.warn(`Output rendering delivery failed: ${error}`);
+    });
+  },
+  outputThemeHref,
+  localize,
+  config.readonly,
+  (text) => session.copy(text),
+  {
+    mountVueIsland: (element, code, progressive, signal) =>
+      components.mount(element, code, progressive, signal),
+    mountComponent: (mountRoot, component, signal) =>
+      mountPresenterComponent(mountRoot, component, signal),
     forms,
     onCommit: notifyBlockCommit,
   },
@@ -419,6 +442,8 @@ async function apply(frame: ViewFrame): Promise<void> {
     const host: ConversationHost = markRaw({
       writeText: (text: string) => session.copy(text),
       mountBlock: surfaces.mountBlock,
+      mountPresenterComponent: (element, component, signal) =>
+        mountPresenterComponent(element, component, signal),
       openBranchActions: config.readonly ? undefined : (target: { runId: string }) => {
         const signal = view?.signal;
         if (signal) void session.branch(target.runId, signal).catch(fail);

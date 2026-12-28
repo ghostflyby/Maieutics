@@ -243,7 +243,7 @@ internal sealed class FrontendConversationView(
                         Presentation = finishedPresentation
                     }, operations);
                     if (_byId.TryGetValue(toolId, out var finishedRow) &&
-                        (frame.TranscriptCallId ?? frame.WireTranscriptCallId) is { } finishedCallId)
+                        frame.TranscriptCallId is { } finishedCallId)
                         finishedRow.TranscriptCallId = finishedCallId;
                     break;
                 case "tool.presentation":
@@ -256,7 +256,7 @@ internal sealed class FrontendConversationView(
                         Presentation = FrontendToolPresentation.Normalize(frame.Presentation) ?? existing.Presentation
                     }, operations);
                     if (_byId.TryGetValue(toolId, out var presentedRow) &&
-                        (frame.TranscriptCallId ?? frame.WireTranscriptCallId) is { } presentedCallId)
+                        frame.TranscriptCallId is { } presentedCallId)
                         presentedRow.TranscriptCallId = presentedCallId;
                     break;
                 case "tool.progress" when frame.Content is { } content:
@@ -450,6 +450,8 @@ internal sealed class FrontendConversationView(
                  !long.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out var requested) ||
                  requested > long.Parse(row.Entry.ContentRevision, NumberStyles.None, CultureInfo.InvariantCulture)))
                 throw new FrontendFailureException("content_revision_gap", "The live block has advanced; read its latest index entry.");
+            RefreshApprovedComponentsLocked();
+            row = _byId.GetValueOrDefault(id) ?? row;
             return new FrontendViewContent(id, row.Entry.ContentRevision, row.TextBuilder.ToString(), row.Presentation);
         }
     }
@@ -498,8 +500,37 @@ internal sealed class FrontendConversationView(
         if (epoch is not null && epoch != _epoch) throw new FrontendFailureException("epoch_changed", "The view cache was rebuilt; reconnect the view.");
     }
 
-    private FrontendViewPage PageLocked(int offset, int limit) => new(sessionId, _epoch, Revision(_revision),
-        _rows.Count, _rows.Skip(offset).Take(limit).Select(row => row.Entry).ToArray());
+    private FrontendViewPage PageLocked(int offset, int limit)
+    {
+        RefreshApprovedComponentsLocked();
+        return new(sessionId, _epoch, Revision(_revision),
+            _rows.Count, _rows.Skip(offset).Take(limit).Select(row => row.Entry).ToArray());
+    }
+
+    private void RefreshApprovedComponentsLocked()
+    {
+        if (isComponentApproved is null) return;
+        foreach (var row in _rows)
+        {
+            if (row.Entry.Kind != "tool" || row.Presentation is not { Kind: "tool", Value: { } value }) continue;
+            FrontendViewTool? tool;
+            try
+            {
+                tool = value.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+            if (tool?.Presentation is not { Component: { } component } presentation ||
+                isComponentApproved(presentation.PluginId ?? string.Empty, component.Presenter)) continue;
+            var updated = presentation with { Component = null };
+            tool = tool with { Presentation = updated };
+            row.Presentation = new FrontendViewPresentation(1, "tool",
+                JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool));
+            row.Entry = row.Entry with { Presentation = updated };
+        }
+    }
 
     private bool AppendLocked(Row row, string delta, List<FrontendViewOperation> operations)
     {

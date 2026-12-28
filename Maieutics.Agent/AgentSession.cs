@@ -1845,7 +1845,8 @@ public sealed class AgentSession : IAgentSession
             JsonElement envelope,
             CancellationToken cancellationToken)
         {
-            if (options.OutputTarget is { Kind: AgentOutputTargetKind.ParentAgent or AgentOutputTargetKind.Unattended })
+            if (!options.ToolPresentationsEnabled ||
+                options.OutputTarget is { Kind: AgentOutputTargetKind.ParentAgent or AgentOutputTargetKind.Unattended })
                 return null;
             JsonElement? presentation = context.ToolPresentation;
             if (presentation is null && options.ToolPresentation is { } hook)
@@ -1867,7 +1868,7 @@ public sealed class AgentSession : IAgentSession
                 }
             }
             if (presentation is not { ValueKind: JsonValueKind.Object } value) return null;
-            if (Encoding.UTF8.GetByteCount(value.GetRawText()) > 131_072) return null;
+            if (Encoding.UTF8.GetByteCount(value.GetRawText()) > options.MaxToolPresentationBytes) return null;
             return value.Clone();
         }
 

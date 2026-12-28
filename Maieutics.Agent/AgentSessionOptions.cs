@@ -22,6 +22,8 @@ public sealed record AgentSessionOptions
     internal AgentTurnStopHook? TurnStop { get; init; }
     internal AgentToolPostInvokeTransformHook? ToolPostInvokeTransform { get; init; }
     internal AgentToolPresentationHook? ToolPresentation { get; init; }
+    internal bool ToolPresentationsEnabled { get; init; } = true;
+    internal int MaxToolPresentationBytes { get; init; } = 131_072;
     internal Func<AgentCompactionComposeRequest, CancellationToken, Task<string>>? ComposeCompactionInstructions { get; init; }
     internal AIFunction? SessionTitleTool { get; init; }
 
@@ -134,6 +136,7 @@ public sealed record AgentSessionOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolResultBytes, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolProgressEventsPerCall, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(EventBufferCapacity, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolPresentationBytes, 1);
         Subagents?.Validate();
         ToolApproval?.Validate();
     }

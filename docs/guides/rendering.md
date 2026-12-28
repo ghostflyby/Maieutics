@@ -80,6 +80,29 @@ Vue templates can also read $frontmatter. Metadata is bounded plain data.
 
 Follow the user's requested output format. Use these features only when they help.
 
+## Plugin tool cards and artifact renderers
+
+Approved plugins can contribute two rendering extensions without changing the
+model-visible text:
+
+- `ToolPresenter` renders an optional `presentation` returned alongside a tool
+  value. Tier 1 blocks (`markdown`, `keyValue`, `table`, `diff`, `code`) and MIME
+  display bundles render directly in the conversation row; Tier 2 components run
+  in the shared sandboxed component worker inside Shadow DOM and communicate
+  through the kernel plugin-action endpoint. The row always keeps a raw JSON
+  toggle for arguments and results, and falls back to the static snapshot when a
+  plugin is disabled or revoked.
+- `ArtifactPresenter` renders declared fenced languages or MIME-fenced blocks in
+  assistant replies. `mode: "ssr"` runs the plugin worker offline and sanitizes
+  returned HTML/SVG before substitution; `mode: "component"` mounts the declared
+  component in the sandbox. Missing, disabled, timed-out, or failing presenters
+  leave the original syntax-highlighted code block in place.
+
+Both extension kinds require explicit approval and are covered by the plugin
+declaration fingerprint. Configure bounds and explicit fence overrides under
+`Maieutics:Plugins:Rendering`; see the
+[Plugin API reference](plugin-api.md#4-extension-points-and-contribution-kinds).
+
 ## Data-backed displays
 
 Use `Deno.jupyter.display(bundle, { raw: true, display_id: id })` with a

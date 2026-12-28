@@ -46,5 +46,8 @@
   "objectUnavailable": "Unavailable or exceeds the presentation budget",
   "objectDisplayLimit": "Only the first four referenced objects are presented in this output.",
   "cachedTokens": "{0} cached",
-  "estimatedCost": "~${0}"
+  "estimatedCost": "~${0}",
+  "presentationRawJson": "Raw JSON",
+  "presentationReadonly": "Interactive view unavailable",
+  "presentationInteractive": "Interactive view"
 }

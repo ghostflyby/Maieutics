@@ -12,7 +12,7 @@ internal sealed record PluginToolPresenterDescriptor(
     string PluginId,
     string Name,
     IReadOnlyList<string> Tools,
-    string Provider,
+    string? Provider,
     string? Component,
     int? MaxHeightPx,
     IReadOnlyList<PluginPresenterActionDescriptor> Actions);
@@ -72,7 +72,7 @@ internal sealed partial class ToolPresenterContributionKind : ContributionKindCo
             tools.Add(pattern);
         }
 
-        var provider = "main";
+        string? provider = null;
         if (entry.TryGetProperty("provider", out var providerElement))
         {
             if (providerElement.ValueKind != JsonValueKind.String ||
@@ -90,6 +90,9 @@ internal sealed partial class ToolPresenterContributionKind : ContributionKindCo
                 throw new JsonException("ToolPresenter component must be a declared component name.");
             component = declaredComponent;
         }
+
+        if (provider is null && component is null)
+            throw new JsonException("ToolPresenter requires a worker provider or a component.");
 
         int? maxHeight = null;
         if (entry.TryGetProperty("maxHeightPx", out var heightElement))

@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Maieutics.Agent;
+using Maieutics.Plugins;
 
 namespace Maieutics.Frontend;
 
@@ -144,7 +144,10 @@ internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, str
     FrontendSubagentProfile[]? SubagentProfiles = null,
     FrontendPluginRecommendation[]? PluginRecommendations = null,
     int ToolPresenters = 0,
-    int ArtifactPresenters = 0);
+    int ArtifactPresenters = 0,
+    FrontendPresenterRegistration[]? Presenters = null);
+
+internal sealed record FrontendPresenterRegistration(string PluginId, string Kind, string Name);
 
 internal sealed record FrontendSubagentProfile(
     string Name,
@@ -442,6 +445,18 @@ internal sealed record FrontendViewComponentRef(
     [property: JsonPropertyName("presenter")] string Presenter,
     [property: JsonPropertyName("props")] JsonElement Props,
     [property: JsonPropertyName("commId")] string? CommId = null);
+
+/// <summary>Typed input envelope accepting both protocol and projected presentation field names.</summary>
+internal sealed record FrontendToolPresentationInput(
+    [property: JsonPropertyName("version")] int? Version = null,
+    [property: JsonPropertyName("summary")] string? Summary = null,
+    [property: JsonPropertyName("badge")] FrontendViewBadge? Badge = null,
+    [property: JsonPropertyName("blocks")] PluginToolPresentationBlock[]? Blocks = null,
+    [property: JsonPropertyName("displayBundle")] JsonElement? DisplayBundle = null,
+    [property: JsonPropertyName("display")] JsonElement? Display = null,
+    [property: JsonPropertyName("component")] JsonElement? Component = null,
+    [property: JsonPropertyName("pluginId")] string? PluginId = null,
+    [property: JsonPropertyName("maxHeightPx")] int? MaxHeightPx = null);
 
 /// <summary>Bounded static inline presentation attached to a tool row.</summary>
 internal sealed record FrontendViewToolPresentation(
@@ -987,6 +1002,9 @@ internal sealed record FrontendModelIdentity(
 /// <summary>The canonical turns replaced and retained by this compaction.</summary>
 internal sealed record FrontendSummaryCoverage(string[] ReplacedRunIds, string[] RetainedRunIds);
 
+/// <summary>One tool presentation snapshot carried by committed history projection.</summary>
+internal sealed record FrontendToolPresentationEntry(string TranscriptCallId, JsonElement Presentation);
+
 /// <summary>One committed transcript turn.</summary>
 internal sealed record FrontendTranscriptTurn(
     [property: JsonPropertyName("runId")] string RunId,
@@ -1000,7 +1018,7 @@ internal sealed record FrontendTranscriptTurn(
     FrontendUsage? Usage = null,
     FrontendSummaryCoverage? SummaryCoverage = null)
 {
-    internal IReadOnlyList<AgentToolPresentation> ToolPresentations { get; init; } = [];
+    internal IReadOnlyList<FrontendToolPresentationEntry> ToolPresentations { get; init; } = [];
 }
 
 /// <summary>The authoritative committed history of one session.</summary>
@@ -1083,9 +1101,8 @@ internal sealed record FrontendEventFrame(
 {
     internal bool SupportsImageDelivery { get; init; }
     internal int? TranscriptIndex { get; init; }
-    internal string? TranscriptCallId { get; init; }
     [property: JsonPropertyName("transcriptCallId")]
-    public string? WireTranscriptCallId { get; init; }
+    public string? TranscriptCallId { get; init; }
     [property: JsonPropertyName("presentation")]
     public FrontendViewToolPresentation? Presentation { get; init; }
 }

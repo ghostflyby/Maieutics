@@ -58,10 +58,21 @@ internal sealed class MaieuticsStatusProvider(
             Sandbox = processSandbox.GetStatus(addressed)
         };
 
+        var scopedPlugins = pluginHosts.ForWorkspace(workspaceRoot);
+        var presenters = scopedPlugins.SnapshotToolPresenters()
+            .Select(static presenter => new PresenterStatus(
+                presenter.PluginId, "ToolPresenter", presenter.Presenter.Name))
+            .Concat(scopedPlugins.SnapshotArtifactPresenters()
+                .Select(static presenter => new PresenterStatus(
+                    presenter.PluginId, "ArtifactPresenter", presenter.Presenter.Name)))
+            .OrderBy(static presenter => presenter.PluginId, StringComparer.Ordinal)
+            .ThenBy(static presenter => presenter.Kind, StringComparer.Ordinal)
+            .ThenBy(static presenter => presenter.Name, StringComparer.Ordinal)
+            .ToArray();
         return new MaieuticsStatusSnapshot(
             runtimeStatus,
             workspace?.Capture(),
-            pluginHosts.ForWorkspace(workspaceRoot).GetStatus(),
+            scopedPlugins.GetStatus(),
             mcpController.GetMcpServers(workspaceRoot),
             replRegistry.List(addressed),
             new SkillCatalogStatus(
@@ -73,8 +84,9 @@ internal sealed class MaieuticsStatusProvider(
             profiles)
         {
             PluginRecommendations = pluginRecommendations,
-            ToolPresenters = pluginHosts.ForWorkspace(workspaceRoot).SnapshotToolPresenters().Count,
-            ArtifactPresenters = pluginHosts.ForWorkspace(workspaceRoot).SnapshotArtifactPresenters().Count
+            ToolPresenters = presenters.Count(static item => item.Kind == "ToolPresenter"),
+            ArtifactPresenters = presenters.Count(static item => item.Kind == "ArtifactPresenter"),
+            Presenters = presenters
         };
     }
 }
@@ -114,4 +126,9 @@ internal sealed record MaieuticsStatusSnapshot(
     internal int ToolPresenters { get; init; }
 
     internal int ArtifactPresenters { get; init; }
+
+    internal IReadOnlyList<PresenterStatus> Presenters { get; init; } = [];
 }
+
+/// <summary>One active tool or artifact presenter registration.</summary>
+internal sealed record PresenterStatus(string PluginId, string Kind, string Name);

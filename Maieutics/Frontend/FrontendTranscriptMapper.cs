@@ -81,6 +81,8 @@ internal static class FrontendTranscriptMapper
             : null)
     {
         ToolPresentations = turn.ToolPresentations
+            .Select(static item => new FrontendToolPresentationEntry(item.TranscriptCallId, item.Presentation.Clone()))
+            .ToArray()
     };
 
     /// <summary>Projects a committed turn's usage onto the wire shape.</summary>

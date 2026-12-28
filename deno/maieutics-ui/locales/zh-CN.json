@@ -299,5 +299,8 @@
   "apiModelsApplied": "已更新模型（保存 {0} 项，移除 {1} 项）。",
   "apiProfileIdRequired": "模型“{0}”需要填写非空的配置 ID。",
   "apiProfileIdExists": "配置 ID“{0}”已存在，请更换其他 ID。",
-  "apiProfileIdDuplicate": "配置 ID“{0}”在本次选择中重复，请保持唯一。"
+  "apiProfileIdDuplicate": "配置 ID“{0}”在本次选择中重复，请保持唯一。",
+  "presentationRawJson": "原始 JSON",
+  "presentationReadonly": "交互视图不可用",
+  "presentationInteractive": "交互视图"
 }

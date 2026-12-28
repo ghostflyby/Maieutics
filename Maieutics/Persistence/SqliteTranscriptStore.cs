@@ -271,8 +271,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 var turnSeq = Convert.ToInt64(rawTurnSeq);
 
                 var referencedObjects = objectReferences
-                    .Concat(presentations.Where(static item => item.ObjectSha is not null)
-                        .Select(static item => item.ObjectSha!))
+                    .Concat(presentations.Select(static item => item.ObjectSha).OfType<string>())
                     .Distinct(StringComparer.Ordinal);
                 foreach (var sha256 in referencedObjects)
                 {
@@ -920,28 +919,34 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 }));
             }
         }
+        var presentationsByTurn = ReadToolPresentationsBatch(id, start, end);
         foreach (var (seq, turn) in loaded)
         {
-            var presentations = ReadToolPresentations(id, seq);
-            builder.Add(presentations.IsDefaultOrEmpty ? turn : turn with { ToolPresentations = presentations });
+            builder.Add(presentationsByTurn.TryGetValue(seq, out var presentations)
+                ? turn with { ToolPresentations = presentations }
+                : turn);
         }
     }
 
-    private ImmutableArray<AgentToolPresentation> ReadToolPresentations(string sessionId, long turnSeq)
+    private Dictionary<long, ImmutableArray<AgentToolPresentation>> ReadToolPresentationsBatch(
+        string sessionId, long start, long end)
     {
+        var results = new Dictionary<long, List<AgentToolPresentation>>();
         using var query = _connection.CreateCommand();
         query.CommandText = """
-            SELECT transcript_call_id, snapshot FROM turn_tool_presentations
-            WHERE session_id = $id AND turn_seq = $seq ORDER BY transcript_call_id;
+            SELECT turn_seq, transcript_call_id, snapshot FROM turn_tool_presentations
+            WHERE session_id = $id AND turn_seq >= $start AND turn_seq < $end
+            ORDER BY turn_seq, transcript_call_id;
             """;
         query.Parameters.AddWithValue("$id", sessionId);
-        query.Parameters.AddWithValue("$seq", turnSeq);
+        query.Parameters.AddWithValue("$start", start);
+        query.Parameters.AddWithValue("$end", end);
         using var reader = query.ExecuteReader();
-        var results = ImmutableArray.CreateBuilder<AgentToolPresentation>();
         while (reader.Read())
         {
-            var callId = reader.GetString(0);
-            var snapshot = reader.GetString(1);
+            var turnSeq = reader.GetInt64(0);
+            var callId = reader.GetString(1);
+            var snapshot = reader.GetString(2);
             try
             {
                 string raw;
@@ -949,14 +954,25 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 {
                     var sha = snapshot["object://".Length..];
                     using var stream = _objectStore.Open(sha);
-                    using var memory = new MemoryStream();
-                    stream.CopyTo(memory);
-                    if (memory.Length > 131_072) continue;
-                    raw = Encoding.UTF8.GetString(memory.ToArray());
+                    var buffer = new byte[131_073];
+                    var total = 0;
+                    while (total < buffer.Length)
+                    {
+                        var read = stream.Read(buffer, total, buffer.Length - total);
+                        if (read == 0) break;
+                        total += read;
+                    }
+                    if (total > 131_072) continue;
+                    raw = Encoding.UTF8.GetString(buffer, 0, total);
                 }
                 else raw = snapshot;
                 using var document = JsonDocument.Parse(raw);
-                results.Add(new AgentToolPresentation(callId, document.RootElement.Clone()));
+                if (!results.TryGetValue(turnSeq, out var list))
+                {
+                    list = [];
+                    results[turnSeq] = list;
+                }
+                list.Add(new AgentToolPresentation(callId, document.RootElement.Clone()));
             }
             catch (Exception exception) when (
                 exception is JsonException or FileNotFoundException or IOException or InvalidOperationException)
@@ -965,7 +981,9 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 // hides the committed transcript turn.
             }
         }
-        return results.ToImmutable();
+        return results.ToDictionary(
+            static pair => pair.Key,
+            static pair => pair.Value.ToImmutableArray());
     }
 
     private static AgentSummaryCoverage? ReadSummaryCoverage(SqliteDataReader reader, int ordinal)

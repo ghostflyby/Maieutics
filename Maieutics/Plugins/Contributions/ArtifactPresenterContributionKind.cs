@@ -10,7 +10,7 @@ internal sealed record PluginArtifactPresenterDescriptor(
     string Name,
     IReadOnlyList<string> Fences,
     IReadOnlyList<string> MimeTypes,
-    string Provider,
+    string? Provider,
     string Mode,
     IReadOnlyList<PluginPresenterActionDescriptor> Actions);
 
@@ -62,7 +62,7 @@ internal sealed partial class ArtifactPresenterContributionKind : ContributionKi
         if (fences.Count == 0 && mimeTypes.Count == 0)
             throw new JsonException("ArtifactPresenter must declare at least one fence or MIME type.");
 
-        var provider = "main";
+        string? provider = null;
         if (entry.TryGetProperty("provider", out var providerElement))
         {
             if (providerElement.ValueKind != JsonValueKind.String ||

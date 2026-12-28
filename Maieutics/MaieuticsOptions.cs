@@ -213,6 +213,9 @@ public sealed class MaieuticsPluginRenderingOptions
     public bool InteractiveComponents { get; set; } = true;
     public int MaxPayloadBytes { get; set; } = 131_072;
     public int SsrTimeoutMs { get; set; } = 2_000;
+    /// <summary>Explicit per-fence overrides selecting a plugin presenter over a built-in renderer.</summary>
+    public Dictionary<string, string> FenceOverrides { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
 
     internal void Validate()
     {
@@ -220,6 +223,14 @@ public sealed class MaieuticsPluginRenderingOptions
             throw new ArgumentException("Plugins.Rendering.MaxPayloadBytes must be between 1024 and 1048576.");
         if (SsrTimeoutMs is < 100 or > 30_000)
             throw new ArgumentException("Plugins.Rendering.SsrTimeoutMs must be between 100 and 30000.");
+        if (FenceOverrides.Count > 64)
+            throw new ArgumentException("Plugins.Rendering.FenceOverrides must contain at most 64 entries.");
+        foreach (var (fence, target) in FenceOverrides)
+        {
+            if (string.IsNullOrWhiteSpace(fence) || fence.Length > 64 || string.IsNullOrWhiteSpace(target) ||
+                target.Length > 256)
+                throw new ArgumentException("Plugins.Rendering.FenceOverrides entries must be bounded non-blank strings.");
+        }
     }
 }
 

@@ -22,6 +22,12 @@ const scope = globalThis as unknown as {
 };
 const send = (value: Record<string, unknown>) => scope.postMessage({ ...value, version: 1 });
 const nodes = new Map<number, RemoteNode>();
+const pendingActions = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: Error) => void }
+>();
+let actionSerial = 0;
+let presenterContext: Readonly<Record<string, unknown>> = Object.freeze({});
 let serial = 0, queued = false, commands: Command[] = [];
 let app:
   | ReturnType<ReturnType<typeof Vue.createRenderer<RemoteNode, RemoteNode>>["createApp"]>
@@ -236,6 +242,54 @@ const workerVue = {
     updated: (el: RemoteNode, value: Vue.DirectiveBinding) => el.patch("hidden", !value.value),
   },
 };
+function emitAction(actionName: unknown, payload: unknown): Promise<unknown> {
+  if (
+    typeof actionName !== "string" || actionName.length === 0 ||
+    actionName.length > 64 || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(actionName)
+  ) {
+    return Promise.reject(
+      Object.assign(new Error("component_action_policy"), { code: "component_action_policy" }),
+    );
+  }
+  if (pendingActions.size >= 16) {
+    return Promise.reject(
+      Object.assign(new Error("component_action_limit"), { code: "component_action_limit" }),
+    );
+  }
+  let encoded: string;
+  try {
+    encoded = JSON.stringify(payload ?? null);
+  } catch {
+    return Promise.reject(
+      Object.assign(new Error("component_action_payload"), { code: "component_action_payload" }),
+    );
+  }
+  if (encoded.length > 131_072) {
+    return Promise.reject(
+      Object.assign(new Error("component_action_limit"), { code: "component_action_limit" }),
+    );
+  }
+  const actionId = ++actionSerial;
+  const result = Promise.withResolvers<unknown>();
+  pendingActions.set(actionId, result);
+  try {
+    send({
+      type: "action",
+      actionId,
+      actionName,
+      payload: payload === undefined ? null : JSON.parse(encoded),
+    });
+  } catch {
+    pendingActions.delete(actionId);
+    return Promise.reject(
+      Object.assign(new Error("component_action_unavailable"), {
+        code: "component_action_unavailable",
+      }),
+    );
+  }
+  return result.promise;
+}
+
 const host = Vue.createRenderer<RemoteNode, RemoteNode>({
   createElement: (tag, namespace) => new RemoteNode(tag, namespace),
   createText: (text) => new RemoteNode("#text", undefined, text),
@@ -375,6 +429,22 @@ scope.onmessage = async (event: MessageEvent) => {
       send({ type: "pong", id: message.id });
       return;
     }
+    if (message.type === "action-result") {
+      if (!Number.isSafeInteger(message.actionId)) throw new Error("component_action_policy");
+      const pending = pendingActions.get(message.actionId as number);
+      if (!pending) return;
+      pendingActions.delete(message.actionId as number);
+      if (message.ok === true) pending.resolve(message.value ?? null);
+      else {
+        const error = message.error as { code?: unknown; message?: unknown } | undefined;
+        const failure = Object.assign(
+          new Error(typeof error?.message === "string" ? error.message : "plugin_action_failed"),
+          { code: typeof error?.code === "string" ? error.code : "plugin_action_failed" },
+        );
+        pending.reject(failure);
+      }
+      return;
+    }
     if (
       message.type === "mount" && !app && typeof message.code === "string" &&
       message.code.length <= 400_000
@@ -387,10 +457,15 @@ scope.onmessage = async (event: MessageEvent) => {
           { maxPendingCalls: 8 },
         )
         : undefined;
+      presenterContext = Object.freeze(message.context ?? {});
+      const presenterProps = presenterContext?.props &&
+          typeof presenterContext.props === "object" && !Array.isArray(presenterContext.props)
+        ? presenterContext.props as Record<string, unknown>
+        : {};
       const component = (await compile(message.code))(
         workerVue,
         Object.freeze({
-          context: Object.freeze(message.context ?? {}),
+          context: presenterContext,
           onReplyServerOnce: () => {},
           importActor: createImportActor(actorConnection),
           useFetch: () => {
@@ -402,20 +477,12 @@ scope.onmessage = async (event: MessageEvent) => {
               owner.signal,
             );
           },
-          emitAction: (actionName: unknown, payload: unknown) => {
-            if (
-              typeof actionName !== "string" || actionName.length === 0 ||
-              actionName.length > 64 || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(actionName)
-            ) throw new Error("component_action_policy");
-            const encoded = JSON.stringify(payload ?? null);
-            if (encoded.length > 131_072) throw new Error("component_action_limit");
-            send({
-              type: "action",
-              actionName,
-              payload: payload === undefined ? null : JSON.parse(encoded),
-            });
-            return Promise.resolve();
-          },
+          emitAction,
+          usePresenter: () =>
+            Object.freeze({
+              context: presenterContext,
+              emitAction,
+            }),
         }),
       );
       setupKey = message.setupKey;
@@ -431,7 +498,7 @@ scope.onmessage = async (event: MessageEvent) => {
         deopt(node);
         return node;
       };
-      app = host.createApp(component);
+      app = host.createApp(component, presenterProps);
       app.config.warnHandler = () => {};
       app.config.errorHandler = fail;
       const root = Object.create(RemoteNode.prototype) as RemoteNode;

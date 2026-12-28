@@ -54,14 +54,22 @@ internal sealed partial class PluginHostManager
                     continue;
                 foreach (var presenter in descriptor.ToolPresenters)
                 {
-                    if (!descriptor.ContentAccess.CanReadToolContent &&
-                        _toolCoordinator?.HasOwnToolMatching(descriptor.Id, presenter.Tools) != true)
+                    if (!descriptor.ContentAccess.CanReadToolContent)
                     {
-                        if (_presenterDiagnosticsWarned.TryAdd($"{descriptor.Id}/{presenter.Name}", 0))
-                            _logger.LogWarning(
-                                "ToolPresenter '{Presenter}' in plugin '{PluginId}' requires inspections.contentReadAll to read external tool results; the presenter is inactive.",
-                                presenter.Name, descriptor.Id);
-                        continue;
+                        var wildcard = presenter.Tools.Any(static pattern =>
+                            pattern.Contains('*') || pattern.Contains('?'));
+                        var coordinator = _toolCoordinator;
+                        var known = coordinator?.HasDefinitionsForPlugin(descriptor.Id) == true;
+                        var onlyOwn = known && presenter.Tools.All(pattern =>
+                            coordinator?.HasOwnToolMatching(descriptor.Id, [pattern]) == true);
+                        if (wildcard || known && !onlyOwn)
+                        {
+                            if (_presenterDiagnosticsWarned.TryAdd($"{descriptor.Id}/{presenter.Name}", 0))
+                                _logger.LogWarning(
+                                    "ToolPresenter '{Presenter}' in plugin '{PluginId}' requires inspections.contentReadAll to read external tool results; the presenter is inactive.",
+                                    presenter.Name, descriptor.Id);
+                            continue;
+                        }
                     }
                     result.Add(new ActiveToolPresenter(descriptor.Id, descriptor, presenter));
                 }
@@ -121,29 +129,37 @@ internal sealed partial class PluginHostManager
         ActiveToolPresenter presenter,
         JsonElement request,
         CancellationToken cancellationToken) =>
-        InvokeExtensionPointAsync(
-            presenter.PluginId,
-            presenter.Presenter.Provider,
-            ReplExtensionPointName.ToolPresenter,
-            request,
-            cancellationToken,
-            PresentationInvokeTimeout);
+        presenter.Presenter.Provider is { } provider
+            ? InvokeExtensionPointAsync(
+                presenter.PluginId,
+                provider,
+                ReplExtensionPointName.ToolPresenter,
+                request,
+                cancellationToken,
+                PresentationInvokeTimeout)
+            : Task.FromResult(ExtensionCallOutcome.Error(
+                "tool_presenter_unavailable", "The tool presenter has no worker provider."));
 
     private Task<ExtensionCallOutcome> InvokeArtifactPresenterCore(
         ActiveArtifactPresenter presenter,
         JsonElement request,
         CancellationToken cancellationToken) =>
-        InvokeExtensionPointAsync(
-            presenter.PluginId,
-            presenter.Presenter.Provider,
-            ReplExtensionPointName.ArtifactPresenter,
-            request,
-            cancellationToken,
-            PresentationInvokeTimeout);
+        presenter.Presenter.Provider is { } provider
+            ? InvokeExtensionPointAsync(
+                presenter.PluginId,
+                provider,
+                ReplExtensionPointName.ArtifactPresenter,
+                request,
+                cancellationToken,
+                PresentationInvokeTimeout)
+            : Task.FromResult(ExtensionCallOutcome.Error(
+                "artifact_presenter_unavailable", "The artifact presenter has no worker provider."));
 
     internal bool IsActiveComponentPresenter(string pluginId, string presenterName, string? workspaceRoot)
     {
         if (string.IsNullOrWhiteSpace(pluginId) || string.IsNullOrWhiteSpace(presenterName)) return false;
+        var rendering = _runtimeConfiguration?.CurrentOptions.Plugins.Rendering;
+        if (rendering?.Enabled == false || rendering?.InteractiveComponents == false) return false;
         return SnapshotToolPresenters(workspaceRoot).Any(item =>
                    item.PluginId == pluginId && item.Presenter.Name == presenterName &&
                    item.Presenter.Component is not null) ||
@@ -176,6 +192,7 @@ internal sealed partial class PluginHostManager
         if (presenters.Count == 0) return null;
         return async (request, cancellationToken) =>
         {
+            var rendering = _runtimeConfiguration?.CurrentOptions.Plugins.Rendering;
             foreach (var presenter in presenters)
             {
                 if (!presenter.Presenter.Tools.Any(pattern => MatchesToolPattern(pattern, request.Tool)))
@@ -183,6 +200,21 @@ internal sealed partial class PluginHostManager
                 if (!presenter.Descriptor.ContentAccess.CanReadToolContent &&
                     !IsOwnTool(presenter.PluginId, request.Tool))
                     continue;
+                if (presenter.Presenter.Provider is null && presenter.Presenter.Component is not null)
+                {
+                    if (rendering?.Enabled == false || rendering?.InteractiveComponents == false)
+                        continue;
+                    var props = JsonSerializer.SerializeToElement(
+                        new ToolPresenterComponentProps(
+                            request.Tool, request.Arguments.Clone(), request.Envelope.Clone()),
+                        PluginToolJsonContext.Default.ToolPresenterComponentProps);
+                    return PluginToolProtocol.SerializePresentation(new PluginToolPresentation(
+                        Version: 1,
+                        Component: PluginToolProtocol.SerializeComponent(
+                            new PluginToolPresentationComponent(presenter.Presenter.Name, props)),
+                        PluginId: presenter.PluginId,
+                        MaxHeightPx: presenter.Presenter.MaxHeightPx));
+                }
                 var payload = JsonSerializer.SerializeToElement(
                     new ToolPresenterInvokeRequest(
                         request.Tool, request.Arguments, request.Envelope,
@@ -196,25 +228,9 @@ internal sealed partial class PluginHostManager
                         continue;
                     var normalized = PluginToolProtocol.NormalizePresentation(value);
                     if (normalized is not { } presentation) continue;
-                    presentation = PluginToolProtocol.WithPluginIdentity(presentation, presenter.PluginId);
-                    if (presenter.Presenter.Component is { } componentName)
-                    {
-                        var node = System.Text.Json.Nodes.JsonNode.Parse(presentation.GetRawText())!.AsObject();
-                        if (!node.TryGetPropertyValue("component", out var existing) || existing is null)
-                        {
-                            node["component"] = new System.Text.Json.Nodes.JsonObject
-                            {
-                                ["presenter"] = componentName,
-                                ["props"] = new System.Text.Json.Nodes.JsonObject()
-                            };
-                        }
-                        node["pluginId"] = presenter.PluginId;
-                        if (presenter.Presenter.MaxHeightPx is { } maxHeight)
-                            node["maxHeightPx"] = maxHeight;
-                        using var document = JsonDocument.Parse(node.ToJsonString());
-                        return document.RootElement.Clone();
-                    }
-                    return presentation;
+                    return PluginToolProtocol.BindToPresenter(
+                        presentation, presenter.PluginId, presenter.Presenter.Name,
+                        presenter.Presenter.Component, presenter.Presenter.MaxHeightPx);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {

@@ -69,22 +69,6 @@ const STYLE = `
   border-left: 2px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
 }
 .maieutics-turn .subagent-head { opacity: 0.85; margin-bottom: 2px; }
-.maieutics-turn .presentation { margin: 4px 0; }
-.maieutics-turn .presentation-heading { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
-.maieutics-turn .presentation-badge { font-size: 0.8em; padding: 1px 6px; border-radius: 8px; background: var(--vscode-badge-background, #8883); }
-.maieutics-turn .presentation-badge.tone-success { background: var(--vscode-testing-iconPassed, #388a34); color: #fff; }
-.maieutics-turn .presentation-badge.tone-warning { background: var(--vscode-editorWarning-foreground, #9a6700); color: #fff; }
-.maieutics-turn .presentation-badge.tone-error { background: var(--vscode-errorForeground, #c74e39); color: #fff; }
-.maieutics-turn .presentation-badge.tone-info { background: var(--vscode-textLink-foreground, #1a85ff); color: #fff; }
-.maieutics-turn .presentation-summary { font-weight: 500; }
-.maieutics-turn .presentation table { border-collapse: collapse; margin: 4px 0; }
-.maieutics-turn .presentation th, .maieutics-turn .presentation td { border: 1px solid var(--vscode-panel-border, #8885); padding: 2px 6px; text-align: left; }
-.maieutics-turn .presentation-key-value { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; margin: 4px 0; }
-.maieutics-turn .presentation-key-value dt { opacity: 0.8; }
-.maieutics-turn .presentation-key-value dd { margin: 0; }
-.maieutics-turn .presentation-component { margin-top: 4px; }
-.maieutics-turn .tool-raw { margin-top: 4px; }
-.maieutics-turn .tool-raw > summary { cursor: pointer; opacity: 0.8; }
 `;
 
 function escapeHtml(value) {
@@ -294,17 +278,25 @@ function presentationHtml(tool, t, markdownToHtml) {
     typeof presentation.component.presenter === "string"
   ) {
     const component = presentation.component;
+    const props = component.props && typeof component.props === "object" &&
+        !Array.isArray(component.props)
+      ? JSON.stringify(component.props).slice(0, 262_144)
+      : "{}";
     parts.push(
       `<div class="presentation-component" data-presenter="${
         escapeHtml(component.presenter.slice(0, 64))
       }" data-plugin-id="${
         escapeHtml(String(presentation.pluginId ?? "").slice(0, 128))
-      }" data-comm-id="${
-        escapeHtml(String(component.commId ?? "").slice(0, 128))
+      }" data-comm-id="${escapeHtml(String(component.commId ?? "").slice(0, 128))}" data-props="${
+        escapeHtml(props)
       }" data-readonly="${tool.readOnly === true ? "true" : "false"}">${
         tool.readOnly === true
-          ? `<div class="note presentation-readonly">${escapeHtml(t(messages.collapsed))}</div>`
-          : `<div class="note presentation-interactive">${escapeHtml(t(messages.expand))}</div>`
+          ? `<div class="note presentation-readonly">${
+            escapeHtml(t(messages.presentationReadonly))
+          }</div>`
+          : `<div class="note presentation-interactive">${
+            escapeHtml(t(messages.presentationInteractive))
+          }</div>`
       }</div>`,
     );
   }
@@ -354,8 +346,8 @@ function toolLi(tool, t, markdownToHtml = plainMarkdown) {
   const presentation = presentationHtml(tool, t, markdownToHtml);
   const rawDetails = raw === ""
     ? ""
-    : `<details class="tool-raw"><summary>${escapeHtml(t(messages.arguments))} / ${
-      escapeHtml(t(messages.result))
+    : `<details class="tool-raw"><summary>${
+      escapeHtml(t(messages.presentationRawJson))
     }</summary>${raw}</details>`;
   return `<li class="${escapeHtml(tool.status)}">${escapeHtml(tool.tool)}${
     detail === "" ? "" : ` · ${detail}`

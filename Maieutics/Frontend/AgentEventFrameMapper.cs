@@ -54,7 +54,6 @@ internal static class AgentEventFrameMapper
             {
                 SupportsImageDelivery = finished.SupportsImageDelivery,
                 TranscriptCallId = finished.TranscriptCallId,
-                WireTranscriptCallId = finished.TranscriptCallId,
                 Presentation = finished.Presentation is { } presentation
                     ? FrontendToolPresentation.Read(presentation)
                     : null

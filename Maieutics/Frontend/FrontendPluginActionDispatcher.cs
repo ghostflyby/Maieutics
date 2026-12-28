@@ -43,6 +43,8 @@ internal sealed class FrontendPluginActionDispatcher(
     ILogger<FrontendPluginActionDispatcher> logger)
 {
     private const int MaximumPayloadBytes = 131_072;
+    private static readonly JsonElement AcknowledgedResult = ParseResult("""{"acknowledged":true}""");
+    private static readonly JsonElement EmptyArguments = ParseResult("{}");
 
     internal async Task<FrontendPluginActionResult> DispatchAsync(
         string sessionId,
@@ -56,10 +58,11 @@ internal sealed class FrontendPluginActionDispatcher(
             string.IsNullOrWhiteSpace(request.PresenterName) || request.PresenterName.Length > 64 ||
             string.IsNullOrWhiteSpace(request.ActionName) || request.ActionName.Length > 64 ||
             request.CommId is { Length: > 128 } || request.TranscriptCallId is { Length: > 128 } ||
-            request.Payload is { ValueKind: not JsonValueKind.Object })
+            request.Payload is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Null) })
             return Fail("plugin_action_revoked", "The presenter action is invalid.", auditId);
 
-        if (!IsActionDeclared(request))
+        var workspaceRoot = pluginHosts.TryResolveSessionWorkspaceRoot(owner);
+        if (!IsActionDeclared(request, workspaceRoot))
             return Fail("plugin_action_revoked", "The presenter action is not declared by an active plugin.", auditId);
 
         IAgentRunProfileLease lease;
@@ -74,12 +77,11 @@ internal sealed class FrontendPluginActionDispatcher(
 
         await using (lease)
         {
-            if (!IsActionDeclared(request))
+            if (!IsActionDeclared(request, workspaceRoot))
                 return Fail("plugin_action_revoked", "The presenter action was revoked.", auditId);
-            var action = ResolveAction(request);
+            var action = ResolveAction(request, workspaceRoot);
             if (action?.Tool is null)
-                return new FrontendPluginActionResult(true,
-                    JsonDocument.Parse("""{"acknowledged":true}""").RootElement.Clone(), AuditId: auditId);
+                return new FrontendPluginActionResult(true, AcknowledgedResult.Clone(), AuditId: auditId);
 
             var profile = lease.Profile;
             var options = profile.Options;
@@ -87,9 +89,9 @@ internal sealed class FrontendPluginActionDispatcher(
                 string.Equals(tool.Name, action.Tool, StringComparison.Ordinal));
             if (function is null)
                 return Fail("tool_denied", $"Tool '{action.Tool}' is not available in this session.", auditId);
-            var arguments = request.Payload is { } payload
+            var arguments = request.Payload is { ValueKind: JsonValueKind.Object } payload
                 ? payload.Clone()
-                : JsonDocument.Parse("{}").RootElement.Clone();
+                : EmptyArguments.Clone();
             if (System.Text.Encoding.UTF8.GetByteCount(arguments.GetRawText()) > MaximumPayloadBytes)
                 return Fail("tool_denied", "The action payload is too large.", auditId);
 
@@ -178,6 +180,32 @@ internal sealed class FrontendPluginActionDispatcher(
             {
                 envelope = ToolJson.CreateFailureEnvelope("tool_failed", "The action tool failed.");
             }
+            if (options.ToolPostInvokeTransform is { } transform)
+            {
+                var transformStatus = AgentToolPostInvokeValidation.StatusOf(envelope) == "ok"
+                    ? "succeeded"
+                    : "failed";
+                try
+                {
+                    var decision = await transform(
+                        new AgentToolPostInvokeTransformRequest(
+                            owner, runId, callId, callId.ToString(), function.Name,
+                            arguments.Clone(), transformStatus, envelope.Clone()),
+                        cancellationToken).ConfigureAwait(false) ?? AgentToolPostInvokeTransformDecision.Keep;
+                    if (decision.Action == AgentToolPostInvokeTransformAction.Replace &&
+                        decision.Result is { } replacement &&
+                        AgentToolPostInvokeValidation.IsValidReplacement(envelope, replacement, out _))
+                        envelope = replacement.Clone();
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    // A failing transform degrades to the untransformed envelope, matching the Agent loop.
+                }
+            }
             var status = AgentToolPostInvokeValidation.StatusOf(envelope) == "ok"
                 ? "succeeded"
                 : "failed";
@@ -218,28 +246,35 @@ internal sealed class FrontendPluginActionDispatcher(
         }
     }
 
+    private static JsonElement ParseResult(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
     private FrontendPluginActionResult Fail(string code, string message, string auditId) =>
         new(false, Code: code, Message: message, AuditId: auditId);
 
-    private bool IsActionDeclared(FrontendPluginActionRequest request)
+    private bool IsActionDeclared(FrontendPluginActionRequest request, string? workspaceRoot)
     {
         var pluginId = request.PluginId ?? string.Empty;
         var presenterName = request.PresenterName ?? string.Empty;
-        foreach (var presenter in pluginHosts.SnapshotToolPresenters())
+        foreach (var presenter in pluginHosts.SnapshotToolPresenters(workspaceRoot))
             if (presenter.PluginId == pluginId && presenter.Presenter.Name == presenterName)
                 return presenter.Presenter.Actions.Any(action => action.Name == request.ActionName);
-        foreach (var presenter in pluginHosts.SnapshotArtifactPresenters())
+        foreach (var presenter in pluginHosts.SnapshotArtifactPresenters(workspaceRoot))
             if (presenter.PluginId == pluginId && presenter.Presenter.Name == presenterName)
                 return presenter.Presenter.Actions.Any(action => action.Name == request.ActionName);
         return false;
     }
 
-    private PluginPresenterActionDescriptor? ResolveAction(FrontendPluginActionRequest request)
+    private PluginPresenterActionDescriptor? ResolveAction(
+        FrontendPluginActionRequest request, string? workspaceRoot)
     {
-        foreach (var presenter in pluginHosts.SnapshotToolPresenters())
+        foreach (var presenter in pluginHosts.SnapshotToolPresenters(workspaceRoot))
             if (presenter.PluginId == request.PluginId && presenter.Presenter.Name == request.PresenterName)
                 return presenter.Presenter.Actions.FirstOrDefault(action => action.Name == request.ActionName);
-        foreach (var presenter in pluginHosts.SnapshotArtifactPresenters())
+        foreach (var presenter in pluginHosts.SnapshotArtifactPresenters(workspaceRoot))
             if (presenter.PluginId == request.PluginId && presenter.Presenter.Name == request.PresenterName)
                 return presenter.Presenter.Actions.FirstOrDefault(action => action.Name == request.ActionName);
         return null;

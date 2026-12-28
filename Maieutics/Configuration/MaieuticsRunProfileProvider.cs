@@ -182,6 +182,8 @@ internal sealed class MaieuticsRunProfileProvider(
             TurnStop = scopedPlugins.CaptureTurnStopHook(),
             ToolPostInvokeTransform = scopedPlugins.CaptureToolPostInvokeTransformHook(),
             ToolPresentation = scopedPlugins.CaptureToolPresentationHook(),
+            ToolPresentationsEnabled = options.Plugins.Rendering.Enabled,
+            MaxToolPresentationBytes = options.Plugins.Rendering.MaxPayloadBytes,
             SystemPrompt = options.SystemPrompt,
             MaxRetainedTurns = options.Agent.MaxRetainedTurns,
             MaxHistoryBytes = options.Agent.MaxHistoryBytes,

@@ -575,21 +575,39 @@ internal static class PluginManifest
             .Select(entry => Contributions.ToolPresenterContributionKind.Parse(id, entry.Data))
             .ToArray();
         foreach (var presenter in toolPresenters)
-            if (workers.All(worker => worker.ExportName != presenter.Provider))
+        {
+            if (presenter.Provider is { } provider &&
+                workers.All(worker => worker.ExportName != provider))
             {
-                error = $"ToolPresenter '{presenter.Name}' provider '{presenter.Provider}' does not name a declared worker export.";
+                error = $"ToolPresenter '{presenter.Name}' provider '{provider}' does not name a declared worker export.";
                 return false;
             }
+            if (presenter.Component is { } componentName &&
+                components.All(component => component.Name != componentName))
+            {
+                error = $"ToolPresenter '{presenter.Name}' component '{componentName}' is not declared under entrypoints.components.";
+                return false;
+            }
+        }
         var allArtifactPresenters = extensions
             .Where(static entry => entry.Kind == Contributions.ArtifactPresenterContributionKind.ExtensionKind)
             .Select(entry => Contributions.ArtifactPresenterContributionKind.Parse(id, entry.Data))
             .ToArray();
         foreach (var presenter in allArtifactPresenters)
-            if (workers.All(worker => worker.ExportName != presenter.Provider))
+        {
+            if (presenter.Provider is { } provider &&
+                workers.All(worker => worker.ExportName != provider))
             {
-                error = $"ArtifactPresenter '{presenter.Name}' provider '{presenter.Provider}' does not name a declared worker export.";
+                error = $"ArtifactPresenter '{presenter.Name}' provider '{provider}' does not name a declared worker export.";
                 return false;
             }
+            if (presenter.Mode == "component" &&
+                components.All(component => component.Name != presenter.Name))
+            {
+                error = $"Component ArtifactPresenter '{presenter.Name}' is not declared under entrypoints.components.";
+                return false;
+            }
+        }
 
         if (extensions.Any(static entry =>
                 entry.Kind == Contributions.ExternalHookCommandContributionKind.ExtensionKind &&

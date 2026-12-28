@@ -840,7 +840,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var source = await _pluginHosts.ForWorkspace(workspaceRoot)
                 .GetComponentSourceAsync(pluginId, componentName, context.RequestAborted).ConfigureAwait(false);
             if (source is null) return Results.NotFound();
-            var compiled = await _componentCache!.CompileAsync(source, context.RequestAborted).ConfigureAwait(false);
+            if (_componentCache is not { } componentCache) return Results.NotFound();
+            var compiled = await componentCache.CompileAsync(source, context.RequestAborted).ConfigureAwait(false);
             if (compiled is null) return Results.NotFound();
             return Results.Json(compiled, FrontendPresentationJsonContext.Default.FrontendCompiledPresenterComponent);
         });
@@ -3662,7 +3663,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         FrontendEventFrame frame,
         CancellationToken cancellationToken)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(frame, FrontendEventJsonContext.Default.FrontendEventFrame);
+        var wireFrame = frame.Type is "tool.finished" or "tool.presentation"
+            ? frame
+            : frame with { TranscriptCallId = null };
+        var payload = JsonSerializer.SerializeToUtf8Bytes(wireFrame, FrontendEventJsonContext.Default.FrontendEventFrame);
         await socket
             .SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, cancellationToken)
             .ConfigureAwait(false);

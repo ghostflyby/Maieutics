@@ -1,5 +1,6 @@
 import { createApp, defineComponent, h } from "vue";
 import { type ConversationEntry, ConversationRuntime, PluginSettingsForm } from "../mod.ts";
+import type { ToolPresentation } from "../core/types.ts";
 import { FixtureConversation } from "../fixtures/conversation.ts";
 import {
   abortable,
@@ -478,6 +479,10 @@ export async function runComponentConformance(artifact: Artifact): Promise<strin
   );
   await checkToolGroups(artifact);
   passed.push("adjacent tool calls share a heading and keep independent disclosure across appends");
+  await checkToolPresentations(artifact);
+  passed.push(
+    "tool presenters render native cards, raw JSON and sandboxed components with degraded replay",
+  );
   await checkDraftContext(artifact);
   passed.push(
     "context-only submissions share draft revisions, cancel pending uploads and preserve editor focus",
@@ -1038,6 +1043,175 @@ async function checkHostComposerShortcuts(artifact: Artifact): Promise<void> {
     view.dispose();
     await runtime.dispose();
     root.remove();
+  }
+}
+
+async function checkToolPresentations(artifact: Artifact): Promise<void> {
+  const presentation: ToolPresentation = {
+    version: 1,
+    summary: "Trace card",
+    badge: { label: "ok", tone: "success" },
+    blocks: [
+      { kind: "markdown", text: "**important**" },
+      { kind: "keyValue", items: [{ key: "path", value: "a.ts" }] },
+      { kind: "table", columns: ["name", "value"], rows: [["rows", "2"]] },
+      { kind: "diff", path: "a.ts", unified: "@@ -1 +1 @@\n-old\n+new" },
+      { kind: "code", language: "json", code: '{"ok":true}' },
+    ],
+    component: { presenter: "trace-card", props: { title: "Hello" }, commId: "comm-1" },
+    pluginId: "demo",
+  };
+  const entry: ConversationEntry = {
+    id: "presentation-tool",
+    ordinal: 0,
+    interactionId: "turn-1",
+    kind: "tool",
+    contentRevision: "0",
+    preview: "Trace card",
+    state: "sealed",
+    presentation,
+  };
+  const tool = {
+    callId: "call-1",
+    tool: "analyze_trace",
+    status: "ok",
+    arguments: { path: "a.ts" },
+    result: { status: "ok", value: { ok: true } },
+    presentation,
+  };
+  const runtime = new ConversationRuntime("presentation", {
+    readPage: () =>
+      Promise.resolve({
+        sessionId: "presentation",
+        epoch: "presentation",
+        revision: "0",
+        total: 1,
+        entries: [entry],
+      }),
+    readContent: (_id, revision) =>
+      Promise.resolve({
+        entryId: entry.id,
+        revision,
+        text: entry.preview,
+        presentation: { version: 1, kind: "tool", value: tool },
+      }),
+  });
+  await runtime.loadPage();
+  const view = runtime.attachView("presentation");
+  const mounted: Array<{
+    readonly presenter: string;
+    readonly pluginId?: string;
+    readonly commId?: string;
+    readonly props: Readonly<Record<string, unknown>>;
+  }> = [];
+  const renderedText: string[] = [];
+  let disposed = 0;
+  const root = document.createElement("div");
+  root.style.cssText = "height:500px;width:640px";
+  document.body.append(root);
+  const handle = artifact.mountConversationHistory(root, {
+    view,
+    host: {
+      writeText: () => Promise.resolve(),
+      mountBlock(element) {
+        return {
+          render(_entry, content) {
+            renderedText.push(content.text);
+            const paragraph = document.createElement("p");
+            paragraph.textContent = content.text;
+            element.replaceChildren(paragraph);
+            return Promise.resolve();
+          },
+          dispose() {
+            element.replaceChildren();
+          },
+        };
+      },
+      mountPresenterComponent(element, component, signal) {
+        mounted.push(component);
+        const button = document.createElement("button");
+        button.textContent = "Run action";
+        element.append(button);
+        signal.addEventListener("abort", () => button.remove(), { once: true });
+        return () => {
+          disposed++;
+          button.remove();
+        };
+      },
+    },
+  });
+  try {
+    await waitFor(
+      () => !!root.querySelector('[data-entry-id="presentation-tool"] .mui-presentation'),
+      "native tool presentation row did not load",
+    );
+    await waitFor(
+      () =>
+        !!root.querySelector<HTMLElement>(".mui-presentation-component-isolation")
+          ?.shadowRoot?.querySelector("button"),
+      "native tool presentation did not mount its component",
+    );
+    await waitFor(
+      () => renderedText.includes("**important**"),
+      "native tool presentation did not render its markdown block",
+    );
+    const row = root.querySelector<HTMLElement>('[data-entry-id="presentation-tool"]');
+    assert(row, "presentation tool row is missing");
+    equal(
+      row.querySelector(".mui-presentation-summary")?.textContent,
+      "Trace card",
+      "presentation summary was not used as the tool heading",
+    );
+    equal(
+      row.querySelector(".mui-presentation-badge")?.textContent,
+      "ok",
+      "presentation badge was not rendered",
+    );
+    const raw = row.querySelector(".mui-presentation-raw pre")?.textContent ?? "";
+    assert(
+      raw.includes('"path": "a.ts"') && raw.includes('"ok": true'),
+      "raw JSON toggle omitted tool arguments or result",
+    );
+    equal(mounted[0].presenter, "trace-card", "component presenter identity was lost");
+    equal(mounted[0].pluginId, "demo", "component plugin identity was lost");
+    equal(mounted[0].commId, "comm-1", "component comm identity was lost");
+    equal(mounted[0].props.title, "Hello", "component props were not forwarded");
+    assert(
+      row.querySelector<HTMLElement>(".mui-presentation-component-isolation")?.shadowRoot
+        ?.querySelector("button"),
+      "component did not mount inside the Shadow DOM isolation host",
+    );
+    handle.unmount();
+    equal(disposed, 1, "unmounting the row did not dispose the mounted presenter component");
+
+    const degradedRoot = document.createElement("div");
+    degradedRoot.style.cssText = "height:500px;width:640px";
+    document.body.append(degradedRoot);
+    const degraded = artifact.mountConversationHistory(degradedRoot, {
+      view,
+      host: { writeText: () => Promise.resolve() },
+    });
+    try {
+      await waitFor(
+        () =>
+          degradedRoot.querySelector(".mui-note")?.textContent ===
+            "Interactive view unavailable" &&
+          !!degradedRoot.querySelector(".mui-presentation"),
+        "degraded presentation did not retain its static card",
+      );
+      assert(
+        degradedRoot.querySelector(".mui-presentation-summary")?.textContent === "Trace card",
+        "degraded presentation lost its static summary",
+      );
+    } finally {
+      degraded.unmount();
+      degradedRoot.remove();
+    }
+  } finally {
+    if (root.isConnected) handle.unmount();
+    root.remove();
+    view.dispose();
+    await runtime.dispose();
   }
 }
 

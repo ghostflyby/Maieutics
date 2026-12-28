@@ -9,7 +9,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 - [GUI Agent Core Roadmap](gui-agent-roadmap.md) — shared workspace, conversation, model, tool, and management capabilities across both frontends
 - [Context Compaction, Window Visibility, and Persistent Memory](context-compaction-and-memory.md) — canonical replay, workspace instructions, and user and project memory
 - [Frontend Task and Terminal Surfaces](frontend-task-and-terminal-surfaces.md) — task-plane and terminal-view routes, frame semantics, ownership, and host surfaces
-- [Permissions & Sandbox Model](permissions-and-sandbox.md) — tiered workspace permission presets, default-on persistence, unified tool approval classification, cross-platform sandbox ergonomics, and GUI permission controls
+- [Permissions & Sandbox Model](../../contracts/permissions-and-sandbox.md) — moved to `docs/contracts/` (tiered workspace permission presets, default-on persistence, unified tool approval classification, cross-platform sandbox ergonomics, and GUI permission controls)
 - [Plugin Architecture & Frontend Isolation](plugin-architecture-and-frontend-isolation.md) — HTTP/WS frontend communication boundary, Kestrel-proxied plugin UI isolation, shared worker component sandboxing, and core extension points including Model Providers
 - [Model Providers, Built-In Tools & Probing](providers-tools-and-probing.md) — provider capability matrix, Gemini/Azure support, three-tier endpoint capability probing and graceful fallback, and Model Provider plugin integration
 - [Performance, Dependencies & Documentation Platform](performance-dependencies-and-docs.md) — runtime/startup/SQLite/rendering performance, NativeAOT NuGet dependency policy, and VitePress + built-in Skill + `llms.txt` documentation platform
@@ -38,18 +38,18 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 - [Anchored model and context pickers](vscode-composer-pickers.md) — VS Code composer-anchored searchable lists, shared discovery and selection handlers, native QuickPick palette parity, and scoped opaque selections
 - [Agent interaction design](frontend-agent-interaction-design.md) — user workflows, native VS Code surfaces, shared Web components, and proposed contracts
 - [Standalone browser application shell](browser-ui-shell-design.md) — implemented passive browser host, component boundaries, interaction states and [design-only page preview](mockups/browser-ui-shell.html)
-- [Browser frontend usage and component API](../deno/maieutics-web/README.md) — launch, authorization recovery, independent mounts and builds
+- [Browser frontend usage and component API](../../../deno/maieutics-web/README.md) — launch, authorization recovery, independent mounts and builds
 - [Standalone conversation UI](standalone-conversation-ui-design.md) — shared conversation components, implemented VS Code integration and remaining rendering/projection work
-- [Web frontend protocol](web-frontend-protocol.md) — the primary frontend: discovery, REST, and event streams
+- [Web frontend protocol](../../contracts/web-frontend-protocol.md) — moved to `docs/contracts/` (discovery, REST, and event streams)
 - [ADR 0023: Custom web frontend protocol and the VSCode notebook frontend](architecture/decisions/0023-custom-web-frontend-protocol-and-vscode-notebook.md) (protocol decision and historical editor)
 - [Frontend migration gaps](frontend-migration-gaps.md) — historical migration record for the retired VS Code Notebook frontend
-- [Streaming output rendering with VitePress](streaming-output-rendering-design.md) — kernel-side Deno SSR, live rendering, and proposed presentation updates. [Rendering examples](../deno/maieutics-vscode/demo/README.md)
+- [Streaming output rendering with VitePress](streaming-output-rendering-design.md) — kernel-side Deno SSR, live rendering, and proposed presentation updates. [Rendering examples](../../../deno/maieutics-vscode/demo/README.md)
 - [Reusing VitePress upstream components](vitepress-upstream-reuse.md) — public packages, source extraction candidates, required policy adapters, and reproducible offline probes
 
-## Operations
+## Operations (moved to `docs/contracts/`)
 
-- [Runtime configuration](configuration.md)
-- [Logging](logging.md) — level policy, categories, and the opt-in file sink
+- [Runtime configuration](../../contracts/configuration.md)
+- [Logging](../../contracts/logging.md) — level policy, categories, and the opt-in file sink
 
 ## Test execution
 

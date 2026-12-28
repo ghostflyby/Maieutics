@@ -7,7 +7,7 @@ export default defineConfig({
   title: "Maieutics",
   description: "Usage guides and Plugin SDK reference for Maieutics.",
   base: process.env.DOCS_BASE ?? "/",
-  srcExclude: ["archive/**", "!(README).md"],
+  srcExclude: ["contracts/**", "evolution/**", "!(README).md"],
   rewrites: { "README.md": "index.md" },
   themeConfig: {
     sidebar: [

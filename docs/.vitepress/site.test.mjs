@@ -9,7 +9,11 @@ const read = (path) => readFileSync(new URL(path, output), "utf8");
 test("The deployed index addresses the original Markdown for each public route", () => {
   const index = read("llms.txt");
   assert.equal(existsSync(new URL("archive/", output)), false);
+  assert.equal(existsSync(new URL("contracts/", output)), false);
+  assert.equal(existsSync(new URL("evolution/", output)), false);
   assert.ok(!index.includes("/archive/"));
+  assert.ok(!index.includes("/contracts/"));
+  assert.ok(!index.includes("/evolution/"));
   const pages = readdirSync(output, { recursive: true }).filter((path) =>
     path.endsWith(".html") && path !== "404.html" && !path.startsWith("plugin-sdk/")
   );

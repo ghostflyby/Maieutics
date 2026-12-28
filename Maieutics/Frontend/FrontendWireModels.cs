@@ -1038,7 +1038,7 @@ internal sealed record FrontendProgressContent(
 /// <summary>
 ///     One WebSocket event frame. Frames are a flat versioned record: exactly the fields named
 ///     by <c>Type</c> are populated and nulls are omitted on write, which keeps a single
-///     source-generated type on the NativeAOT path (see docs/web-frontend-protocol.md).
+///     source-generated type on the NativeAOT path (see docs/contracts/web-frontend-protocol.md).
 /// </summary>
 internal sealed record FrontendEventFrame(
     [property: JsonPropertyName("type")] string Type,

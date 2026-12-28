@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace Maieutics.Product.Tests;
 
 /// <summary>
-///     The attachment flow end to end (docs/web-frontend-protocol.md, "Attachments"): the
+///     The attachment flow end to end (docs/contracts/web-frontend-protocol.md, "Attachments"): the
 ///     upload endpoint publishes bytes into the object store and answers the content address,
 ///     the turn build path parses canonical markers into blob reference data parts, and a
 ///     committed marker reference keeps its object alive across <c>%session gc</c>-style

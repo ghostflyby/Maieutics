@@ -15,6 +15,9 @@
 - `Maieutics.Agent.Tests/` — deterministic Agent runtime unit tests
 - `Maieutics.Product.Tests/` — executable and product integration tests
 - `deno/` — TypeScript/Deno workspace (REPL, plugin SDK/host, renderer, shared UI, Web & VS Code)
+- `docs/` — `guides/` (published docs + built-in skills; outer-boundary SSOT), `contracts/` (living
+  internal/cross-boundary specs; never archived), `evolution/` (active proposals; sync enduring
+  changes to `guides/` or `contracts/` before archiving under `evolution/archive/`)
 
 Read the nearest nested `AGENTS.md` when working in a subdirectory. Load `.agents/skills/*/SKILL.md`
 on demand when working on structured concurrency, UI authoring, or plugin/Actor boundaries.

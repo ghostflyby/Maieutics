@@ -1,10 +1,10 @@
 # Output renderer
 
 Executable-owned rendering primitives for the
-[streaming output design](../../docs/archive/streaming-output-rendering-design.md). The renderer
-provides complete passive Markdown, explicit data-only templates and live Vue component snapshots
-through Markdown-it, the `@mdit-vue` heading plugin, Shiki, and Vue SSR. The executable embeds
-`dist/embedded/service.js.gz` and starts the rendering child on the first authenticated
+[streaming output design](../../docs/evolution/archive/streaming-output-rendering-design.md). The
+renderer provides complete passive Markdown, explicit data-only templates and live Vue component
+snapshots through Markdown-it, the `@mdit-vue` heading plugin, Shiki, and Vue SSR. The executable
+embeds `dist/embedded/service.js.gz` and starts the rendering child on the first authenticated
 `POST /v1/render/markdown` request. No user REPL or plugin host is needed. The
 [Notebook demo](../maieutics-vscode/demo/README.md) exercises this service through the production
 extension bridge with native Markdown fallback.
@@ -105,8 +105,8 @@ snapshot; stable incremental nodes require the document runtime.
 `{{ expression }}` against an independently captured snapshot. The ordinary `render` method remains
 passive. The kernel exposes this lane at `POST /v1/render/template`; it advertises
 `rendering.templateVersion: 1`.
-[Protocol details](../../docs/web-frontend-protocol.md#explicit-template-rendering-v1) define the
-JSON shape, bounds, error states and corresponding rich-display MIME.
+[Protocol details](../../docs/contracts/web-frontend-protocol.md#explicit-template-rendering-v1)
+define the JSON shape, bounds, error states and corresponding rich-display MIME.
 
 ```ts
 const result = await renderer.renderTemplate("report1", "Total {{ report.total.toFixed(2) }}", {
@@ -156,7 +156,7 @@ disposal. Setup runs twice (SSR and hydration); initial state must be determinis
 belong in the authorized REPL. Async setup/Suspense and resource hydration remain unsupported or
 unverified; synchronous ClientOnly is supported below. Live source is removed on notebook saving and
 reading; supply a text fallback. See the
-[protocol](../../docs/web-frontend-protocol.md#explicit-live-vue-rendering-v1) and
+[protocol](../../docs/contracts/web-frontend-protocol.md#explicit-live-vue-rendering-v1) and
 [runnable demo](../maieutics-vscode/demo/README.md#live-vue-counter).
 
 ## Default completed live assistant output
@@ -175,9 +175,10 @@ engines are rejected. Common VitePress content color variables map to host color
 The live controller selects this lane for trusted streaming output on progressive-capable kernels
 and successful terminal snapshots. Failed/cancelled output returns to passive rendering.
 Saving/reopening removes live provenance and retains source. The
-[protocol](../../docs/web-frontend-protocol.md#completed-live-assistant-rendering-v1) defines the
-additive capability, endpoint and local MIME. Standalone SFCs keep their explicit format selector.
-This enables default direct assistant components without running incomplete scripts or producers.
+[protocol](../../docs/contracts/web-frontend-protocol.md#completed-live-assistant-rendering-v1)
+defines the additive capability, endpoint and local MIME. Standalone SFCs keep their explicit format
+selector. This enables default direct assistant components without running incomplete scripts or
+producers.
 
 ## Why compose the underlying packages
 

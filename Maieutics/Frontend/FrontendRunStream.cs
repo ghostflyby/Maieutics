@@ -408,7 +408,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
             var code = FrontendErrors.MapAgentException(exception);
             // The run faulted, so the pump could not drain it to a terminal result. This
             // record is the only place the typed cause is observable: Maieutics.Agent emits
-            // no log records of its own by design (docs/logging.md), the wire frame carries
+            // no log records of its own by design (docs/contracts/logging.md), the wire frame carries
             // the code but only to attached clients, and the run settles as "failed" with no
             // further detail. Without it a failed run is a silent 4xx/timeout to the caller.
             _logger.LogWarning(
@@ -968,7 +968,7 @@ internal static class FrontendErrors
 ///     The <c>run.failed</c> codes the frontend emits that are not derived from an
 ///     <see cref="AgentException" />. Single-sourced so a log record and the wire frame it
 ///     describes can never disagree; the values are frontend protocol surface
-///     (<c>docs/web-frontend-protocol.md</c>) and must not change.
+///     (<c>docs/contracts/web-frontend-protocol.md</c>) and must not change.
 /// </summary>
 internal static class RunFailedCodes
 {

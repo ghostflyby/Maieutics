@@ -60,8 +60,7 @@ with tempfile.TemporaryDirectory(prefix="maieutics-up-to-date-") as directory:
         )
         assert snapshot() == before, "Design-time collection modified build state or outputs"
         inputs = items["CollectUpToDateCheckInputDesignTime"]["Items"]
-        guides = {key(path) for path in (ROOT / "docs").rglob("*.md")
-                  if not {"archive", ".vitepress", "node_modules"}.intersection(path.relative_to(ROOT).parts)}
+        guides = {key(path) for path in (ROOT / "docs/guides").rglob("*.md")}
         guides.add(key(ROOT / "build/CompileSkillGuides.cs"))
         assert guides <= {key(item["Identity"]) for item in inputs}, "Missing guide inputs"
         return ([item for item in inputs if key(item["Identity"]) not in guides],

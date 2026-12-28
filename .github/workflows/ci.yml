@@ -151,7 +151,7 @@ jobs:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # File-sink logging for diagnostics (docs/logging.md): captured to test-logs/ and
+    # File-sink logging for diagnostics (docs/contracts/logging.md): captured to test-logs/ and
     # uploaded when the job fails (or on scheduled runs).
     env:
       MAIEUTICS_LOG_DIR: ${{ github.workspace }}/test-logs
@@ -304,7 +304,7 @@ jobs:
     name: NativeAOT (${{ matrix.rid }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    # File-sink logging for diagnostics (docs/logging.md): captured to test-logs/ and
+    # File-sink logging for diagnostics (docs/contracts/logging.md): captured to test-logs/ and
     # uploaded when the job fails (or on scheduled runs).
     env:
       MAIEUTICS_LOG_DIR: ${{ github.workspace }}/test-logs

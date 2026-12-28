@@ -56,7 +56,7 @@ Selecting assistant/vue authorizes execution of backend-compiled code: do it onl
 kernel-verified canonical history. Never select it because an arbitrary saved file supplies a marker
 or factory. The module is executable UI, not an untrusted-code sandbox; the host's CSP must permit
 its chosen Vue factory execution policy. Source, factory, HTML/CSS bounds and progressive revision
-checks are unchanged from the [frontend protocol](../../docs/web-frontend-protocol.md).
+checks are unchanged from the [frontend protocol](../../docs/contracts/web-frontend-protocol.md).
 
 The default Markdown renderer disables HTML and executable links, including command URLs. Hosts can
 inject `renderMarkdown(text, element, context)` for native rendering. A trusted host can supply

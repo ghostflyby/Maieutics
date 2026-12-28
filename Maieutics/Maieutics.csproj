@@ -95,7 +95,7 @@
     </Task>
   </UsingTask>
   <ItemGroup>
-    <GuidePage Include="../docs/**/*.md" Exclude="../docs/archive/**;../docs/.vitepress/**;../docs/node_modules/**"/>
+    <GuidePage Include="../docs/guides/**/*.md"/>
     <GuideInput Include="@(GuidePage);../build/CompileSkillGuides.cs"/>
     <UpToDateCheckInput Include="@(GuideInput->'%(FullPath)')"/>
   </ItemGroup>

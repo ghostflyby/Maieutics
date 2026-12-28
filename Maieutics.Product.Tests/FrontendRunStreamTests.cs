@@ -551,7 +551,7 @@ public sealed class FrontendRunStreamTests
 
     /// <summary>
     ///     An Agent fault is observable only through the frontend: `Maieutics.Agent` emits no
-    ///     log records by design (docs/logging.md), and the `run.failed` frame carries its
+    ///     log records by design (docs/contracts/logging.md), and the `run.failed` frame carries its
     ///     code only to clients still attached. Pin the log record, or a failed run becomes
     ///     an unexplained 4xx/timeout for whoever investigates.
     /// </summary>

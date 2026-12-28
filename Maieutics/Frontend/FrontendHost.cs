@@ -2733,7 +2733,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     /// <summary>Delivers a REPL stdin answer announced by an <c>input.request</c> frame.
     /// A request that is no longer pending (already answered, run ended, or unknown id)
-    /// is a typed 404, matching docs/web-frontend-protocol.md.</summary>
+    /// is a typed 404, matching docs/contracts/web-frontend-protocol.md.</summary>
     private async Task HandleScopedInput(HttpContext context, string sessionId, string requestId)
     {
         if (!AgentSessionId.TryParse(sessionId, out var recipient))

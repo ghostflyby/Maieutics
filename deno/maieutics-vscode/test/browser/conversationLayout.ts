@@ -232,6 +232,172 @@ async function assertOutputEdgeSpacing(): Promise<void> {
   }
 }
 
+async function assertOutputElementStyling(
+  doc: Document,
+  viewport: Window,
+  app: HTMLElement,
+): Promise<void> {
+  const host = doc.createElement("div");
+  const root = host.attachShadow({ mode: "open" });
+  const authored = doc.createElement("style");
+  authored.textContent = ".maieutics-output.vp-doc { font-size: 16px; line-height: 1.75; }" +
+    " .authored-btn { background-color: rgb(12, 34, 56); color: rgb(250, 250, 250); }" +
+    " .title { font-size: 42px; }" +
+    " code[data-v-test] { padding: 0; background-color: rgb(1, 2, 3); }" +
+    " a.custom-link { color: rgb(200, 10, 20); }" +
+    " :where(.maieutics-output) .code-copy { padding: 4px 10px; font-size: 12px; }";
+  const wrapper = doc.createElement("div");
+  wrapper.className = "maieutics-output vp-doc";
+  wrapper.innerHTML = `<h2 class="title">Custom Title</h2>` +
+    `<p><code data-v-test>raw</code> <a class="custom-link" href="#x">link</a></p>` +
+    `<button type="button" class="plain-btn">Action</button>` +
+    `<button type="submit" class="submit-btn">Submit</button>` +
+    `<button type="button" class="authored-btn">Custom</button>` +
+    `<button type="button" class="hidden-btn" hidden>Hidden</button>` +
+    `<button type="button" class="code-copy">Copy</button>` +
+    `<input type="text" class="text-input" value="hello">` +
+    `<select class="select-input"><option>One</option></select>` +
+    `<textarea class="area-input">note</textarea>` +
+    `<details class="note-details"><summary>More</summary><p>Detail</p></details>` +
+    `<kbd class="keycap">Ctrl</kbd><kbd class="hidden-kbd" hidden>Alt</kbd><mark class="highlight">Hit</mark>` +
+    `<table class="hidden-table" hidden><tr><td>Cell</td></tr></table>` +
+    `<div data-render-retry="true"><span>Offline</span><button type="button" class="retry-btn">Retry</button></div>`;
+  const sheet = doc.createElement("link");
+  sheet.rel = "stylesheet";
+  sheet.href = "/output.css";
+  const loaded = new Promise<void>((resolve, reject) => {
+    sheet.onload = () => resolve();
+    sheet.onerror = () => reject(new Error("Could not load VS Code output stylesheet"));
+  });
+  // Presenter shadow roots attach the host stylesheet before component CSS.
+  root.append(sheet, authored, wrapper);
+  const previousVars = [
+    ["--vscode-button-secondaryBackground", "rgb(45, 55, 65)"],
+    ["--vscode-button-secondaryForeground", "rgb(235, 240, 245)"],
+    ["--vscode-button-background", "rgb(14, 99, 156)"],
+    ["--vscode-button-foreground", "rgb(255, 255, 255)"],
+    ["--vscode-input-background", "rgb(30, 34, 38)"],
+    ["--vscode-dropdown-background", "rgb(36, 40, 44)"],
+    ["--vscode-keybindingLabel-background", "rgb(52, 56, 60)"],
+    ["--vscode-editor-findMatchHighlightBackground", "rgb(90, 72, 20)"],
+    ["--vscode-contrastBorder", "rgb(111, 195, 223)"],
+  ] as const;
+  for (const [name, value] of previousVars) doc.documentElement.style.setProperty(name, value);
+  app.append(host);
+  try {
+    await loaded;
+    await frame();
+    const plain = requireElement<HTMLButtonElement>(root, ".plain-btn");
+    const submit = requireElement<HTMLButtonElement>(root, ".submit-btn");
+    const custom = requireElement<HTMLButtonElement>(root, ".authored-btn");
+    const hiddenBtn = requireElement<HTMLButtonElement>(root, ".hidden-btn");
+    const hiddenKbd = requireElement<HTMLElement>(root, ".hidden-kbd");
+    const hiddenTable = requireElement<HTMLElement>(root, ".hidden-table");
+    const customHeading = requireElement<HTMLElement>(root, "h2.title");
+    const customCode = requireElement<HTMLElement>(root, "code[data-v-test]");
+    const customLink = requireElement<HTMLElement>(root, "a.custom-link");
+    const copy = requireElement<HTMLButtonElement>(root, ".code-copy");
+    const input = requireElement<HTMLInputElement>(root, ".text-input");
+    const select = requireElement<HTMLSelectElement>(root, ".select-input");
+    const textarea = requireElement<HTMLTextAreaElement>(root, ".area-input");
+    const summary = requireElement<HTMLElement>(root, ".note-details > summary");
+    const kbd = requireElement<HTMLElement>(root, ".keycap");
+    const mark = requireElement<HTMLElement>(root, ".highlight");
+    const retryBar = requireElement<HTMLElement>(root, "[data-render-retry]");
+    assertEquals(viewport.getComputedStyle(plain).backgroundColor, "rgb(45, 55, 65)");
+    assertEquals(viewport.getComputedStyle(plain).color, "rgb(235, 240, 245)");
+    assertEquals(viewport.getComputedStyle(plain).borderRadius, "2px");
+    assertEquals(viewport.getComputedStyle(plain).cursor, "pointer");
+    assertEquals(viewport.getComputedStyle(submit).backgroundColor, "rgb(14, 99, 156)");
+    assertEquals(viewport.getComputedStyle(submit).color, "rgb(255, 255, 255)");
+    assertEquals(
+      viewport.getComputedStyle(custom).backgroundColor,
+      "rgb(12, 34, 56)",
+      "Authored component button styles must override layered output defaults",
+    );
+    assertEquals(
+      viewport.getComputedStyle(wrapper).fontSize,
+      "13px",
+      "VitePress document root must follow host body font size even against unlayered SSR CSS",
+    );
+    assertEquals(
+      viewport.getComputedStyle(customHeading).fontSize,
+      "42px",
+      "Presenter class selector on h2 must override layered host typography",
+    );
+    assertEquals(
+      viewport.getComputedStyle(customCode).paddingLeft,
+      "0px",
+      "Presenter scoped code padding must override layered host inline-code padding",
+    );
+    assertEquals(
+      viewport.getComputedStyle(customCode).backgroundColor,
+      "rgb(1, 2, 3)",
+      "Presenter scoped code background must override layered VS Code code surface",
+    );
+    assertEquals(
+      viewport.getComputedStyle(customLink).color,
+      "rgb(200, 10, 20)",
+      "Presenter link color must override layered VS Code link color",
+    );
+    for (
+      const [label, hiddenEl] of [
+        ["button", hiddenBtn],
+        ["kbd", hiddenKbd],
+        ["table", hiddenTable],
+      ] as const
+    ) {
+      assertEquals(
+        viewport.getComputedStyle(hiddenEl).display,
+        "none",
+        `Hidden ${label} must not be unhidden by output defaults`,
+      );
+      const rect = hiddenEl.getBoundingClientRect();
+      assert(
+        rect.width === 0 && rect.height === 0,
+        `Hidden ${label} must occupy zero layout box`,
+      );
+    }
+    assert(
+      viewport.getComputedStyle(copy).minBlockSize === "0px" ||
+        viewport.getComputedStyle(copy).minBlockSize === "auto",
+      "Code copy button must not inherit generic button min-block-size",
+    );
+    assertEquals(viewport.getComputedStyle(input).backgroundColor, "rgb(30, 34, 38)");
+    assertEquals(viewport.getComputedStyle(select).backgroundColor, "rgb(36, 40, 44)");
+    assertEquals(viewport.getComputedStyle(textarea).backgroundColor, "rgb(30, 34, 38)");
+    assertEquals(viewport.getComputedStyle(summary).cursor, "pointer");
+    assertEquals(viewport.getComputedStyle(kbd).backgroundColor, "rgb(52, 56, 60)");
+    assertEquals(viewport.getComputedStyle(mark).backgroundColor, "rgb(90, 72, 20)");
+    assertEquals(viewport.getComputedStyle(retryBar).display, "flex");
+
+    app.dataset.conversationActive = "false";
+    await frame();
+    assert(
+      parseFloat(viewport.getComputedStyle(plain).opacity) < 1,
+      "Shadow DOM button did not dim when editor became inactive",
+    );
+    plain.focus();
+    await frame();
+    assertEquals(parseFloat(viewport.getComputedStyle(plain).opacity), 1);
+    plain.blur();
+    app.dataset.conversationActive = "true";
+
+    doc.body.classList.add("vscode-high-contrast");
+    await frame();
+    assertEquals(
+      viewport.getComputedStyle(plain).borderTopColor,
+      "rgb(111, 195, 223)",
+      "High-contrast theme did not apply contrast border to Shadow DOM controls",
+    );
+    doc.body.classList.remove("vscode-high-contrast");
+    await frame();
+  } finally {
+    for (const [name] of previousVars) doc.documentElement.style.removeProperty(name);
+    host.remove();
+  }
+}
+
 async function assertInactiveControlStyling(
   doc: Document,
   viewport: Window,
@@ -574,8 +740,10 @@ export async function runBrowserConformance(): Promise<string[]> {
     app.dataset.conversationActive = "true";
     await frame();
     await assertOutputEdgeSpacing();
+    await assertOutputElementStyling(doc, viewport, app);
     return [
       "the conversation output stylesheet removes shadow content edge margins",
+      "VS Code conversation output styles buttons, inputs, inline semantics, retries, and high-contrast borders without overriding authored component CSS",
       "the conversation shell keeps actual editor and submit control visible at narrow and wide viewport sizes",
       "inactive conversation controls dim without changing message content and restore keyboard emphasis",
       ...await checkConversationApp(),

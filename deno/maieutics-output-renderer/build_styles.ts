@@ -6,9 +6,13 @@ const dark = [
   ":host-context(.vscode-dark)",
   ":host-context(.vscode-high-contrast)",
   ":host-context(.dark)",
+  ':host-context([data-theme="dark"])',
+  ':host-context([data-theme="high-contrast"])',
   ".vscode-dark",
   ".vscode-high-contrast",
   ".dark",
+  '[data-theme="dark"]',
+  '[data-theme="high-contrast"]',
 ].map((context) => `${context} ${scope}`).concat(`${scope}.dark`);
 
 const hostVariables: Record<string, string> = {
@@ -124,7 +128,8 @@ export function buildStyles(
     }
   });
   result.raws.after = "";
-  const css = result.toString() + "\n";
+  const css =
+    `@layer maieutics-output-base,maieutics-output-ssr,maieutics-output-host;@layer maieutics-output-ssr{${result.toString()}}\n`;
   // Baseline and authored component styles each have a 48k budget.
   if (css.length > 48000) {
     throw new Error(`Baseline CSS exceeds its compatibility budget: ${css.length}`);

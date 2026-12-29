@@ -62,7 +62,19 @@ export async function runBrowserConformance(): Promise<string[]> {
     "1".repeat(32),
     (message) => notices.push(formatMessage(defaultLocalizer, message)),
   );
+  for (const href of ["/ui/conversation.css", "/ui/styles.css"]) {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    const loaded = new Promise<void>((resolve, reject) => {
+      link.onload = () => resolve();
+      link.onerror = () => reject(new Error(`Could not load ${href}`));
+    });
+    document.head.append(link);
+    await loaded;
+  }
   const root = document.createElement("div");
+  root.className = "mweb-application";
   document.body.append(root);
   const surface = presentation.host.mountBlock?.(root);
   assert(surface, "browser presentation surface missing");
@@ -213,6 +225,187 @@ export async function runBrowserConformance(): Promise<string[]> {
     delete document.documentElement.dataset.theme;
     passed.push(
       "BrowserPresentation streams live host theme changes to mounted components without remounting",
+    );
+    root.dataset.theme = "light";
+    await show(
+      `<script setup>import {ref} from 'vue';const label=ref('Ok');const hidden=ref(false)</script>\n\n` +
+        `<h2 class="authored-title">Heading</h2>` +
+        `<p><code class="authored-code">raw</code></p>` +
+        `<button type="button" class="plain-btn">{{label}}</button>` +
+        `<button type="submit" class="submit-btn">Send</button>` +
+        `<button type="button" class="authored-btn">Custom</button>` +
+        `<button type="button" class="vshow-btn" v-show="hidden">Hidden button</button>` +
+        `<kbd class="vshow-kbd" v-show="hidden">Hidden key</kbd>` +
+        `<table class="vshow-table" v-show="hidden"><tr><td>Hidden</td></tr></table>` +
+        `<input class="text-field" type="text" value="abc">` +
+        `<select class="select-field"><option value="1">One</option></select>` +
+        `<kbd class="kbd-probe">Esc</kbd><mark class="mark-probe">Match</mark>` +
+        `\n\n<style scoped>.authored-btn { background-color: rgb(12, 34, 56); color: rgb(250, 250, 250); } .authored-title { font-size: 42px; } code { padding: 0; }</style>`,
+    );
+    await waitFor(
+      () =>
+        !!find(root, ".plain-btn")?.closest('[data-vue-state="mounted"]') &&
+        getComputedStyle(find(root, ".plain-btn")!).borderRadius === "8px",
+      "Web output stylesheet did not style rendered controls",
+    );
+    const plainBtn = find(root, ".plain-btn") as HTMLButtonElement;
+    const submitBtn = find(root, ".submit-btn") as HTMLButtonElement;
+    const authoredBtn = find(root, ".authored-btn") as HTMLButtonElement;
+    const authoredTitle = find(root, ".authored-title") as HTMLElement;
+    const authoredCode = find(root, ".authored-code") as HTMLElement;
+    const vshowBtn = find(root, ".vshow-btn") as HTMLButtonElement;
+    const vshowKbd = find(root, ".vshow-kbd") as HTMLElement;
+    const vshowTable = find(root, ".vshow-table") as HTMLElement;
+    const textField = find(root, ".text-field") as HTMLInputElement;
+    const selectField = find(root, ".select-field") as HTMLSelectElement;
+    const kbdProbe = find(root, ".kbd-probe") as HTMLElement;
+    const markProbe = find(root, ".mark-probe") as HTMLElement;
+    const outputDoc = find(root, ".maieutics-output") as HTMLElement;
+    equal(
+      getComputedStyle(plainBtn).backgroundColor,
+      "rgb(255, 255, 255)",
+      "light plain button did not use Web control surface",
+    );
+    equal(
+      getComputedStyle(submitBtn).backgroundColor,
+      "rgb(31, 95, 73)",
+      "light submit button did not use Web accent token",
+    );
+    equal(
+      getComputedStyle(authoredBtn).backgroundColor,
+      "rgb(12, 34, 56)",
+      "Authored scoped button style was overridden by Web output defaults",
+    );
+    equal(
+      getComputedStyle(authoredTitle).fontSize,
+      "42px",
+      "Authored scoped heading style was overridden by output typography",
+    );
+    equal(
+      getComputedStyle(authoredCode).paddingLeft,
+      "0px",
+      "Authored scoped inline code padding was overridden by output typography",
+    );
+    for (
+      const [label, hiddenEl] of [
+        ["button", vshowBtn],
+        ["kbd", vshowKbd],
+        ["table", vshowTable],
+      ] as const
+    ) {
+      assert(
+        hiddenEl.hasAttribute("hidden"),
+        `v-show=false ${label} did not keep hidden attribute`,
+      );
+      equal(
+        getComputedStyle(hiddenEl).display,
+        "none",
+        `v-show=false ${label} remained visible instead of display:none`,
+      );
+      const box = hiddenEl.getBoundingClientRect();
+      assert(
+        box.width === 0 && box.height === 0,
+        `v-show=false ${label} occupied layout space (${box.width}x${box.height})`,
+      );
+    }
+    equal(
+      getComputedStyle(textField).borderRadius,
+      "8px",
+      "text input did not inherit Web control radius",
+    );
+    equal(
+      getComputedStyle(selectField).borderRadius,
+      "8px",
+      "select did not inherit Web control radius",
+    );
+    equal(
+      getComputedStyle(kbdProbe).borderBottomWidth,
+      "2px",
+      "kbd did not receive keycap bottom border",
+    );
+    equal(
+      getComputedStyle(markProbe).backgroundColor,
+      "rgb(254, 247, 235)",
+      "mark did not receive Web mark surface",
+    );
+    equal(
+      getComputedStyle(outputDoc).getPropertyValue("--vp-c-bg").trim(),
+      "#fbfbfa",
+      "SSR output --vp-c-bg did not bridge to Web light surface",
+    );
+
+    root.dataset.theme = "dark";
+    await waitFor(
+      () => getComputedStyle(plainBtn).backgroundColor === "rgb(31, 36, 34)",
+      "Web dark theme tokens did not propagate into Shadow DOM controls",
+    );
+    equal(
+      getComputedStyle(submitBtn).backgroundColor,
+      "rgb(111, 195, 156)",
+      "dark submit button did not use Web dark accent",
+    );
+    equal(
+      getComputedStyle(outputDoc).getPropertyValue("--vp-c-bg").trim(),
+      "#141716",
+      "SSR output --vp-c-bg did not switch to Web dark surface",
+    );
+
+    root.dataset.theme = "high-contrast";
+    await waitFor(
+      () => getComputedStyle(plainBtn).backgroundColor === "rgb(20, 20, 20)",
+      "Web high-contrast theme tokens did not propagate into Shadow DOM controls",
+    );
+    equal(
+      getComputedStyle(plainBtn).borderTopColor,
+      "rgb(168, 179, 172)",
+      "high-contrast plain button did not use Web high-contrast control border",
+    );
+    equal(
+      getComputedStyle(submitBtn).borderTopColor,
+      "rgb(0, 0, 0)",
+      "high-contrast submit button did not use Web high-contrast accent border",
+    );
+    delete root.dataset.theme;
+    // Verify Presenter shadow roots allow both plain and scoped component CSS to override host defaults.
+    const presenterHost = document.createElement("div");
+    const presenterShadow = presenterHost.attachShadow({ mode: "open" });
+    const presenterSheet = document.createElement("link");
+    presenterSheet.rel = "stylesheet";
+    presenterSheet.href = "/ui/output.css";
+    const presenterLoaded = new Promise<void>((resolve, reject) => {
+      presenterSheet.onload = () => resolve();
+      presenterSheet.onerror = () => reject(new Error("Could not load Web output stylesheet"));
+    });
+    const presenterStyle = document.createElement("style");
+    presenterStyle.textContent =
+      ".title { font-size: 42px; } code[data-v-test] { padding: 0; } a { color: rgb(200, 10, 20); }";
+    const presenterBody = document.createElement("div");
+    presenterBody.innerHTML =
+      `<h2 class="title">Presenter</h2><p><code data-v-test>raw</code> <a href="#p">link</a></p>`;
+    presenterShadow.append(presenterSheet, presenterBody, presenterStyle);
+    root.append(presenterHost);
+    try {
+      await presenterLoaded;
+      equal(
+        getComputedStyle(presenterShadow.querySelector("h2.title")!).fontSize,
+        "42px",
+        "Presenter plain class selector on h2 was overridden by Web output typography",
+      );
+      equal(
+        getComputedStyle(presenterShadow.querySelector("code[data-v-test]")!).paddingLeft,
+        "0px",
+        "Presenter scoped code padding was overridden by Web output typography",
+      );
+      equal(
+        getComputedStyle(presenterShadow.querySelector("a")!).color,
+        "rgb(200, 10, 20)",
+        "Presenter plain link color was overridden by Web output typography",
+      );
+    } finally {
+      presenterHost.remove();
+    }
+    passed.push(
+      "Web output stylesheet themes rendered controls and SSR variables across light, dark, and high-contrast modes",
     );
     await show(
       `<script setup>import {ref} from 'vue';const values=ref([]);const choice=ref('a');const visible=ref(false)</script>
@@ -429,6 +622,11 @@ export async function runBrowserConformance(): Promise<string[]> {
     );
     const field = find(root, "input");
     assert(field instanceof HTMLInputElement, "form field missing");
+    equal(
+      getComputedStyle(field).borderRadius,
+      "7px",
+      "live form input ignored the global control radius",
+    );
     field.value = "Safari";
     field.dispatchEvent(new Event("input", { bubbles: true }));
     const submit = find(root, 'button[type="submit"]');

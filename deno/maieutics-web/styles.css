@@ -9,9 +9,30 @@
     --mui-muted: #656e68;
     --mui-accent: #1f5f49;
     --mui-accent-text: #ffffff;
+    --mui-accent-hover: color-mix(in srgb, var(--mui-accent) 88%, var(--mui-text));
+    --mui-accent-border: transparent;
     --mui-accent-soft: #e6f2ec;
     --mui-hover: #eaeae4;
     --mui-focus: #277358;
+    --mui-focus-width: 2px;
+    --mui-focus-offset: 2px;
+    --mui-link: var(--mui-accent);
+    --mui-link-hover: var(--mui-accent-hover);
+    --mui-control-surface: var(--mui-surface-elevated);
+    --mui-control-text: var(--mui-text);
+    --mui-control-hover: var(--mui-hover);
+    --mui-control-border: var(--mui-border);
+    --mui-placeholder: var(--mui-muted);
+    --mui-dropdown-surface: var(--mui-editor-surface);
+    --mui-dropdown-text: var(--mui-text);
+    --mui-dropdown-border: var(--mui-editor-border);
+    --mui-mark-surface: var(--mui-warning-surface);
+    --mui-mark-text: var(--mui-text);
+    --mui-kbd-surface: var(--mui-surface-subtle);
+    --mui-kbd-text: var(--mui-text);
+    --mui-kbd-border: var(--mui-border);
+    --mui-kbd-bottom-border: var(--mui-editor-border);
+    --mui-progress-accent: var(--mui-accent);
     --mui-input-surface: #f1f3ee;
     --mui-activity-surface: #f6f6f2;
     --mui-activity-border: #e6e7e1;
@@ -37,8 +58,10 @@
     --mui-shell-content-measure: 780px;
     --mui-content-max-width: var(--mui-shell-content-measure);
     --mui-control-size: 32px;
+    --mui-control-height: var(--mui-control-size);
   }
 
+  :root[data-theme="dark"],
   .mweb-application[data-theme="dark"] {
     --mui-color-scheme: dark;
     --mui-text: #e8ede9;
@@ -50,9 +73,28 @@
     --mui-muted: #98a39b;
     --mui-accent: #6fc39c;
     --mui-accent-text: #0f1d16;
+    --mui-accent-hover: color-mix(in srgb, var(--mui-accent) 88%, var(--mui-text));
+    --mui-accent-border: transparent;
     --mui-accent-soft: #1c3127;
     --mui-hover: #262d2a;
     --mui-focus: #7bd0a8;
+    --mui-link: var(--mui-accent);
+    --mui-link-hover: var(--mui-accent-hover);
+    --mui-control-surface: var(--mui-surface-elevated);
+    --mui-control-text: var(--mui-text);
+    --mui-control-hover: var(--mui-hover);
+    --mui-control-border: var(--mui-border);
+    --mui-placeholder: var(--mui-muted);
+    --mui-dropdown-surface: var(--mui-editor-surface);
+    --mui-dropdown-text: var(--mui-text);
+    --mui-dropdown-border: var(--mui-editor-border);
+    --mui-mark-surface: color-mix(in srgb, var(--mui-warning) 26%, transparent);
+    --mui-mark-text: var(--mui-text);
+    --mui-kbd-surface: var(--mui-surface-elevated);
+    --mui-kbd-text: var(--mui-text);
+    --mui-kbd-border: var(--mui-border);
+    --mui-kbd-bottom-border: var(--mui-editor-border);
+    --mui-progress-accent: var(--mui-accent);
     --mui-input-surface: #1d2320;
     --mui-activity-surface: #1b201e;
     --mui-activity-border: #2b322f;
@@ -66,6 +108,55 @@
     --mui-success: #6fc39c;
     --mui-shadow: 0 2px 12px rgb(0 0 0 / 28%);
     --mui-shadow-lg: 0 12px 32px rgb(0 0 0 / 46%);
+  }
+
+  :root[data-theme="high-contrast"],
+  .mweb-application[data-theme="high-contrast"] {
+    --mui-color-scheme: dark;
+    --mui-text: #ffffff;
+    --mui-surface: #000000;
+    --mui-surface-subtle: #0d0d0d;
+    --mui-surface-elevated: #141414;
+    --mui-border: #8c9690;
+    --mui-border-subtle: #66706a;
+    --mui-muted: #d4dcd6;
+    --mui-accent: #7ce6b3;
+    --mui-accent-text: #000000;
+    --mui-accent-hover: #a2f0ca;
+    --mui-accent-border: var(--mui-accent-text);
+    --mui-accent-soft: #103324;
+    --mui-hover: #242926;
+    --mui-focus: #ffdf5d;
+    --mui-link: #8ce8ff;
+    --mui-link-hover: #b8f1ff;
+    --mui-control-surface: #141414;
+    --mui-control-text: #ffffff;
+    --mui-control-hover: #262b28;
+    --mui-control-border: #a8b3ac;
+    --mui-placeholder: #d4dcd6;
+    --mui-dropdown-surface: #141414;
+    --mui-dropdown-text: #ffffff;
+    --mui-dropdown-border: #a8b3ac;
+    --mui-mark-surface: #5c4300;
+    --mui-mark-text: #ffffff;
+    --mui-kbd-surface: #141414;
+    --mui-kbd-text: #ffffff;
+    --mui-kbd-border: #a8b3ac;
+    --mui-kbd-bottom-border: #d4dcd6;
+    --mui-progress-accent: var(--mui-accent);
+    --mui-input-surface: #101211;
+    --mui-activity-surface: #0d0f0e;
+    --mui-activity-border: #8c9690;
+    --mui-code-surface: #111413;
+    --mui-editor-surface: #141414;
+    --mui-editor-border: #a8b3ac;
+    --mui-error: #ff8f85;
+    --mui-error-surface: #3b1210;
+    --mui-warning: #ffd166;
+    --mui-warning-surface: #382800;
+    --mui-success: #7ce6b3;
+    --mui-shadow: none;
+    --mui-shadow-lg: 0 0 0 1px var(--mui-border);
   }
 
   :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-run-controls, .mweb-connection, .mweb-request, .mweb-run-details, .mweb-queue, .mweb-artifacts, .mweb-artifact-preview, .mweb-settings, .mweb-authorize, .mweb-composer-actions, .mweb-dialog, .mweb-management) {
@@ -992,10 +1083,6 @@
       transition-duration: 0s !important;
       scroll-behavior: auto !important;
     }
-  }
-  .maieutics-object img {
-    max-inline-size: 100%;
-    border-radius: var(--mui-control-radius);
   }
 }
 

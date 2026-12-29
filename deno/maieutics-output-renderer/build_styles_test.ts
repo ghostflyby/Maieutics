@@ -22,5 +22,17 @@ Deno.test("default-theme CSS is output-scoped, self-contained and within its bud
   for (const name of referenced) {
     assert(declared.has(name), `Missing upstream content variable: ${name}`);
   }
+  assert(
+    css.includes(':host-context([data-theme="dark"]) :where(.maieutics-output)'),
+    "Missing Web dark theme host-context selector in SSR styles",
+  );
+  assert(
+    css.includes(':host-context([data-theme="high-contrast"]) :where(.maieutics-output)'),
+    "Missing Web high-contrast host-context selector in SSR styles",
+  );
+  assert(
+    css.includes(':host-context([data-theme="dark"]) :where(.maieutics-output) .shiki span'),
+    "Missing Web dark theme Shiki selector in SSR styles",
+  );
   assert(!css.includes("@font-face") && !css.includes("@import"));
 });

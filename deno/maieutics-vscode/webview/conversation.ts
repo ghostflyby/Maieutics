@@ -16,6 +16,7 @@ import {
 import { type OutputMessage, renderMarkdownPreview } from "../../maieutics-output-client/mod.ts";
 import type { ViewAddress, ViewFrame, ViewPage } from "../conversationProtocol.ts";
 import { ProtectedComponents } from "../../maieutics-output-client/protectedComponent.ts";
+import { syncOutputStylesheet } from "../../maieutics-output-client/renderDom.ts";
 import { createHostStateStream } from "../../maieutics-output-client/componentProtocol.ts";
 import { componentChannel } from "./componentChannel.ts";
 import { createConversationSurfaces } from "./presentation.ts";
@@ -138,10 +139,14 @@ async function mountPresenterComponent(
     compiled.code.length === 0 || compiled.code.length > 400_000 ||
     typeof compiled.css !== "string" || compiled.css.length > 48_000
   ) throw new Error("component_invalid");
+  const root = mountRoot.getRootNode();
+  if (root instanceof ShadowRoot) {
+    const sheet = syncOutputStylesheet(root, outputThemeHref);
+    if (sheet && sheet.parentNode !== root) root.insertBefore(sheet, root.firstChild);
+  }
   if (compiled.css.length > 0) {
     const style = document.createElement("style");
     style.textContent = compiled.css;
-    const root = mountRoot.getRootNode();
     if (root instanceof ShadowRoot) root.append(style);
     else mountRoot.append(style);
   }

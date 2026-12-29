@@ -1,1 +1,13 @@
+/* Web host output stylesheet loaded inside each shared renderer shadow root. */
 @import "../maieutics-ui/output.css";
+
+@layer maieutics-output-host {
+  :host :where(button:not(.code-copy, [hidden]), input:is([type="button"], [type="submit"], [type="reset"]):not([hidden])) {
+    font-size: 13px;
+    padding: 5px 11px;
+  }
+  :host :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"], [type="button"], [type="submit"], [type="reset"]), textarea, select) {
+    font-size: 13px;
+    padding: 5px 11px;
+  }
+}

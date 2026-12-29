@@ -136,7 +136,7 @@ public sealed class ReplControlHostTests
         var registry = new ReplControlSessionRegistry();
         registry.Register(Environment.ProcessId, sessionId);
         using var host = new ReplControlHost(
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default), registry, factory.CreateLogger<ReplControlHost>());
+            TestApplicationPaths.CreateControlSocketPath(), registry, factory.CreateLogger<ReplControlHost>());
         await using (var application = await ReplControlTestHost.StartAsync(host.SocketPath, host, deadline.Token))
         {
             using var socket = await ConnectWebSocketAsync(host.SocketPath, deadline.Token);

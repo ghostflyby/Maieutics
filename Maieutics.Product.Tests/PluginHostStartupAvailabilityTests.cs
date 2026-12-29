@@ -35,7 +35,7 @@ public sealed class PluginHostStartupAvailabilityTests
         var manager = new PluginHostManager(
             root,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = CreateBlockingFakeDeno(marker, release) },
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),

@@ -586,7 +586,7 @@ public sealed class FrontendPluginActorRelayTests
             });
             """, deadline.Token);
 
-        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var sessionRegistry = new ReplControlSessionRegistry();
         var manager = new PluginHostManager(
             pluginsRoot,
@@ -879,7 +879,7 @@ public sealed class FrontendPluginActorRelayTests
             var manager = new PluginHostManager(
                 pluginsRoot,
                 dataRoot,
-                ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+                TestApplicationPaths.CreateControlSocketPath(),
                 new DenoReplOptions(),
                 new PluginHostModule(TestApplicationPaths.DenoModuleCache),
                 new ReplControlSessionRegistry(),

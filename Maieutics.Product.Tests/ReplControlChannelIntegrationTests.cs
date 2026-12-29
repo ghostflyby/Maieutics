@@ -47,7 +47,7 @@ public sealed class ReplControlChannelIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var controlHost = new ReplControlHost(
             socketPath,
             registry,
@@ -105,7 +105,7 @@ public sealed class ReplControlChannelIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-tools-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
         var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspaceRoot, workspaceRoot))).Functions;
@@ -163,7 +163,7 @@ public sealed class ReplControlChannelIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-tools-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
         var controlHost = new ReplControlHost(

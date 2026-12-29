@@ -725,7 +725,7 @@ public sealed class PluginHostInvokeTests
         var manager = new PluginHostManager(
             Path.Combine(Path.GetTempPath(), $"mc-host-invoke-{Guid.NewGuid():N}"),
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions(),
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
@@ -861,7 +861,7 @@ public sealed class PluginHostInvokeTests
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = FakeDenoExecutable.Path },
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),

@@ -1,3 +1,4 @@
+using Maieutics.Control;
 using Maieutics.DenoExecution;
 
 namespace Maieutics.Product.Tests;
@@ -11,6 +12,15 @@ internal static class TestApplicationPaths
     internal static ApplicationPaths Default => DefaultPaths.Value;
     internal static IBundledAssets BundledAssets => DefaultAssets.Value;
     internal static DenoModuleCache DenoModuleCache => DefaultModuleCache.Value;
+
+    /// <summary>Creates a test control socket path: uses <see cref="IRuntimeRootPath" /> on Unix
+    /// and a short socket file under <see cref="ITempRootPath" /> on Windows (where
+    /// <c>RuntimeRoot</c> is null because production uses named pipes, while test hosts still bind
+    /// <c>ListenUnixSocket</c>).</summary>
+    internal static string CreateControlSocketPath() =>
+        OperatingSystem.IsWindows()
+            ? Path.Combine(ApplicationPaths.EnsureTempRoot(Default), $"c-{Guid.NewGuid():N}"[..10] + ".sock")
+            : ReplControlHost.CreateSocketPath(Default);
 
     internal static ApplicationPaths Isolated(string root)
     {

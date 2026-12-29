@@ -1867,7 +1867,7 @@ public sealed class MultiWorkspaceTests
         await using var overlayHost = new PluginHostManager(
             userPluginsRoot,
             globalDataRoot,
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = "deno" },
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),
@@ -2216,7 +2216,7 @@ public sealed class MultiWorkspaceTests
         await using var pluginHosts = new PluginHostManager(
             userPluginsRoot,
             Path.Combine(dataRoot, "plugin-data"),
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = "deno" },
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),

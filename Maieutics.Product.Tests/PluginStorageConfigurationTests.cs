@@ -253,7 +253,7 @@ public sealed class PluginStorageConfigurationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task HostDiResolvesEveryNarrowPathInterfaceAndBundledAssetsFromOneInstance()
     {
         await using var area = TempArea.Create("storage-di");
@@ -465,7 +465,7 @@ public sealed class PluginStorageConfigurationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task HostBuilderNormalizesRelativeUserSkillsDirFromCliAndOverridesJson()
     {
         await using var area = TempArea.Create("relative-skills");
@@ -512,7 +512,7 @@ public sealed class PluginStorageConfigurationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task PluginCliHonorsConfiguredDataRootFromMaieuticsJsonAndCliOverride()
     {
         await using var area = TempArea.Create("plugin-cli-dataroot");
@@ -612,7 +612,7 @@ public sealed class PluginStorageConfigurationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task JsonConfiguredDataRootIsolatesSecretStoreScope()
     {
         await using var area = TempArea.Create("json-dataroot-secrets");
@@ -663,7 +663,7 @@ public sealed class PluginStorageConfigurationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task OutputRendererRejectsUnsafeTempRootBeforeCreatingStagingDirectory()
     {
         if (OperatingSystem.IsWindows())

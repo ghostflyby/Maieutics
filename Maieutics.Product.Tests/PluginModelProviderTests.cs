@@ -183,7 +183,7 @@ public sealed class PluginModelProviderTests
         var manager = new PluginHostManager(
             root,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = FakeDenoExecutable.Path },
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),

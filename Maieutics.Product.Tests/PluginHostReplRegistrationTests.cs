@@ -331,7 +331,7 @@ public sealed class PluginHostReplRegistrationTests
         return new PluginHostManager(
             Path.Combine(Path.GetTempPath(), $"mc-repl-reg-{Guid.NewGuid():N}"),
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = denoExecutable ?? "deno" },
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,

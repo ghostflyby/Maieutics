@@ -35,7 +35,7 @@ internal static class ReplControlTestHost
         IReadOnlyList<AIFunction>? scriptTools = null,
         ResourceRegistry? resources = null)
     {
-        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var host = new ReplControlHost(
             socketPath,
             registry,

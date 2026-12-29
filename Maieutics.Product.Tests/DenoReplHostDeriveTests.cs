@@ -503,7 +503,7 @@ public sealed class DenoReplHostDeriveTests
         ReplControlSessionRegistry registry,
         ReplControlCredentialRegistry credentials, string pluginsRoot)
     {
-        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var manager = CreateManager(registry, broker: null, denoExecutable: null, socketPath, pluginsRoot);
         var controlHost = new ReplControlHost(
             socketPath,
@@ -597,7 +597,7 @@ public sealed class DenoReplHostDeriveTests
         var manager = CreateManager(registry, broker: null, FakeDenoExecutable.Path);
         await manager.StartAsync(cancellationToken);
 
-        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var controlHost = new ReplControlHost(
             socketPath,
             registry,
@@ -707,7 +707,7 @@ public sealed class DenoReplHostDeriveTests
         return new PluginHostManager(
             pluginsRoot ?? Path.Combine(Path.GetTempPath(), $"mc-repl-derive-{Guid.NewGuid():N}"),
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            socketPath ?? ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
+            socketPath ?? TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = denoExecutable ?? "deno" },
             new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,

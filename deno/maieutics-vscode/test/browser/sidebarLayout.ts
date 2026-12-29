@@ -1248,10 +1248,30 @@ export async function runSidebarGroupingConformance(): Promise<string[]> {
       groupTrigger.textContent?.includes("Group: Workspace"),
       `Unexpected initial group trigger label: ${groupTrigger.textContent}`,
     );
+    doc.documentElement.style.setProperty(
+      "--vscode-list-inactiveSelectionBackground",
+      "rgb(200, 200, 200)",
+    );
+    doc.documentElement.style.setProperty("--vscode-menu-background", "rgb(250, 250, 250)");
+    doc.documentElement.style.setProperty("--vscode-menu-foreground", "rgb(24, 24, 24)");
+    doc.documentElement.style.setProperty("--vscode-menu-border", "rgb(212, 212, 212)");
     groupTrigger.click();
     await nextFrame(viewport);
     const groupMenu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
     assert(groupMenu, "Group selector menu did not open");
+    const menuStyle = viewport.getComputedStyle(groupMenu);
+    assert(
+      menuStyle.backgroundColor === "rgb(250, 250, 250)",
+      `Menu used wrong background color: ${menuStyle.backgroundColor}`,
+    );
+    assert(
+      menuStyle.color === "rgb(24, 24, 24)",
+      `Menu used wrong foreground color: ${menuStyle.color}`,
+    );
+    assert(
+      menuStyle.borderTopColor === "rgb(212, 212, 212)",
+      `Menu used wrong border color: ${menuStyle.borderTopColor}`,
+    );
     const noneOption = [...groupMenu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
       (item) => item.textContent?.trim() === "None",
     );

@@ -62,7 +62,6 @@ body:has(#sessions-app) {
 }
 #sessions-app {
   --mui-surface: var(--vscode-sideBar-background, var(--vscode-editor-background, #f3f3f3));
-  --mui-surface-elevated: var(--vscode-list-inactiveSelectionBackground, var(--mui-hover));
   background: transparent;
   color: var(--vscode-sideBar-foreground, var(--mui-text));
   block-size: 100vh;
@@ -203,6 +202,22 @@ body.vscode-high-contrast #providers-app {
 .vscode-selector-anchor {
   display: contents;
 }
+.mui-menu {
+  background: var(--vscode-menu-background, var(--mui-surface-elevated));
+  color: var(--vscode-menu-foreground, var(--mui-text));
+  border-color: var(--vscode-menu-border, var(--vscode-editorWidget-border, var(--mui-border)));
+  border-radius: 5px;
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgb(0 0 0 / 24%));
+}
+.mui-menu-item {
+  color: var(--vscode-menu-foreground, var(--mui-text));
+  border-radius: 3px;
+}
+.mui-menu-item:hover:not(:disabled),
+.mui-menu-item:focus-visible {
+  background: var(--vscode-menu-selectionBackground, var(--mui-hover));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-menu-foreground, var(--mui-text)));
+}
 .vscode-selector-menu {
   min-inline-size: 160px;
   max-inline-size: min(260px, calc(100vw - 16px));
@@ -234,6 +249,11 @@ body.vscode-high-contrast #providers-app {
   font-size: 10.5px;
   font-weight: 400;
   color: var(--mui-muted);
+}
+.vscode-selector-menu .mui-menu-item:hover:not(:disabled) .vscode-selector-description,
+.vscode-selector-menu .mui-menu-item:focus-visible .vscode-selector-description {
+  color: inherit;
+  opacity: .82;
 }
 .vscode-selector-menu .mui-menu-item[aria-checked="true"] {
   font-weight: 600;

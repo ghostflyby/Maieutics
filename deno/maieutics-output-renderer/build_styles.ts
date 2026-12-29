@@ -128,7 +128,8 @@ export function buildStyles(
     }
   });
   result.raws.after = "";
-  const css = result.toString() + "\n";
+  const css =
+    `@layer maieutics-output-base,maieutics-output-ssr,maieutics-output-host;@layer maieutics-output-ssr{${result.toString()}}\n`;
   // Baseline and authored component styles each have a 48k budget.
   if (css.length > 48000) {
     throw new Error(`Baseline CSS exceeds its compatibility budget: ${css.length}`);

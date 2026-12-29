@@ -1,32 +1,34 @@
 /* Shared Shadow DOM stylesheet for rendered Markdown and output blocks. */
-@layer maieutics-output-base, maieutics-output-host;
+@layer maieutics-output-base, maieutics-output-ssr, maieutics-output-host;
 
-/* Bridge VitePress SSR variables onto host --mui-* tokens on both :host and .maieutics-output. */
-:host,
-:host .maieutics-output {
-  --vp-font-family-base: var(--mui-font-family);
-  --vp-font-family-mono: var(--mui-font-family-mono);
-  --vp-c-text-1: var(--mui-text);
-  --vp-c-text-2: var(--mui-muted);
-  --vp-c-text-3: var(--mui-muted);
-  --vp-c-bg: var(--mui-surface);
-  --vp-c-bg-alt: var(--mui-surface-subtle);
-  --vp-c-bg-soft: var(--mui-code-surface);
-  --vp-c-divider: var(--mui-border);
-  --vp-c-border: var(--mui-border);
-  --vp-c-brand-1: var(--mui-link);
-  --vp-c-brand-2: var(--mui-link-hover);
-  --vp-c-brand-soft: var(--mui-accent-soft);
-  --vp-c-danger-1: var(--mui-error);
-  --vp-c-warning-1: var(--mui-warning);
-  --vp-c-success-1: var(--mui-success);
-  --vp-code-font-size: .9em;
-  --vp-code-color: inherit;
-  --vp-code-bg: var(--mui-code-surface);
-  --vp-code-block-bg: var(--mui-code-surface);
-  --vp-code-copy-code-bg: var(--mui-control-surface);
-  --vp-code-copy-code-hover-bg: var(--mui-control-hover);
-  --vp-code-copy-code-border-color: var(--mui-control-border);
+/* Bridge VitePress SSR variables onto host --mui-* tokens inside the shared SSR layer. */
+@layer maieutics-output-ssr {
+  :host,
+  :host .maieutics-output {
+    --vp-font-family-base: var(--mui-font-family);
+    --vp-font-family-mono: var(--mui-font-family-mono);
+    --vp-c-text-1: var(--mui-text);
+    --vp-c-text-2: var(--mui-muted);
+    --vp-c-text-3: var(--mui-muted);
+    --vp-c-bg: var(--mui-surface);
+    --vp-c-bg-alt: var(--mui-surface-subtle);
+    --vp-c-bg-soft: var(--mui-code-surface);
+    --vp-c-divider: var(--mui-border);
+    --vp-c-border: var(--mui-border);
+    --vp-c-brand-1: var(--mui-link);
+    --vp-c-brand-2: var(--mui-link-hover);
+    --vp-c-brand-soft: var(--mui-accent-soft);
+    --vp-c-danger-1: var(--mui-error);
+    --vp-c-warning-1: var(--mui-warning);
+    --vp-c-success-1: var(--mui-success);
+    --vp-code-font-size: .9em;
+    --vp-code-color: inherit;
+    --vp-code-bg: var(--mui-code-surface);
+    --vp-code-block-bg: var(--mui-code-surface);
+    --vp-code-copy-code-bg: var(--mui-control-surface);
+    --vp-code-copy-code-hover-bg: var(--mui-control-hover);
+    --vp-code-copy-code-border-color: var(--mui-control-border);
+  }
 }
 
 /* Layered defaults stay below unlayered SSR widgets and authored component <style> blocks. */
@@ -39,7 +41,7 @@
   }
 
   /* Interactive controls */
-  :host :where(button:not(.code-copy), input:is([type="button"], [type="submit"], [type="reset"])) {
+  :host :where(button:not(.code-copy, [hidden]), input:is([type="button"], [type="submit"], [type="reset"]):not([hidden])) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -163,7 +165,7 @@
   }
 
   /* Inline semantic and typographic elements */
-  :host :where(kbd) {
+  :host :where(kbd:not([hidden])) {
     display: inline-block;
     padding: .12em .42em;
     font-family: var(--mui-font-family-mono);
@@ -265,7 +267,7 @@
     height: auto;
     border-radius: min(6px, var(--mui-control-radius));
   }
-  :host :where(audio) {
+  :host :where(audio:not([hidden])) {
     display: block;
     inline-size: 100%;
     max-inline-size: 24rem;
@@ -273,7 +275,7 @@
   }
 
   /* Renderer fallback, retry and diagnostic status blocks */
-  :host :where([data-render-retry]) {
+  :host :where([data-render-retry]:not([hidden])) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -308,126 +310,134 @@
   }
 }
 
-:host,
-:host .maieutics-output.vp-doc {
-  display: block;
-  font-family: var(--mui-font-family);
-  font-size: var(--mui-body-font-size);
-  line-height: var(--mui-body-line-height);
-  color: var(--mui-text);
-  overflow-wrap: anywhere;
-  min-inline-size: 0;
+@layer maieutics-output-ssr {
+  :host,
+  :host .maieutics-output.vp-doc {
+    display: block;
+    font-family: var(--mui-font-family);
+    font-size: var(--mui-body-font-size);
+    line-height: var(--mui-body-line-height);
+    color: var(--mui-text);
+    overflow-wrap: anywhere;
+    min-inline-size: 0;
+  }
+  :host :is(p, ul, ol, blockquote, pre, table) {
+    margin-block: 0 12px;
+  }
+  :host :is(h1, h2, h3, h4, h5, h6) {
+    line-height: 1.4;
+    margin-block: 20px 10px;
+    padding: 0;
+    border: 0;
+    letter-spacing: normal;
+    font-weight: 600;
+  }
+  :host h1 {
+    font-size: 1.4em;
+  }
+  :host h2 {
+    font-size: 1.25em;
+  }
+  :host h3 {
+    font-size: 1.1em;
+  }
+  :host :is(h4, h5, h6) {
+    font-size: 1em;
+  }
+  :host > :nth-child(1 of :not(style, link)),
+  :host .maieutics-output > :first-child {
+    margin-block-start: 0;
+  }
+  :host > :nth-last-child(1 of :not(style, link)),
+  :host .maieutics-output > :last-child {
+    margin-block-end: 0;
+  }
+  :host :is(ul, ol) {
+    padding-inline-start: 24px;
+  }
+  :host li + li {
+    margin-block-start: 4px;
+  }
+  :host li > :is(p, ul, ol) {
+    margin-block: 4px;
+  }
+  :host hr {
+    border: 0;
+    border-block-start: 1px solid var(--mui-border);
+    margin-block: 16px;
+  }
+  :host blockquote {
+    margin-inline: 0;
+    padding-inline-start: 12px;
+    border-inline-start: 3px solid var(--mui-accent);
+    color: var(--mui-muted);
+  }
+  :host :is(code, pre) {
+    font-family: var(--mui-font-family-mono);
+    font-size: .9em;
+  }
+  :host :not(pre) > code {
+    padding: .12em .4em;
+    border-radius: min(5px, var(--mui-control-radius));
+    background: var(--mui-code-surface);
+    border: 1px solid var(--mui-border-subtle);
+  }
+  :host pre {
+    max-inline-size: 100%;
+    overflow: auto;
+    padding: 12px 14px;
+    line-height: 1.55;
+    background: var(--mui-code-surface);
+    border: 1px solid var(--mui-border-subtle);
+    border-radius: var(--mui-control-radius);
+  }
+  :host pre code {
+    font-size: inherit;
+    border: 0;
+    padding: 0;
+    background: transparent;
+  }
+  :host table:not([hidden]) {
+    display: block;
+    max-inline-size: 100%;
+    overflow: auto;
+    border-collapse: collapse;
+    font-size: .94em;
+  }
+  :host :is(th, td) {
+    border-block-end: 1px solid var(--mui-border);
+    padding: 6px 10px;
+    text-align: start;
+  }
+  :host th {
+    font-weight: 600;
+    color: var(--mui-muted);
+  }
+  :host a {
+    color: var(--mui-link);
+    text-underline-offset: 2px;
+  }
+  :host a:hover {
+    color: var(--mui-link-hover);
+  }
+  :host a > code {
+    color: inherit;
+  }
+  :host a:focus-visible {
+    outline: var(--mui-focus-width) solid var(--mui-focus);
+    outline-offset: var(--mui-focus-offset);
+  }
+  :host :is(img, video, svg) {
+    max-inline-size: 100%;
+  }
+  :host .maieutics-tool {
+    border-inline-start: 2px solid var(--mui-border);
+    padding-inline-start: var(--mui-space-3);
+  }
 }
-:host :is(p, ul, ol, blockquote, pre, table) {
-  margin-block: 0 12px;
-}
-:host :is(h1, h2, h3, h4, h5, h6) {
-  line-height: 1.4;
-  margin-block: 20px 10px;
-  padding: 0;
-  border: 0;
-  letter-spacing: normal;
-  font-weight: 600;
-}
-:host h1 {
-  font-size: 1.4em;
-}
-:host h2 {
-  font-size: 1.25em;
-}
-:host h3 {
-  font-size: 1.1em;
-}
-:host :is(h4, h5, h6) {
-  font-size: 1em;
-}
-:host > :nth-child(1 of :not(style, link)),
-:host .maieutics-output > :first-child {
-  margin-block-start: 0;
-}
-:host > :nth-last-child(1 of :not(style, link)),
-:host .maieutics-output > :last-child {
-  margin-block-end: 0;
-}
-:host :is(ul, ol) {
-  padding-inline-start: 24px;
-}
-:host li + li {
-  margin-block-start: 4px;
-}
-:host li > :is(p, ul, ol) {
-  margin-block: 4px;
-}
-:host hr {
-  border: 0;
-  border-block-start: 1px solid var(--mui-border);
-  margin-block: 16px;
-}
-:host blockquote {
-  margin-inline: 0;
-  padding-inline-start: 12px;
-  border-inline-start: 3px solid var(--mui-accent);
-  color: var(--mui-muted);
-}
-:host :is(code, pre) {
-  font-family: var(--mui-font-family-mono);
-  font-size: .9em;
-}
-:host :not(pre) > code {
-  padding: .12em .4em;
-  border-radius: min(5px, var(--mui-control-radius));
-  background: var(--mui-code-surface);
-  border: 1px solid var(--mui-border-subtle);
-}
-:host pre {
-  max-inline-size: 100%;
-  overflow: auto;
-  padding: 12px 14px;
-  line-height: 1.55;
-  background: var(--mui-code-surface);
-  border: 1px solid var(--mui-border-subtle);
-  border-radius: var(--mui-control-radius);
-}
-:host pre code {
-  font-size: inherit;
-  border: 0;
-  padding: 0;
-  background: transparent;
-}
-:host table {
-  display: block;
-  max-inline-size: 100%;
-  overflow: auto;
-  border-collapse: collapse;
-  font-size: .94em;
-}
-:host :is(th, td) {
-  border-block-end: 1px solid var(--mui-border);
-  padding: 6px 10px;
-  text-align: start;
-}
-:host th {
-  font-weight: 600;
-  color: var(--mui-muted);
-}
-:host a {
-  color: var(--mui-link);
-  text-underline-offset: 2px;
-}
-:host a:hover {
-  color: var(--mui-link-hover);
-}
-:host a > code {
-  color: inherit;
-}
-:host a:focus-visible {
-  outline: var(--mui-focus-width) solid var(--mui-focus);
-  outline-offset: var(--mui-focus-offset);
-}
-:host :is(img, video, svg) {
-  max-inline-size: 100%;
-}
-:host .maieutics-tool {
-  border-inline-start: 2px solid var(--mui-border);
-  padding-inline-start: var(--mui-space-3);
+
+@layer maieutics-output-host {
+  :host :where([hidden]:not([hidden="until-found"])) {
+    display: none;
+  }
 }

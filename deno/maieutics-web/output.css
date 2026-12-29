@@ -2,7 +2,7 @@
 @import "../maieutics-ui/output.css";
 
 @layer maieutics-output-host {
-  :host :where(button:not(.code-copy), input:is([type="button"], [type="submit"], [type="reset"])) {
+  :host :where(button:not(.code-copy, [hidden]), input:is([type="button"], [type="submit"], [type="reset"]):not([hidden])) {
     font-size: 13px;
     padding: 5px 11px;
   }

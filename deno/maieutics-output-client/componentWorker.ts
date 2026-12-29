@@ -308,6 +308,7 @@ const host = Vue.createRenderer<RemoteNode, RemoteNode>({
   },
   parentNode: (node) => node.parent,
   nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+  setScopeId: (node, id) => node.setAttribute(id, ""),
   insert,
   remove(node) {
     if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);

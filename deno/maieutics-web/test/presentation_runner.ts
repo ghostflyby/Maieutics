@@ -25,6 +25,11 @@ try {
         signal,
       );
       const worker = await Deno.readFile(new URL("../dist/component-worker.js", import.meta.url));
+      const conversationCss = await Deno.readFile(
+        new URL("../dist/conversation.css", import.meta.url),
+      );
+      const webCss = await Deno.readFile(new URL("../dist/styles.css", import.meta.url));
+      const outputCss = await Deno.readFile(new URL("../dist/output.css", import.meta.url));
       return {
         code,
         policy:
@@ -41,7 +46,13 @@ try {
             });
           }
           if (url.pathname === "/ui/output.css") {
-            return new Response("", { headers: { "content-type": "text/css" } });
+            return new Response(outputCss, { headers: { "content-type": "text/css" } });
+          }
+          if (url.pathname === "/ui/conversation.css") {
+            return new Response(conversationCss, { headers: { "content-type": "text/css" } });
+          }
+          if (url.pathname === "/ui/styles.css") {
+            return new Response(webCss, { headers: { "content-type": "text/css" } });
           }
           if (url.pathname === "/canary") {
             canary++;

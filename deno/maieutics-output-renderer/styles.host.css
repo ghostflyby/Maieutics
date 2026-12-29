@@ -118,9 +118,13 @@
 :host-context(.vscode-dark) :where(.maieutics-output) .shiki span,
 :host-context(.vscode-high-contrast) :where(.maieutics-output) .shiki span,
 :host-context(.dark) :where(.maieutics-output) .shiki span,
+:host-context([data-theme="dark"]) :where(.maieutics-output) .shiki span,
+:host-context([data-theme="high-contrast"]) :where(.maieutics-output) .shiki span,
 .vscode-dark :where(.maieutics-output) .shiki span,
 .vscode-high-contrast :where(.maieutics-output) .shiki span,
 .dark :where(.maieutics-output) .shiki span,
+[data-theme="dark"] :where(.maieutics-output) .shiki span,
+[data-theme="high-contrast"] :where(.maieutics-output) .shiki span,
 :where(.maieutics-output).dark .shiki span {
   color: var(--shiki-dark);
 }
@@ -160,11 +164,14 @@
 :host-context(.vscode-dark) :where(.maieutics-output) .mermaid-diagram,
 :host-context(.vscode-high-contrast) :where(.maieutics-output) .mermaid-diagram,
 :host-context(.dark) :where(.maieutics-output) .mermaid-diagram,
+:host-context([data-theme="dark"]) :where(.maieutics-output) .mermaid-diagram,
+:host-context([data-theme="high-contrast"]) :where(.maieutics-output) .mermaid-diagram,
 :where(.maieutics-output).dark .mermaid-diagram {
   color-scheme: dark;
 }
 :host-context(.vscode-light) :where(.maieutics-output) .mermaid-diagram,
-:host-context(.vscode-high-contrast-light) :where(.maieutics-output) .mermaid-diagram {
+:host-context(.vscode-high-contrast-light) :where(.maieutics-output) .mermaid-diagram,
+:host-context([data-theme="light"]) :where(.maieutics-output) .mermaid-diagram {
   color-scheme: light;
 }
 :where(.maieutics-output) .mermaid-block > details > summary {

@@ -179,12 +179,23 @@ const Form = defineComponent({
 });
 
 const CSS =
-  `:host{font-family:var(--vscode-font-family,system-ui);font-size:var(--vscode-font-size,13px);color:var(--vscode-foreground,inherit)}
-.maieutics-form{max-width:520px}.title{font-weight:600;margin:4px 0}.stale{opacity:.65;font-style:italic}
-fieldset{border:0;padding:0;margin:0}.row{display:flex;align-items:center;gap:8px;margin:4px 0}.row>span{min-width:110px}
-.row input:not([type=checkbox]),select{flex:1;min-width:0}.actions{display:flex;gap:8px;margin-top:8px}
-button{padding:var(--mui-space-1,4px) var(--mui-space-3,12px);border-radius:var(--mui-control-radius,2px);font:inherit;cursor:pointer}.submit{background:var(--mui-accent,var(--vscode-button-background,#3451b2));color:var(--mui-accent-text,var(--vscode-button-foreground,white));border:0}
-.cancel{background:transparent;color:inherit;border:1px solid var(--mui-border,var(--vscode-panel-border,#888))}fieldset:disabled button{cursor:default}`;
+  `:host{font-family:var(--mui-font-family,var(--vscode-font-family,system-ui));font-size:var(--mui-body-font-size,var(--vscode-font-size,13px));color:var(--mui-text,var(--vscode-foreground,inherit))}
+*,*::before,*::after{box-sizing:border-box}
+.maieutics-form{max-width:520px}.title{font-weight:600;margin:4px 0}.stale{opacity:.65;font-style:italic;color:var(--mui-muted,var(--vscode-descriptionForeground,inherit))}
+fieldset{border:0;padding:0;margin:0}.row{display:flex;align-items:center;gap:8px;margin:6px 0}.row>span{min-width:110px}
+.row input:not([type=checkbox]),select{flex:1;min-width:0;font:inherit;color:var(--mui-text,var(--vscode-input-foreground,inherit));background:var(--mui-editor-surface,var(--vscode-input-background,transparent));border:1px solid var(--mui-editor-border,var(--vscode-input-border,var(--mui-border,#888)));border-radius:var(--mui-control-radius,2px);padding:var(--mui-space-1,4px) var(--mui-space-2,8px);min-block-size:var(--mui-control-height,26px)}
+select{background:var(--mui-dropdown-surface,var(--vscode-dropdown-background,var(--mui-editor-surface,transparent)));color:var(--mui-dropdown-text,var(--vscode-dropdown-foreground,inherit));border-color:var(--mui-dropdown-border,var(--vscode-dropdown-border,var(--mui-editor-border,#888)))}
+select option,select optgroup{background:var(--mui-dropdown-surface,var(--vscode-dropdown-background,Canvas));color:var(--mui-dropdown-text,var(--vscode-dropdown-foreground,CanvasText))}
+input::placeholder{color:var(--mui-placeholder,var(--mui-muted,var(--vscode-input-placeholderForeground,#888)))}
+.row input[type=checkbox]{accent-color:var(--mui-accent,var(--vscode-button-background,#3451b2));cursor:pointer;margin:0}
+.actions{display:flex;gap:8px;margin-top:8px}
+button{min-block-size:var(--mui-control-height,26px);padding:var(--mui-space-1,4px) var(--mui-space-3,12px);border-radius:var(--mui-control-radius,2px);font:inherit;font-weight:500;cursor:pointer}
+.submit{background:var(--mui-accent,var(--vscode-button-background,#3451b2));color:var(--mui-accent-text,var(--vscode-button-foreground,white));border:1px solid transparent}
+.submit:hover:not(:disabled){background:var(--mui-accent-hover,var(--vscode-button-hoverBackground,var(--mui-accent,#3451b2)))}
+.cancel{background:var(--mui-control-surface,var(--vscode-button-secondaryBackground,transparent));color:var(--mui-control-text,var(--vscode-button-secondaryForeground,inherit));border:1px solid var(--mui-control-border,var(--mui-border,var(--vscode-panel-border,#888)))}
+.cancel:hover:not(:disabled){background:var(--mui-control-hover,var(--vscode-button-secondaryHoverBackground,var(--mui-hover,#8882)))}
+:is(button,input,select):focus-visible{outline:2px solid var(--mui-focus,var(--vscode-focusBorder,#0078d4));outline-offset:1px}
+fieldset:disabled :is(button,input,select){opacity:.55;cursor:not-allowed}`;
 
 /** Vue form renderer shared by notebook and standalone hosts. The host owns transport subscriptions. */
 export function createFormRenderer(

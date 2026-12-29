@@ -6,9 +6,13 @@ const dark = [
   ":host-context(.vscode-dark)",
   ":host-context(.vscode-high-contrast)",
   ":host-context(.dark)",
+  ':host-context([data-theme="dark"])',
+  ':host-context([data-theme="high-contrast"])',
   ".vscode-dark",
   ".vscode-high-contrast",
   ".dark",
+  '[data-theme="dark"]',
+  '[data-theme="high-contrast"]',
 ].map((context) => `${context} ${scope}`).concat(`${scope}.dark`);
 
 const hostVariables: Record<string, string> = {

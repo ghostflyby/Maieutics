@@ -62,7 +62,19 @@ export async function runBrowserConformance(): Promise<string[]> {
     "1".repeat(32),
     (message) => notices.push(formatMessage(defaultLocalizer, message)),
   );
+  for (const href of ["/ui/conversation.css", "/ui/styles.css"]) {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    const loaded = new Promise<void>((resolve, reject) => {
+      link.onload = () => resolve();
+      link.onerror = () => reject(new Error(`Could not load ${href}`));
+    });
+    document.head.append(link);
+    await loaded;
+  }
   const root = document.createElement("div");
+  root.className = "mweb-application";
   document.body.append(root);
   const surface = presentation.host.mountBlock?.(root);
   assert(surface, "browser presentation surface missing");
@@ -213,6 +225,107 @@ export async function runBrowserConformance(): Promise<string[]> {
     delete document.documentElement.dataset.theme;
     passed.push(
       "BrowserPresentation streams live host theme changes to mounted components without remounting",
+    );
+    root.dataset.theme = "light";
+    await show(
+      `<script setup>import {ref} from 'vue';const label=ref('Ok')</script>\n\n` +
+        `<button type="button" class="plain-btn">{{label}}</button>` +
+        `<button type="submit" class="submit-btn">Send</button>` +
+        `<button type="button" class="authored-btn">Custom</button>` +
+        `<input class="text-field" type="text" value="abc">` +
+        `<select class="select-field"><option value="1">One</option></select>` +
+        `<kbd class="kbd-probe">Esc</kbd><mark class="mark-probe">Match</mark>` +
+        `\n\n<style scoped>.authored-btn { background-color: rgb(12, 34, 56); color: rgb(250, 250, 250); }</style>`,
+    );
+    await waitFor(
+      () =>
+        !!find(root, ".plain-btn")?.closest('[data-vue-state="mounted"]') &&
+        getComputedStyle(find(root, ".plain-btn")!).borderRadius === "8px",
+      "Web output stylesheet did not style rendered controls",
+    );
+    const plainBtn = find(root, ".plain-btn") as HTMLButtonElement;
+    const submitBtn = find(root, ".submit-btn") as HTMLButtonElement;
+    const authoredBtn = find(root, ".authored-btn") as HTMLButtonElement;
+    const textField = find(root, ".text-field") as HTMLInputElement;
+    const selectField = find(root, ".select-field") as HTMLSelectElement;
+    const kbdProbe = find(root, ".kbd-probe") as HTMLElement;
+    const markProbe = find(root, ".mark-probe") as HTMLElement;
+    const outputDoc = find(root, ".maieutics-output") as HTMLElement;
+    equal(
+      getComputedStyle(plainBtn).backgroundColor,
+      "rgb(255, 255, 255)",
+      "light plain button did not use Web control surface",
+    );
+    equal(
+      getComputedStyle(submitBtn).backgroundColor,
+      "rgb(31, 95, 73)",
+      "light submit button did not use Web accent token",
+    );
+    equal(
+      getComputedStyle(authoredBtn).backgroundColor,
+      "rgb(12, 34, 56)",
+      "Authored scoped button style was overridden by Web output defaults",
+    );
+    equal(
+      getComputedStyle(textField).borderRadius,
+      "8px",
+      "text input did not inherit Web control radius",
+    );
+    equal(
+      getComputedStyle(selectField).borderRadius,
+      "8px",
+      "select did not inherit Web control radius",
+    );
+    equal(
+      getComputedStyle(kbdProbe).borderBottomWidth,
+      "2px",
+      "kbd did not receive keycap bottom border",
+    );
+    equal(
+      getComputedStyle(markProbe).backgroundColor,
+      "rgb(254, 247, 235)",
+      "mark did not receive Web mark surface",
+    );
+    equal(
+      getComputedStyle(outputDoc).getPropertyValue("--vp-c-bg").trim(),
+      "#fbfbfa",
+      "SSR output --vp-c-bg did not bridge to Web light surface",
+    );
+
+    root.dataset.theme = "dark";
+    await waitFor(
+      () => getComputedStyle(plainBtn).backgroundColor === "rgb(31, 36, 34)",
+      "Web dark theme tokens did not propagate into Shadow DOM controls",
+    );
+    equal(
+      getComputedStyle(submitBtn).backgroundColor,
+      "rgb(111, 195, 156)",
+      "dark submit button did not use Web dark accent",
+    );
+    equal(
+      getComputedStyle(outputDoc).getPropertyValue("--vp-c-bg").trim(),
+      "#141716",
+      "SSR output --vp-c-bg did not switch to Web dark surface",
+    );
+
+    root.dataset.theme = "high-contrast";
+    await waitFor(
+      () => getComputedStyle(plainBtn).backgroundColor === "rgb(20, 20, 20)",
+      "Web high-contrast theme tokens did not propagate into Shadow DOM controls",
+    );
+    equal(
+      getComputedStyle(plainBtn).borderTopColor,
+      "rgb(168, 179, 172)",
+      "high-contrast plain button did not use Web high-contrast control border",
+    );
+    equal(
+      getComputedStyle(submitBtn).borderTopColor,
+      "rgb(0, 0, 0)",
+      "high-contrast submit button did not use Web high-contrast accent border",
+    );
+    delete root.dataset.theme;
+    passed.push(
+      "Web output stylesheet themes rendered controls and SSR variables across light, dark, and high-contrast modes",
     );
     await show(
       `<script setup>import {ref} from 'vue';const values=ref([]);const choice=ref('a');const visible=ref(false)</script>
@@ -429,6 +542,11 @@ export async function runBrowserConformance(): Promise<string[]> {
     );
     const field = find(root, "input");
     assert(field instanceof HTMLInputElement, "form field missing");
+    equal(
+      getComputedStyle(field).borderRadius,
+      "7px",
+      "live form input ignored the global control radius",
+    );
     field.value = "Safari";
     field.dispatchEvent(new Event("input", { bubbles: true }));
     const submit = find(root, 'button[type="submit"]');

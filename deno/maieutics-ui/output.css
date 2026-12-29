@@ -318,6 +318,7 @@
     font-size: var(--mui-body-font-size);
     line-height: var(--mui-body-line-height);
     color: var(--mui-text);
+    color-scheme: var(--mui-color-scheme);
     overflow-wrap: anywhere;
     min-inline-size: 0;
   }

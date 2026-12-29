@@ -2311,7 +2311,7 @@
     color: var(--mui-link-hover);
   }
   .maieutics-object a:focus-visible {
-    outline: 2px solid var(--mui-focus);
-    outline-offset: 2px;
+    outline: var(--mui-focus-width) solid var(--mui-focus);
+    outline-offset: var(--mui-focus-offset);
   }
 }

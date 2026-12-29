@@ -342,7 +342,7 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<ProcessSpawnFunctions>();
 
         AddFrontendPlane(builder, frontendOptions);
-        AddPluginPlane(builder, applicationPaths, applicationPaths, controlSocketPath);
+        AddPluginPlane(builder, controlSocketPath);
         AddResourcePlane(builder, resourceProviderOptions, agentPersistenceOptions.Enabled);
         AddControlAndDenoPlanes(builder, processSandboxMode);
         AddExecutionAndAgentPlane(builder);

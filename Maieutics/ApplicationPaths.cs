@@ -179,10 +179,10 @@ internal sealed record ApplicationPaths(
         Directory.CreateDirectory(AgentRoot);
     }
 
-    /// <summary>Registers this <see cref="ApplicationPaths" /> instance for every narrow path interface.</summary>
+    /// <summary>Registers this <see cref="ApplicationPaths" /> instance strictly under its narrow
+    /// path interfaces so every service injects only the path boundary it owns.</summary>
     internal void RegisterServices(IServiceCollection services)
     {
-        services.AddSingleton(this);
         services.AddSingleton<IConfigRootPath>(this);
         services.AddSingleton<IPluginsRootPath>(this);
         services.AddSingleton<IDataRootPath>(this);

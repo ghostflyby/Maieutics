@@ -1559,7 +1559,8 @@ public sealed class MultiWorkspaceTests
             [
                 "--config", configPath,
                 "--frontend-discovery", discoveryPath,
-                "--Maieutics:DataRoot", dataRoot
+                "--Maieutics:DataRoot", dataRoot,
+                "--plugins-dir", pluginsRoot
             ],
             builder =>
             {
@@ -1569,7 +1570,6 @@ public sealed class MultiWorkspaceTests
                     ?? throw new InvalidOperationException("Missing PluginHostOptions.");
                 builder.Services.AddSingleton(existing with
                 {
-                    PluginsRoot = pluginsRoot,
                     IncludeBuiltInPlugins = false
                 });
             });
@@ -1970,7 +1970,8 @@ public sealed class MultiWorkspaceTests
             [
                 "--config", configPath,
                 "--frontend-discovery", discoveryPath,
-                "--Maieutics:DataRoot", dataRoot
+                "--Maieutics:DataRoot", dataRoot,
+                "--plugins-dir", pluginsRoot
             ],
             builder =>
             {
@@ -1980,7 +1981,6 @@ public sealed class MultiWorkspaceTests
                     ?? throw new InvalidOperationException("Missing PluginHostOptions.");
                 builder.Services.AddSingleton(existing with
                 {
-                    PluginsRoot = pluginsRoot,
                     IncludeBuiltInPlugins = false
                 });
             });

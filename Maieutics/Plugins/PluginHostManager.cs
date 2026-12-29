@@ -194,7 +194,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     public PluginHostManager(
         PluginHostOptions options,
+        IPluginsRootPath pluginsRoot,
         IPluginDataRootPath pluginDataRoot,
+        IPluginApprovalsPath pluginApprovalsPath,
         PluginLockStore lockStore,
         ITempRootPath tempRoot,
         DenoReplOptions denoOptions,
@@ -212,7 +214,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         IWindowsPipeBootstrap windowsPipeBootstrap,
         IServiceProvider? services = null)
         : this(
-            options.PluginsRoot,
+            pluginsRoot.PluginsRoot,
             pluginDataRoot.PluginDataRoot,
             options.ControlSocketPath,
             denoOptions,
@@ -224,7 +226,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             workspaceRootsSource,
             elicitationPresenter,
             broker,
-            options.PluginApprovalsPath,
+            pluginApprovalsPath.PluginApprovalsPath,
             workspaces.SkillCatalogs,
             manifestVariables.Table,
             options.IncludeBuiltInPlugins,

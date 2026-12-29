@@ -10,8 +10,9 @@ workspace filesystem access live behind host-side services in `Maieutics/`.
 ## Design Invariants
 
 1. **CLI > Environment > Platform default** — Every machine-local storage root and file path can be
-   relocated via command-line argument (highest priority) or environment variable (second priority).
-   Relative override paths resolve against the startup working directory.
+   relocated via command-line argument (highest priority) or environment variable (second priority,
+   with standard .NET hierarchical `Maieutics__*` variables outranking shortcut `MAIEUTICS_*`
+   aliases). Relative override paths resolve against the startup working directory.
 2. **Single composition-root resolution, zero fallback paths** — `ApplicationPaths.Resolve(...)` is
    invoked only at composition roots (`MaieuticsHost.CreateApplicationBuilder` and
    `PluginCli.RunAsync`). Runtime types never fall back to `Environment.GetFolderPath`,
@@ -51,8 +52,8 @@ Notes:
 
 - `DataRoot` may also be supplied in `maieutics.json` (`Maieutics:DataRoot`) when neither CLI nor
   environment overrides it; both `MaieuticsHost` and `maieutics plugin` CLI apply this setting
-  through the same `ApplicationPaths.ApplyConfiguredDataRoot` helper so they always share one data
-  root.
+  through `ResolvedApplicationPaths.ApplyConfiguredDataRoot`, marking the data root as custom so
+  Keychain / Secret Service / DPAPI scopes stay isolated and both entrypoints share one data root.
 - Non-rooted `XDG_*` values are ignored per the XDG Base Directory specification.
 - On Unix, `RuntimeRoot` and `TempRoot` (as well as every private subdirectory created under
   `TempRoot`) are created with owner-only `0700` permissions when absent. Existing directories are
@@ -192,8 +193,8 @@ Subprocesses and editor extensions never invent independent machine-local storag
 | Deno plugin host | `deno/maieutics-plugin-host/host.ts` | `Deno.watchFs` on plugin-declared, approval-scoped filesystem trigger paths | Category 10 (Workspace / approved paths) |
 | Deno REPL worker | `deno/maieutics-deno-repl/repl_worker.ts` | `Deno.readFile` inside `Deno.jupyter.image(path)`, mediated by `DenoPermissionBroker` | Category 10 (Workspace / approved paths) |
 | Deno output renderer | `deno/maieutics-output-renderer/` | `DENO_DIR` = `<CacheRoot>/output-renderer/deno`, staged script in `<TempRoot>/rendering/` | Category 4 (CacheRoot) / Category 6 (TempRoot) |
-| VS Code extension | `deno/maieutics-vscode/src/connection.ts` | Reads/cleans up `--frontend-discovery` file passed to the supervised `maieutics` child | Category 6 (TempRoot / explicit discovery path) |
-| VS Code extension | `deno/maieutics-vscode/src/attachments.ts`, `conversationPanels.ts`, `ideExecution.ts` | Reads/saves user-selected files and workspace documents via `vscode.workspace.fs` and `realpath` | Category 10 (Workspace / user-selected files) |
+| VS Code extension | `deno/maieutics-vscode/connection.ts` | Generates `join(tmpdir(), "maieutics-vscode-discovery-<uuid>.json")` as `--frontend-discovery` for the supervised `maieutics` child, reads it on startup, and deletes it on shutdown | Category 6 (TempRoot / explicit discovery path) |
+| VS Code extension | `deno/maieutics-vscode/attachments.ts`, `conversationPanels.ts`, `ideExecution.ts` | Reads/saves user-selected files and workspace documents via `vscode.workspace.fs` and `realpath` | Category 10 (Workspace / user-selected files) |
 | Linux host sandbox | `Maieutics/Processes/PolicyProcessSandboxPolicy.cs` | Read-only `/proc/sys/` sysctl probe (`kernel.unprivileged_userns_clone`, AppArmor userns) | Host OS kernel introspection (read-only) |
 | Linux host sandbox | `Maieutics/Processes/PolicyProcessSandboxPolicy.Bubblewrap.cs` | Empty mask placeholder file inside launch-owned `<TempRoot>/maieutics-spawn-<guid>/` | Category 6 (TempRoot) |
 | IDE selector | `Maieutics/Frontend/IdeSelector.cs` | Reads user-configured discovery file when discovering external IDE instances | Category 6 (Discovery file) |

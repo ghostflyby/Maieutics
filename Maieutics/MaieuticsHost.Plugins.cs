@@ -14,15 +14,11 @@ public static partial class MaieuticsHost
 {
     private static void AddPluginPlane(
         WebApplicationBuilder builder,
-        IPluginsRootPath pluginsRoot,
-        IPluginApprovalsPath pluginApprovalsPath,
         string controlSocketPath)
     {
         builder.Services.AddSingleton<DenoModuleCache>();
         builder.Services.AddSingleton<PluginHostModule>();
         builder.Services.AddSingleton(new PluginHostOptions(
-            pluginsRoot.PluginsRoot,
-            pluginApprovalsPath.PluginApprovalsPath,
             controlSocketPath,
             IncludeBuiltInPlugins: true));
         builder.Services.AddSingleton<PluginLockStore>();

@@ -6,10 +6,8 @@ using Maieutics.Permissions;
 
 namespace Maieutics.Plugins;
 
-/// <summary>Startup-fixed paths and mode for the plugin host runtime.</summary>
+/// <summary>Startup-fixed runtime options for the plugin host.</summary>
 internal sealed record PluginHostOptions(
-    string PluginsRoot,
-    string PluginApprovalsPath,
     string ControlSocketPath,
     bool IncludeBuiltInPlugins = true);
 

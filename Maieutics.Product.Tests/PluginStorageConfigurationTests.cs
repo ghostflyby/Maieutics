@@ -317,6 +317,7 @@ public sealed class PluginStorageConfigurationTests
             Assert.Same(dataRoot, services.GetRequiredService<IPluginImportsCachePath>());
             Assert.Same(dataRoot, services.GetRequiredService<IPresenterComponentCachePath>());
 
+            Assert.Null(services.GetService<ApplicationPaths>());
             Assert.IsType<BundledAssets>(services.GetRequiredService<IBundledAssets>());
             var lockStore = services.GetRequiredService<PluginLockStore>();
             BeSamePath(lockStore.Path, Path.Combine(root, "data", "plugins.lock.json"));

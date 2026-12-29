@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Primitives;
 
@@ -6,12 +7,50 @@ namespace Maieutics.Configuration;
 
 internal sealed record MaieuticsConfigurationFile(string? Path, bool Required, string Source)
 {
+    internal void Validate()
+    {
+        if (Path is null) return;
+        if (!File.Exists(Path))
+        {
+            if (Required)
+                throw new FileNotFoundException("The selected Maieutics configuration file does not exist.", Path);
+            return;
+        }
+
+        using var stream = File.OpenRead(Path);
+        using var _ = JsonDocument.Parse(stream);
+    }
+
+    internal static MaieuticsConfigurationFile Resolve(
+        IReadOnlyList<string> args,
+        Func<string, string?> getEnvironmentVariable,
+        string applicationBaseDirectory,
+        string currentDirectory,
+        IConfigRootPath configRoot)
+    {
+        ArgumentNullException.ThrowIfNull(configRoot);
+        return ResolveWithConfigRoot(args, getEnvironmentVariable, applicationBaseDirectory, currentDirectory, configRoot.ConfigRoot);
+    }
+
     internal static MaieuticsConfigurationFile Resolve(
         IReadOnlyList<string> args,
         Func<string, string?> getEnvironmentVariable,
         string applicationBaseDirectory,
         string currentDirectory,
         string applicationDataDirectory)
+    {
+        var configRoot = string.IsNullOrWhiteSpace(applicationDataDirectory)
+            ? null
+            : System.IO.Path.Combine(applicationDataDirectory, "Maieutics");
+        return ResolveWithConfigRoot(args, getEnvironmentVariable, applicationBaseDirectory, currentDirectory, configRoot);
+    }
+
+    private static MaieuticsConfigurationFile ResolveWithConfigRoot(
+        IReadOnlyList<string> args,
+        Func<string, string?> getEnvironmentVariable,
+        string applicationBaseDirectory,
+        string currentDirectory,
+        string? configRootDirectory)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
@@ -39,13 +78,12 @@ internal sealed record MaieuticsConfigurationFile(string? Path, bool Required, s
                 true,
                 "portable");
 
-        if (string.IsNullOrWhiteSpace(applicationDataDirectory))
+        if (string.IsNullOrWhiteSpace(configRootDirectory))
             return new MaieuticsConfigurationFile(null, false, "none");
 
         return new MaieuticsConfigurationFile(
             System.IO.Path.GetFullPath(System.IO.Path.Combine(
-                applicationDataDirectory,
-                "Maieutics",
+                configRootDirectory,
                 "maieutics.json")),
             false,
             "user");

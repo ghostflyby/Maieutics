@@ -189,11 +189,13 @@ public sealed class MaieuticsConfigurationTests
                     ["--config", configurationFile, "--Maieutics:DataRoot", dataRoot]);
                 await using var host = builder.Build();
 
-                var paths = host.Services.GetRequiredService<ApplicationPaths>();
+                var dataRootPath = host.Services.GetRequiredService<IDataRootPath>();
+                var familiesRootPath = host.Services.GetRequiredService<IAgentFamiliesRootPath>();
+                var approvalsPath = host.Services.GetRequiredService<IPluginApprovalsPath>();
                 var fullDataRoot = Path.GetFullPath(dataRoot);
-                Assert.Equal(fullDataRoot, paths.DataRoot);
-                Assert.Equal(Path.Combine(fullDataRoot, "agent", "families"), paths.AgentFamiliesRoot);
-                Assert.Equal(Path.Combine(fullDataRoot, "plugin-approvals.json"), paths.PluginApprovalsPath);
+                Assert.Equal(fullDataRoot, dataRootPath.DataRoot);
+                Assert.Equal(Path.Combine(fullDataRoot, "agent", "families"), familiesRootPath.AgentFamiliesRoot);
+                Assert.Equal(Path.Combine(fullDataRoot, "plugin-approvals.json"), approvalsPath.PluginApprovalsPath);
                 var registry = host.Services.GetRequiredService<WorkspaceRegistry>();
                 Assert.Equal(WorkspacePaths.Normalize(Path.Combine(fullDataRoot, "workspaces")), registry.ManagedRoot);
                 var router = host.Services.GetRequiredService<SessionWorkspaceRouter>();

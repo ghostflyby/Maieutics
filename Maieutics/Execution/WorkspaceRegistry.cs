@@ -31,9 +31,9 @@ internal sealed class WorkspaceRegistry
     private bool _externalLocationsLoaded;
     private bool _initialized;
 
-    public WorkspaceRegistry(ApplicationPaths paths)
+    public WorkspaceRegistry(IWorkspacesRootPath workspacesRoot)
     {
-        _layout = new WorkspaceLayout(paths);
+        _layout = new WorkspaceLayout(workspacesRoot);
         _store = new WorkspaceStore(_layout);
     }
 

@@ -9,7 +9,7 @@ namespace Maieutics.Product.Tests;
 public sealed class DenoRunProcessTests
 {
     private static readonly DenoPermissionBroker SharedBroker =
-        DenoPermissionBroker.Create(new NullLogger());
+        DenoPermissionBroker.Create(TestApplicationPaths.Default, new NullLogger());
 
     private static async Task<DenoRunProcess> StartChildAsync(
         ProcessStartInfo startInfo,

@@ -1,3 +1,4 @@
+using Maieutics.Compatibility;
 using Maieutics.DenoExecution;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
@@ -13,17 +14,14 @@ public static partial class MaieuticsHost
 {
     private static void AddPluginPlane(
         WebApplicationBuilder builder,
-        string pluginsRoot,
-        string pluginApprovalsPath,
         string controlSocketPath)
     {
         builder.Services.AddSingleton<DenoModuleCache>();
         builder.Services.AddSingleton<PluginHostModule>();
         builder.Services.AddSingleton(new PluginHostOptions(
-            pluginsRoot,
-            pluginApprovalsPath,
             controlSocketPath,
             IncludeBuiltInPlugins: true));
+        builder.Services.AddSingleton<PluginLockStore>();
         builder.Services.AddSingleton<PluginManifestVariables>();
         builder.Services.AddSingleton<PluginHostManager>();
         builder.Services.AddSingleton<IReplPolicyRegistrar, PluginReplPolicyRegistrar>();

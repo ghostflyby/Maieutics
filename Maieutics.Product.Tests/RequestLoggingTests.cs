@@ -63,7 +63,7 @@ public sealed class RequestLoggingTests
         registry.Register(Environment.ProcessId, "log-test");
         var provider = new FailingResourceProvider();
         using var host = new ReplControlHost(
-            ReplControlHost.CreateSocketPath(), registry, factory.CreateLogger<ReplControlHost>(),
+            TestApplicationPaths.CreateControlSocketPath(), registry, factory.CreateLogger<ReplControlHost>(),
             resources: new ResourceRegistry([provider]));
         await using var application = await ReplControlTestHost.StartAsync(host.SocketPath, host, deadline.Token);
         // Capture the path, not the disabled host, for the connection callback.

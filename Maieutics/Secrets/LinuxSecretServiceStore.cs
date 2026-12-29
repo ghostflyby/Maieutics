@@ -32,6 +32,8 @@ internal sealed unsafe class LinuxSecretServiceStore : ISecretStore
 
     public string BackendWireName => SecretStoreScope.BackendWireName(Backend);
 
+    internal string ScopePrefix => _scopePrefix;
+
     internal static bool TryCreate(string scopePrefix, out LinuxSecretServiceStore? store)
     {
         store = null;

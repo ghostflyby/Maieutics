@@ -20,7 +20,7 @@ public sealed class PluginImportMergerTests
         var merged = PluginImportMerger.Merge(
             [Plugin("a", imports: [Entry(key, "https://example.invalid/actor.ts")])],
             PluginHostModule.ReservedImportKeys);
-        var module = new PluginHostModule();
+        var module = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         module.WriteRootConfig(merged.Imports);
         using var config = JsonDocument.Parse(File.ReadAllText(module.ConfigFile));
         var mapping = config.RootElement.GetProperty("imports").GetProperty(key).GetString();
@@ -36,7 +36,7 @@ public sealed class PluginImportMergerTests
         var merged = PluginImportMerger.Merge(
             [Plugin("a", imports: [Entry("@vue/reactivity", "npm:unrelated@1")])],
             PluginHostModule.ReservedImportKeys);
-        var module = new PluginHostModule();
+        var module = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         module.WriteRootConfig(merged.Imports);
         using var config = JsonDocument.Parse(File.ReadAllText(module.ConfigFile));
         Assert.Equal("npm:@vue/reactivity@3.5.13/dist/reactivity.esm-browser.prod.js",

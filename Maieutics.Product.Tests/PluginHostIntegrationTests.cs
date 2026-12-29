@@ -19,7 +19,7 @@ namespace Maieutics.Product.Tests;
 public sealed class PluginHostIntegrationTests
 {
     private static readonly DenoPermissionBroker SharedBroker =
-        DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
 
     private static readonly JsonSerializerOptions JsonSerializerOptionsCaseInsensitive =
         new() { PropertyNameCaseInsensitive = true };
@@ -33,13 +33,13 @@ public sealed class PluginHostIntegrationTests
         var pluginsRoot = Path.Combine(Path.GetTempPath(), $"mc-empty-plugins-{Guid.NewGuid():N}");
         Directory.CreateDirectory(pluginsRoot);
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
             socketPath,
             new DenoReplOptions(),
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -90,9 +90,9 @@ public sealed class PluginHostIntegrationTests
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions(),
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -127,8 +127,8 @@ public sealed class PluginHostIntegrationTests
         var token = TestContext.Current.CancellationToken;
         var root = Path.Combine(area.Path, "plugins");
         await using var manager = new PluginHostManager(root, Path.Combine(area.Path, "data"),
-            ReplControlHost.CreateSocketPath(), new DenoReplOptions { Executable = FakeDenoExecutable.Path },
-            new PluginHostModule(), new ReplControlSessionRegistry(), NullLogger<PluginHostManager>.Instance,
+            TestApplicationPaths.CreateControlSocketPath(), new DenoReplOptions { Executable = FakeDenoExecutable.Path },
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache), new ReplControlSessionRegistry(), NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance, TimeProvider.System);
         await manager.StartAsync(token);
         Assert.False(manager.GetStatus().HostProcessRequired);
@@ -165,9 +165,9 @@ public sealed class PluginHostIntegrationTests
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = $"missing-deno-{Guid.NewGuid():N}" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -211,9 +211,9 @@ public sealed class PluginHostIntegrationTests
         var approvals = Path.Combine(area.Path, "approvals.json");
         File.Move(PluginApprovalSeeds.SeedLocalPlugins(root), approvals);
         var registry = new ReplControlSessionRegistry();
-        var socket = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule(new DenoModuleCache(
-            ApplicationPaths.Resolve() with { CacheRoot = Path.Combine(area.Path, "runtime-cache") }));
+        var socket = TestApplicationPaths.CreateControlSocketPath();
+        var isolatedPaths = ApplicationPaths.Resolve() with { CacheRoot = Path.Combine(area.Path, "runtime-cache") };
+        var modules = new PluginHostModule(new DenoModuleCache(isolatedPaths, isolatedPaths, TestApplicationPaths.BundledAssets));
         // This entry exercises the real PluginHost/SDK/control bus with eager startAll and
         // registry publication deliberately absent. Kernel collection must wake the worker.
         await File.WriteAllTextAsync(new Uri(modules.HostUrl).LocalPath, """
@@ -278,8 +278,8 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var pluginsRoot = CreatePluginsRoot("integration");
         var manager = new PluginHostManager(
             pluginsRoot,
@@ -345,8 +345,8 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(40));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var pluginsRoot = CreateAliasedPluginsRoot(variant);
         var manager = new PluginHostManager(
             pluginsRoot,
@@ -402,8 +402,8 @@ public sealed class PluginHostIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var pluginsRoot = CreatePluginsRoot("rejecting");
         var pluginsApprovals = PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot);
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-hook-{Guid.NewGuid():N}");
@@ -440,7 +440,7 @@ public sealed class PluginHostIntegrationTests
             Assert.NotEmpty(registrations);
 
             var options = new DenoReplOptions();
-            using var replModules = new DenoReplModule();
+            using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
@@ -495,8 +495,8 @@ public sealed class PluginHostIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var pluginsRoot = CreateCapabilityPluginsRoot();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-capability-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
@@ -539,7 +539,7 @@ public sealed class PluginHostIntegrationTests
             Assert.NotEmpty(registrations);
 
             var options = new DenoReplOptions();
-            using var replModules = new DenoReplModule();
+            using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
@@ -651,8 +651,8 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var root = Path.Combine(Path.GetTempPath(), $"mc-decl-e2e-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         File.WriteAllText(
@@ -732,8 +732,8 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var root = Path.Combine(Path.GetTempPath(), $"mc-data-e2e-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         File.WriteAllText(
@@ -870,8 +870,8 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var pluginsRoot = CreateTwoPluginRoot();
         var manager = new PluginHostManager(
             pluginsRoot,
@@ -922,7 +922,7 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var pluginsRoot = CreateRootWithoutExtraPlugin();
         File.AppendAllText(Path.Combine(pluginsRoot, "mod.ts"), """
 
@@ -934,7 +934,7 @@ public sealed class PluginHostIntegrationTests
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
             socketPath,
             new DenoReplOptions { Executable = "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -1031,9 +1031,9 @@ public sealed class PluginHostIntegrationTests
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -1075,14 +1075,14 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(140));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var pluginsRoot = CreateRootWithoutExtraPlugin();
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
             socketPath,
             new DenoReplOptions { Executable = "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -1161,14 +1161,14 @@ public sealed class PluginHostIntegrationTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(140));
         var registry = new ReplControlSessionRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var pluginsRoot = CreateRootWithoutExtraPlugin();
         var manager = new PluginHostManager(
             pluginsRoot,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
             socketPath,
             new DenoReplOptions { Executable = "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,

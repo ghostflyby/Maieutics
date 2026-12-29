@@ -81,18 +81,18 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
     /// <summary>Creates the broker with its listener already bound (unix socket or Windows named
     /// pipe). The accept loop runs in the background; the returned broker is ready to serve
     /// immediately, so no child can be spawned against a broker that is not yet listening.</summary>
-    internal static DenoPermissionBroker Create(ILogger<DenoPermissionBroker> logger)
-    {
-        return Create(logger, PolicyRegistrationWait);
-    }
+    internal static DenoPermissionBroker Create(IRuntimeRootPath runtimeRoot, ILogger<DenoPermissionBroker> logger) =>
+        Create(runtimeRoot, logger, PolicyRegistrationWait);
 
-    /// <summary>Creates the broker like <see cref="Create(ILogger{DenoPermissionBroker})"/> but
-    /// with an overridden policy-arrival wait, so tests can exercise the timeout path (slot
+    /// <summary>Creates the broker like <see cref="Create(IRuntimeRootPath, ILogger{DenoPermissionBroker})"/>
+    /// but with an overridden policy-arrival wait, so tests can exercise the timeout path (slot
     /// cleanup) without waiting the full production bound.</summary>
     internal static DenoPermissionBroker Create(
+        IRuntimeRootPath runtimeRoot,
         ILogger<DenoPermissionBroker> logger,
         TimeSpan policyRegistrationWait)
     {
+        ArgumentNullException.ThrowIfNull(runtimeRoot);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentOutOfRangeException.ThrowIfLessThan(policyRegistrationWait, TimeSpan.Zero);
         if (OperatingSystem.IsWindows())
@@ -112,7 +112,7 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
             return windowsBroker;
         }
 
-        var socketPath = CreateSocketPath();
+        var socketPath = ApplicationPaths.CreateUnixSocketPath(runtimeRoot, "b");
         var broker = new DenoPermissionBroker(socketPath, null, logger, policyRegistrationWait);
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(socketPath));
@@ -185,12 +185,6 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
             {
                 // Best-effort socket cleanup must not mask shutdown.
             }
-    }
-
-    private static string CreateSocketPath()
-    {
-        var name = $"mc-broker-{Guid.NewGuid():N}"[..24] + ".sock";
-        return Path.Combine(Path.GetTempPath(), name);
     }
 
     private async Task AcceptLoopAsync()

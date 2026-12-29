@@ -44,13 +44,21 @@ public static partial class MaieuticsHost
         }).ToArray();
         var environmentName = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? Environments.Production;
         var startupCurrentDirectory = Directory.GetCurrentDirectory();
+        var resolvedPaths = ApplicationPaths.ResolveDetailed(
+            args,
+            Environment.GetEnvironmentVariable,
+            startupCurrentDirectory,
+            Environment.ProcessPath,
+            AppContext.BaseDirectory);
+        var applicationPaths = resolvedPaths.Paths;
+        var isCustomUserSkillsRoot = resolvedPaths.IsCustomUserSkillsRoot;
         var configurationFile = MaieuticsConfigurationFile.Resolve(
             args,
             Environment.GetEnvironmentVariable,
             AppContext.BaseDirectory,
             startupCurrentDirectory,
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
-        ValidateInitialConfigurationFile(configurationFile);
+            applicationPaths);
+        configurationFile.Validate();
 
         // The application installs its own configuration sources below. Disable reload for the
         // temporary ASP.NET Core defaults so they never start filesystem watchers.
@@ -131,10 +139,10 @@ public static partial class MaieuticsHost
             });
         }
         // Opt-in file sink (CI/diagnostic channel; see docs/contracts/logging.md): production stays
-        // console-only unless MAIEUTICS_LOG_DIR points at a writable directory. No logger
+        // console-only unless --log-dir / MAIEUTICS_LOG_DIR points at a writable directory. No logger
         // exists yet at this point, so an unusable directory is reported on stderr and the
         // host starts without the file sink instead of failing startup.
-        var logDirectory = Environment.GetEnvironmentVariable("MAIEUTICS_LOG_DIR");
+        var logDirectory = applicationPaths.LogDirectory;
         if (!string.IsNullOrWhiteSpace(logDirectory))
         {
             try
@@ -162,7 +170,16 @@ public static partial class MaieuticsHost
         // its own watchers, so the roots never join configuration-reload identity.
         var skillsOptions = new SkillsOptions();
         builder.Configuration.GetSection(SkillsOptions.SectionName).Bind(skillsOptions);
+        if (isCustomUserSkillsRoot)
+            skillsOptions.UserRoot = applicationPaths.UserSkillsRoot;
         skillsOptions.Validate();
+        if (!isCustomUserSkillsRoot && !string.IsNullOrWhiteSpace(skillsOptions.UserRoot))
+        {
+            resolvedPaths = resolvedPaths with
+            {
+                Paths = resolvedPaths.Paths with { UserSkillsRoot = Path.GetFullPath(skillsOptions.UserRoot) }
+            };
+        }
         // The process-sandbox mode (ADR 0045) is startup-fixed: the registered seam and the
         // spawn tool's presence both follow it, and the REPL polyfill treats the tool's
         // absence as its per-call fallback signal.
@@ -173,14 +190,10 @@ public static partial class MaieuticsHost
         processSandboxOptions.Validate();
         // Transcript persistence is startup only: the stores either exist for the process's
         // lifetime or the process is ephemeral, and a reload cannot add them.
-        var applicationPaths = ApplicationPaths.Resolve();
-        var isCustomDataRoot = false;
-        if (builder.Configuration["Maieutics:DataRoot"] is { } dataRoot &&
-            !string.IsNullOrWhiteSpace(dataRoot))
-        {
-            applicationPaths = applicationPaths with { DataRoot = Path.GetFullPath(dataRoot, startupCurrentDirectory) };
-            isCustomDataRoot = true;
-        }
+        // Allow maieutics.json to specify Maieutics:DataRoot when neither CLI nor env overrode it.
+        resolvedPaths = resolvedPaths.ApplyConfiguredDataRoot(builder.Configuration, startupCurrentDirectory);
+        applicationPaths = resolvedPaths.Paths;
+        var isCustomDataRoot = resolvedPaths.IsCustomDataRoot;
         var secretsOptions = new MaieuticsSecretsOptions();
         builder.Configuration
             .GetSection($"{MaieuticsOptions.SectionName}:Secrets")
@@ -214,10 +227,11 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton(_ => fileProvider);
         builder.Services.AddSingleton(fileErrors);
         builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton(applicationPaths);
+        applicationPaths.RegisterServices(builder.Services);
+        builder.Services.AddSingleton<IBundledAssets, BundledAssets>();
         builder.Services.AddSingleton(static services =>
         {
-            var registry = new WorkspaceRegistry(services.GetRequiredService<ApplicationPaths>());
+            var registry = new WorkspaceRegistry(services.GetRequiredService<IWorkspacesRootPath>());
             registry.Initialize();
             return registry;
         });
@@ -229,7 +243,8 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<IMcpWorkspaceRootsSource, WorkspaceRootsSource>();
         builder.Services.AddSingleton<EndpointProbeStore>();
         builder.Services.AddSingleton(services => SecretStoreFactory.Create(
-            services.GetRequiredService<ApplicationPaths>(),
+            services.GetRequiredService<IDataRootPath>(),
+            services.GetRequiredService<ISecretsRootPath>(),
             isCustomDataRoot,
             secretsOptions,
             services.GetService<ILoggerFactory>()?.CreateLogger("Maieutics.Secrets")));
@@ -279,7 +294,7 @@ public static partial class MaieuticsHost
             MaieuticsProcessSandboxMode.Require => ProcessSandboxMode.Require,
             _ => ProcessSandboxMode.Prefer
         };
-        var controlSocketPath = ReplControlHost.CreateSocketPath();
+        var controlSocketPath = ReplControlHost.CreateControlAddress(applicationPaths);
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.AddServerHeader = false;
@@ -300,7 +315,7 @@ public static partial class MaieuticsHost
 
         var discoveryFile = builder.Configuration["Maieutics:Frontend:DiscoveryFile"];
         var frontendOptions = builder.Configuration.GetValue<bool>("Maieutics:Frontend:Browser")
-            ? FrontendOptions.CreateBrowser(discoveryFile)
+            ? FrontendOptions.CreateBrowser(discoveryFile, applicationPaths)
             : FrontendOptions.Create(discoveryFile);
         var protectedProcessPaths = new[]
         {
@@ -325,23 +340,8 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<ProcessExecution>();
         builder.Services.AddSingleton<ProcessSpawnFunctions>();
 
-        // MAIEUTICS_PLUGINS_ROOT relocates the plugin workspace and MAIEUTICS_PLUGIN_APPROVALS
-        // the approval registry (portable setups and test isolation); the defaults stay under
-        // the roaming application-data Maieutics directory.
-        var pluginsRoot = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGINS_ROOT") is
-        { } configuredPluginsRoot and not { Length: 0 }
-            ? Path.GetFullPath(configuredPluginsRoot)
-            : Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Maieutics",
-                "plugins");
-        var pluginApprovalsPath = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGIN_APPROVALS") is
-        { } configuredApprovals and not { Length: 0 }
-            ? Path.GetFullPath(configuredApprovals)
-            : applicationPaths.PluginApprovalsPath;
-
         AddFrontendPlane(builder, frontendOptions);
-        AddPluginPlane(builder, pluginsRoot, pluginApprovalsPath, controlSocketPath);
+        AddPluginPlane(builder, controlSocketPath);
         AddResourcePlane(builder, resourceProviderOptions, agentPersistenceOptions.Enabled);
         AddControlAndDenoPlanes(builder, processSandboxMode);
         AddExecutionAndAgentPlane(builder);
@@ -435,25 +435,6 @@ public static partial class MaieuticsHost
         return configuration["MAIEUTICS_CONSOLE_LOG"] is { } value &&
                (value.Equals("1", StringComparison.OrdinalIgnoreCase) ||
                 value.Equals("true", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static void ValidateInitialConfigurationFile(
-        MaieuticsConfigurationFile configurationFile)
-    {
-        if (configurationFile.Path is not null)
-        {
-            if (!File.Exists(configurationFile.Path))
-            {
-                if (configurationFile.Required)
-                    throw new FileNotFoundException("The selected Maieutics configuration file does not exist.",
-                        configurationFile.Path);
-            }
-            else
-            {
-                using var stream = File.OpenRead(configurationFile.Path);
-                using var _ = JsonDocument.Parse(stream);
-            }
-        }
     }
 
     internal static ValueTask PublishPluginUiFrameAsync(

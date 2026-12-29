@@ -450,7 +450,7 @@ public sealed class DenoReplPermissionPresetTests
     {
         return OperatingSystem.IsWindows()
             ? $"127.0.0.1:{Random.Shared.Next(20000, 60000)}"
-            : ReplControlHost.CreateControlAddress();
+            : ReplControlHost.CreateControlAddress(TestApplicationPaths.Default);
     }
 
     private static string? WindowsPipeNameForTests()

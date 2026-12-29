@@ -51,7 +51,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var outside = Path.Combine(PhysicalParent, "outside.txt");
         var inside = Path.Combine(PhysicalWorkspace, "inside.txt");
         await File.WriteAllTextAsync(outside, "outside", budget.Token);
-        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require);
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require, tempRoot: TestApplicationPaths.Default);
         await using var registry = new TerminalRegistry(
             SessionWorkspaceRouter.Fixed(Workspace.Create(PhysicalWorkspace, PhysicalWorkspace)),
             new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
@@ -154,7 +154,8 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         context.OpenLink(project, "mounted");
         var output = Path.Combine(project, "written.txt");
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
-            trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
+            trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(context.Capture()),
+            tempRoot: TestApplicationPaths.Default);
         await using var registry = new TerminalRegistry(
             SessionWorkspaceRouter.Fixed(context), new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
@@ -179,7 +180,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var context = Workspace.Create(home);
         context.OpenLink(project, "mounted");
         var output = Path.Combine(project, "written.txt");
-        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require);
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require, tempRoot: TestApplicationPaths.Default);
         await using var registry = new TerminalRegistry(
             SessionWorkspaceRouter.Fixed(context), new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
@@ -205,7 +206,8 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         await File.WriteAllTextAsync(credential, "private", budget.Token);
         var protections = ProcessReadProtection.CaptureOptional([], PhysicalWorkspace, null, null);
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
-            readMode: MaieuticsProcessSandboxReadMode.HostRead, optionalProtectedPaths: protections);
+            readMode: MaieuticsProcessSandboxReadMode.HostRead, optionalProtectedPaths: protections,
+            tempRoot: TestApplicationPaths.Default);
         var workspace = Workspace.Create(PhysicalWorkspace, PhysicalWorkspace);
         await using var registry = new TerminalRegistry(
             SessionWorkspaceRouter.Fixed(workspace), new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
@@ -274,7 +276,8 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             policy, options, new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
             new ProcessExecution(new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require, readMode: hostRead
                 ? MaieuticsProcessSandboxReadMode.HostRead
-                : MaieuticsProcessSandboxReadMode.Allowlist)));
+                : MaieuticsProcessSandboxReadMode.Allowlist,
+                tempRoot: TestApplicationPaths.Default)));
         var snapshot = new TerminalSnapshotRequest(Full: true);
 
         await session.ExecuteInputAsync(TerminalInputBatchParser.Parse("t PS1='MAIEUTICS-'PROMPT\nk <CR>"),
@@ -496,7 +499,8 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
             WorkspacePermissionSurface.ProcessBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
-            readMode: MaieuticsProcessSandboxReadMode.HostRead, protectedPaths: [protectedFile]);
+            readMode: MaieuticsProcessSandboxReadMode.HostRead, protectedPaths: [protectedFile],
+            tempRoot: TestApplicationPaths.Default);
         var plan = Assert.IsType<ProcessLaunchPlan.LaunchPlan>(
             sandbox.Plan(policy, "/bin/sh", ["-c", body, "test", normal, protectedFile],
                 workingDirectory: PhysicalWorkspace));
@@ -859,7 +863,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         return new ProcessSpawnFunctions(
             new ProcessExecution(new PolicyProcessSandboxPolicy(
                 mode, createTemporaryDirectory: createTemporaryDirectory, readMode: readMode,
-                protectedPaths: protectedPaths)),
+                protectedPaths: protectedPaths, tempRoot: TestApplicationPaths.Default)),
             acquirer, SessionWorkspaceRouter.Fixed(Workspace.Create(root, root)));
     }
 

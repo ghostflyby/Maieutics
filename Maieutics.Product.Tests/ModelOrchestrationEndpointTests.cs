@@ -295,7 +295,7 @@ public sealed class ModelOrchestrationEndpointTests
             taskResources,
             overrides,
             profiles);
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var host = new ReplControlHost(
             socketPath,
             registry,

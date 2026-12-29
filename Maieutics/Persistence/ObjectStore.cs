@@ -24,16 +24,22 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
     private readonly string _objectsRoot;
     private readonly string _stagingRoot;
 
-    public ObjectStore(ApplicationPaths paths)
-        : this(paths.AgentObjectsRoot)
+    public ObjectStore(IAgentObjectsRootPath objectsRoot, IAgentStagingRootPath stagingRoot)
+        : this(objectsRoot.AgentObjectsRoot, stagingRoot.AgentStagingRoot)
     {
     }
 
     public ObjectStore(string objectsRoot)
+        : this(objectsRoot, Path.Combine(objectsRoot, ".staging"))
+    {
+    }
+
+    private ObjectStore(string objectsRoot, string stagingRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectsRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stagingRoot);
         _objectsRoot = objectsRoot;
-        _stagingRoot = Path.Combine(objectsRoot, ".staging");
+        _stagingRoot = stagingRoot;
         Directory.CreateDirectory(objectsRoot);
         Directory.CreateDirectory(_stagingRoot);
     }

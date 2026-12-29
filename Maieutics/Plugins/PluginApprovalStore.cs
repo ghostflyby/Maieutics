@@ -36,24 +36,22 @@ internal sealed class PluginApprovalStore
     internal const int CurrentVersion = 2;
     private const int LegacyBareIdVersion = 1;
 
-    private readonly string _path;
+    private readonly string? _path;
     private readonly Lock _gate = new();
     private Dictionary<string, PluginApprovalRecord> _approvals = new(PluginModuleIdentity.KeyComparer);
-    private bool _writable = true;
+    private bool _writable;
     internal bool IsUsable => _writable;
     internal PluginApprovalLoadStatus LoadStatus { get; private set; } = PluginApprovalLoadStatus.Loaded;
 
-    private PluginApprovalStore(string path)
+    private PluginApprovalStore(string? path)
     {
         _path = path;
+        _writable = path is not null;
     }
 
     /// <summary>An empty, persisted-nowhere store: the fail-closed stand-in before the first
     /// load and after an unusable file.</summary>
-    internal static PluginApprovalStore Empty()
-    {
-        return new PluginApprovalStore(Path.Combine(Path.GetTempPath(), $"empty-{Guid.NewGuid():N}.json"));
-    }
+    internal static PluginApprovalStore Empty() => new(path: null);
 
     /// <summary>Loads the store from disk. A missing file yields an empty store; a file that
     /// exists but cannot be used (invalid JSON, unknown schema version) yields an empty store
@@ -182,6 +180,7 @@ internal sealed class PluginApprovalStore
 
     private string? TryRewriteRedacted(JsonObject document, string original)
     {
+        if (_path is null) return null;
         try
         {
             if ((File.GetAttributes(_path) & FileAttributes.ReadOnly) != 0)
@@ -286,6 +285,8 @@ internal sealed class PluginApprovalStore
 
     private void PersistJson(string json, string? original = null)
     {
+        if (_path is null)
+            throw new InvalidOperationException("Cannot persist an unbacked empty plugin approval store.");
         var directory = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
         var temporary = $"{_path}.{Guid.NewGuid():N}.tmp";

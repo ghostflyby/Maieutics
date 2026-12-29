@@ -31,7 +31,7 @@ public sealed class DenoReplPolicyCacheTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
         try
@@ -76,10 +76,10 @@ public sealed class DenoReplPolicyCacheTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
-        using var modules = new DenoReplModule();
+        using var modules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         try
         {
             var policy = await DenoReplPolicyCache.PrepareAsync(
@@ -128,10 +128,10 @@ public sealed class DenoReplPolicyCacheTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
-        using var modules = new DenoReplModule();
+        using var modules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         try
         {
             var policy = await DenoReplPolicyCache.PrepareAsync(
@@ -172,7 +172,7 @@ public sealed class DenoReplPolicyCacheTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
         try
@@ -204,7 +204,7 @@ public sealed class DenoReplPolicyCacheTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
         var previousRoot = Path.Combine(root, "previous-workspace");
@@ -243,9 +243,9 @@ public sealed class DenoReplPolicyCacheTests
         return new PluginHostManager(
             Path.Combine(Path.GetTempPath(), $"mc-repl-cache-{Guid.NewGuid():N}"),
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions(),
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -279,7 +279,7 @@ public sealed class DenoReplPolicyCacheTests
     {
         return OperatingSystem.IsWindows()
             ? $"127.0.0.1:{Random.Shared.Next(20000, 60000)}"
-            : ReplControlHost.CreateControlAddress();
+            : ReplControlHost.CreateControlAddress(TestApplicationPaths.Default);
     }
 
     /// <summary>A named-pipe bootstrap name on Windows (required by the baseline), null elsewhere.</summary>

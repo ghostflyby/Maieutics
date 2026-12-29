@@ -136,29 +136,8 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    internal CompatibilityPluginLockFile ReadInstalledPluginLock()
-    {
-        if (string.IsNullOrWhiteSpace(_lockFilePath) || !File.Exists(_lockFilePath))
-            return new CompatibilityPluginLockFile(
-                1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
-        try
-        {
-            return CompatibilityJson.Deserialize(
-                       File.ReadAllText(_lockFilePath),
-                       CompatibilityJsonContext.Default.CompatibilityPluginLockFile)
-                   is { Version: 1, Plugins: not null } file
-                ? new CompatibilityPluginLockFile(
-                    1,
-                    new Dictionary<string, CompatibilityLockedPlugin>(file.Plugins, StringComparer.Ordinal))
-                : new CompatibilityPluginLockFile(
-                    1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return new CompatibilityPluginLockFile(
-                1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
-        }
-    }
+    internal CompatibilityPluginLockFile ReadInstalledPluginLock() =>
+        _lockStore?.Load(strict: false) ?? PluginLockStore.EmptyLockFile();
 
     private PluginDescriptor? WorkspaceHooksDescriptor(string workspaceRoot)
     {

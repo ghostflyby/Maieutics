@@ -10,7 +10,7 @@ namespace Maieutics.Execution;
 ///     kernel-trusted state (metadata, link registry, permissions, and plugins) under
 ///     <c>&lt;DataRoot&gt;/workspaces/.external-state/&lt;sha256&gt;/</c>.
 /// </summary>
-internal sealed class WorkspaceLayout(ApplicationPaths paths)
+internal sealed class WorkspaceLayout(IWorkspacesRootPath workspacesRoot)
 {
     internal const string MetadataFileName = "workspace.json";
     internal const string LocationsFileName = "locations.json";
@@ -24,7 +24,7 @@ internal sealed class WorkspaceLayout(ApplicationPaths paths)
     private const int MaximumSlugLength = 32;
     private const int MaximumLabelLength = 200;
 
-    internal string ManagedRoot { get; } = WorkspacePaths.Normalize(Path.Combine(paths.DataRoot, "workspaces"));
+    internal string ManagedRoot { get; } = WorkspacePaths.Normalize(workspacesRoot.WorkspacesRoot);
 
     internal string LocationsPath => Path.Combine(ManagedRoot, LocationsFileName);
 

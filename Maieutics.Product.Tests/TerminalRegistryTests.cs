@@ -97,7 +97,7 @@ public sealed class TerminalRegistryTests
         budget.CancelAfter(TimeSpan.FromSeconds(5));
         var process = new FakeTerminalProcess();
         var owner = AgentSessionId.Create();
-        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer);
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer, tempRoot: TestApplicationPaths.Default);
         var approval = new ProcessExecution(sandbox, new AllowOnce());
         await using var registry = new TerminalRegistry(
             SessionWorkspaceRouter.Fixed(Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory())),

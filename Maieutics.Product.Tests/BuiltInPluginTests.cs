@@ -13,7 +13,7 @@ public sealed class BuiltInPluginTests
         budget.CancelAfter(TimeSpan.FromSeconds(50));
         await using var approvals = TempArea.Create("builtin-plugin-approvals");
         var approvalsPath = Path.Combine(approvals.Path, "approvals.json");
-        var module = new PluginHostModule();
+        var module = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         Assert.True(File.Exists(Path.Combine(module.BuiltinPluginsDirectory, "agents-md", "maieutics.json")));
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
             Path.Combine(Path.GetTempPath(), $"mc-builtins-{Guid.NewGuid():N}"), budget.Token,

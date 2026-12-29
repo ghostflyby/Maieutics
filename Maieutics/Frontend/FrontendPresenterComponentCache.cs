@@ -30,15 +30,13 @@ internal sealed class FrontendPresenterComponentCache
 
     public FrontendPresenterComponentCache(
         FrontendOutputRenderer renderer,
-        ApplicationPaths? paths = null,
-        IMaieuticsRuntimeConfiguration? configuration = null,
-        DenoModuleCache? moduleCache = null)
+        IPresenterComponentCachePath cachePath,
+        IMaieuticsRuntimeConfiguration? configuration = null)
     {
+        ArgumentNullException.ThrowIfNull(cachePath);
         _renderer = renderer;
         _configuration = configuration;
-        _cacheRoot = moduleCache?.PresenterComponentRoot ??
-            Path.Combine(paths?.CacheRoot ?? Path.Combine(Path.GetTempPath(), "maieutics-presentation"),
-                "plugin-components");
+        _cacheRoot = cachePath.PresenterComponentCacheRoot;
     }
 
     internal async Task<FrontendCompiledPresenterComponent?> CompileAsync(

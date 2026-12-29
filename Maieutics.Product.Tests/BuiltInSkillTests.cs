@@ -14,7 +14,7 @@ public sealed class BuiltInSkillTests
     {
         var token = TestContext.Current.CancellationToken;
         await using var catalog = SkillCatalog.Create([], TimeProvider.System, NullLogger<SkillCatalog>.Instance,
-            includeBuiltIns: true);
+            includeBuiltIns: true, assets: TestApplicationPaths.BundledAssets);
         var provider = new SkillResourceProvider(catalog);
         Assert.Equal(["maieutics-commands", "maieutics-plugin-authoring", "maieutics-rendering",
             "maieutics-repl", "maieutics-terminal", "maieutics-workspace"], catalog.Current.Skills.Select(skill => skill.Name));
@@ -41,7 +41,7 @@ public sealed class BuiltInSkillTests
     [Fact]
     public void RunContextControlsTheIndexWithoutInliningTheGuides()
     {
-        var snapshot = new SkillCatalogSnapshot(BuiltInSkillSource.Load(), []);
+        var snapshot = new SkillCatalogSnapshot(BuiltInSkillSource.Load(TestApplicationPaths.BundledAssets), []);
         var human = SkillPromptComposer.Compose(null, snapshot, new HashSet<string> { "read_text", "repl_execute", "terminal_run" },
             AgentModelCapabilities.FunctionCalling, AgentOutputTargetKind.Human);
         Assert.NotNull(human);
@@ -77,7 +77,7 @@ public sealed class BuiltInSkillTests
         await File.WriteAllTextAsync(Path.Combine(directory.FullName, "SKILL.md"),
             "---\nname: maieutics-repl\ndescription: Custom guide\n---\nLocal content", TestContext.Current.CancellationToken);
         await using var catalog = SkillCatalog.Create([(source, area.Path)], TimeProvider.System,
-            NullLogger<SkillCatalog>.Instance, includeBuiltIns: true);
+            NullLogger<SkillCatalog>.Instance, includeBuiltIns: true, assets: TestApplicationPaths.BundledAssets);
         var winner = Assert.Single(catalog.Current.Skills, guide => guide.Name == "maieutics-repl");
         Assert.Equal(source, winner.Source);
         Assert.Null(winner.BuiltIn);

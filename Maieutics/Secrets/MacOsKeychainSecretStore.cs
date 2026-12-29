@@ -42,6 +42,8 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
 
     public string BackendWireName => SecretStoreScope.BackendWireName(Backend);
 
+    internal string ScopePrefix => _scopePrefix;
+
     /// <summary>Performs a non-destructive lookup probe to confirm SecurityServer is reachable
     /// (for example, not blocked by a headless SSH session or Seatbelt sandbox).</summary>
     internal static bool IsAvailable()

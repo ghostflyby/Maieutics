@@ -4,18 +4,20 @@ using Maieutics.Agent;
 namespace Maieutics.Skills;
 
 internal sealed record BuiltInSkillSource(string Name, string Description, string[] Tools,
-    AgentModelCapabilities[] Capabilities, AgentOutputTargetKind[] OutputTargets)
+    AgentModelCapabilities[] Capabilities, AgentOutputTargetKind[] OutputTargets, IBundledAssets Assets)
 {
-    internal static ImmutableArray<SkillDescriptor> Load()
+    internal static ImmutableArray<SkillDescriptor> Load(IBundledAssets assets)
     {
-        using var reader = new StreamReader(Open("index.tsv"));
+        ArgumentNullException.ThrowIfNull(assets);
+        using var reader = new StreamReader(Open(assets, "index.tsv"));
         var guides = ImmutableArray.CreateBuilder<SkillDescriptor>();
         while (reader.ReadLine() is { } row)
         {
             var fields = row.Split('\t');
             var entry = new BuiltInSkillSource(fields[0], fields[1], Names(fields[2]),
                 Array.ConvertAll(Names(fields[3]), Enum.Parse<AgentModelCapabilities>),
-                Array.ConvertAll(Names(fields[4]), Enum.Parse<AgentOutputTargetKind>));
+                Array.ConvertAll(Names(fields[4]), Enum.Parse<AgentOutputTargetKind>),
+                assets);
             guides.Add(new SkillDescriptor(entry.Name, entry.Description, SkillSource.BuiltIn, string.Empty, BuiltIn: entry));
         }
         return guides.ToImmutable();
@@ -23,11 +25,11 @@ internal sealed record BuiltInSkillSource(string Name, string Description, strin
         static string[] Names(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries);
     }
 
-    private static Stream Open(string path) =>
-        BundledAssets.OpenRead("Skills/" + path)
+    private static Stream Open(IBundledAssets assets, string path) =>
+        assets.OpenRead("Skills/" + path)
         ?? throw new InvalidDataException($"Missing bundled skill resource {path}.");
 
-    internal Stream OpenBody() => Open(Name + ".md");
+    internal Stream OpenBody() => Open(Assets, Name + ".md");
 
     internal bool Matches(IReadOnlySet<string> tools, AgentModelCapabilities capabilities,
         AgentOutputTargetKind? target) =>

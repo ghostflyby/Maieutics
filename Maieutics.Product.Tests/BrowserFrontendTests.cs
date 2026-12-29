@@ -60,7 +60,7 @@ public sealed class BrowserFrontendTests
         await using var harness = await FrontendApiIntegrationTests.FrontendHarness.StartAsync(budget.Token,
             new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted), hanging: false,
             configureBuilder: builder => builder.Services.AddSingleton(services =>
-                new BrowserFrontend(services.GetRequiredService<FrontendOptions>(), clock)),
+                new BrowserFrontend(services.GetRequiredService<FrontendOptions>(), clock, services.GetRequiredService<IBundledAssets>())),
             transformConfiguration: text =>
             {
                 var node = JsonNode.Parse(text) ?? throw new InvalidOperationException("Missing configuration.");

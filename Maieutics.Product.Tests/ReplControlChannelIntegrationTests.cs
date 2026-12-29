@@ -15,7 +15,7 @@ namespace Maieutics.Product.Tests;
 public sealed class ReplControlChannelIntegrationTests
 {
     private static readonly DenoPermissionBroker SharedBroker =
-        DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
 
     private const string ReplChildProbeScript = """
                                                 if (!Deno.env.get("MAIEUTICS_REPL_IPC")) {
@@ -47,7 +47,7 @@ public sealed class ReplControlChannelIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var controlHost = new ReplControlHost(
             socketPath,
             registry,
@@ -59,7 +59,7 @@ public sealed class ReplControlChannelIntegrationTests
         await using (application)
         {
             var options = new DenoReplOptions();
-            using var replModules = new DenoReplModule();
+            using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
@@ -105,7 +105,7 @@ public sealed class ReplControlChannelIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-tools-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
         var functions = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(workspaceRoot, workspaceRoot))).Functions;
@@ -121,7 +121,7 @@ public sealed class ReplControlChannelIntegrationTests
         await using (application)
         {
             var options = new DenoReplOptions();
-            using var replModules = new DenoReplModule();
+            using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
@@ -163,7 +163,7 @@ public sealed class ReplControlChannelIntegrationTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = TestApplicationPaths.CreateControlSocketPath();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"mc-tools-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspaceRoot);
         var controlHost = new ReplControlHost(
@@ -177,7 +177,7 @@ public sealed class ReplControlChannelIntegrationTests
         await using (application)
         {
             var options = new DenoReplOptions();
-            using var replModules = new DenoReplModule();
+            using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,

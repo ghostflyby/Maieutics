@@ -3861,7 +3861,7 @@ public sealed class FrontendApiIntegrationTests
         internal WorkspaceRegistry WorkspaceRegistry => _host.Services.GetRequiredService<WorkspaceRegistry>();
         internal WorkspaceSkillCatalogRegistry SkillCatalogs => _host.Services.GetRequiredService<WorkspaceSkillCatalogRegistry>();
         internal PermissionOverrideRegistry PermissionOverrides => _host.Services.GetRequiredService<PermissionOverrideRegistry>();
-        internal string FamiliesRoot => _host.Services.GetRequiredService<ApplicationPaths>().AgentFamiliesRoot;
+        internal string FamiliesRoot => _host.Services.GetRequiredService<IAgentFamiliesRootPath>().AgentFamiliesRoot;
 
         internal PluginHostManager PluginHosts => _host.Services.GetRequiredService<PluginHostManager>();
 

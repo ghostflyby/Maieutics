@@ -6,11 +6,6 @@ namespace Maieutics.Plugins;
 
 internal sealed class PluginHostModule(DenoModuleCache cache)
 {
-    internal PluginHostModule()
-        : this(DenoModuleCache.Default)
-    {
-    }
-
     private readonly DenoModuleCache _cache = cache;
 
     /// <summary>Import-map keys owned by the host materialization itself. Plugin

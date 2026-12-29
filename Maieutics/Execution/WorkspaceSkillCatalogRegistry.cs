@@ -10,6 +10,8 @@ namespace Maieutics.Execution;
 /// </summary>
 internal sealed class WorkspaceSkillCatalogRegistry(
     SkillsOptions skillsOptions,
+    IUserSkillsRootPath userSkillsRoot,
+    IBundledAssets bundledAssets,
     TimeProvider timeProvider,
     ILogger<SkillCatalog> logger,
     IMaieuticsRuntimeConfiguration? runtimeConfiguration = null) : IAsyncDisposable, IPluginSkillSink
@@ -47,7 +49,8 @@ internal sealed class WorkspaceSkillCatalogRegistry(
                 ComposeSkillRoots(normalized),
                 _timeProvider,
                 _logger,
-                includeBuiltIns: true);
+                includeBuiltIns: true,
+                assets: bundledAssets);
             ApplyPluginSkillsLocked(catalog, normalized);
             _catalogs[normalized] = catalog;
             return catalog;
@@ -67,7 +70,8 @@ internal sealed class WorkspaceSkillCatalogRegistry(
                 ComposeSkillRoots(workspaceRoot: null),
                 _timeProvider,
                 _logger,
-                includeBuiltIns: true);
+                includeBuiltIns: true,
+                assets: bundledAssets);
             ApplyPluginSkillsLocked(catalog, workspaceRoot: null);
             _sharedCatalog = catalog;
             return catalog;
@@ -235,11 +239,10 @@ internal sealed class WorkspaceSkillCatalogRegistry(
                 yield return (SkillSource.Workspace, Path.Combine(workspaceRoot, ".claude", "skills"));
         }
 
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (_skillsOptions.UserRoot is { Length: > 0 } userConfigured)
             yield return (SkillSource.User, userConfigured);
-        else if (!string.IsNullOrWhiteSpace(userProfile))
-            yield return (SkillSource.User, Path.Combine(userProfile, ".agents", "skills"));
+        else if (userSkillsRoot.UserSkillsRoot is { Length: > 0 } resolvedUserSkills)
+            yield return (SkillSource.User, resolvedUserSkills);
     }
 
     private void ApplyPluginSkillsLocked(SkillCatalog catalog, string? workspaceRoot)

@@ -9,6 +9,16 @@ internal static class MaieuticsConfigurationSources
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["--config"] = "Maieutics:ConfigurationFile",
+            ["--config-dir"] = "Maieutics:ConfigRoot",
+            ["--plugins-dir"] = "Maieutics:PluginsRoot",
+            ["--data-dir"] = "Maieutics:DataRoot",
+            ["--cache-dir"] = "Maieutics:CacheRoot",
+            ["--runtime-dir"] = "Maieutics:RuntimeRoot",
+            ["--temp-dir"] = "Maieutics:TempRoot",
+            ["--share-dir"] = "Maieutics:ShareRoot",
+            ["--plugin-approvals"] = "Maieutics:PluginApprovalsPath",
+            ["--log-dir"] = "Maieutics:LogDirectory",
+            ["--user-skills-dir"] = "Maieutics:Skills:UserRoot",
             ["--frontend-discovery"] = "Maieutics:Frontend:DiscoveryFile",
             ["--profile"] = "Maieutics:DefaultProfile",
             ["--provider"] = "Maieutics:Model:Provider",
@@ -63,6 +73,17 @@ internal static class MaieuticsConfigurationSources
         Func<string, string?> getEnvironmentVariable)
     {
         var aliases = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_CONFIG_DIR", "Maieutics:ConfigRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_PLUGINS_ROOT", "Maieutics:PluginsRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_DATA_DIR", "Maieutics:DataRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_CACHE_DIR", "Maieutics:CacheRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_RUNTIME_DIR", "Maieutics:RuntimeRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_TEMP_DIR", "Maieutics:TempRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_SHARE_DIR", "Maieutics:ShareRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_PLUGIN_APPROVALS", "Maieutics:PluginApprovalsPath");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_LOG_DIR", "Maieutics:LogDirectory");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_USER_SKILLS_DIR", "Maieutics:Skills:UserRoot");
+        AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_FRONTEND_DISCOVERY", "Maieutics:Frontend:DiscoveryFile");
         AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_PROFILE", "Maieutics:DefaultProfile");
         AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_PROVIDER", "Maieutics:Model:Provider");
         AddAlias(aliases, getEnvironmentVariable, "MAIEUTICS_MODEL", "Maieutics:Model:Name");

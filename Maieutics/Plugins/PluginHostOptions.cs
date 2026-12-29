@@ -6,45 +6,43 @@ using Maieutics.Permissions;
 
 namespace Maieutics.Plugins;
 
-/// <summary>Startup-fixed paths and mode for the plugin host runtime.</summary>
+/// <summary>Startup-fixed runtime options for the plugin host.</summary>
 internal sealed record PluginHostOptions(
-    string PluginsRoot,
-    string PluginApprovalsPath,
     string ControlSocketPath,
     bool IncludeBuiltInPlugins = true);
 
-/// <summary>Composes the manifest variable table (ADR 0018 §4) once from startup roots and
+/// <summary>Composes the manifest variable table once from startup roots and
 /// the live workspace variable source.</summary>
 internal sealed class PluginManifestVariables(
     IPermissionVariableSource variables,
-    ApplicationPaths paths,
-    PluginHostOptions options)
+    IDataRootPath dataRoot,
+    IPluginsRootPath pluginsRoot)
 {
-    internal VariableTable Table { get; } = CreateTable(options, paths, variables);
+    internal VariableTable Table { get; } = CreateTable(pluginsRoot, dataRoot, variables);
+
+    internal static VariableTable CreateTable(
+        IPluginsRootPath pluginsRoot,
+        IDataRootPath dataRoot,
+        IPermissionVariableSource? variables = null)
+    {
+        ArgumentNullException.ThrowIfNull(pluginsRoot);
+        ArgumentNullException.ThrowIfNull(dataRoot);
+        return CreateTable(pluginsRoot.PluginsRoot, dataRoot, variables);
+    }
 
     internal static VariableTable CreateTable(
         string pluginsRoot,
-        ApplicationPaths paths,
-        IPermissionVariableSource? variables = null) =>
-        CreateTable(
-            new PluginHostOptions(pluginsRoot, string.Empty, string.Empty),
-            paths,
-            variables ?? EmptyVariableSource.Instance);
-
-    private static VariableTable CreateTable(
-        PluginHostOptions options,
-        ApplicationPaths paths,
-        IPermissionVariableSource variables)
+        IDataRootPath dataRoot,
+        IPermissionVariableSource? variables = null)
     {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(paths);
-        ArgumentNullException.ThrowIfNull(variables);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginsRoot);
+        ArgumentNullException.ThrowIfNull(dataRoot);
         return new VariableTable(
-            variables,
+            variables ?? EmptyVariableSource.Instance,
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                ["dataDir"] = paths.DataRoot,
-                ["pluginsDir"] = options.PluginsRoot
+                ["dataDir"] = dataRoot.DataRoot,
+                ["pluginsDir"] = pluginsRoot
             });
     }
 

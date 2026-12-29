@@ -43,16 +43,16 @@ public sealed class DenoStartupTests
         using var area = TempArea.Create("embedded-runtime");
         var paths = ApplicationPaths.Resolve() with { CacheRoot = area.Path };
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        var first = new DenoModuleCache(paths);
+        var first = new DenoModuleCache(paths, paths, TestApplicationPaths.BundledAssets);
         var root = first.Root;
         var cold = clock.Elapsed;
         clock.Restart();
-        var next = new DenoModuleCache(paths);
+        var next = new DenoModuleCache(paths, paths, TestApplicationPaths.BundledAssets);
         Assert.Equal(root, next.Root);
         TestContext.Current.TestOutputHelper?.WriteLine($"Embedded sources cold {cold}, warm {clock.Elapsed}");
-        using var second = new DenoReplModule(next);
+        using var second = new DenoReplModule(next, paths);
         string path;
-        using (var repl = new DenoReplModule(first))
+        using (var repl = new DenoReplModule(first, paths))
         {
             path = repl.LockFile;
             Assert.NotEqual(path, second.LockFile);
@@ -66,9 +66,9 @@ public sealed class DenoStartupTests
     [Fact]
     public void WorkspaceImportsDoNotModifySharedModules()
     {
-        var left = new PluginHostModule();
-        var right = new PluginHostModule();
-        using var repl = new DenoReplModule();
+        var left = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
+        var right = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
+        using var repl = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         Assert.Equal(repl.ModuleDirectory, left.ModuleDirectory);
         left.WriteRootConfig([new("dep", "npm:one")]);
         var original = File.ReadAllText(left.ConfigFile);
@@ -120,7 +120,7 @@ public sealed class DenoStartupTests
     [Fact(Timeout = 10_000)]
     public async Task ConcurrentWarmupRequestsShareOneTask()
     {
-        using var modules = new DenoReplModule();
+        using var modules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var task = modules.StartWarmup(() => completion.Task);
         Assert.Same(task, modules.StartWarmup(() => throw new InvalidOperationException()));

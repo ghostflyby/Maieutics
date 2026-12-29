@@ -30,7 +30,7 @@ internal sealed class PluginInstallationManager(
     VariableTable? manifestVariables = null)
 {
     private readonly string _pluginsRoot = Path.GetFullPath(pluginsRoot);
-    private readonly string _lockFilePath = Path.GetFullPath(lockFilePath);
+    private readonly PluginLockStore _lockStore = new(lockFilePath, timeProvider);
     private readonly string _pluginApprovalsPath = Path.GetFullPath(pluginApprovalsPath);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly Func<string, string, string?, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> _runProcess =
@@ -341,7 +341,7 @@ internal sealed class PluginInstallationManager(
         var importPlan = PrepareImportRemoval(removed, isRegistry, pluginId, target);
         PluginApprovalStore? approvals = null;
         var priorApprovals = new List<(string Key, PluginApprovalRecord Record)>();
-        if (_lockFilePath.Length > 0)
+        if (_lockStore.Path.Length > 0)
         {
             approvals = PluginApprovalStore.Load(_pluginApprovalsPath, out var approvalError);
             if (!approvals.IsUsable)
@@ -417,145 +417,17 @@ internal sealed class PluginInstallationManager(
         return new PluginRemoveResult($"Removed plugin '{pluginId}' and revoked its approval.", true);
     }
 
-    private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan LockRetryInterval = TimeSpan.FromMilliseconds(25);
+    private ValueTask<IDisposable> AcquireWriteLockAsync(CancellationToken cancellationToken) =>
+        _lockStore.AcquireWriteLockAsync(cancellationToken);
 
-    private sealed class WriteLock(FileStream stream) : IDisposable
-    {
-        public void Dispose() => stream.Dispose();
-    }
+    private IDisposable AcquireWriteLock(CancellationToken cancellationToken = default) =>
+        _lockStore.AcquireWriteLock(cancellationToken);
 
-    private string LockFilePath => _lockFilePath + ".lock";
+    internal CompatibilityPluginLockFile LoadLockFile(bool strict = true) =>
+        _lockStore.Load(strict);
 
-    private static bool IsLockContention(Exception exception) =>
-        exception is IOException &&
-        (exception.HResult & 0xFFFF) is 11 or 32 or 35;
-
-    private static void EnsureLockDirectory(string lockPath)
-    {
-        var directory = Path.GetDirectoryName(lockPath);
-        if (string.IsNullOrEmpty(directory)) return;
-        try
-        {
-            Directory.CreateDirectory(directory);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new PluginInstallException(
-                $"The plugin write lock '{lockPath}' could not be prepared: {exception.Message}", exception);
-        }
-    }
-
-    private async ValueTask<WriteLock> AcquireWriteLockAsync(CancellationToken cancellationToken)
-    {
-        var lockPath = LockFilePath;
-        EnsureLockDirectory(lockPath);
-        var started = _timeProvider.GetTimestamp();
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                return new WriteLock(new FileStream(
-                    lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None,
-                    bufferSize: 1,
-                    FileOptions.None));
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                if (!IsLockContention(exception))
-                    throw new PluginInstallException(
-                        $"The plugin write lock '{lockPath}' could not be acquired: {exception.Message}",
-                        exception);
-                if (_timeProvider.GetElapsedTime(started) >= LockWaitTimeout)
-                    throw new PluginInstallException(
-                        $"Timed out waiting for the plugin write lock '{lockPath}'.");
-            }
-
-            await Task.Delay(LockRetryInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private WriteLock AcquireWriteLock(CancellationToken cancellationToken = default)
-    {
-        var lockPath = LockFilePath;
-        EnsureLockDirectory(lockPath);
-        var started = _timeProvider.GetTimestamp();
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                return new WriteLock(new FileStream(
-                    lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None,
-                    bufferSize: 1,
-                    FileOptions.None));
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                if (!IsLockContention(exception))
-                    throw new PluginInstallException(
-                        $"The plugin write lock '{lockPath}' could not be acquired: {exception.Message}",
-                        exception);
-                if (_timeProvider.GetElapsedTime(started) >= LockWaitTimeout)
-                    throw new PluginInstallException(
-                        $"Timed out waiting for the plugin write lock '{lockPath}'.");
-            }
-
-            Thread.Sleep(LockRetryInterval);
-        }
-    }
-
-    internal CompatibilityPluginLockFile LoadLockFile(bool strict = true)
-    {
-        if (!File.Exists(_lockFilePath))
-            return new CompatibilityPluginLockFile(1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
-        try
-        {
-            var file = CompatibilityJson.Deserialize(
-                File.ReadAllText(_lockFilePath),
-                CompatibilityJsonContext.Default.CompatibilityPluginLockFile);
-            if (file is { Version: 1, Plugins: not null })
-            {
-                return new CompatibilityPluginLockFile(
-                    1,
-                    new Dictionary<string, CompatibilityLockedPlugin>(file.Plugins, StringComparer.Ordinal));
-            }
-            if (strict)
-                throw new PluginInstallException(
-                    $"The plugin lockfile '{_lockFilePath}' has an unsupported format or version.");
-        }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-        {
-            if (strict)
-                throw new PluginInstallException(
-                    $"The plugin lockfile '{_lockFilePath}' could not be read: {exception.Message}");
-        }
-
-        return new CompatibilityPluginLockFile(1, new Dictionary<string, CompatibilityLockedPlugin>(StringComparer.Ordinal));
-    }
-
-    private void SaveLockFile(CompatibilityPluginLockFile lockFile)
-    {
-        var json = JsonSerializer.Serialize(
-            lockFile, CompatibilityJsonContext.Default.CompatibilityPluginLockFile);
-        try
-        {
-            WriteAtomicFile(_lockFilePath, json);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new PluginInstallException(
-                $"The plugin lockfile '{_lockFilePath}' could not be written: {exception.Message}",
-                exception);
-        }
-    }
+    private void SaveLockFile(CompatibilityPluginLockFile lockFile) =>
+        _lockStore.Save(lockFile);
 
     private static void WriteAtomicFile(string path, string content)
     {
@@ -1227,28 +1099,17 @@ internal static class PluginCli
             return 2;
         }
 
-        var pluginsRoot = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGINS_ROOT") is
-        { Length: > 0 } configuredPluginsRoot
-            ? Path.GetFullPath(configuredPluginsRoot)
-            : Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Maieutics",
-                "plugins");
-        var applicationPaths = ApplicationPaths.Resolve();
-        var approvalsPath = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGIN_APPROVALS") is
-        { Length: > 0 } configuredApprovals
-            ? Path.GetFullPath(configuredApprovals)
-            : applicationPaths.PluginApprovalsPath;
-        var lockPath = Path.Combine(applicationPaths.DataRoot, "plugins.lock.json");
-        var manifestVariables = PluginManifestVariables.CreateTable(pluginsRoot, applicationPaths);
+        var currentDirectory = Directory.GetCurrentDirectory();
+        ApplicationPaths applicationPaths;
         MaieuticsCompatibilityOptions compatibilityOptions;
+        VariableTable manifestVariables;
         try
         {
-            compatibilityOptions = MaieuticsCompatibilityConfiguration.Resolve(
+            (applicationPaths, compatibilityOptions, manifestVariables) = ResolveContext(
                 invocation.ConfigurationArguments,
                 AppContext.BaseDirectory,
-                Directory.GetCurrentDirectory(),
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+                currentDirectory,
+                Environment.ProcessPath);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or JsonException or FormatException or
@@ -1260,7 +1121,9 @@ internal static class PluginCli
         }
 
         var manager = new PluginInstallationManager(
-            pluginsRoot, lockPath, approvalsPath,
+            applicationPaths.PluginsRoot,
+            applicationPaths.PluginsLockPath,
+            applicationPaths.PluginApprovalsPath,
             compatibilityOptions: compatibilityOptions,
             manifestVariables: manifestVariables);
         try
@@ -1304,5 +1167,36 @@ internal static class PluginCli
             Console.Error.WriteLine(exception.Message);
             return 1;
         }
+    }
+
+    internal static (
+        ApplicationPaths Paths,
+        MaieuticsCompatibilityOptions CompatibilityOptions,
+        VariableTable ManifestVariables) ResolveContext(
+        IReadOnlyList<string> configurationArguments,
+        string applicationBaseDirectory,
+        string currentDirectory,
+        string? processPath,
+        IReadOnlyDictionary<string, string?>? environmentVariables = null)
+    {
+        Func<string, string?> getEnvironmentVariable = environmentVariables is null
+            ? Environment.GetEnvironmentVariable
+            : name => environmentVariables.TryGetValue(name, out var value) ? value : null;
+        var resolvedPaths = ApplicationPaths.ResolveDetailed(
+            configurationArguments,
+            getEnvironmentVariable,
+            currentDirectory,
+            processPath,
+            applicationBaseDirectory);
+        var (configuration, compatibilityOptions) = MaieuticsCompatibilityConfiguration.ResolveWithConfiguration(
+            configurationArguments,
+            applicationBaseDirectory,
+            currentDirectory,
+            resolvedPaths.Paths,
+            environmentVariables);
+        resolvedPaths = resolvedPaths.ApplyConfiguredDataRoot(configuration, currentDirectory);
+        var effectivePaths = resolvedPaths.Paths;
+        var manifestVariables = PluginManifestVariables.CreateTable(effectivePaths, effectivePaths);
+        return (effectivePaths, compatibilityOptions, manifestVariables);
     }
 }

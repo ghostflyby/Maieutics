@@ -28,7 +28,10 @@ internal enum FrontendRenderKind
 internal sealed class FrontendOutputRenderer(
     FrontendOptions frontend,
     DenoReplOptions deno,
-    ApplicationPaths paths,
+    ITempRootPath tempRoot,
+    IOutputRendererStagingRootPath stagingRoot,
+    IOutputRendererDenoCachePath denoCacheRoot,
+    IBundledAssets assets,
     PermissionPolicyAcquirer policies,
     ILogger<FrontendOutputRenderer> logger,
     FrontendArtifactRenderer? artifactRenderer = null) : IAsyncDisposable
@@ -39,7 +42,7 @@ internal sealed class FrontendOutputRenderer(
     private readonly SemaphoreSlim _startup = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly string _directory = Path.Combine(paths.OutputRendererStagingRoot, Guid.NewGuid().ToString("N"));
+    private readonly string _directory = Path.Combine(stagingRoot.OutputRendererStagingRoot, Guid.NewGuid().ToString("N"));
     private readonly HttpClient _http = new(new SocketsHttpHandler
     {
         UseProxy = false,
@@ -60,19 +63,21 @@ internal sealed class FrontendOutputRenderer(
     private static readonly int ProjectionRequestOverhead = JsonSerializer.SerializeToUtf8Bytes(
         new FrontendMarkdownProjectionRequest(1, Array.Empty<string>()),
         FrontendViewJsonContext.Default.FrontendMarkdownProjectionRequest).Length;
-    private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
+    private readonly Lazy<(string Version, string Css)> _styles = new(() =>
     {
-        using var stream = OpenResource("styles.css");
+        using var stream = OpenResource(assets, "styles.css");
         using var reader = new StreamReader(stream);
         var css = reader.ReadToEnd();
         return (Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(css))), css);
     });
 
-    internal static FrontendRenderStyles? GetStyles(string version) =>
-        version == Styles.Value.Version ? new FrontendRenderStyles(Styles.Value.Css) : null;
+    internal FrontendRenderStyles? GetStyles(string version) =>
+        version == _styles.Value.Version ? new FrontendRenderStyles(_styles.Value.Css) : null;
 
-    private static GZipStream OpenResource(string name) => new(
-        BundledAssets.OpenRead($"Deno/maieutics-output-renderer/{name}.gz")
+    private GZipStream OpenResource(string name) => OpenResource(assets, name);
+
+    private static GZipStream OpenResource(IBundledAssets assets, string name) => new(
+        assets.OpenRead($"Deno/maieutics-output-renderer/{name}.gz")
         ?? throw Unavailable(), CompressionMode.Decompress);
 
     internal int? ProcessId
@@ -275,7 +280,7 @@ internal sealed class FrontendOutputRenderer(
                  progressiveComponent.RenderCode is not { Length: <= 400_000 } ||
                  result.RenderedSource is null || !effectiveSource.StartsWith(result.RenderedSource, StringComparison.Ordinal)))
                 throw Unavailable();
-            var styles = Styles.Value;
+            var styles = _styles.Value;
             var scoped = component ? result.Css : string.Empty;
             return result with
             {
@@ -512,7 +517,9 @@ internal sealed class FrontendOutputRenderer(
         var generation = new Generation();
         try
         {
-            Directory.CreateDirectory(_directory);
+            ApplicationPaths.EnsureTempRoot(tempRoot);
+            ApplicationPaths.EnsureOwnerOnlyDirectory(stagingRoot.OutputRendererStagingRoot, "--temp-dir or MAIEUTICS_TEMP_DIR");
+            ApplicationPaths.EnsureOwnerOnlyDirectory(_directory, "--temp-dir or MAIEUTICS_TEMP_DIR");
             var entry = Path.Combine(_directory, "service.js");
             await using (var source = OpenResource("service.js"))
             await using (var target = File.Create(entry))
@@ -523,7 +530,7 @@ internal sealed class FrontendOutputRenderer(
                 ["MAIEUTICS_RENDERER_CALLBACK"] = $"http://127.0.0.1:{frontend.Port}/v1/render/ready",
                 ["MAIEUTICS_RENDERER_TOKEN"] = frontend.Token,
                 ["MAIEUTICS_RENDERER_NONCE"] = generation.Nonce,
-                ["DENO_DIR"] = Path.Combine(paths.CacheRoot, "output-renderer", "deno")
+                ["DENO_DIR"] = denoCacheRoot.OutputRendererDenoCacheRoot
             };
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("SYSTEMROOT") is { } systemRoot)
                 environment["SYSTEMROOT"] = systemRoot;

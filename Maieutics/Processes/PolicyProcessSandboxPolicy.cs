@@ -62,13 +62,15 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         ProcessSandboxHostOptions hostOptions,
         IMaieuticsRuntimeConfiguration configuration,
         SessionWorkspaceRouter workspaces,
-        PluginHostManager pluginHosts)
+        PluginHostManager pluginHosts,
+        ITempRootPath tempRoot)
     {
+        ArgumentNullException.ThrowIfNull(tempRoot);
         _configuration = configuration;
         _protectedPaths = hostOptions.ProtectedPaths.Select(Path.GetFullPath).ToArray();
         _optionalProtectedPaths = hostOptions.OptionalProtectedPaths;
         _locateSeatbelt = LocateSeatbelt;
-        _createTemporaryDirectory = static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName;
+        _createTemporaryDirectory = () => ApplicationPaths.CreateTempSubdirectory(tempRoot, "maieutics-spawn-");
 
         Workspace? ResolveWorkspace(AgentSessionId? sessionId, string? explicitRoot)
         {
@@ -99,13 +101,16 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         Func<IReadOnlyList<string>>? trustedProjectRoots = null,
         IReadOnlyList<string>? buildCachePaths = null,
         Func<string?>? workspaceRoot = null,
-        Func<SandboxRoots[]>? profiles = null)
+        Func<SandboxRoots[]>? profiles = null,
+        ITempRootPath? tempRoot = null)
     {
         _protectedPaths = protectedPaths?.Select(Path.GetFullPath).ToArray() ?? [];
         _optionalProtectedPaths = optionalProtectedPaths ?? [];
         _locateSeatbelt = locateSeatbelt ?? LocateSeatbelt;
-        _createTemporaryDirectory = createTemporaryDirectory ??
-            (static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName);
+        _createTemporaryDirectory = createTemporaryDirectory ?? (tempRoot is not null
+            ? () => ApplicationPaths.CreateTempSubdirectory(tempRoot, "maieutics-spawn-")
+            : () => throw new InvalidOperationException(
+                "PolicyProcessSandboxPolicy requires either createTemporaryDirectory or ITempRootPath."));
         _trustedProjectRoots = trustedProjectRoots is null ? null : (_, _) => trustedProjectRoots();
         _workspaceRoot = workspaceRoot is null ? null : (_, _) => workspaceRoot();
         _profiles = profiles is null ? null : (_, _) => profiles();

@@ -29,7 +29,7 @@ public sealed class PluginHostReplRegistrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
         try
@@ -63,7 +63,7 @@ public sealed class PluginHostReplRegistrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
         try
@@ -94,7 +94,7 @@ public sealed class PluginHostReplRegistrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         manager.RegisterReplPolicy("host-repl-session", EffectivePolicy.Default);
 
@@ -120,7 +120,7 @@ public sealed class PluginHostReplRegistrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker, FakeDenoExecutable.Path);
         try
         {
@@ -164,7 +164,7 @@ public sealed class PluginHostReplRegistrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker, FakeDenoExecutable.Path);
         try
         {
@@ -230,7 +230,7 @@ public sealed class PluginHostReplRegistrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
         var registry = new ReplControlSessionRegistry();
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
         try
@@ -266,7 +266,7 @@ public sealed class PluginHostReplRegistrationTests
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(Deadline);
-        await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        await using var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var options = new PluginHostProcessOptions(
             "deno",
             "/host.ts",
@@ -331,9 +331,9 @@ public sealed class PluginHostReplRegistrationTests
         return new PluginHostManager(
             Path.Combine(Path.GetTempPath(), $"mc-repl-reg-{Guid.NewGuid():N}"),
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(),
+            TestApplicationPaths.CreateControlSocketPath(),
             new DenoReplOptions { Executable = denoExecutable ?? "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,

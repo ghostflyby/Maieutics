@@ -28,6 +28,8 @@ internal sealed record FrontendDiscoveryFile(
 /// </summary>
 internal sealed class FrontendOptions
 {
+    private ITempRootPath? _discoveryTempRoot;
+
     /// <summary>Gets the discovery file path, or null when the frontend API is disabled.</summary>
     public string? DiscoveryFile { get; private init; }
 
@@ -47,8 +49,18 @@ internal sealed class FrontendOptions
     public static FrontendOptions Create(string? discoveryFile) => CreateCore(discoveryFile, false);
 
     /// <summary>Enables the browser listener, optionally also publishing discovery.</summary>
-    public static FrontendOptions CreateBrowser(string? discoveryFile) => CreateCore(discoveryFile ??
-        Path.Combine(Path.GetTempPath(), $"maieutics-web-{Environment.ProcessId}-{Guid.NewGuid():N}.json"), true);
+    public static FrontendOptions CreateBrowser(string? discoveryFile, ITempRootPath tempRoot)
+    {
+        ArgumentNullException.ThrowIfNull(tempRoot);
+        var generatedInTempRoot = string.IsNullOrWhiteSpace(discoveryFile);
+        var options = CreateCore(
+            generatedInTempRoot
+                ? Path.Combine(tempRoot.TempRoot, $"maieutics-web-{Environment.ProcessId}-{Guid.NewGuid():N}.json")
+                : discoveryFile,
+            true);
+        if (generatedInTempRoot) options._discoveryTempRoot = tempRoot;
+        return options;
+    }
 
     private static FrontendOptions CreateCore(string? discoveryFile, bool browser)
     {
@@ -79,8 +91,15 @@ internal sealed class FrontendOptions
             $"http://127.0.0.1:{Port}",
             Token,
             Environment.ProcessId);
-        var directory = Path.GetDirectoryName(DiscoveryFile);
-        if (directory is { Length: > 0 }) Directory.CreateDirectory(directory);
+        if (_discoveryTempRoot is not null)
+        {
+            ApplicationPaths.EnsureTempRoot(_discoveryTempRoot);
+        }
+        else
+        {
+            var directory = Path.GetDirectoryName(DiscoveryFile);
+            if (directory is { Length: > 0 }) Directory.CreateDirectory(directory);
+        }
         var json = JsonSerializer.Serialize(file, FrontendCoreJsonContext.Default.FrontendDiscoveryFile);
         var temporary = $"{DiscoveryFile}.tmp-{Environment.ProcessId}";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))

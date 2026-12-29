@@ -27,7 +27,7 @@ public sealed partial class DenoEmbeddedModulesTests
     [Fact]
     public void EveryRuntimePackageIsEmbedded()
     {
-        var names = BundledAssets.List("Deno/");
+        var names = TestApplicationPaths.BundledAssets.List("Deno/");
         Assert.DoesNotContain(names, name => name.Contains('\\'));
 
         foreach (var package in ExpectedPackages)
@@ -57,7 +57,7 @@ public sealed partial class DenoEmbeddedModulesTests
     [Fact(Timeout = 60_000)]
     public async Task EveryRelativeImportInTheMaterializedTreeResolves()
     {
-        var modules = new PluginHostModule();
+        var modules = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var missing = new List<string>();
 
         foreach (var file in Directory.EnumerateFiles(

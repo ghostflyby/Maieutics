@@ -51,7 +51,6 @@ public static partial class MaieuticsHost
             Environment.ProcessPath,
             AppContext.BaseDirectory);
         var applicationPaths = resolvedPaths.Paths;
-        var isCustomDataRoot = resolvedPaths.IsCustomDataRoot;
         var isCustomUserSkillsRoot = resolvedPaths.IsCustomUserSkillsRoot;
         var configurationFile = MaieuticsConfigurationFile.Resolve(
             args,
@@ -194,7 +193,7 @@ public static partial class MaieuticsHost
         // Allow maieutics.json to specify Maieutics:DataRoot when neither CLI nor env overrode it.
         resolvedPaths = resolvedPaths.ApplyConfiguredDataRoot(builder.Configuration, startupCurrentDirectory);
         applicationPaths = resolvedPaths.Paths;
-        isCustomDataRoot = resolvedPaths.IsCustomDataRoot;
+        var isCustomDataRoot = resolvedPaths.IsCustomDataRoot;
         var secretsOptions = new MaieuticsSecretsOptions();
         builder.Configuration
             .GetSection($"{MaieuticsOptions.SectionName}:Secrets")

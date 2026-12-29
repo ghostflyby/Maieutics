@@ -40,7 +40,7 @@ All roots below are captured once at startup; changing them requires a process r
 | **Persistent data root** | `--data-dir`, `--Maieutics:DataRoot` | `MAIEUTICS_DATA_DIR`, `Maieutics__DataRoot` | `IDataRootPath` | `~/Library/Application Support/Maieutics` | `$XDG_DATA_HOME/Maieutics` (fallback `~/.local/share/Maieutics`) | `%LOCALAPPDATA%\Maieutics` |
 | **Rebuildable cache root** | `--cache-dir`, `--Maieutics:CacheRoot` | `MAIEUTICS_CACHE_DIR`, `Maieutics__CacheRoot` | `ICacheRootPath` | `~/Library/Caches/Maieutics` | `$XDG_CACHE_HOME/Maieutics` (fallback `~/.cache/Maieutics`) | `%LOCALAPPDATA%\Maieutics\cache` |
 | **Runtime IPC root** | `--runtime-dir`, `--Maieutics:RuntimeRoot` | `MAIEUTICS_RUNTIME_DIR`, `Maieutics__RuntimeRoot` | `IRuntimeRootPath` | `$XDG_RUNTIME_DIR/Maieutics` (if rooted) else `<TempPath>/Maieutics-runtime-<user>` | `$XDG_RUNTIME_DIR/Maieutics` (if rooted) else `<TempPath>/Maieutics-runtime-<user>` | `null` (Windows uses named pipes) |
-| **Temporary staging root** | `--temp-dir`, `--Maieutics:TempRoot` | `MAIEUTICS_TEMP_DIR`, `Maieutics__TempRoot` | `ITempRootPath` | `<TempPath>/Maieutics` | `<TempPath>/Maieutics` | `%TEMP%\Maieutics` |
+| **Temporary staging root** | `--temp-dir`, `--Maieutics:TempRoot` | `MAIEUTICS_TEMP_DIR`, `Maieutics__TempRoot` | `ITempRootPath` | `<TempPath>/Maieutics-temp-<user>` | `<TempPath>/Maieutics-temp-<user>` | `%TEMP%\Maieutics` |
 | **External packaged assets** | `--share-dir`, `--Maieutics:ShareRoot` | `MAIEUTICS_SHARE_DIR`, `Maieutics__ShareRoot` | `IShareRootPath` | Auto-probed `share/maieutics` beside executable (`../share/maieutics`, `share/maieutics`, or base dir) | Auto-probed `share/maieutics` beside executable (`../share/maieutics`, `share/maieutics`, or base dir) | Auto-probed `share\maieutics` beside executable |
 | **Plugin approvals file** | `--plugin-approvals`, `--Maieutics:PluginApprovalsPath` | `MAIEUTICS_PLUGIN_APPROVALS`, `Maieutics__PluginApprovalsPath` | `IPluginApprovalsPath` | `<DataRoot>/plugin-approvals.json` | `<DataRoot>/plugin-approvals.json` | `<DataRoot>\plugin-approvals.json` |
 | **User skills root** | `--user-skills-dir`, `--Maieutics:Skills:UserRoot` | `MAIEUTICS_USER_SKILLS_DIR`, `Maieutics__Skills__UserRoot` | `IUserSkillsRootPath` | `~/.agents/skills` | `~/.agents/skills` | `%USERPROFILE%\.agents\skills` |
@@ -50,12 +50,16 @@ All roots below are captured once at startup; changing them requires a process r
 Notes:
 
 - `DataRoot` may also be supplied in `maieutics.json` (`Maieutics:DataRoot`) when neither CLI nor
-  environment overrides it.
+  environment overrides it; both `MaieuticsHost` and `maieutics plugin` CLI apply this setting
+  through the same `ApplicationPaths.ApplyConfiguredDataRoot` helper so they always share one data
+  root.
 - Non-rooted `XDG_*` values are ignored per the XDG Base Directory specification.
-- On Unix, `RuntimeRoot` is created with mode `0700` (owner-only). Socket filenames use a compact
-  `<prefix>-<8hex>.sock` form and `ApplicationPaths.CreateUnixSocketPath` rejects paths exceeding
-  the 103-byte UTF-8 `sun_path` budget with an actionable error pointing to `--runtime-dir` /
-  `MAIEUTICS_RUNTIME_DIR`.
+- On Unix, `RuntimeRoot` and `TempRoot` (as well as every private subdirectory created under
+  `TempRoot`) are created with owner-only `0700` permissions when absent. Existing directories are
+  never `chmod`ded; symbolic links and directories with group/other access bits (such as `/tmp`) are
+  rejected with an actionable error. Socket filenames use a compact `<prefix>-<8hex>.sock` form and
+  `ApplicationPaths.CreateUnixSocketPath` rejects paths exceeding the 103-byte UTF-8 `sun_path`
+  budget with an actionable error pointing to `--runtime-dir` / `MAIEUTICS_RUNTIME_DIR`.
 
 ## Storage Categories & Encapsulating Services
 

@@ -4,7 +4,7 @@ namespace Maieutics.Configuration;
 
 internal static class MaieuticsCompatibilityConfiguration
 {
-    internal static MaieuticsCompatibilityOptions Resolve(
+    internal static (IConfigurationRoot Configuration, MaieuticsCompatibilityOptions Options) ResolveWithConfiguration(
         IReadOnlyList<string> args,
         string applicationBaseDirectory,
         string currentDirectory,
@@ -23,8 +23,16 @@ internal static class MaieuticsCompatibilityConfiguration
             applicationBaseDirectory,
             currentDirectory,
             configRoot);
-        return BuildOptions(args, configurationFile, getEnvironmentVariable, rawEnvironment);
+        return BuildConfigurationAndOptions(args, configurationFile, getEnvironmentVariable, rawEnvironment);
     }
+
+    internal static MaieuticsCompatibilityOptions Resolve(
+        IReadOnlyList<string> args,
+        string applicationBaseDirectory,
+        string currentDirectory,
+        IConfigRootPath configRoot,
+        IReadOnlyDictionary<string, string?>? environmentVariables = null) =>
+        ResolveWithConfiguration(args, applicationBaseDirectory, currentDirectory, configRoot, environmentVariables).Options;
 
     internal static MaieuticsCompatibilityOptions Resolve(
         IReadOnlyList<string> args,
@@ -45,10 +53,10 @@ internal static class MaieuticsCompatibilityConfiguration
             applicationBaseDirectory,
             currentDirectory,
             applicationDataDirectory);
-        return BuildOptions(args, configurationFile, getEnvironmentVariable, rawEnvironment);
+        return BuildConfigurationAndOptions(args, configurationFile, getEnvironmentVariable, rawEnvironment).Options;
     }
 
-    private static MaieuticsCompatibilityOptions BuildOptions(
+    private static (IConfigurationRoot Configuration, MaieuticsCompatibilityOptions Options) BuildConfigurationAndOptions(
         IReadOnlyList<string> args,
         MaieuticsConfigurationFile configurationFile,
         Func<string, string?> getEnvironmentVariable,
@@ -78,6 +86,6 @@ internal static class MaieuticsCompatibilityConfiguration
         var options = new MaieuticsCompatibilityOptions();
         configuration.GetSection($"{MaieuticsOptions.SectionName}:Compatibility").Bind(options);
         options.Validate();
-        return options;
+        return (configuration, options);
     }
 }

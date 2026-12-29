@@ -516,7 +516,8 @@ internal sealed class FrontendOutputRenderer(
         var generation = new Generation();
         try
         {
-            Directory.CreateDirectory(_directory);
+            ApplicationPaths.EnsureOwnerOnlyDirectory(stagingRoot.OutputRendererStagingRoot, "--temp-dir or MAIEUTICS_TEMP_DIR");
+            ApplicationPaths.EnsureOwnerOnlyDirectory(_directory, "--temp-dir or MAIEUTICS_TEMP_DIR");
             var entry = Path.Combine(_directory, "service.js");
             await using (var source = OpenResource("service.js"))
             await using (var target = File.Create(entry))

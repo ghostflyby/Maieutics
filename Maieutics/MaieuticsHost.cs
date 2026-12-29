@@ -44,13 +44,15 @@ public static partial class MaieuticsHost
         }).ToArray();
         var environmentName = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? Environments.Production;
         var startupCurrentDirectory = Directory.GetCurrentDirectory();
-        var applicationPaths = ApplicationPaths.Resolve(
+        var resolvedPaths = ApplicationPaths.ResolveDetailed(
             args,
             Environment.GetEnvironmentVariable,
             startupCurrentDirectory,
             Environment.ProcessPath,
-            AppContext.BaseDirectory,
-            out var isCustomDataRoot);
+            AppContext.BaseDirectory);
+        var applicationPaths = resolvedPaths.Paths;
+        var isCustomDataRoot = resolvedPaths.IsCustomDataRoot;
+        var isCustomUserSkillsRoot = resolvedPaths.IsCustomUserSkillsRoot;
         var configurationFile = MaieuticsConfigurationFile.Resolve(
             args,
             Environment.GetEnvironmentVariable,
@@ -169,7 +171,11 @@ public static partial class MaieuticsHost
         // its own watchers, so the roots never join configuration-reload identity.
         var skillsOptions = new SkillsOptions();
         builder.Configuration.GetSection(SkillsOptions.SectionName).Bind(skillsOptions);
+        if (isCustomUserSkillsRoot)
+            skillsOptions.UserRoot = applicationPaths.UserSkillsRoot;
         skillsOptions.Validate();
+        if (!isCustomUserSkillsRoot && !string.IsNullOrWhiteSpace(skillsOptions.UserRoot))
+            applicationPaths = applicationPaths with { UserSkillsRoot = Path.GetFullPath(skillsOptions.UserRoot) };
         // The process-sandbox mode (ADR 0045) is startup-fixed: the registered seam and the
         // spawn tool's presence both follow it, and the REPL polyfill treats the tool's
         // absence as its per-call fallback signal.
@@ -181,16 +187,8 @@ public static partial class MaieuticsHost
         // Transcript persistence is startup only: the stores either exist for the process's
         // lifetime or the process is ephemeral, and a reload cannot add them.
         // Allow maieutics.json to specify Maieutics:DataRoot when neither CLI nor env overrode it.
-        if (!isCustomDataRoot &&
-            builder.Configuration["Maieutics:DataRoot"] is { } configuredDataRoot &&
-            !string.IsNullOrWhiteSpace(configuredDataRoot))
-        {
-            applicationPaths = applicationPaths with
-            {
-                DataRoot = Path.GetFullPath(configuredDataRoot, startupCurrentDirectory)
-            };
-            isCustomDataRoot = true;
-        }
+        applicationPaths = applicationPaths.ApplyConfiguredDataRoot(
+            builder.Configuration, startupCurrentDirectory, isCustomDataRoot);
         var secretsOptions = new MaieuticsSecretsOptions();
         builder.Configuration
             .GetSection($"{MaieuticsOptions.SectionName}:Secrets")

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Maieutics.Compatibility;
 using Maieutics.Plugins;
+using Maieutics.Skills;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Maieutics.Product.Tests;
@@ -357,6 +358,190 @@ public sealed class PluginStorageConfigurationTests
         var tooLongPaths = new ApplicationPaths(area.Path, area.Path, tooLongRuntime, area.Path);
         var error = Assert.Throws<InvalidOperationException>(() => ApplicationPaths.CreateUnixSocketPath(tooLongPaths, "c"));
         Assert.Contains("MAIEUTICS_RUNTIME_DIR", error.Message);
+    }
+
+    [Theory]
+    [InlineData(true, @"C:\Users\u\AppData\Local\Temp", "u",
+        "C:/Users/u/AppData/Local/Temp/Maieutics")]
+    [InlineData(false, "/tmp", "alice",
+        "/tmp/Maieutics-temp-alice")]
+    public void ResolvesThePlatformTempRoot(
+        bool isWindows,
+        string tempPath,
+        string userName,
+        string expected)
+    {
+        var root = ApplicationPaths.ResolveTempRoot(isWindows, tempPath, userName);
+        BeSamePath(root, expected);
+    }
+
+    [Fact]
+    public void CreateUnixSocketPathRejectsExistingUnsafeRuntimeDirectoryWithoutModifyingItsPermissions()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Unix directory modes and symlinks apply only on Unix platforms.");
+
+        var sharedDir = Path.Combine("/tmp", $"mc-sh-{Guid.NewGuid():N}"[..16]);
+        var linkPath = Path.Combine("/tmp", $"mc-lk-{Guid.NewGuid():N}"[..16]);
+        try
+        {
+            Directory.CreateDirectory(sharedDir);
+            if (!OperatingSystem.IsWindows())
+            {
+                const UnixFileMode sharedSticky =
+                    UnixFileMode.StickyBit |
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+                File.SetUnixFileMode(sharedDir, sharedSticky);
+
+                var sharedPaths = new ApplicationPaths(sharedDir, sharedDir, sharedDir, sharedDir);
+                var error = Assert.Throws<InvalidOperationException>(() =>
+                    ApplicationPaths.CreateUnixSocketPath(sharedPaths, "c"));
+                Assert.Contains("unsafe permissions", error.Message);
+                Assert.Equal(sharedSticky, File.GetUnixFileMode(sharedDir));
+
+                var privateTarget = Path.Combine("/tmp", $"mc-pt-{Guid.NewGuid():N}"[..16]);
+                try
+                {
+                    Directory.CreateDirectory(privateTarget,
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                    Directory.CreateSymbolicLink(linkPath, privateTarget);
+                    var linkPaths = new ApplicationPaths(sharedDir, sharedDir, linkPath, sharedDir);
+                    var linkError = Assert.Throws<InvalidOperationException>(() =>
+                        ApplicationPaths.CreateUnixSocketPath(linkPaths, "c"));
+                    Assert.Contains("symbolic link", linkError.Message);
+                }
+                finally
+                {
+                    TempArea.DeleteTree(privateTarget);
+                }
+            }
+        }
+        finally
+        {
+            if (new FileInfo(linkPath).LinkTarget is not null) File.Delete(linkPath);
+            TempArea.DeleteTree(sharedDir);
+        }
+    }
+
+    [Fact]
+    public void CreateTempSubdirectoryEnforcesOwnerOnlyPermissionsAndValidatesTempRoot()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Unix directory modes apply only on Unix platforms.");
+
+        using var area = TempArea.Create("temp-perms");
+        var tempRoot = Path.Combine(area.Path, "private-tmp");
+        var paths = new ApplicationPaths(area.Path, area.Path, null, tempRoot);
+        var created = ApplicationPaths.CreateTempSubdirectory(paths, "maieutics-spawn-");
+
+        Assert.True(Directory.Exists(created));
+        if (!OperatingSystem.IsWindows())
+        {
+            const UnixFileMode ownerOnly =
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Assert.Equal(ownerOnly, File.GetUnixFileMode(tempRoot));
+            Assert.Equal(ownerOnly, File.GetUnixFileMode(created));
+
+            var sharedTemp = Path.Combine(area.Path, "shared-tmp");
+            Directory.CreateDirectory(sharedTemp);
+            const UnixFileMode worldReadable =
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+            File.SetUnixFileMode(sharedTemp, worldReadable);
+
+            var sharedPaths = new ApplicationPaths(area.Path, area.Path, null, sharedTemp);
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                ApplicationPaths.CreateTempSubdirectory(sharedPaths, "maieutics-spawn-"));
+            Assert.Contains("unsafe permissions", error.Message);
+            Assert.Equal(worldReadable, File.GetUnixFileMode(sharedTemp));
+        }
+    }
+
+    [Fact]
+    public async Task HostBuilderNormalizesRelativeUserSkillsDirFromCliAndOverridesJson()
+    {
+        await using var area = TempArea.Create("relative-skills");
+        var root = area.Path;
+        var configDir = Path.Combine(root, "config");
+        var configPath = Path.Combine(configDir, "maieutics.json");
+        Directory.CreateDirectory(configDir);
+        var jsonSkillsRoot = Path.Combine(root, "from-json-skills");
+        await File.WriteAllTextAsync(
+            configPath,
+            JsonSerializer.Serialize(new { Maieutics = new { Skills = new { UserRoot = jsonSkillsRoot } } }),
+            TestContext.Current.CancellationToken);
+
+        var relativeSkills = Path.Combine(".", "relative-user-skills-test");
+        var expectedSkills = Path.GetFullPath(relativeSkills, Directory.GetCurrentDirectory());
+        var runDir = OperatingSystem.IsWindows()
+            ? Path.Combine(root, "run")
+            : Path.Combine("/tmp", $"mc-sk-{Guid.NewGuid():N}"[..16]);
+
+        string[] args =
+        [
+            "--config", configPath,
+            "--data-dir", Path.Combine(root, "data"),
+            "--runtime-dir", runDir,
+            "--temp-dir", Path.Combine(root, "tmp"),
+            "--user-skills-dir", relativeSkills,
+        ];
+
+        try
+        {
+            var builder = MaieuticsHost.CreateApplicationBuilder(args);
+            await using var app = builder.Build();
+            var userSkillsPath = app.Services.GetRequiredService<IUserSkillsRootPath>();
+            var skillsOptions = app.Services.GetRequiredService<SkillsOptions>();
+
+            Assert.NotNull(userSkillsPath.UserSkillsRoot);
+            BeSamePath(userSkillsPath.UserSkillsRoot, expectedSkills);
+            Assert.NotNull(skillsOptions.UserRoot);
+            BeSamePath(skillsOptions.UserRoot, expectedSkills);
+        }
+        finally
+        {
+            if (!OperatingSystem.IsWindows()) TempArea.DeleteTree(runDir);
+        }
+    }
+
+    [Fact]
+    public async Task PluginCliHonorsConfiguredDataRootFromMaieuticsJsonAndCliOverride()
+    {
+        await using var area = TempArea.Create("plugin-cli-dataroot");
+        var root = area.Path;
+        var configPath = Path.Combine(root, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configPath,
+            """{"Maieutics":{"DataRoot":"./json-data"}}""",
+            TestContext.Current.CancellationToken);
+
+        var expectedJsonData = Path.GetFullPath(Path.Combine(root, "json-data"));
+        var fromJson = PluginCli.ResolveContext(
+            ["--config", configPath],
+            AppContext.BaseDirectory,
+            root,
+            Environment.ProcessPath,
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
+
+        BeSamePath(fromJson.Paths.DataRoot, expectedJsonData);
+        BeSamePath(fromJson.Paths.PluginsLockPath, Path.Combine(expectedJsonData, "plugins.lock.json"));
+        BeSamePath(fromJson.Paths.PluginApprovalsPath, Path.Combine(expectedJsonData, "plugin-approvals.json"));
+        BeSamePath(fromJson.ManifestVariables.Expand("${var.dataDir}"), expectedJsonData);
+
+        var expectedCliData = Path.GetFullPath(Path.Combine(root, "cli-data"));
+        var fromCli = PluginCli.ResolveContext(
+            ["--config", configPath, "--data-dir", "./cli-data"],
+            AppContext.BaseDirectory,
+            root,
+            Environment.ProcessPath,
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
+
+        BeSamePath(fromCli.Paths.DataRoot, expectedCliData);
+        BeSamePath(fromCli.Paths.PluginsLockPath, Path.Combine(expectedCliData, "plugins.lock.json"));
+        BeSamePath(fromCli.ManifestVariables.Expand("${var.dataDir}"), expectedCliData);
     }
 
     [Fact]

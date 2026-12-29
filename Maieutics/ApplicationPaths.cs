@@ -1,7 +1,13 @@
 using System.Text;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Maieutics;
+
+internal sealed record ResolvedApplicationPaths(
+    ApplicationPaths Paths,
+    bool IsCustomDataRoot,
+    bool IsCustomUserSkillsRoot);
 
 internal interface IConfigRootPath { string ConfigRoot { get; } }
 internal interface IPluginsRootPath { string PluginsRoot { get; } }
@@ -187,16 +193,16 @@ internal sealed record ApplicationPaths(
     }
 
     /// <summary>Creates a unique socket path inside <paramref name="runtimeRoot" />, creating
-    /// the directory (owner-only 0700 on Unix) and verifying the OS Unix socket path budget.</summary>
+    /// the directory with owner-only 0700 permissions when absent, rejecting symlinks or unsafe
+    /// permissions on existing directories without modifying them, and verifying the OS Unix
+    /// socket path budget.</summary>
     internal static string CreateUnixSocketPath(IRuntimeRootPath runtimeRoot, string prefix)
     {
         ArgumentNullException.ThrowIfNull(runtimeRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
         var root = runtimeRoot.RuntimeRoot
             ?? throw new InvalidOperationException("RuntimeRoot is unavailable on this platform.");
-        Directory.CreateDirectory(root);
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        EnsureOwnerOnlyDirectory(root, "--runtime-dir or MAIEUTICS_RUNTIME_DIR");
         var socketPath = Path.Combine(root, $"{prefix}-{Guid.NewGuid():N}"[..(prefix.Length + 9)] + ".sock");
         const int unixSocketPathLimit = 103;
         if (Encoding.UTF8.GetByteCount(socketPath) > unixSocketPathLimit)
@@ -205,15 +211,86 @@ internal sealed record ApplicationPaths(
         return socketPath;
     }
 
-    /// <summary>Creates a unique subdirectory under <paramref name="tempRoot" />.</summary>
+    /// <summary>Ensures <paramref name="tempRoot" /> exists as a private owner-only (0700 on
+    /// Unix) non-symlink directory without mutating permissions of existing directories.</summary>
+    internal static string EnsureTempRoot(ITempRootPath tempRoot)
+    {
+        ArgumentNullException.ThrowIfNull(tempRoot);
+        EnsureOwnerOnlyDirectory(tempRoot.TempRoot, "--temp-dir or MAIEUTICS_TEMP_DIR");
+        return tempRoot.TempRoot;
+    }
+
+    /// <summary>Creates a unique private subdirectory (0700 on Unix) under
+    /// <paramref name="tempRoot" />.</summary>
     internal static string CreateTempSubdirectory(ITempRootPath tempRoot, string prefix)
     {
         ArgumentNullException.ThrowIfNull(tempRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
-        Directory.CreateDirectory(tempRoot.TempRoot);
-        var path = Path.Combine(tempRoot.TempRoot, $"{prefix}{Guid.NewGuid():N}");
-        Directory.CreateDirectory(path);
+        var root = EnsureTempRoot(tempRoot);
+        var path = Path.Combine(root, $"{prefix}{Guid.NewGuid():N}");
+        EnsureOwnerOnlyDirectory(path, "--temp-dir or MAIEUTICS_TEMP_DIR");
         return path;
+    }
+
+    internal static void EnsureOwnerOnlyDirectory(string directoryPath, string settingHint)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directoryPath);
+            return;
+        }
+
+        const UnixFileMode ownerOnlyMode =
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        const UnixFileMode nonOwnerAccessMask =
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+        var info = new DirectoryInfo(directoryPath);
+        if (info.LinkTarget is not null)
+        {
+            throw new InvalidOperationException(
+                $"Directory '{directoryPath}' must not be a symbolic link; set {settingHint} to a private owner-only (0700) directory.");
+        }
+
+        if (!info.Exists)
+        {
+            Directory.CreateDirectory(directoryPath, ownerOnlyMode);
+            info.Refresh();
+            if (info.LinkTarget is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Directory '{directoryPath}' must not be a symbolic link; set {settingHint} to a private owner-only (0700) directory.");
+            }
+        }
+
+        var mode = File.GetUnixFileMode(directoryPath);
+        if ((mode & nonOwnerAccessMask) != 0 || (mode & ownerOnlyMode) != ownerOnlyMode)
+        {
+            var octal = Convert.ToString((int)mode, 8).PadLeft(4, '0');
+            throw new InvalidOperationException(
+                $"Directory '{directoryPath}' has unsafe permissions ({octal}); set {settingHint} to a private owner-only (0700) directory.");
+        }
+    }
+
+    /// <summary>Applies <c>Maieutics:DataRoot</c> from loaded configuration when neither CLI nor
+    /// environment overrode <see cref="DataRoot" />. Shared by all composition roots so host and
+    /// CLI commands always target the same data root.</summary>
+    internal ApplicationPaths ApplyConfiguredDataRoot(
+        IConfiguration configuration,
+        string currentDirectory,
+        bool isCustomDataRoot)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
+
+        if (isCustomDataRoot) return this;
+        var configuredDataRoot = configuration["Maieutics:DataRoot"];
+        if (string.IsNullOrWhiteSpace(configuredDataRoot)) return this;
+        return this with
+        {
+            DataRoot = NormalizePath(configuredDataRoot, currentDirectory)
+        };
     }
 
     public static ApplicationPaths Resolve() =>
@@ -224,13 +301,12 @@ internal sealed record ApplicationPaths(
             Environment.ProcessPath,
             AppContext.BaseDirectory);
 
-    internal static ApplicationPaths Resolve(
+    internal static ResolvedApplicationPaths ResolveDetailed(
         IReadOnlyList<string> args,
         Func<string, string?> getEnvironmentVariable,
         string currentDirectory,
         string? processPath,
-        string? baseDirectory,
-        out bool isCustomDataRoot)
+        string? baseDirectory)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
@@ -244,6 +320,7 @@ internal sealed record ApplicationPaths(
         var applicationData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var tempPath = Path.GetTempPath();
+        var userName = Environment.UserName;
 
         var defaultConfigRoot = ResolveConfigRoot(
             isWindows, isMacOS, applicationData, getEnvironmentVariable("XDG_CONFIG_HOME"), userProfile);
@@ -252,8 +329,8 @@ internal sealed record ApplicationPaths(
         var defaultCacheRoot = ResolveCacheRoot(
             isWindows, isMacOS, localApplicationData, getEnvironmentVariable("XDG_CACHE_HOME"), userProfile);
         var defaultRuntimeRoot = ResolveRuntimeRoot(
-            isWindows, getEnvironmentVariable("XDG_RUNTIME_DIR"), tempPath, Environment.UserName);
-        var defaultTempRoot = Path.Combine(tempPath, "Maieutics");
+            isWindows, getEnvironmentVariable("XDG_RUNTIME_DIR"), tempPath, userName);
+        var defaultTempRoot = ResolveTempRoot(isWindows, tempPath, userName);
         var defaultUserSkillsRoot = string.IsNullOrWhiteSpace(userProfile)
             ? null
             : Path.Combine(userProfile, ".agents", "skills");
@@ -268,7 +345,7 @@ internal sealed record ApplicationPaths(
             ["--data-dir", "--Maieutics:DataRoot"],
             ["MAIEUTICS_DATA_DIR", "Maieutics__DataRoot"]);
         var dataRoot = dataRootOverride ?? defaultDataRoot;
-        isCustomDataRoot = dataRootOverride is not null;
+        var isCustomDataRoot = dataRootOverride is not null;
         var cacheRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--cache-dir", "--Maieutics:CacheRoot"],
             ["MAIEUTICS_CACHE_DIR", "Maieutics__CacheRoot"]) ?? defaultCacheRoot;
@@ -290,11 +367,13 @@ internal sealed record ApplicationPaths(
         var logDirectory = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--log-dir", "--Maieutics:LogDirectory"],
             ["MAIEUTICS_LOG_DIR", "Maieutics__LogDirectory"]);
-        var userSkillsRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+        var userSkillsOverride = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--user-skills-dir", "--Maieutics:Skills:UserRoot"],
-            ["MAIEUTICS_USER_SKILLS_DIR", "Maieutics__Skills__UserRoot"]) ?? defaultUserSkillsRoot;
+            ["MAIEUTICS_USER_SKILLS_DIR", "Maieutics__Skills__UserRoot"]);
+        var userSkillsRoot = userSkillsOverride ?? defaultUserSkillsRoot;
+        var isCustomUserSkillsRoot = userSkillsOverride is not null;
 
-        return new ApplicationPaths(
+        var paths = new ApplicationPaths(
             DataRoot: dataRoot,
             CacheRoot: cacheRoot,
             RuntimeRoot: runtimeRoot,
@@ -305,6 +384,20 @@ internal sealed record ApplicationPaths(
             ShareRoot: shareRoot,
             LogDirectory: logDirectory,
             UserSkillsRoot: userSkillsRoot);
+        return new ResolvedApplicationPaths(paths, isCustomDataRoot, isCustomUserSkillsRoot);
+    }
+
+    internal static ApplicationPaths Resolve(
+        IReadOnlyList<string> args,
+        Func<string, string?> getEnvironmentVariable,
+        string currentDirectory,
+        string? processPath,
+        string? baseDirectory,
+        out bool isCustomDataRoot)
+    {
+        var resolved = ResolveDetailed(args, getEnvironmentVariable, currentDirectory, processPath, baseDirectory);
+        isCustomDataRoot = resolved.IsCustomDataRoot;
+        return resolved.Paths;
     }
 
     internal static ApplicationPaths Resolve(
@@ -466,6 +559,18 @@ internal sealed record ApplicationPaths(
         }
 
         return Path.Combine(tempPath, $"Maieutics-runtime-{userName}");
+    }
+
+    /// <summary>Windows uses the per-user temporary directory directly; Unix isolates the default
+    /// temporary root per OS user so multi-user hosts sharing <c>/tmp</c> never collide.</summary>
+    internal static string ResolveTempRoot(
+        bool isWindows,
+        string tempPath,
+        string userName)
+    {
+        return isWindows
+            ? Path.Combine(tempPath, "Maieutics")
+            : Path.Combine(tempPath, $"Maieutics-temp-{userName}");
     }
 
     // The platform is spelled macOS.

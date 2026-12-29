@@ -1100,21 +1100,16 @@ internal static class PluginCli
         }
 
         var currentDirectory = Directory.GetCurrentDirectory();
-        var applicationPaths = ApplicationPaths.Resolve(
-            invocation.ConfigurationArguments,
-            Environment.GetEnvironmentVariable,
-            currentDirectory,
-            Environment.ProcessPath,
-            AppContext.BaseDirectory);
-        var manifestVariables = PluginManifestVariables.CreateTable(applicationPaths, applicationPaths);
+        ApplicationPaths applicationPaths;
         MaieuticsCompatibilityOptions compatibilityOptions;
+        VariableTable manifestVariables;
         try
         {
-            compatibilityOptions = MaieuticsCompatibilityConfiguration.Resolve(
+            (applicationPaths, compatibilityOptions, manifestVariables) = ResolveContext(
                 invocation.ConfigurationArguments,
                 AppContext.BaseDirectory,
                 currentDirectory,
-                applicationPaths);
+                Environment.ProcessPath);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or JsonException or FormatException or
@@ -1172,5 +1167,36 @@ internal static class PluginCli
             Console.Error.WriteLine(exception.Message);
             return 1;
         }
+    }
+
+    internal static (
+        ApplicationPaths Paths,
+        MaieuticsCompatibilityOptions CompatibilityOptions,
+        VariableTable ManifestVariables) ResolveContext(
+        IReadOnlyList<string> configurationArguments,
+        string applicationBaseDirectory,
+        string currentDirectory,
+        string? processPath,
+        IReadOnlyDictionary<string, string?>? environmentVariables = null)
+    {
+        Func<string, string?> getEnvironmentVariable = environmentVariables is null
+            ? Environment.GetEnvironmentVariable
+            : name => environmentVariables.TryGetValue(name, out var value) ? value : null;
+        var resolvedPaths = ApplicationPaths.ResolveDetailed(
+            configurationArguments,
+            getEnvironmentVariable,
+            currentDirectory,
+            processPath,
+            applicationBaseDirectory);
+        var (configuration, compatibilityOptions) = MaieuticsCompatibilityConfiguration.ResolveWithConfiguration(
+            configurationArguments,
+            applicationBaseDirectory,
+            currentDirectory,
+            resolvedPaths.Paths,
+            environmentVariables);
+        var effectivePaths = resolvedPaths.Paths.ApplyConfiguredDataRoot(
+            configuration, currentDirectory, resolvedPaths.IsCustomDataRoot);
+        var manifestVariables = PluginManifestVariables.CreateTable(effectivePaths, effectivePaths);
+        return (effectivePaths, compatibilityOptions, manifestVariables);
     }
 }

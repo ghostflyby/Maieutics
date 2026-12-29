@@ -2632,10 +2632,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     {
         var config = BuildConfig(plugins);
         var json = JsonSerializer.Serialize(config, PluginHostJsonContext.Default.PluginHostConfigFile);
-        var tempDirectory = _tempRoot?.TempRoot ?? Path.Combine(_pluginDataRoot, ".host-config");
-        Directory.CreateDirectory(tempDirectory);
+        var tempDirectory = _tempRoot is not null
+            ? ApplicationPaths.EnsureTempRoot(_tempRoot)
+            : Directory.CreateDirectory(Path.Combine(_pluginDataRoot, ".host-config")).FullName;
         var path = Path.Combine(tempDirectory, $"mc-plugins-{Guid.NewGuid():N}.json");
-        File.WriteAllText(path, json);
+        using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(stream.SafeFileHandle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            stream.Write(System.Text.Encoding.UTF8.GetBytes(json));
+        }
+
         return path;
     }
 

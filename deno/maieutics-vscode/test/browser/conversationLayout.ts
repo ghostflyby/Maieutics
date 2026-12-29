@@ -240,8 +240,8 @@ async function assertOutputElementStyling(
   const host = doc.createElement("div");
   const root = host.attachShadow({ mode: "open" });
   const authored = doc.createElement("style");
-  authored.textContent =
-    ".authored-btn { background-color: rgb(12, 34, 56); color: rgb(250, 250, 250); }" +
+  authored.textContent = ".maieutics-output.vp-doc { font-size: 16px; line-height: 1.75; }" +
+    " .authored-btn { background-color: rgb(12, 34, 56); color: rgb(250, 250, 250); }" +
     " .title { font-size: 42px; }" +
     " code[data-v-test] { padding: 0; background-color: rgb(1, 2, 3); }" +
     " a.custom-link { color: rgb(200, 10, 20); }" +
@@ -314,6 +314,11 @@ async function assertOutputElementStyling(
       viewport.getComputedStyle(custom).backgroundColor,
       "rgb(12, 34, 56)",
       "Authored component button styles must override layered output defaults",
+    );
+    assertEquals(
+      viewport.getComputedStyle(wrapper).fontSize,
+      "13px",
+      "VitePress document root must follow host body font size even against unlayered SSR CSS",
     );
     assertEquals(
       viewport.getComputedStyle(customHeading).fontSize,

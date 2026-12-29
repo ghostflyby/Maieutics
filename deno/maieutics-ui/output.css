@@ -311,8 +311,7 @@
 }
 
 @layer maieutics-output-ssr {
-  :host,
-  :host .maieutics-output.vp-doc {
+  :host {
     display: block;
     font-family: var(--mui-font-family);
     font-size: var(--mui-body-font-size);
@@ -441,4 +440,15 @@
   :host :where([hidden]:not([hidden="until-found"])) {
     display: none;
   }
+}
+
+/* Keep the VitePress document root aligned with host body metrics even against unlayered SSR CSS. */
+:host .maieutics-output.vp-doc {
+  display: block;
+  font-family: var(--mui-font-family);
+  font-size: var(--mui-body-font-size);
+  line-height: var(--mui-body-line-height);
+  color: var(--mui-text);
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
 }

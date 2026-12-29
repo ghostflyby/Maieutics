@@ -75,7 +75,12 @@ const hasAnyItems = computed(() => props.groups.some((group) => group.items.leng
       <slot name="empty" />
     </div>
     <p v-else-if="emptyText && !hasAnyItems" class="mui-session-empty">{{ emptyText }}</p>
-    <template v-for="group in groups" :key="group.key">
+    <template v-for="(group, groupIndex) in groups" :key="group.key">
+      <div
+        v-if="!group.label && groupIndex > 0 && groups[groupIndex - 1]?.label"
+        class="mui-session-group-separator"
+        role="separator"
+      />
       <button
         v-if="group.label && group.collapsible"
         type="button"
@@ -86,8 +91,12 @@ const hasAnyItems = computed(() => props.groups.some((group) => group.items.leng
         @click="toggle(group)"
       >
         <UiIcon :name="isExpanded(group) ? 'chevronDown' : 'chevronRight'" :size="12" />
-        <UiIcon name="folder" :size="13" />
+        <UiIcon v-if="group.icon" :name="group.icon" :size="13" />
         <span class="mui-session-group-name">{{ group.label }}</span>
+        <span
+          v-if="group.description"
+          class="mui-session-group-description"
+        >{{ group.description }}</span>
         <span v-if="group.count !== undefined"
           class="mui-session-group-count">{{ group.count }}</span>
       </button>
@@ -102,6 +111,8 @@ const hasAnyItems = computed(() => props.groups.some((group) => group.items.leng
           :data-active="item.active ? 'true' : undefined"
           :data-archived="item.archived ? 'true' : undefined"
           :data-pinned="item.pinned ? 'true' : undefined"
+          :data-grouped="group.label ? 'true' : undefined"
+          :data-depth="item.depth && item.depth > 0 ? String(Math.min(item.depth, 3)) : undefined"
           :data-vscode-context="item.context"
         >
           <button

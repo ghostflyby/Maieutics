@@ -4,6 +4,7 @@ import {
   type ActionMenuItem,
   type ConversationLocalizer,
   formatConversationMessage,
+  type IconName,
   SessionExplorer,
   type SessionExplorerGroup,
   type SessionExplorerItem,
@@ -11,8 +12,15 @@ import {
   UiButton,
 } from "../../maieutics-ui/mod.ts";
 import messages from "../locales/en.json" with { type: "json" };
-import { orderWithLineage } from "../sessionGroups.ts";
-import type { SessionsSnapshot, SessionsStatus } from "../sessionsProtocol.ts";
+import { lineageDepths, orderWithLineage } from "../sessionGroups.ts";
+import type {
+  SessionsGroupBy,
+  SessionsGroupBySetting,
+  SessionsSnapshot,
+  SessionsSnapshotGroup,
+  SessionsSortBy,
+  SessionsStatus,
+} from "../sessionsProtocol.ts";
 import SidebarSelector from "./SidebarSelector.vue";
 
 const props = defineProps<{
@@ -25,6 +33,8 @@ const props = defineProps<{
   onSelect: (id: string, stored: boolean) => void;
   onSetScope: (scope: string) => void;
   onSetStatus: (status: SessionsStatus) => void;
+  onSetGroupBy?: (groupBy: SessionsGroupBySetting) => void;
+  onSetSortBy?: (sortBy: SessionsSortBy) => void;
   onClearFilters: () => void;
   onRefresh: () => void;
   onOpenTasks: () => void;
@@ -88,6 +98,81 @@ const statusLabel = computed(() => {
   if (props.state.status === "archived") return localize(messages.sidebarArchived);
   return localize(messages.sidebarStatusAll);
 });
+const groupBySetting = computed<SessionsGroupBySetting>(
+  () => props.state.groupBySetting ?? props.state.groupBy,
+);
+const groupByName = (mode: SessionsGroupBy): string => {
+  if (mode === "time") return localize(messages.sidebarGroupTime);
+  if (mode === "workspace") return localize(messages.sidebarGroupWorkspace);
+  return localize(messages.sidebarGroupNone);
+};
+const autoGroupBy = computed<SessionsGroupBy | undefined>(() =>
+  props.state.autoGroupBy ?? (groupBySetting.value === "auto" ? props.state.groupBy : undefined)
+);
+const groupByOptions = computed(() => [
+  {
+    id: "auto",
+    label: localize(messages.sidebarGroupAuto),
+    ...(autoGroupBy.value !== undefined ? { description: groupByName(autoGroupBy.value) } : {}),
+  },
+  { id: "time", label: localize(messages.sidebarGroupTime) },
+  { id: "workspace", label: localize(messages.sidebarGroupWorkspace) },
+  { id: "none", label: localize(messages.sidebarGroupNone) },
+]);
+const groupByLabel = computed(() =>
+  localize(messages.sidebarGroupSummary, groupByName(props.state.groupBy))
+);
+const groupByTooltip = computed(() =>
+  groupBySetting.value === "auto"
+    ? `${localize(messages.sidebarGroupBy)}: ${localize(messages.sidebarGroupAuto)} · ${
+      groupByName(props.state.groupBy)
+    }`
+    : `${localize(messages.sidebarGroupBy)}: ${groupByName(props.state.groupBy)}`
+);
+const sortByOptions = computed(() => [
+  { id: "lastActivity", label: localize(messages.sidebarSortLastActivity) },
+  ...(props.state.creationTimeAvailable
+    ? [{ id: "createdAt", label: localize(messages.sidebarSortCreatedAt) }]
+    : []),
+]);
+const sortByLabel = computed(() =>
+  localize(
+    messages.sidebarSortSummary,
+    props.state.sortBy === "createdAt"
+      ? localize(messages.sidebarSortCreatedAt)
+      : localize(messages.sidebarSortLastActivity),
+  )
+);
+const showOrganizer = computed(() =>
+  props.onSetGroupBy !== undefined ||
+  (props.onSetSortBy !== undefined && props.state.creationTimeAvailable)
+);
+const handleSetGroupBy = (value: string) => {
+  if (value === "auto" || value === "time" || value === "workspace" || value === "none") {
+    props.onSetGroupBy?.(value);
+  }
+};
+const handleSetSortBy = (value: string) => {
+  if (value === "lastActivity" || value === "createdAt") {
+    props.onSetSortBy?.(value);
+  }
+};
+const groupIcon = (group: SessionsSnapshotGroup): IconName | undefined => {
+  const kind = group.kind ?? (
+    group.key === "pinned"
+      ? "pinned"
+      : group.key === "workspace:__unassigned__"
+      ? "unassigned"
+      : group.key.startsWith("workspace:")
+      ? "workspace"
+      : group.key.startsWith("time:")
+      ? "time"
+      : "all"
+  );
+  if (kind === "pinned") return "pin";
+  if (kind === "workspace") return "folder";
+  return undefined;
+};
 const filtersActive = computed(() =>
   needle.value.length > 0 || props.state.status !== "active" || props.state.scope !== "all"
 );
@@ -116,14 +201,16 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       );
     if (matchingItems.length === 0) return [];
     const byId = new Map(matchingItems.map((item) => [item.id, item]));
-    const ordered = orderWithLineage(
+    const orderedRows = orderWithLineage(
       matchingItems.map((item) => ({
         ...item,
         turns: 0,
         lastActivityAt: item.sortKey ?? "",
       })),
       props.state.sortBy,
-    ).flatMap((entry) => {
+    );
+    const depths = lineageDepths(orderedRows);
+    const ordered = orderedRows.flatMap((entry) => {
       const item = byId.get(entry.id);
       return item ? [item] : [];
     });
@@ -135,6 +222,7 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       active: item.active,
       busy: item.busy,
       branch: item.branch,
+      depth: depths.get(item.id) ?? 0,
       pinned: item.pinned,
       archived: item.archived,
       workspaceId: item.workspaceId,
@@ -147,6 +235,8 @@ const groups = computed<SessionExplorerGroup[]>(() => {
     return [{
       key: group.key,
       label: group.label,
+      description: group.description,
+      icon: groupIcon(group),
       tooltip: group.tooltip,
       count: items.length,
       collapsible: group.label.length > 0,
@@ -203,6 +293,29 @@ const handleSelect = (item: SessionExplorerItem) => {
           :options="statusOptions"
           icon="archive"
           @select="onSetStatus"
+        />
+      </div>
+      <div v-if="showOrganizer" class="vscode-sidebar-organizer">
+        <SidebarSelector
+          v-if="onSetGroupBy"
+          :label="localize(messages.sidebarGroupBy)"
+          :value="groupBySetting"
+          :value-label="groupByLabel"
+          :tooltip="groupByTooltip"
+          :options="groupByOptions"
+          icon="layers"
+          trigger-class="vscode-organizer-trigger"
+          @select="handleSetGroupBy"
+        />
+        <SidebarSelector
+          v-if="onSetSortBy && state.creationTimeAvailable"
+          :label="localize(messages.sidebarSortBy)"
+          :value="state.sortBy"
+          :value-label="sortByLabel"
+          :options="sortByOptions"
+          icon="arrowDown"
+          trigger-class="vscode-organizer-trigger"
+          @select="handleSetSortBy"
         />
       </div>
       <div v-if="state.error && groups.length > 0" class="vscode-sidebar-alert" role="alert">

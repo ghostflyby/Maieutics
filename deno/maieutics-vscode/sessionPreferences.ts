@@ -1,5 +1,8 @@
 import {
+  isSessionsGroupBySetting,
   isSessionsScopeId,
+  isSessionsSortBy,
+  isSessionsStatus,
   type SessionsGroupBySetting,
   type SessionsSortBy,
   type SessionsStatus,
@@ -31,26 +34,6 @@ export interface SessionPreferenceLegacy {
   includeArchived?: boolean;
 }
 
-const groupBySettings = new Set<SessionsGroupBySetting>([
-  "auto",
-  "time",
-  "workspace",
-  "none",
-]);
-const sortBySettings = new Set<SessionsSortBy>(["lastActivity", "createdAt"]);
-
-function isGroupBySetting(value: unknown): value is SessionsGroupBySetting {
-  return typeof value === "string" && groupBySettings.has(value as SessionsGroupBySetting);
-}
-
-function isSortBy(value: unknown): value is SessionsSortBy {
-  return typeof value === "string" && sortBySettings.has(value as SessionsSortBy);
-}
-
-function isStatus(value: unknown): value is SessionsStatus {
-  return value === "active" || value === "archived" || value === "all";
-}
-
 /** Resolves explicit workspace choices ahead of legacy state and VS Code defaults. */
 export function resolveSessionPreferences(
   defaults: SessionPreferenceDefaults,
@@ -64,21 +47,21 @@ export function resolveSessionPreferences(
     : isSessionsScopeId(defaults.scope)
     ? defaults.scope
     : "current";
-  const status: SessionsStatus = isStatus(stored.status)
+  const status: SessionsStatus = isSessionsStatus(stored.status)
     ? stored.status
     : legacy.includeArchived !== undefined
     ? (legacy.includeArchived ? "all" : "active")
-    : isStatus(defaults.status)
+    : isSessionsStatus(defaults.status)
     ? defaults.status
     : "active";
-  const groupBy = isGroupBySetting(stored.groupBy)
+  const groupBy = isSessionsGroupBySetting(stored.groupBy)
     ? stored.groupBy
-    : isGroupBySetting(defaults.groupBy)
+    : isSessionsGroupBySetting(defaults.groupBy)
     ? defaults.groupBy
     : "auto";
-  const sortBy = isSortBy(stored.sortBy)
+  const sortBy = isSessionsSortBy(stored.sortBy)
     ? stored.sortBy
-    : isSortBy(defaults.sortBy)
+    : isSessionsSortBy(defaults.sortBy)
     ? defaults.sortBy
     : "lastActivity";
   return { scope, status, groupBy, sortBy };

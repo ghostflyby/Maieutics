@@ -27,7 +27,15 @@ import { SessionSynchronizer } from "./sessionSync.ts";
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
 import { resolveSessionPreferences } from "./sessionPreferences.ts";
-import { isSessionsScopeId, isSessionsStatus, type SessionsStatus } from "./sessionsProtocol.ts";
+import {
+  isSessionsGroupBySetting,
+  isSessionsScopeId,
+  isSessionsSortBy,
+  isSessionsStatus,
+  type SessionsGroupBySetting,
+  type SessionsSortBy,
+  type SessionsStatus,
+} from "./sessionsProtocol.ts";
 import { editorWorkspaceAssociation, type WorkspaceAssociation } from "./workspaceIdentity.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
 import { type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
@@ -313,6 +321,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("maieutics.setSessionStatus", (status: SessionsStatus) => {
       if (!isSessionsStatus(status)) return;
       applySessionChoice(StatusStateKey, status);
+    }),
+    vscode.commands.registerCommand(
+      "maieutics.setSessionGroupBy",
+      (groupBy: SessionsGroupBySetting) => {
+        if (!isSessionsGroupBySetting(groupBy)) return;
+        applySessionChoice(GroupByStateKey, groupBy);
+      },
+    ),
+    vscode.commands.registerCommand("maieutics.setSessionSortBy", (sortBy: SessionsSortBy) => {
+      if (!isSessionsSortBy(sortBy)) return;
+      applySessionChoice(SortByStateKey, sortBy);
     }),
     vscode.commands.registerCommand("maieutics.clearSessionFilters", () => {
       void Promise.all([

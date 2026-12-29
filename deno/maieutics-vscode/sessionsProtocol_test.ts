@@ -68,6 +68,24 @@ Deno.test("sessions sidebar protocol validates generation, methods, and session 
       { version: 1, generation: "gen-1", method: "setStatus", status },
     );
   }
+  for (const groupBy of ["auto", "time", "workspace", "none"] as const) {
+    assertEquals(
+      readSessionsRequest(
+        { version: 1, generation: "gen-1", method: "setGroupBy", groupBy },
+        "gen-1",
+      ),
+      { version: 1, generation: "gen-1", method: "setGroupBy", groupBy },
+    );
+  }
+  for (const sortBy of ["lastActivity", "createdAt"] as const) {
+    assertEquals(
+      readSessionsRequest(
+        { version: 1, generation: "gen-1", method: "setSortBy", sortBy },
+        "gen-1",
+      ),
+      { version: 1, generation: "gen-1", method: "setSortBy", sortBy },
+    );
+  }
   assertEquals(
     readSessionsRequest(
       { version: 1, generation: "gen-1", method: "clearFilters" },
@@ -100,7 +118,21 @@ Deno.test("sessions sidebar protocol validates generation, methods, and session 
       },
       { version: 1, generation: "gen-1", method: "setStatus" },
       { version: 1, generation: "gen-1", method: "setStatus", status: "pinned" },
+      { version: 1, generation: "gen-1", method: "setStatus", status: "active", groupBy: "time" },
+      { version: 1, generation: "gen-1", method: "setGroupBy" },
+      { version: 1, generation: "gen-1", method: "setGroupBy", groupBy: "bogus" },
+      {
+        version: 1,
+        generation: "gen-1",
+        method: "setGroupBy",
+        groupBy: "time",
+        sortBy: "createdAt",
+      },
+      { version: 1, generation: "gen-1", method: "setSortBy" },
+      { version: 1, generation: "gen-1", method: "setSortBy", sortBy: "title" },
+      { version: 1, generation: "gen-1", method: "setSortBy", sortBy: "createdAt", scope: "all" },
       { version: 1, generation: "gen-1", method: "clearFilters", scope: "all" },
+      { version: 1, generation: "gen-1", method: "clearFilters", groupBy: "none" },
     ]
   ) {
     assertEquals(readSessionsRequest(invalid, "gen-1"), undefined);

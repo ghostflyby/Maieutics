@@ -15,6 +15,7 @@ import type { ConversationAppState, ConversationPickerActions } from "../../webv
 import {
   runSidebarConformance,
   runSidebarFullSearchConformance,
+  runSidebarGroupingConformance,
   runSidebarLineageConformance,
   runSidebarManyScopesConformance,
   runSidebarResultsConformance,
@@ -584,6 +585,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       ...await runSidebarFullSearchConformance(),
       ...await runSidebarManyScopesConformance(),
       ...await runSidebarShortViewportConformance(),
+      ...await runSidebarGroupingConformance(),
       ...await runSingleFilterConformance(),
       ...await runUnsupportedScopeConformance(),
     ];

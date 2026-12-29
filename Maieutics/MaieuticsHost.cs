@@ -130,7 +130,7 @@ public static partial class MaieuticsHost
                 options.UseUtcTimestamp = false;
             });
         }
-        // Opt-in file sink (CI/diagnostic channel; see docs/logging.md): production stays
+        // Opt-in file sink (CI/diagnostic channel; see docs/contracts/logging.md): production stays
         // console-only unless MAIEUTICS_LOG_DIR points at a writable directory. No logger
         // exists yet at this point, so an unusable directory is reported on stderr and the
         // host starts without the file sink instead of failing startup.

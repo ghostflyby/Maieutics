@@ -4,7 +4,7 @@ namespace Maieutics.Frontend;
 
 /// <summary>
 ///     The server-side half of the attachment marker grammar
-///     (<c>docs/web-frontend-protocol.md</c>, "Attachments"). A frontend ingests bytes and
+///     (<c>docs/contracts/web-frontend-protocol.md</c>, "Attachments"). A frontend ingests bytes and
 ///     references the returned content address inside the turn text with a strict canonical
 ///     marker; the turn build path splits the submitted text into the remaining text plus the
 ///     ordered references, which become blob reference data parts. Only the exact canonical

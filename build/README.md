@@ -31,18 +31,22 @@ stylesheet and runtime compilation in its own task. Shared browser source librar
 rather than emitting intermediate `dist/` bundles. Test bundling and VSIX packaging are separate
 operations.
 
-Vite builds the browser-facing entries for the Web UI (`maieutics-web`) and the VS Code
-conversation webview (`maieutics-vscode`), and serves the `maieutics-ui` demo from source. Each
-module owns a thin `vite.config.ts`, with shared browser settings in `deno/vite.ts`. The Deno tasks
-lock the build tooling through `deno.lock` and enable a local `node_modules` only for Vite. Deno's
-resolution plugin uses the workspace import mappings for the shared source graph. Vite builds on
-Deno with no separate Node installation. Type checks still run through `deno task check`.
+Vite builds all JavaScript artifacts across the workspace: browser-facing entries for the Web UI
+(`maieutics-web`) and the VS Code conversation webview (`maieutics-vscode`), the VS Code CJS
+extension host and test bundles, the Deno output renderer runtime and SSR worker
+(`maieutics-output-renderer`), and the `maieutics-ui` loopback development server (`deno task dev`).
+Each buildable module owns a thin `vite.config.ts`, with shared browser, Deno ESM, and Node CJS
+settings in `deno/vite.ts`. The Deno tasks lock the build tooling through `deno.lock` and enable a
+local `node_modules` only for Vite. Deno's resolution plugin uses the workspace import mappings for
+the shared source graph. Vite builds on Deno with no separate Node installation. Type checks still
+run through `deno task check`.
 
 Page builds process HTML and CSS in Vite while preserving the host's stable filenames. Independent
 Web UI component and worker entries remain individually loadable ESM files. The VS Code webview
-build owns `dist/webview/`; language bundles and licenses are staged by the extension's existing
-tasks. Use `deno task demo` from the UI module for the loopback Vite development server. The
-authenticated Web UI is served by the executable from its embedded production build.
+build owns `dist/webview/`; language bundles and licenses are staged by the extension's `prepare`
+and `build:licenses` tasks. Use `deno task dev` from the UI module for the loopback Vite
+development server. The authenticated Web UI is served by the executable from its embedded or
+external (`share/maieutics/`) production build.
 
 Project declarations use:
 
@@ -106,6 +110,31 @@ explicitly disable generation and install no Deno. Explicit Clean still removes 
 The renderer exports only `dist/runtime/`; intermediate workers and smoke bundles remain separate.
 The common targets preserve Deno diagnostics verbatim and fail on a nonzero compiler exit. C# and
 NativeAOT warning policies are unchanged. Runtime packages remain offline and self-contained.
+
+## Asset packaging mode (`Embedded` vs `External`)
+
+`AssetPackagingMode` controls how `Maieutics` packages its Web UI, output renderer, Deno runtime
+modules, built-in plugins, and compiled documentation skills:
+
+| Value                | Behavior                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `Embedded` (default) | Embeds all runtime assets as `.NET` manifest resources for single-file NativeAOT distribution.                  |
+| `External`           | Omits manifest resources and copies the same logical asset tree to `share/maieutics/` alongside the executable. |
+
+```sh
+dotnet publish Maieutics/Maieutics.csproj -c Release -p:PublishAot=true -p:AssetPackagingMode=External -o publish
+```
+
+At runtime, `BundledAssets` resolves assets from `MAIEUTICS_SHARE_DIR` (if rooted and present),
+`<realExeDir>/../share/maieutics` (Unix FHS / Homebrew Cellar layout, following symlinks),
+`<exeDir>/share/maieutics` (portable side-by-side layout), and finally embedded assembly resources.
+
+A Homebrew formula template using `AssetPackagingMode=External` (installing the binary into `bin/`
+and runtime assets into `share/maieutics/`) lives at
+[`packaging/homebrew/maieutics.rb`](../packaging/homebrew/maieutics.rb). For local deployment and
+verification from a working checkout, copy the template into a local tap (for example
+`brew tap-new --no-git <user>/local`) and point `url` at `file:///path/to/Maieutics` with
+`using: :git`.
 
 ## .NET package versions
 

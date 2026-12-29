@@ -17,11 +17,11 @@
       <UpToDateCheckInput Include="@(_FrontendUpToDateCheckItem->WithMetadataValue('DenoCheckType', 'Resource'))" />
     </ItemGroup>
   </Target>
-  <Target Name="GenerateFrontendResources" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveFrontendToolchain" Condition="'$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
+  <Target Name="GenerateFrontendResources" BeforeTargets="PackageMaieuticsAssets" DependsOnTargets="ResolveFrontendToolchain" Condition="'$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
     <MSBuild Projects="@(DenoProjectReference)" Targets="GetEmbeddedResources" BuildInParallel="false"
              Properties="BuildFrontend=$(_BuildFrontend);DenoExecutable=$(_ResolvedDenoExecutable)"
              RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained">
-      <Output TaskParameter="TargetOutputs" ItemName="EmbeddedResource" />
+      <Output TaskParameter="TargetOutputs" ItemName="MaieuticsBundledAsset" />
     </MSBuild>
   </Target>
   <Target Name="CleanFrontendResources" AfterTargets="CoreClean" Condition="'$(DesignTimeBuild)' != 'true'">

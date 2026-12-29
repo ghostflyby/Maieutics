@@ -7,7 +7,7 @@ export { readRenderDiagnostics } from "../maieutics-output-client/renderProtocol
 export type { RenderDiagnostic } from "../maieutics-output-client/renderProtocol.ts";
 /**
  * Frontend protocol v1 wire types shared by the Maieutics frontend hosts
- * (docs/web-frontend-protocol.md). Frames are a flat versioned record: only
+ * (docs/contracts/web-frontend-protocol.md). Frames are a flat versioned record: only
  * the fields named by `type` are populated and absent fields are omitted.
  * Unknown fields on received frames are tolerated.
  */

@@ -11,7 +11,7 @@ using ModelContextProtocol.Protocol;
 namespace Maieutics.Product.Tests;
 
 /// <summary>Every model-callable built-in tool declares an approval classification, and the
-/// MCP annotations map onto the same provider-neutral shape (docs/archive/permissions-and-sandbox.md
+/// MCP annotations map onto the same provider-neutral shape (docs/contracts/permissions-and-sandbox.md
 /// §3). The gate itself and its policy behavior are covered by the Agent approval tests.</summary>
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class BuiltInToolClassificationTests

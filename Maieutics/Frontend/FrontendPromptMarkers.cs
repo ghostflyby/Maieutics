@@ -4,7 +4,7 @@ namespace Maieutics.Frontend;
 
 /// <summary>
 ///     The server-side half of the MCP prompt-reference grammar (ADR 0041,
-///     <c>docs/web-frontend-protocol.md</c> "Prompt references"): a standard markdown
+///     <c>docs/contracts/web-frontend-protocol.md</c> "Prompt references"): a standard markdown
 ///     link over the dedicated <c>mcp-prompt://</c> scheme —
 ///     <c>[text](mcp-prompt://serverId/name?args)</c>. The serverId segment is an
 ///     opaque token, deliberately not a valid generic URI authority: the operative

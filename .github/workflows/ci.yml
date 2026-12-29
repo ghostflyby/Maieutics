@@ -111,7 +111,7 @@ jobs:
 
       - name: Actor runtime in a real browser
         working-directory: deno/maieutics-plugin-sdk
-        run: deno task test:actor:browser
+        run: deno task test:browser
 
       - name: Test the shared output client in a real browser
         working-directory: deno/maieutics-output-client
@@ -129,17 +129,16 @@ jobs:
         working-directory: deno/maieutics-web
         run: |
           deno task test:browser
-          deno task test:presentation
           deno task build
 
       - name: Offline SSR smoke
         working-directory: deno/maieutics-output-renderer
-        run: deno task smoke:offline
+        run: deno task test:offline
 
       - name: Check conversation sources
         working-directory: deno/maieutics-vscode
         run: |
-          deno task check:conversation
+          deno task check:webview
           deno fmt --no-config --check buildConversation.ts
           deno fmt --no-config --line-width 100 --check webview/
           deno lint --no-config webview/ buildConversation.ts
@@ -152,7 +151,7 @@ jobs:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # File-sink logging for diagnostics (docs/logging.md): captured to test-logs/ and
+    # File-sink logging for diagnostics (docs/contracts/logging.md): captured to test-logs/ and
     # uploaded when the job fails (or on scheduled runs).
     env:
       MAIEUTICS_LOG_DIR: ${{ github.workspace }}/test-logs
@@ -305,7 +304,7 @@ jobs:
     name: NativeAOT (${{ matrix.rid }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    # File-sink logging for diagnostics (docs/logging.md): captured to test-logs/ and
+    # File-sink logging for diagnostics (docs/contracts/logging.md): captured to test-logs/ and
     # uploaded when the job fails (or on scheduled runs).
     env:
       MAIEUTICS_LOG_DIR: ${{ github.workspace }}/test-logs
@@ -410,15 +409,15 @@ jobs:
           path: deno/maieutics-vscode/.vscode-test
           key: ${{ runner.os }}-vscode-stable
 
-      # test:vscode builds both bundles. Headless Linux supplies a display for Electron.
+      # test:host builds both bundles. Headless Linux supplies a display for Electron.
       - name: Test in VS Code
         env:
           MAIEUTICS_VSCODE_DIAGNOSTICS_DIR: ${{ github.workspace }}/extension-test-logs
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a deno task --config deno/maieutics-vscode/deno.json test:vscode
+            xvfb-run -a deno task --config deno/maieutics-vscode/deno.json test:host
           else
-            deno task --config deno/maieutics-vscode/deno.json test:vscode
+            deno task --config deno/maieutics-vscode/deno.json test:host
           fi
 
       - name: Test localized conversation in VS Code

@@ -56,7 +56,7 @@ prints a one-use authorization link and an owner-only discovery file path; it do
 browser or a UI server. The file permits explicit same-origin authorization recovery after refresh
 and is deleted on shutdown. `--frontend-discovery <path>` chooses that file explicitly when needed.
 Changes to browser/listener settings require a restart. Existing provider configuration and the
-fixed workspace apply unchanged. See [browser usage](../deno/maieutics-web/README.md).
+fixed workspace apply unchanged. See [browser usage](../../deno/maieutics-web/README.md).
 
 ## Workspace tools
 

@@ -8,8 +8,8 @@ Open a live Maieutics conversation to exercise kernel-rendered VitePress content
 Real-editor conformance covers the conversation rendering bridge and saved files.
 
 ```sh
-deno task --config deno/maieutics-vscode/deno.json build:media
-deno task --config deno/maieutics-vscode/deno.json test:vscode
+deno task --config deno/maieutics-vscode/deno.json build
+deno task --config deno/maieutics-vscode/deno.json test:host
 ```
 
 ## Template interpolation and producer updates
@@ -58,8 +58,7 @@ protocol remains a full-snapshot API.
 Use the explicitly selected `repl_execute` display API to publish the following live component. A
 model can use the same producer pattern. Completed live assistant replies also support direct
 Vue-in-Markdown through the default path described below; streaming/restored replies remain passive.
-Rebuild both the executable and extension assets (`deno task build:media` as well as
-`deno task build`) for this lane.
+Rebuild both the executable and extension assets (`deno task build`) for this lane.
 
 ```ts
 await Deno.jupyter.display({

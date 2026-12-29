@@ -38,6 +38,3 @@ Use explicit allowlists when the module runs standalone:
   `--allow-env=MAIEUTICS_REPL_IPC,MAIEUTICS_REPL_CLIENT,MAIEUTICS_REPL_SESSION,MAIEUTICS_REPL_PIPE,SystemRoot`,
   `--allow-net=127.0.0.1:<kestrel-port>`, and `--allow-ffi=<SystemRoot>\\System32\\kernel32.dll`.
   The bootstrap does not load any other native library and reuses the existing Kestrel listener.
-
-Any change that alters environment, network, or filesystem behavior must update this list in the
-same change, so the future permission system can derive the required grant set instead of guessing.

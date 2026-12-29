@@ -8,7 +8,7 @@ namespace Maieutics;
 
 /// <summary>
 ///     The approval classification every built-in tool declares to the Agent runtime's approval
-///     gate (docs/archive/permissions-and-sandbox.md §3). The hint is attached through
+///     gate (docs/contracts/permissions-and-sandbox.md §3). The hint is attached through
 ///     <see cref="AIFunctionFactoryOptions.AdditionalProperties" />, so the gate sees the same
 ///     provider-neutral shape a plugin or MCP tool publishes. Every built-in tool construction
 ///     resolves its classification here, and an unlisted name throws at construction time rather

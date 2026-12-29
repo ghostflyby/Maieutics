@@ -31,11 +31,11 @@
     "@ghostflyby/worker-actor/browser": "./actor-runtime/browser.ts"
   },
   "tasks": {
-    "check": "deno check .",
-    "test": "deno test --allow-read --allow-write --allow-env --allow-net --allow-run --unstable-worker-options",
-    "test:actor": "deno test --allow-read --allow-run --allow-env --allow-net actor-runtime/",
-    "test:actor:browser": "deno run --allow-run --allow-read --allow-write --allow-net=127.0.0.1 --allow-env actor-runtime/test_fixtures/browser_runner.ts",
-    "check:publish": "deno run --allow-run actor-runtime/test_fixtures/publish_check.ts"
+    "check": "deno check --frozen .",
+    "check:publish": "deno run --frozen --allow-run actor-runtime/test_fixtures/publish_check.ts",
+    "test": "deno test --frozen --allow-read --allow-write --allow-env --allow-net --allow-run --unstable-worker-options",
+    "test:actor": "deno test --frozen --allow-read --allow-run --allow-env --allow-net actor-runtime/",
+    "test:browser": "deno run --frozen --allow-run --allow-read --allow-write --allow-net=127.0.0.1 --allow-env actor-runtime/test_fixtures/browser_runner.ts"
   },
   "publish": {
     "exclude": [

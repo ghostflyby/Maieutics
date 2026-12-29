@@ -8,11 +8,11 @@ There are two process entries that boot the same WebSocket REPL client:
 
 - `main.ts` — the kernel-derived entry: the kernel spawns the child directly and the entry parses
   the `MAIEUTICS_REPL_*` environment, bootstraps the Windows credential, and runs the `ReplClient`.
-- `process_main.ts` — the host-derived entry (ADR 0020): the plugin host derives the child via the
-  shared Actor runtime's `spawnProcess`. It serves the host actor surface (`process_rpc.ts`) and,
-  once the host calls `startRepl()` (after the pid report registered the broker policy), runs the
-  SAME `ReplClient` against the kernel eval/comm channels. Real execution flows over the eval
-  WebSocket in both paths; the actor surface is control/query only.
+- `process_main.ts` — the host-derived entry: the plugin host derives the child via the shared Actor
+  runtime's `spawnProcess`. It serves the host actor surface (`process_rpc.ts`) and, once the host
+  calls `startRepl()` (after the pid report registered the broker policy), runs the SAME
+  `ReplClient` against the kernel eval/comm channels. Real execution flows over the eval WebSocket
+  in both paths; the actor surface is control/query only.
 
 The shared `repl_process_env.ts` parses the env contract and bootstraps the Windows credential for
 both entries. In the host-derived path the kernel ships the complete child environment through the
@@ -81,8 +81,8 @@ deno run --no-prompt \
 `Deno.createHttpClient` requires the socket path in both read and write allowlists. The native
 `WebSocket` connects through the UDS proxy but still resolves its synthetic `ws://localhost` URL
 authority, so `localhost:80` must be granted alongside the socket. No other TCP endpoint is granted
-on Unix. The same socket and allowlist serve the dedicated comm WebSocket (`/comm`, see
-`docs/deno-jupyter-compat.md`); no additional permission is needed.
+on Unix. The same socket and allowlist serve the dedicated comm WebSocket (`/comm`); no additional
+permission is needed.
 
 Windows launch permissions:
 
@@ -99,7 +99,7 @@ deno run --no-prompt \
 Windows reuses the existing Kestrel listener and grants only its concrete loopback port. FFI is
 limited to the absolute `kernel32.dll` path used for process-verified named-pipe bootstrap.
 
-## Deno permissions
+### Process sandbox interaction
 
 With process sandbox mode `Prefer` or `Require`, the native Deno subprocess permission is disabled.
 `Deno.Command.output()` uses the kernel's process policy instead. An unavailable tool fails the

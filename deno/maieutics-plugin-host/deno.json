@@ -6,7 +6,7 @@
     ".": "./mod.ts"
   },
   "tasks": {
-    "check": "deno check .",
-    "test": "deno test --allow-env --allow-read --allow-write --allow-net --allow-run --allow-import --unstable-worker-options"
+    "check": "deno check --frozen .",
+    "test": "deno test --frozen --allow-env --allow-read --allow-write --allow-net --allow-run --allow-import --unstable-worker-options"
   }
 }

@@ -12,13 +12,10 @@ Usage guides and Plugin SDK API reference for Maieutics.
 - [Plugin authoring](guides/plugin-authoring.md)
 - [Plugin API reference](guides/plugin-api.md)
 
-## Internal design documents (repository only)
+## Repository documentation (not published to the site)
 
-Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site.
-
-Completed plugin extensibility and JS Actor boundary plans moved to the [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md).
-
-- [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md) — completed GUI Agent design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059).
+- [Internal contracts](https://github.com/ghostflyby/Maieutics/blob/main/docs/contracts/README.md) — living cross-boundary specifications (frontend protocol, configuration, logging, permissions and sandbox) maintained alongside code.
+- [Evolution documents](https://github.com/ghostflyby/Maieutics/blob/main/docs/evolution/README.md) — active design proposals and the [historical archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/evolution/archive/README.md) of completed plans and ADRs.
 
 ## Build the documentation
 

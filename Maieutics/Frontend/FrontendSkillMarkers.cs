@@ -4,7 +4,7 @@ namespace Maieutics.Frontend;
 
 /// <summary>
 ///     The server-side half of the skill-reference grammar
-///     (<c>docs/web-frontend-protocol.md</c>, "Skill references"): a **standard markdown
+///     (<c>docs/contracts/web-frontend-protocol.md</c>, "Skill references"): a **standard markdown
 ///     link over the custom <c>skill://</c> protocol** — <c>[text](skill://name)</c>. The
 ///     reference identity is the URL host (the catalog name); the link text is display
 ///     metadata the frontend chooses. The turn build path splits the submitted text into

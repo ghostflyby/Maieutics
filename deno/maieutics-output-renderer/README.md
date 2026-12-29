@@ -1,12 +1,11 @@
 # Output renderer
 
-Executable-owned rendering primitives for the
-[streaming output design](../../docs/archive/streaming-output-rendering-design.md). The renderer
-provides complete passive Markdown, explicit data-only templates and live Vue component snapshots
-through Markdown-it, the `@mdit-vue` heading plugin, Shiki, and Vue SSR. The executable embeds
-`dist/embedded/service.js.gz` and starts the rendering child on the first authenticated
-`POST /v1/render/markdown` request. No user REPL or plugin host is needed. The
-[Notebook demo](../maieutics-vscode/demo/README.md) exercises this service through the production
+Executable-owned rendering service providing complete passive Markdown, explicit data-only
+templates, and live Vue component snapshots through Markdown-it, the `@mdit-vue` heading plugin,
+Shiki, and Vue SSR. The executable packages `dist/embedded/service.js.gz` (embedded by default, or
+under `share/maieutics/` when `AssetPackagingMode=External`) and starts the rendering child on the
+first authenticated `POST /v1/render/markdown` request. No user REPL or plugin host is needed. The
+[rendering demo](../maieutics-vscode/demo/README.md) exercises this service through the production
 extension bridge with native Markdown fallback.
 
 ```ts
@@ -105,8 +104,8 @@ snapshot; stable incremental nodes require the document runtime.
 `{{ expression }}` against an independently captured snapshot. The ordinary `render` method remains
 passive. The kernel exposes this lane at `POST /v1/render/template`; it advertises
 `rendering.templateVersion: 1`.
-[Protocol details](../../docs/web-frontend-protocol.md#explicit-template-rendering-v1) define the
-JSON shape, bounds, error states and corresponding rich-display MIME.
+[Protocol details](../../docs/contracts/web-frontend-protocol.md#explicit-template-rendering-v1)
+define the JSON shape, bounds, error states and corresponding rich-display MIME.
 
 ```ts
 const result = await renderer.renderTemplate("report1", "Total {{ report.total.toFixed(2) }}", {
@@ -154,9 +153,9 @@ The executable exposes `/v1/render/vue` with `rendering.vueVersion:1`. The live 
 hydrates using the browser-target factory and bundled Vue runtime, then unmounts on replacement or
 disposal. Setup runs twice (SSR and hydration); initial state must be deterministic, and producers
 belong in the authorized REPL. Async setup/Suspense and resource hydration remain unsupported or
-unverified; synchronous ClientOnly is supported below. Live source is removed on notebook saving and
-reading; supply a text fallback. See the
-[protocol](../../docs/web-frontend-protocol.md#explicit-live-vue-rendering-v1) and
+unverified; synchronous ClientOnly is supported below. Live source is stripped when saving and
+reopening snapshots; supply a text fallback. See the
+[protocol](../../docs/contracts/web-frontend-protocol.md#explicit-live-vue-rendering-v1) and
 [runnable demo](../maieutics-vscode/demo/README.md#live-vue-counter).
 
 ## Default completed live assistant output
@@ -175,18 +174,18 @@ engines are rejected. Common VitePress content color variables map to host color
 The live controller selects this lane for trusted streaming output on progressive-capable kernels
 and successful terminal snapshots. Failed/cancelled output returns to passive rendering.
 Saving/reopening removes live provenance and retains source. The
-[protocol](../../docs/web-frontend-protocol.md#completed-live-assistant-rendering-v1) defines the
-additive capability, endpoint and local MIME. Standalone SFCs keep their explicit format selector.
-This enables default direct assistant components without running incomplete scripts or producers.
+[protocol](../../docs/contracts/web-frontend-protocol.md#completed-live-assistant-rendering-v1)
+defines the additive capability, endpoint and local MIME. Standalone SFCs keep their explicit format
+selector. This enables default direct assistant components without running incomplete scripts or
+producers.
 
 ## Why compose the underlying packages
 
-The prototype verified `vitepress@1.6.4` rendering in Deno 2.9.8, but importing its public entry
-also loads site-build dependencies. A direct `deno bundle` encountered Vite's optional
-`lightningcss` dependency. Its Markdown renderer also caches one parser and highlighter globally.
-The standalone implementation composes public ecosystem packages with independent ownership and
-static grammar imports, plus the small licensed upstream container/alert extraction described above.
-It does not suppress bundler diagnostics or add unused native build dependencies.
+Importing `vitepress@1.6.4`'s public entry also loads site-build dependencies and optional native
+tooling, and its Markdown renderer caches one parser and highlighter globally. The standalone
+implementation composes public ecosystem packages with independent ownership and static grammar
+imports, plus the small licensed upstream container/alert extraction described above. It does not
+suppress bundler diagnostics or add unused native build dependencies.
 
 ## Verification
 
@@ -200,7 +199,7 @@ this directory after installing the workspace's locked dependencies:
 deno task check
 deno task test
 deno task build
-deno task smoke:offline
+deno task test:offline
 ```
 
 The build first extracts the selected upstream TypeScript directly from the checked-out VitePress
@@ -209,12 +208,10 @@ bundled grammars, and a representative fixture. The smoke command disables npm a
 resolution and denies network, child-process, filesystem read, and filesystem write access. It
 validates SSR, containers, TOC/custom anchors, alerts, highlighting, reference links, and inert
 document code. The generated bundle is an integration probe, not a shipped executable resource. The
-build also first builds a browser-ESM worker using the separate
-`deno.worker.json`/`deno.worker.lock`, embeds its JavaScript source into generated
-`dist/build/vue_worker_source.js`, and regenerates the generated `dist/runtime/service.js` embedded
-by the executable. The separate worker lock prevents its standalone bundle graph from pruning
-workspace dependencies. Offline smoke also executes real Vue SSR. MSBuild regenerates these ignored
-outputs when source or dependencies change; CI runs the offline behavior checks using Deno 2.9.6.
+build also first builds a browser-ESM worker using Vite's `worker` mode (`vite.config.ts`), embeds
+its JavaScript source into generated `dist/build/vue_worker_source.js`, and regenerates
+`dist/runtime/service.js` packaged by the executable. Offline smoke also executes real Vue SSR.
+MSBuild regenerates these ignored outputs when source or dependencies change.
 
 ## Deno permissions
 
@@ -225,12 +222,12 @@ access. Data-template interpretation uses the same permissions and executes no p
 SSR adds `--unstable-worker-options` and creates a worker with `deno.permissions:"none"`; it adds no
 parent grants. A private MessagePort carries the result, with a five-second deadline and
 deterministic termination on cancellation/disposal. The trusted prebundled worker source is a
-JavaScript module data URL, not a filesystem module or remote import. Browser execution follows ADR
-0038/0047 live-output trust; the worker restriction is not a browser sandbox. Dependency
-installation and bundling require package-cache access and, on a cold cache, registry access; the
-build reads upstream TypeScript, CSS and its license under `upstream/vitepress/` and writes only
-`dist/`. Source tests additionally read the upstream CSS/license and `styles.host.css`; these are
-build/test grants, not renderer runtime grants.
+JavaScript module data URL, not a filesystem module or remote import. Browser execution follows
+live-output trust rules; the worker restriction is not a browser sandbox. Dependency installation
+and bundling require package-cache access and, on a cold cache, registry access; the build reads
+upstream TypeScript, CSS and its license under `upstream/vitepress/` and writes only `dist/`. Source
+tests additionally read the upstream CSS/license and `styles.host.css`; these are build/test grants,
+not renderer runtime grants.
 
 The supervised service additionally reads `MAIEUTICS_RENDERER_CALLBACK`, `MAIEUTICS_RENDERER_TOKEN`,
 and `MAIEUTICS_RENDERER_NONCE`. Its built-in policy permits listening on `127.0.0.1:0` and calling
@@ -252,19 +249,18 @@ discarded so globals and outstanding tasks cannot cross documents.
 
 ## Process control and recovery
 
-Permissionless workers isolate I/O, not every process-control effect. Deno 2.9.6/2.9.8 worker exit
-ends the worker, but `Deno.kill(Deno.pid, "SIGKILL")` can end the entire renderer as a permitted
-self-signal. This is a known runtime constraint, not a claim of a complete untrusted-code sandbox.
-Real child-process regressions pin worker exit behavior, self-signal recovery and rejection of a
-signal to a separately owned kernel PID. OS-process isolation below the renderer remains future
-work.
+Permissionless workers isolate I/O, not every process-control effect. Worker exit ends the worker,
+but `Deno.kill(Deno.pid, "SIGKILL")` can end the entire renderer as a permitted self-signal. This is
+a known runtime constraint, not a claim of a complete untrusted-code sandbox. Real child-process
+regressions pin worker exit behavior, self-signal recovery, and rejection of a signal to a
+separately owned kernel PID.
 
 The executable observes each generation continuously, warns on unexpected death, invalidates its
-port/readiness and fails the affected request with typed unavailable. A later request lazily starts
+port/readiness, and fails the affected request with typed unavailable. A later request lazily starts
 a new generation with fresh nonce/readiness, without replaying the failed render or a producer.
 Transient launch failures do not latch rendering off. Retirement and host shutdown join owned
-observers/processes, drain admitted requests and remove staging state. API and notebook versions
-remain unchanged. See the design for cancellation and concurrency semantics.
+observers/processes, drain admitted requests, and remove staging state. API and snapshot format
+versions remain unchanged.
 
 ## Progressive assistant templates
 
@@ -288,7 +284,7 @@ render within its limits also keep the ordinary copyable code block. The limits 
 attempts per snapshot, 8,192 source units and 128 line/semicolon separators per diagram, 128,000
 encoded image units per diagram, and 192,000 encoded image units per snapshot. Mermaid images use
 the same Markdown snapshots as other content, including Markdown compiled into live Vue. A saved
-Notebook needs an attached renderer to display the derived diagram.
+snapshot needs an attached renderer to display the derived diagram.
 
 ## Math, copy controls and diagnostics
 

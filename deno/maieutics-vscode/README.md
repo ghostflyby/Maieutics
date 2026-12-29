@@ -88,15 +88,15 @@ frozen state.
 
 ### Display language
 
-Live conversations and saved files follow the VS Code display language. `build:conversation`
-combines the host, conversation component, and output client catalogs into the extension's
-`dist/l10n/` bundles. English supplies untranslated strings. The build validates each catalog's keys
-and placeholders.
+Live conversations and saved files follow the VS Code display language. `deno task prepare` combines
+the host, conversation component, and output client catalogs into the extension's `dist/l10n/`
+bundles. English supplies untranslated strings. The build validates each catalog's keys and
+placeholders.
 
 CI repeats the display-language cases in an isolated Simplified Chinese editor profile. To set a
 local test language, pass `MAIEUTICS_VSCODE_TEST_LOCALE` and set
 `MAIEUTICS_VSCODE_TEST_LANGUAGE_PACK` to a Marketplace extension ID or a local VSIX path. Use
-`MAIEUTICS_VSCODE_TEST_FILTER='VS Code display language'` with `deno task test:vscode`.
+`MAIEUTICS_VSCODE_TEST_FILTER='VS Code display language'` with `deno task test:host`.
 
 Requires VS Code 1.101 or later, which provides the Node 22 runtime used by the Actor host.
 [VS Code 1.101 runtime update](https://code.visualstudio.com/updates/v1_101#_electron-35-update)
@@ -117,21 +117,22 @@ components with one Vue runtime. Deno tasks stage message catalogs and licenses 
 stylesheets live in `dist/webview/`; native builds remove their four legacy paths at the `dist/`
 root before writing the new assets. Only `dist/webview/` is allowed as a webview resource root.
 Extension-host code, test bundles, licenses, localization and VSIX packages stay outside that root.
-`build`, `package` and editor tests use those tasks; `build:media` is an optional targeted entry.
-MSBuild invokes the same tasks when building the frontend graph from .NET. CI checks behavior and
-the browser dependency graph. The real-editor suite covers saved files, addressed paging,
-submission, SSR, live forms, and native IDE interactions.
+`build`, `package` and editor tests use those tasks. MSBuild invokes the same tasks when building
+the frontend graph from .NET. CI checks behavior and the browser dependency graph. The real-editor
+suite covers saved files, addressed paging, submission, SSR, live forms, and native IDE
+interactions.
 
 The extension build requires Deno. Dependencies live in `deno.json` (`package.json` is only the
 extension manifest), and `@vscode/vsce` runs directly under `deno run npm:@vscode/vsce` (the old
 chalk incompatibility, deno#26637, is fixed on current Deno).
 
 ```sh
-deno task check   # type-check the workspace sources and tests
-deno task test    # unit tests (pure modules + protocol client against a mock server)
-deno task test:browser # Chromium layout at narrow and wide editor viewport widths
-deno task build   # bundle dist/extension.js (CJS, vscode external)
-deno task package # deno run npm:@vscode/vsce package --no-dependencies → dist/*.vsix
+deno task check          # type-check the extension sources and tests
+deno task check:webview  # type-check browser webview entries
+deno task test           # unit tests (pure modules + protocol client against a mock server)
+deno task test:browser   # Chromium layout and component isolation suites
+deno task build          # build webviews, licenses, l10n, and dist/extension.js (CJS, vscode external)
+deno task package        # build and package dist/*.vsix via @vscode/vsce
 ```
 
 The member `deno.json` checks the extension and its browser entry against ES2024, including
@@ -141,9 +142,9 @@ on VS Code's Node runtime and the conversation bundle runs in the webview.
 Debug: open this folder in VS Code and use "Run Extension" (F5) after `deno task build` —
 `launch.json` points the extension host at `dist/`.
 
-`deno task test:vscode` uses Microsoft's `@vscode/test-electron` to run the real editor with
-isolated settings and a scratch workspace. VS Code exits when its test host returns or reports a
-failure. On headless Linux, supply a display with `xvfb-run -a deno task test:vscode`.
+`deno task test:host` uses Microsoft's `@vscode/test-electron` to run the real editor with isolated
+settings and a scratch workspace. VS Code exits when its test host returns or reports a failure. On
+headless Linux, supply a display with `xvfb-run -a deno task test:host`.
 `MAIEUTICS_VSCODE_TIMEOUT_MS` bounds the suite inside the test host. Set
 `MAIEUTICS_VSCODE_DIAGNOSTICS_DIR` to preserve editor logs and the verdict before scratch cleanup.
 `MAIEUTICS_VSCODE_TEST_FILTER` selects scenarios by a case-sensitive name substring. Omit it for the
@@ -271,13 +272,11 @@ overwrite newer titles. Configure the startup default with `Maieutics:Agent:Titl
 `AutoTitle=false` selects `manual` when no new mode is set. These controls use the existing
 authenticated connection and require no additional Deno permissions.
 
-## Vue forms (SDK 0.3 migration)
+## Vue forms
 
-Form output and assistant islands use the shared Vue runtime in the conversation bundle. The former
-custom family registry, bundled source engine, widget renderer and widget JSX/TSX producer API are
-removed. Discovery UI version 2 advertises the version-one form data contract. Older clients retain
-text fallback. Saved forms and migrated historical forms are readonly snapshots and cannot attach to
-a live model; other retired views/widgets retain JSON/text.
+Form output and assistant islands use the shared Vue runtime in the conversation bundle. Discovery
+UI version 2 advertises the version-one form data contract. Saved forms are read-only snapshots and
+cannot attach to a live model.
 
 The renderer adapter uses its owning VS Code context for messaging. Components, local drafts,
 reactive updates and cleanup belong to `maieutics-output-client`, which also works without VS Code.

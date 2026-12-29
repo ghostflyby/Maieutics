@@ -14,10 +14,11 @@
     "@tanstack/vue-virtual": "npm:@tanstack/vue-virtual@3.13.52"
   },
   "tasks": {
-    "check": "deno check .",
-    "test": "deno test --allow-env=NODE_ENV core/ test/localization_test.ts",
-    "demo": "deno run -A --frozen --node-modules-dir=auto vite --configLoader native",
-    "test:browser": "deno run --frozen --allow-env --allow-read --allow-write --allow-run --allow-net=127.0.0.1 test/browser_runner.ts && deno task test:plugin",
-    "test:plugin": "deno run --frozen --allow-env --allow-read --allow-write --allow-run --allow-net=127.0.0.1 test/plugin_runner.ts"
+    "dev": "deno run -A --frozen --node-modules-dir=auto vite --configLoader native",
+    "check": "deno check --frozen .",
+    "test": "deno test --frozen --allow-env=NODE_ENV core/ test/localization_test.ts",
+    "test:browser": "deno task test:browser:shell && deno task test:browser:plugin",
+    "test:browser:shell": "deno run --frozen --allow-env --allow-read --allow-write --allow-run --allow-net=127.0.0.1 test/browser_runner.ts",
+    "test:browser:plugin": "deno run --frozen --allow-env --allow-read --allow-write --allow-run --allow-net=127.0.0.1 test/plugin_runner.ts"
   }
 }

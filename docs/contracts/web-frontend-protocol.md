@@ -1,15 +1,12 @@
 # Maieutics Frontend Protocol (v1)
 
-Draft — implemented by the `Maieutics.Frontend` domain in the executable and
-consumed by the VS Code conversation editor (`deno/maieutics-vscode`) and independent local browser
-application (`deno/maieutics-web`). Companion to
-ADR 0023.
+Implemented by `Maieutics/Frontend` in the executable and consumed by the VS Code conversation
+editor (`deno/maieutics-vscode`) and local browser application (`deno/maieutics-web`).
 
-The protocol is an internal web application API surface (invariant 27): every
-endpoint has an explicit direction, a bounded payload, and a version prefix.
-All JSON uses camelCase and is serialized with source-generated contexts on
-the NativeAOT path. No Jupyter type and no Microsoft.Extensions.AI type
-crosses the wire (invariant 11).
+The protocol is an internal web application API surface: every endpoint has an explicit direction,
+a bounded payload, and a version prefix. All JSON uses camelCase and is serialized with
+source-generated contexts on the NativeAOT path. No `Microsoft.Extensions.AI` type crosses the
+wire.
 
 ## Passive conversation view (version 1)
 

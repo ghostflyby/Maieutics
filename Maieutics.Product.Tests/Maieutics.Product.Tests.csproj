@@ -43,6 +43,8 @@
     <EmbeddedResource Include="Fixtures/browser-bootstrap-v1.json" />
     <EmbeddedResource Include="Fixtures/session-metadata-v1.json" />
     <EmbeddedResource Include="Fixtures/structured-input-v1.json" />
+    <EmbeddedResource Include="Fixtures/bundled-assets-embedded.txt" LogicalName="BundledTest/embedded-only.txt" />
+    <EmbeddedResource Include="Fixtures/bundled-assets-shared.txt" LogicalName="BundledTest/shared.txt" />
   </ItemGroup>
 
 

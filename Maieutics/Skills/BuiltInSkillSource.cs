@@ -24,8 +24,8 @@ internal sealed record BuiltInSkillSource(string Name, string Description, strin
     }
 
     private static Stream Open(string path) =>
-        typeof(BuiltInSkillSource).Assembly.GetManifestResourceStream("Skills/" + path)
-        ?? throw new InvalidDataException($"Missing embedded skill resource {path}.");
+        BundledAssets.OpenRead("Skills/" + path)
+        ?? throw new InvalidDataException($"Missing bundled skill resource {path}.");
 
     internal Stream OpenBody() => Open(Name + ".md");
 

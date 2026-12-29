@@ -13,8 +13,7 @@ references remain in `../actor_ref.ts`; permission enforcement remains in the ow
 The sources ship inside the plugin SDK so the SDK remains independently publishable without a second
 runtime package. The SDK exports `@maieutics/plugin-sdk/actor`, `/actor/codec`, `/actor/codecs`, and
 `/actor/browser`. Existing bare `@ghostflyby/worker-actor` aliases resolve to these same local files
-in the workspace and materialized process configs. No actor runtime is downloaded from JSR. See ADR
-0052 for ownership and compatibility boundaries.
+in the workspace and materialized process configs. No actor runtime is downloaded from JSR.
 
 Tests and their fixtures are kept with the runtime. From the SDK directory, run:
 
@@ -22,19 +21,15 @@ Tests and their fixtures are kept with the runtime. From the SDK directory, run:
 deno task test:actor
 ```
 
-The workspace test command also runs this suite. Tests and fixtures are excluded from the SDK
-publication and embedded executable resources. Runtime sources, license, and provenance are
-materialized beside the SDK for both the plugin host and REPL.
+Tests and fixtures are excluded from the SDK publication and packaged executable assets. Runtime
+sources, license, and provenance are materialized beside the SDK for both the plugin host and REPL.
 
 ## Permissions
 
 Importing the runtime starts no worker, process, or network connection. Worker creation requires the
 owner's module read authority; process actors require the owner's run and environment authority;
-WebSocket adapters require the owner's network authority. This move adds no product permission grant
-or independent process launch path.
-
-Browser runtime support is described below and in ADR 0053. Product frontend admission and notebook
-integration remain separate work.
+WebSocket adapters require the owner's network authority. This runtime adds no product permission
+grant or independent process launch path.
 
 ## Browser connections
 
@@ -51,11 +46,10 @@ by both peers. Successful RPC replies may omit `value`; omission means `undefine
 codecs support `void` RPC and callback results without an undefined marker. Explicit `null` remains
 `null`. Other payload values still follow the chosen codec's documented value contract. No browser
 wire encoding is chosen implicitly. `createBinaryGraphCodec()` supplies the portable production
-encoding in ADR 0055: cyclic/shared graphs, native binary spans and bounded object tables. It is a
-separate `@maieutics/plugin-sdk/actor/binary-graph` entry, so the browser connection entry stays
-lean for hosts that only need JSON value codecs. The real browser conformance suite uses that same
-codec. Hosts establish and authorize an OPEN WebSocket before handing ownership to
-`webSocketTransport`.
+encoding: cyclic/shared graphs, native binary spans, and bounded object tables. It is a separate
+`@maieutics/plugin-sdk/actor/binary-graph` entry, so the browser connection entry stays lean for
+hosts that only need JSON value codecs. The real browser conformance suite uses that same codec.
+Hosts establish and authorize an OPEN WebSocket before handing ownership to `webSocketTransport`.
 
 ```ts
 import { createActorConnection, webSocketTransport } from "@maieutics/plugin-sdk/actor/browser";
@@ -125,9 +119,9 @@ most 128 outstanding pulls. Limits bound channels, shared inbound mailboxes, dec
 pending RPC calls, and WebSocket bytes. Admission/decode/send failures terminate the connection with
 `ActorTransportError`; a bad result rejects its correlated call before cleanup.
 
-Run `deno task test:actor:browser` from the SDK directory for real headless Chromium conformance.
-Set `MAIEUTICS_ACTOR_BROWSER` to a browser executable when it is not at a standard Chrome/Edge path.
-The runner owns an isolated profile, local server, process, and verdict channel, and removes them on
+Run `deno task test:browser` from the SDK directory for real headless Chromium conformance. Set
+`MAIEUTICS_ACTOR_BROWSER` to a browser executable when it is not at a standard Chrome/Edge path. The
+runner owns an isolated profile, local server, process, and verdict channel, and removes them on
 completion. Browser scenarios cover binary RPC, bidirectional capabilities, callbacks, stream
 backpressure, cancellation, errors, disconnect isolation, MessageChannel, and browser Workers,
 including uncloneable arguments, callback results, worker results, and plain JSON void replies. CI
@@ -142,9 +136,8 @@ the transmitted view spans; other bytes reconstruct as zeros, preventing pooled-
 Passing a backing buffer explicitly includes its full contents. Defaults bound each frame and
 reconstructed buffer storage to one MiB, 16,384 objects, 65,536 items/array slots and depth 64. Use
 the existing iterable codec with bounded independent chunks for larger transfers. Custom
-prototypes/stateful values still require payload codecs; SharedArrayBuffer requires a snapshot. See
-ADR 0055 for the exact value contract and versioned binary layout.
+prototypes/stateful values still require payload codecs; `SharedArrayBuffer` requires a snapshot.
 
-The runtime itself grants no product authority. ADR 0054/0055 implement notebook editor/session/
-generation admission and a separate binary data channel. The specifier-based acquire router and
-reverse REPL execution remain unavailable to that browser attachment.
+The runtime itself grants no product authority; session, generation, and plugin authorization belong
+to the consuming hosts. The specifier-based acquire router and reverse REPL execution remain
+unavailable to browser attachments.

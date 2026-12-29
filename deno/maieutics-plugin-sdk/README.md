@@ -1,28 +1,25 @@
 # Maieutics plugin SDK
 
-The SDK includes the product-owned Actor runtime under `actor-runtime/` (ADR 0052), exported as
+SDK for writing Maieutics script plugins. See the
+[Plugin authoring guide](../../docs/guides/plugin-authoring.md) and
+[Plugin API reference](../../docs/guides/plugin-api.md) for the complete authoring contract.
+
+The SDK includes the product-owned Actor runtime under `actor-runtime/`, exported as
 `@maieutics/plugin-sdk/actor`, `/actor/codec`, `/actor/codecs`, `/actor/browser`, and
 `/actor/binary-graph`. Host, SDK, and REPL use the same local sources; no separate `worker-actor`
 JSR package is required. Its license, origin commit, boundaries, and test command are documented in
 [the runtime README](actor-runtime/README.md). The browser entry provides explicitly owned,
-bidirectional Actor connections with host-selected encoding (ADR 0053). It grants no notebook
-session or kernel authority by itself.
+bidirectional Actor connections with host-selected encoding. It grants no session or kernel
+authority by itself.
 
 `createBinaryGraphCodec` on `/actor/binary-graph` offers the bounded, versioned native-binary graph
-format in ADR 0055. Cycles/shared references, typed views, native errors and raw bytes cross
-browser, Node and Deno peers without textual binary encoding. Existing host V8 adapters retain their
-encoding.
+format: cycles/shared references, typed views, native errors, and raw bytes cross browser, Node, and
+Deno peers without textual binary encoding. Existing host V8 adapters retain their encoding.
 
-SDK for writing Maieutics script plugins. A plugin is a standard Deno package:
-
-- `deno.json` with `name`, `version`, `exports` (one subpath per extension carrier module), the
-  standard `permissions` field (Deno 2.5+ named permission sets, positive grants only), and a
-  `maieutics` marker field.
-- The extension carrier module exports extension point implementations; the host recognizes them by
-  their versioned marker symbols, not by export names.
-
-Extension points are declared with `defineExtensionPoint(name, impl)` or by attaching the marker
-symbol manually:
+A Maieutics plugin is a directory declared by `maieutics.json` (entrypoints, positive permission
+grants, capabilities, and extension bindings) alongside a Deno package (`deno.json`). Worker modules
+export extension point implementations recognized by their versioned `Symbol.for` marker keys
+(`maieutics/extensionPoint/v1/...`), declared with `defineExtensionPoint(name, impl)`:
 
 ```ts
 import { defineExtensionPoint, ExtensionPoint, type McpDiscovery } from "@maieutics/plugin-sdk";
@@ -41,13 +38,10 @@ Object implementations must expose a `handler(context)` method; callable functio
 directly. Markers are `Symbol.for` keys under `maieutics/extensionPoint/v1/...`, so they are stable
 across worker isolates.
 
-## Vue reactivity (SDK 0.3)
+## Vue reactivity
 
-The backend reactive core now uses pinned Vue 3.5.13. Import native `ref`, `shallowRef`, `reactive`,
-`computed`, `watch`, `effectScope` and `onScopeDispose` from the SDK. `signal`, the old
-disposer-returning `effect`, and the Preact `Signal` type are removed. Update explicit SDK imports
-to `@^0.3`; the kernel-materialized package is version 0.3.0. Older authoring APIs are not silently
-reinterpreted.
+The backend reactive core uses pinned Vue 3.5.13. Import native `ref`, `shallowRef`, `reactive`,
+`computed`, `watch`, `effectScope`, and `onScopeDispose` from `@maieutics/plugin-sdk`.
 
 ```ts
 import { computed, provide, shallowRef } from "@maieutics/plugin-sdk";
@@ -135,8 +129,7 @@ streams for every-transition semantics, and project related fields together for 
 Repeated acquisitions reuse a live mirror within a receiving registry and share its lifetime;
 coordinate multiple consumers under one owner. Reacquiring after disposal creates a fresh mirror.
 Forwarding creates an owned relay whose loss closes downstream subscribers when its parent failure
-is observed or a terminal Ref frame arrives. No reconnect/action replay is implicit. See
-[ADR 0056](../../docs/architecture/decisions/0056-actor-reactive-refs.md).
+is observed or a terminal Ref frame arrives. No reconnect/action replay is implicit.
 
 ## System instructions
 
@@ -192,8 +185,6 @@ entry. The combined instructions and source framing have a 65,536-unit per-run c
 profile acquisition before calling the model. No interpolation or automatic file loading occurs.
 Unlike skills, these instructions need no body read; unlike MCP prompts, they require no user
 selection.
-
-See [ADR 0049](../../docs/architecture/decisions/0049-system-prompt-extensions.md) for the contract.
 
 ## Declarative instruction surfaces
 
@@ -348,11 +339,7 @@ environment, network, or filesystem behavior must update this list in the same c
 
 Validation: `deno task check` and `deno task test`.
 
-## Declarative forms and removed component APIs (0.3)
-
-The `./widgets` exports, widget JSX/TSX dialect, generic `./ui` family/model registration and
-bundled component-source contract are removed. The browser uses ordinary Vue components in the
-standalone output ESM; there is no replacement custom component engine.
+## Declarative forms
 
 Inside the REPL, use `await maieutics.ui.form(definition, handlers)` and display the returned
 handle. Standalone producers may use `FormController.bind(host)` from `./ui` to their owned comm
@@ -361,9 +348,8 @@ transport. A handle has readonly Vue-ref `state`, awaited serialized `update(pat
 MIME `application/vnd.maieutics.form+json` version 1 and target `maieutics.form`.
 
 Approved plugin workers use `ui.form` from `./plugin-ui` through the existing `ui.models`
-capability. It carries form data only; old arbitrary family targets are rejected. Saved form output
-is permanently readonly and never reattaches to a worker. General reusable Vue plugin components and
-model action-result RPC require the subsequent catalog/model protocol.
+capability. It carries form data only; saved form output is permanently read-only and never
+reattaches to a worker.
 
 Form code opens no filesystem, environment or network access itself: the owner supplies comm
 transport, or the kernel enforces the plugin capability. The headless Vue import uses the pinned

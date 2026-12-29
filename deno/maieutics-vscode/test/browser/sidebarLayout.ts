@@ -2,7 +2,12 @@
 /// <reference lib="es2024.promise" />
 import { assert } from "@std/assert";
 import { createApp, h, reactive } from "vue";
-import type { SessionsSnapshot, SessionsStatus } from "../../sessionsProtocol.ts";
+import type {
+  SessionsGroupBySetting,
+  SessionsSnapshot,
+  SessionsSortBy,
+  SessionsStatus,
+} from "../../sessionsProtocol.ts";
 import SessionsApp from "../../webview/SessionsApp.vue";
 
 export function mountSidebarLayoutFixture(): void {
@@ -13,6 +18,7 @@ export function mountSidebarLayoutFixture(): void {
   const lineage = params.has("lineage");
   const manyScopes = params.has("many-scopes");
   const search = params.has("search");
+  const grouping = params.has("grouping");
   const fixture = reactive({
     filter: "",
     clearCount: 0,
@@ -52,13 +58,119 @@ export function mountSidebarLayoutFixture(): void {
     scope: noWorkspace || unsupportedScope ? "all" : "current",
     scopeOptions,
     status: "active",
-    groupBy: "time",
+    groupBy: grouping ? "workspace" : "time",
+    groupBySetting: grouping ? "workspace" : "auto",
     sortBy: "lastActivity",
     creationTimeAvailable: true,
-    totalCount: sample || lineage ? 4 : search ? 3 : 0,
+    totalCount: sample || lineage ? 4 : search ? 3 : grouping ? 5 : 0,
     loading: false,
     error: undefined,
-    groups: sample
+    groups: grouping
+      ? [
+        {
+          key: "pinned",
+          kind: "pinned",
+          label: "Pinned",
+          tooltip: "Pinned",
+          current: false,
+          defaultExpanded: true,
+          items: [{
+            id: "pin-item",
+            title: "Pinned item",
+            searchTitle: "Pinned item",
+            subtitle: "1 turn(s)",
+            tooltip: "pin-item",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            pinned: true,
+            sortKey: "2026-09-08T00:00:00Z",
+          }],
+        },
+        {
+          key: "time:today",
+          kind: "time",
+          label: "Today",
+          tooltip: "Today",
+          current: false,
+          defaultExpanded: true,
+          items: [{
+            id: "today-item",
+            title: "Today item",
+            searchTitle: "Today item",
+            subtitle: "1 turn(s)",
+            tooltip: "today-item",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            sortKey: "2026-09-08T00:00:00Z",
+          }],
+        },
+        {
+          key: "workspace:file:///team-a/app",
+          kind: "workspace",
+          label: "app",
+          description: "/team-a/app",
+          tooltip: "/team-a/app",
+          current: true,
+          defaultExpanded: true,
+          items: [{
+            id: "ws-a-item",
+            title: "Team A item",
+            searchTitle: "Team A item",
+            subtitle: "1 turn(s)",
+            tooltip: "ws-a-item",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            sortKey: "2026-09-07T00:00:00Z",
+          }],
+        },
+        {
+          key: "workspace:__unassigned__",
+          kind: "unassigned",
+          label: "Unassigned",
+          tooltip: "Sessions without a recorded workspace association",
+          current: false,
+          defaultExpanded: true,
+          items: [{
+            id: "unassigned-item",
+            title: "Legacy item",
+            searchTitle: "Legacy item",
+            subtitle: "1 turn(s)",
+            tooltip: "unassigned-item",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            sortKey: "2026-09-06T00:00:00Z",
+          }],
+        },
+        {
+          key: "all",
+          kind: "all",
+          label: "",
+          tooltip: "",
+          current: false,
+          defaultExpanded: true,
+          items: [{
+            id: "ungrouped-item",
+            title: "Ungrouped item",
+            searchTitle: "Ungrouped item",
+            subtitle: "1 turn(s)",
+            tooltip: "ungrouped-item",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            sortKey: "2026-09-05T00:00:00Z",
+          }],
+        },
+      ]
+      : sample
       ? [
         {
           key: "pinned",
@@ -285,6 +397,15 @@ export function mountSidebarLayoutFixture(): void {
         },
         onSetStatus: (status: SessionsStatus) => {
           state.status = status;
+        },
+        onSetGroupBy: (groupBy: SessionsGroupBySetting) => {
+          state.groupBySetting = groupBy;
+          state.groupBy = groupBy === "auto"
+            ? (state.scope === "all" ? "workspace" : "time")
+            : groupBy;
+        },
+        onSetSortBy: (sortBy: SessionsSortBy) => {
+          state.sortBy = sortBy;
         },
         onClearFilters: () => {
           fixture.clearCount++;
@@ -812,6 +933,21 @@ export async function runSidebarLineageConformance(): Promise<string[]> {
       [...doc.querySelectorAll<HTMLElement>(".mui-session-row")].map((row) =>
         (JSON.parse(row.dataset.vscodeContext ?? "{}") as { sessionId?: string }).sessionId ?? ""
       );
+    const rowPaddingLeft = (sessionId: string) => {
+      const row = [...doc.querySelectorAll<HTMLElement>(".mui-session-row")].find((candidate) =>
+        (JSON.parse(candidate.dataset.vscodeContext ?? "{}") as { sessionId?: string })
+          .sessionId === sessionId
+      );
+      assert(row, `Missing lineage row ${sessionId}`);
+      const item = row.querySelector<HTMLElement>(".mui-session-item");
+      assert(item, `Missing lineage button ${sessionId}`);
+      return parseFloat(viewport.getComputedStyle(item).paddingLeft);
+    };
+    assert(
+      rowPaddingLeft("middle") > rowPaddingLeft("root") &&
+        rowPaddingLeft("leaf") > rowPaddingLeft("middle"),
+      "Nested branch rows do not indent deeper than their parent",
+    );
     input.value = "match";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await nextFrame(viewport);
@@ -819,6 +955,10 @@ export async function runSidebarLineageConformance(): Promise<string[]> {
     assert(
       JSON.stringify(rowIds()) === JSON.stringify(["other", "leaf", "root"]),
       `Filtered grandchild was not promoted as a root: ${JSON.stringify(rowIds())}`,
+    );
+    assert(
+      Math.abs(rowPaddingLeft("leaf") - rowPaddingLeft("root")) <= 1,
+      "Promoted branch row kept stale child indentation",
     );
     input.value = "leaf";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1046,6 +1186,101 @@ export async function runSidebarShortViewportConformance(): Promise<string[]> {
     return [
       "a short viewport constrains the menu height below its trigger",
       "a low trigger flips the constrained menu above the button",
+    ];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarGroupingConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?grouping=1", 320);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const groupButtons = [...doc.querySelectorAll<HTMLButtonElement>(".mui-session-group-toggle")];
+    const groupByName = (name: string) =>
+      groupButtons.find((button) =>
+        button.querySelector(".mui-session-group-name")?.textContent?.trim() === name
+      );
+    const iconCount = (button: HTMLButtonElement | undefined) =>
+      button?.querySelectorAll(".mui-icon").length ?? 0;
+
+    // Only chevron (1 icon) for time and unassigned groups; chevron + semantic icon (2 icons) for pinned and workspace.
+    assert(iconCount(groupByName("Pinned")) === 2, "Pinned group is missing its pin icon");
+    assert(iconCount(groupByName("Today")) === 1, "Time group rendered an unexpected folder icon");
+    assert(iconCount(groupByName("app")) === 2, "Workspace group is missing its folder icon");
+    assert(
+      iconCount(groupByName("Unassigned")) === 1,
+      "Unassigned group rendered an unexpected folder icon",
+    );
+    assert(
+      groupByName("app")?.querySelector(".mui-session-group-description")?.textContent?.trim() ===
+        "/team-a/app",
+      "Workspace group did not render its disambiguating description",
+    );
+    assert(
+      doc.querySelector(".mui-session-group-separator") !== null,
+      "Unlabeled group following a labeled group is missing a visual separator",
+    );
+
+    const paddingOf = (sessionId: string) => {
+      const row = [...doc.querySelectorAll<HTMLElement>(".mui-session-row")].find((candidate) =>
+        (JSON.parse(candidate.dataset.vscodeContext ?? "{}") as { sessionId?: string })
+          .sessionId === sessionId
+      );
+      assert(row, `Missing row ${sessionId}`);
+      const item = row.querySelector<HTMLElement>(".mui-session-item");
+      assert(item, `Missing button for ${sessionId}`);
+      return parseFloat(viewport.getComputedStyle(item).paddingLeft);
+    };
+    assert(
+      paddingOf("pin-item") > paddingOf("ungrouped-item"),
+      "Ungrouped rows kept group-child indentation",
+    );
+
+    const organizerButtons = [
+      ...doc.querySelectorAll<HTMLButtonElement>(".vscode-organizer-trigger"),
+    ];
+    assert(organizerButtons.length === 2, "Sidebar organizer is missing group or sort triggers");
+    const [groupTrigger, sortTrigger] = organizerButtons;
+    assert(
+      groupTrigger.textContent?.includes("Group: Workspace"),
+      `Unexpected initial group trigger label: ${groupTrigger.textContent}`,
+    );
+    groupTrigger.click();
+    await nextFrame(viewport);
+    const groupMenu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(groupMenu, "Group selector menu did not open");
+    const noneOption = [...groupMenu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.trim() === "None",
+    );
+    assert(noneOption, "Group menu is missing None");
+    noneOption.click();
+    await nextFrame(viewport);
+    assert(
+      groupTrigger.textContent?.includes("Group: None"),
+      `Group trigger did not update after selection: ${groupTrigger.textContent}`,
+    );
+
+    sortTrigger.click();
+    await nextFrame(viewport);
+    const sortMenu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(sortMenu, "Sort selector menu did not open");
+    const createdOption = [...sortMenu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.trim() === "Creation time",
+    );
+    assert(createdOption, "Sort menu is missing Creation time");
+    createdOption.click();
+    await nextFrame(viewport);
+    assert(
+      sortTrigger.textContent?.includes("Sort: Creation time"),
+      `Sort trigger did not update after selection: ${sortTrigger.textContent}`,
+    );
+
+    return [
+      "group headers use semantic icons, disambiguating descriptions, and separators for ungrouped rows",
+      "sidebar organizer exposes and updates grouping and sorting inline",
     ];
   } finally {
     sidebar.close();

@@ -3,12 +3,15 @@
 /// <reference lib="dom.iterable" />
 import { createApp, h, reactive, ref } from "vue";
 import type {
+  SessionsGroupBySetting,
   SessionsMethod,
   SessionsSnapshot,
+  SessionsSortBy,
   SessionsStatus,
   SessionsViewConfig,
   SessionsViewEvent,
 } from "../sessionsProtocol.ts";
+import { computeCollapsedGroups } from "../sessionGroups.ts";
 import SessionsApp from "./SessionsApp.vue";
 import { localize } from "./localization.ts";
 
@@ -48,7 +51,8 @@ const state = reactive<SessionsSnapshot>({
   scope: "all",
   scopeOptions: [],
   status: "active",
-  groupBy: "workspace",
+  groupBy: "time",
+  groupBySetting: "auto",
   sortBy: "lastActivity",
   creationTimeAvailable: false,
   totalCount: 0,
@@ -66,17 +70,23 @@ function persist() {
 }
 
 function recomputeCollapsed() {
-  const next = new Set<string>();
-  for (const group of state.groups) {
-    if (explicitCollapsed.has(group.key)) next.add(group.key);
-    else if (!explicitExpanded.has(group.key) && !group.defaultExpanded) next.add(group.key);
-  }
-  collapsed.value = next;
+  collapsed.value = computeCollapsedGroups(
+    state.groups,
+    explicitCollapsed,
+    explicitExpanded,
+    filter.value,
+  );
 }
 
 function send(
   method: SessionsMethod,
-  payload: { sessionId?: string; scope?: string; status?: SessionsStatus } = {},
+  payload: {
+    sessionId?: string;
+    scope?: string;
+    status?: SessionsStatus;
+    groupBy?: SessionsGroupBySetting;
+    sortBy?: SessionsSortBy;
+  } = {},
 ) {
   vscode.postMessage({
     version: 1,
@@ -95,6 +105,7 @@ const app = createApp({
       collapsed: collapsed.value,
       onFilter: (value: string) => {
         filter.value = value;
+        recomputeCollapsed();
         persist();
       },
       onToggleGroup: (key: string, expanded: boolean) => {
@@ -113,8 +124,11 @@ const app = createApp({
         send(stored ? "resume" : "open", { sessionId: id }),
       onSetScope: (scope: string) => send("setScope", { scope }),
       onSetStatus: (status: SessionsStatus) => send("setStatus", { status }),
+      onSetGroupBy: (groupBy: SessionsGroupBySetting) => send("setGroupBy", { groupBy }),
+      onSetSortBy: (sortBy: SessionsSortBy) => send("setSortBy", { sortBy }),
       onClearFilters: () => {
         filter.value = "";
+        recomputeCollapsed();
         persist();
         send("clearFilters");
       },
@@ -145,6 +159,7 @@ globalThis.addEventListener("message", (event: MessageEvent<SessionsViewEvent>) 
   state.scopeOptions = message.state.scopeOptions;
   state.status = message.state.status;
   state.groupBy = message.state.groupBy;
+  state.groupBySetting = message.state.groupBySetting ?? message.state.groupBy;
   state.sortBy = message.state.sortBy;
   state.creationTimeAvailable = message.state.creationTimeAvailable;
   state.totalCount = message.state.totalCount;

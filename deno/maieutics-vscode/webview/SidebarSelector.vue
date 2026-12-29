@@ -7,7 +7,9 @@ const props = defineProps<{
   value: string;
   valueLabel: string;
   options: readonly { id: string; label: string; description?: string }[];
-  icon: IconName;
+  icon?: IconName;
+  triggerClass?: string;
+  tooltip?: string;
 }>();
 
 const emit = defineEmits<{
@@ -21,7 +23,7 @@ const menuRef = ref<HTMLElement | null>(null);
 const menuStyle = ref<Record<string, string>>({});
 
 const trigger = (): HTMLButtonElement | null | undefined =>
-  anchorRef.value?.querySelector<HTMLButtonElement>(".vscode-filter-pill");
+  anchorRef.value?.querySelector<HTMLButtonElement>(".vscode-selector-trigger");
 
 const positionMenu = () => {
   const button = trigger();
@@ -170,16 +172,19 @@ onBeforeUnmount(() => {
 <template>
   <span ref="anchorRef" class="vscode-selector-anchor">
     <UiButton
-      variant="composer"
+      :variant="triggerClass ? 'ghost' : 'composer'"
       :icon="icon"
-      class="vscode-filter-pill vscode-selector-trigger"
+      :icon-size="triggerClass ? 12 : undefined"
+      :class="[triggerClass ?? 'vscode-filter-pill', 'vscode-selector-trigger']"
       :aria-label="`${label}: ${valueLabel}`"
       aria-haspopup="menu"
       :aria-expanded="open"
-      :title="valueLabel"
+      :title="tooltip ?? valueLabel"
       @click.stop="toggle"
       @keydown.down.prevent="openMenu"
-    ><span class="vscode-filter-label">{{ valueLabel }}</span></UiButton>
+    ><span :class="triggerClass ? 'vscode-organizer-label' : 'vscode-filter-label'">{{
+        valueLabel
+      }}</span></UiButton>
     <div
       v-if="open"
       ref="menuRef"

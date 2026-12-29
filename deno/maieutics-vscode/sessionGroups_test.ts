@@ -3,13 +3,16 @@
 import { assert, assertEquals } from "@std/assert";
 import {
   buildScopeOptions,
+  computeCollapsedGroups,
   filterSessions,
   groupSessions,
+  lineageDepths,
   matchesSessionScope,
   matchesSessionStatus,
   matchesWorkspace,
   mergeActiveSession,
   orderWithLineage,
+  resolveGroupBy,
   sessionLabel,
   type SessionLike,
   sessionTimeBucket,
@@ -461,4 +464,178 @@ Deno.test("orderWithLineage tolerates dangling parents", () => {
   const orphan = session({ id: "orphan000000000000000000000001", parentSessionId: "missing" });
   const ordered = orderWithLineage([orphan]);
   assertEquals(ordered.map((entry) => entry.id), [orphan.id]);
+});
+
+Deno.test("time grouping expands recent buckets and active older group by default", () => {
+  const now = new Date(2026, 8, 8, 12, 0, 0);
+  const local = (year: number, month: number, day: number) =>
+    new Date(year, month, day, 8, 0, 0).toISOString();
+  const rows = [
+    session({ id: "today", lastActivityAt: local(2026, 8, 8) }),
+    session({ id: "yesterday", lastActivityAt: local(2026, 8, 7) }),
+    session({ id: "week", lastActivityAt: local(2026, 8, 3) }),
+    session({ id: "old", lastActivityAt: local(2026, 7, 1) }),
+  ];
+  const groups = groupSessions(rows, {
+    scope: "all",
+    status: "active",
+    groupBy: "time",
+    sortBy: "lastActivity",
+    now,
+  });
+  assertEquals(groups.map((group) => [group.key, group.kind, group.defaultExpanded]), [
+    ["time:today", "time", true],
+    ["time:yesterday", "time", true],
+    ["time:previous7", "time", true],
+    ["time:older", "time", false],
+  ]);
+
+  const withActiveOld = groupSessions(rows, {
+    scope: "all",
+    status: "active",
+    activeSessionId: "old",
+    groupBy: "time",
+    sortBy: "lastActivity",
+    now,
+  });
+  assertEquals(withActiveOld.at(-1)?.defaultExpanded, true);
+
+  const onlyOld = groupSessions([rows[3]], {
+    scope: "all",
+    status: "active",
+    groupBy: "time",
+    sortBy: "lastActivity",
+    now,
+  });
+  assertEquals(onlyOld[0]?.defaultExpanded, true);
+});
+
+Deno.test("workspace grouping disambiguates duplicates, respects sortBy, and expands sensibly", () => {
+  const rows = [
+    session({
+      id: "cur",
+      workspaceId: "file:///repos/current",
+      workspaceLabel: "Old Label",
+      createdAt: "2026-09-01T00:00:00Z",
+      lastActivityAt: "2026-09-01T00:00:00Z",
+    }),
+    session({
+      id: "dup-a",
+      workspaceId: "file:///team-a/app",
+      workspaceLabel: "app",
+      createdAt: "2026-09-09T00:00:00Z",
+      lastActivityAt: "2026-09-02T00:00:00Z",
+    }),
+    session({
+      id: "dup-b",
+      workspaceId: "file:///team-b/app",
+      workspaceLabel: "app",
+      createdAt: "2026-09-05T00:00:00Z",
+      lastActivityAt: "2026-09-08T00:00:00Z",
+    }),
+    session({
+      id: "no-label",
+      workspaceId: "file:///repos/derived-name",
+      createdAt: "2026-09-04T00:00:00Z",
+      lastActivityAt: "2026-09-03T00:00:00Z",
+    }),
+    session({
+      id: "unassigned-active",
+      createdAt: "2026-09-02T00:00:00Z",
+      lastActivityAt: "2026-09-02T00:00:00Z",
+    }),
+  ];
+  const byCreated = groupSessions(rows, {
+    scope: "all",
+    status: "active",
+    currentWorkspaceId: "file:///repos/current",
+    currentWorkspaceLabel: "Live Current",
+    activeSessionId: "unassigned-active",
+    groupBy: "workspace",
+    sortBy: "createdAt",
+  });
+  assertEquals(byCreated.map((group) => group.key), [
+    "workspace:file:///repos/current",
+    "workspace:file:///team-a/app",
+    "workspace:file:///team-b/app",
+    "workspace:file:///repos/derived-name",
+    "workspace:__unassigned__",
+  ]);
+  assertEquals(byCreated[0].label, "Live Current");
+  assertEquals(byCreated[0].description, undefined);
+  assertEquals(byCreated[1].description, "/team-a/app");
+  assertEquals(byCreated[2].description, "/team-b/app");
+  assertEquals(byCreated[3].label, "derived-name");
+  assertEquals(byCreated[3].description, undefined);
+  assertEquals(byCreated[4].kind, "unassigned");
+  assertEquals(byCreated.map((group) => group.defaultExpanded), [
+    true,
+    false,
+    false,
+    false,
+    true,
+  ]);
+
+  const smallWorkspaceList = groupSessions(rows.slice(0, 3), {
+    scope: "all",
+    status: "active",
+    currentWorkspaceId: "file:///repos/current",
+    groupBy: "workspace",
+    sortBy: "lastActivity",
+  });
+  assertEquals(smallWorkspaceList.map((group) => group.defaultExpanded), [true, true, true]);
+});
+
+Deno.test("lineageDepths computes visible branch nesting and handles promoted orphans and cycles", () => {
+  const root = session({ id: "root" });
+  const child = session({ id: "child", parentSessionId: "root" });
+  const grandchild = session({ id: "grandchild", parentSessionId: "child" });
+  const promoted = session({ id: "promoted", parentSessionId: "missing" });
+  const cycleA = session({ id: "cycle-a", parentSessionId: "cycle-b" });
+  const cycleB = session({ id: "cycle-b", parentSessionId: "cycle-a" });
+  const depths = lineageDepths([root, child, grandchild, promoted, cycleA, cycleB]);
+  assertEquals(depths.get("root"), 0);
+  assertEquals(depths.get("child"), 1);
+  assertEquals(depths.get("grandchild"), 2);
+  assertEquals(depths.get("promoted"), 0);
+  assert((depths.get("cycle-a") ?? -1) >= 0);
+  assert((depths.get("cycle-b") ?? -1) >= 0);
+});
+
+Deno.test("resolveGroupBy falls back to time when workspace ownership is absent or unused", () => {
+  const owned = [session({ id: "owned", workspaceId: "file:///repo" })];
+  const unassigned = [session({ id: "legacy" })];
+  assertEquals(resolveGroupBy("auto", "all", true, owned), "workspace");
+  assertEquals(resolveGroupBy("auto", "all", true, unassigned), "time");
+  assertEquals(resolveGroupBy("auto", "all", false, owned), "time");
+  assertEquals(resolveGroupBy("auto", "current", true, owned), "time");
+  assertEquals(resolveGroupBy("auto", "unassigned", true, owned), "time");
+  assertEquals(resolveGroupBy("workspace", "all", false, unassigned), "workspace");
+  assertEquals(resolveGroupBy("none", "all", true, owned), "none");
+});
+
+Deno.test("computeCollapsedGroups auto-expands default-collapsed groups while searching", () => {
+  const groups = [
+    { key: "time:today", defaultExpanded: true },
+    { key: "time:older", defaultExpanded: false },
+  ];
+  const explicitCollapsed = new Set<string>(["time:today"]);
+  const explicitExpanded = new Set<string>();
+  assertEquals(
+    [...computeCollapsedGroups(groups, explicitCollapsed, explicitExpanded, "")].sort(),
+    ["time:older", "time:today"],
+  );
+  // Active search expands default-collapsed groups while respecting explicit collapses.
+  assertEquals(
+    [...computeCollapsedGroups(groups, explicitCollapsed, explicitExpanded, "needle")].sort(),
+    ["time:today"],
+  );
+  assertEquals(
+    [...computeCollapsedGroups(groups, new Set(), explicitExpanded, "needle")],
+    [],
+  );
+  assertEquals(
+    [...computeCollapsedGroups(groups, new Set(), new Set(["time:older"]), "")],
+    [],
+  );
 });

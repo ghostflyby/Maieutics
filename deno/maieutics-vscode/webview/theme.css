@@ -106,10 +106,23 @@ body.vscode-high-contrast #providers-app {
   margin-block-start: 4px;
 }
 .vscode-sessions .mui-session-row {
+  --vscode-row-indent: 12px;
   border-inline: 0;
 }
+.vscode-sessions .mui-session-row[data-grouped="true"] {
+  --vscode-row-indent: 22px;
+}
 .vscode-sessions .mui-session-item {
-  padding: 5px 12px 5px 22px;
+  padding: 5px 12px 5px var(--vscode-row-indent);
+}
+.vscode-sessions .mui-session-row[data-depth="1"] .mui-session-item {
+  padding-inline-start: calc(var(--vscode-row-indent) + 12px);
+}
+.vscode-sessions .mui-session-row[data-depth="2"] .mui-session-item {
+  padding-inline-start: calc(var(--vscode-row-indent) + 24px);
+}
+.vscode-sessions .mui-session-row[data-depth="3"] .mui-session-item {
+  padding-inline-start: calc(var(--vscode-row-indent) + 36px);
 }
 .vscode-sessions :where(.mui-session-group-toggle, .mui-session-item):focus-visible {
   outline: 1px solid var(--vscode-focusBorder, var(--mui-focus));
@@ -143,6 +156,33 @@ body.vscode-high-contrast #providers-app {
   gap: 4px;
   padding-inline: 8px;
   margin-block-end: 4px;
+}
+.vscode-sidebar-organizer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding-inline: 8px;
+  margin-block-end: 2px;
+}
+.vscode-organizer-trigger {
+  min-block-size: 20px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 1px 5px;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--mui-muted);
+}
+.vscode-organizer-trigger:hover:not(:disabled),
+.vscode-organizer-trigger[aria-expanded="true"] {
+  color: var(--mui-text);
+}
+.vscode-organizer-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .vscode-filter-pill {
   /* Labels wrap inside the row while both buttons keep the tallest control's height. */

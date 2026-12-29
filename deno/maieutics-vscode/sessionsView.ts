@@ -13,7 +13,9 @@ import { escapeHtml } from "./conversationChrome.ts";
 import {
   buildScopeOptions,
   groupSessions,
+  isDigestWorkspaceId,
   mergeActiveSession,
+  resolveGroupBy,
   type SessionGroupLabels,
   sessionLabel,
   type SessionLike,
@@ -66,9 +68,12 @@ function resolvedScope(env: SidebarEnvironment): string {
   return "all";
 }
 
-function resolvedGroupBy(env: SidebarEnvironment, scope: string): SessionsGroupBy {
-  if (env.groupBy !== "auto") return env.groupBy;
-  return scope === "all" ? "workspace" : "time";
+function resolvedGroupBy(
+  env: SidebarEnvironment,
+  scope: string,
+  rows: readonly SessionLike[] = [],
+): SessionsGroupBy {
+  return resolveGroupBy(env.groupBy, scope, env.workspaceOwnershipSupported, rows);
 }
 
 export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider {
@@ -77,12 +82,15 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
   private listeners: vscode.Disposable[] = [];
   private refreshOwner?: AbortController;
   private refreshSequence = 0;
+  private lastRows: readonly SessionLike[] = [];
+  private activeFallbackTimestamp?: { id: string; iso: string };
   private lastSnapshot: SessionsSnapshot = {
     workspaceOwnershipSupported: true,
     scope: "all",
     scopeOptions: [],
     status: "active",
-    groupBy: "workspace",
+    groupBy: "time",
+    groupBySetting: "auto",
     sortBy: "lastActivity",
     creationTimeAvailable: true,
     totalCount: 0,
@@ -100,7 +108,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
 
   currentGroupBy(): SessionsGroupBy {
     const env = this.environment();
-    return resolvedGroupBy(env, resolvedScope(env));
+    return resolvedGroupBy(env, resolvedScope(env), this.lastRows);
   }
 
   creationTimeAvailable(): boolean {
@@ -199,6 +207,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     this.listeners = [];
     this.view = undefined;
     this.generation = "";
+    this.activeFallbackTimestamp = undefined;
   }
 
   private cancelRefresh(): void {
@@ -264,6 +273,16 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       case "setStatus":
         if (request.status) {
           this.runCommand("maieutics.setSessionStatus", request.status);
+        }
+        break;
+      case "setGroupBy":
+        if (request.groupBy) {
+          this.runCommand("maieutics.setSessionGroupBy", request.groupBy);
+        }
+        break;
+      case "setSortBy":
+        if (request.sortBy) {
+          this.runCommand("maieutics.setSessionSortBy", request.sortBy);
         }
         break;
       case "clearFilters":
@@ -345,7 +364,8 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       scope,
       scopeOptions: this.scopeOptions(rows, env, scope),
       status: env.status,
-      groupBy: resolvedGroupBy(env, scope),
+      groupBy: resolvedGroupBy(env, scope, rows),
+      groupBySetting: env.groupBy,
       sortBy: env.sortBy,
       creationTimeAvailable: rows.some((session) => session.createdAt !== undefined),
       totalCount: rows.length,
@@ -423,12 +443,15 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       if (index >= 0) {
         rows[index] = mergeActiveSession(rows[index], active);
       } else {
-        const now = new Date().toISOString();
+        const seenAt = this.activeFallbackTimestamp?.id === active.id
+          ? this.activeFallbackTimestamp.iso
+          : new Date().toISOString();
+        this.activeFallbackTimestamp = { id: active.id, iso: seenAt };
         rows.push({
           id: active.id,
           turns: active.turns,
-          createdAt: now,
-          lastActivityAt: now,
+          createdAt: seenAt,
+          lastActivityAt: seenAt,
           title: active.title,
           workspaceRoot: env.workspaceRoot,
           workspaceId: active.workspaceId,
@@ -438,13 +461,16 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
         });
       }
     }
+    this.lastRows = rows;
 
     const scope = resolvedScope(env);
-    const groupBy = resolvedGroupBy(env, scope);
+    const groupBy = resolvedGroupBy(env, scope, rows);
     const effective = groupSessions(rows, {
       scope,
       status: env.status,
       currentWorkspaceId: env.workspaceId,
+      currentWorkspaceLabel: env.workspaceLabel,
+      activeSessionId: active?.id,
       groupBy,
       sortBy: env.sortBy,
       labels: this.groupLabels(),
@@ -461,6 +487,9 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           parentSessionId: session.parentSessionId,
           sortKey,
         };
+        const lineage = session.parentSessionId === undefined
+          ? ""
+          : `branch @ turn ${(session.forkPointSeq ?? 0) + 1} · `;
         if (active !== undefined && session.id === active.id) {
           const fullTitle = active.title ?? session.title;
           items.push({
@@ -468,12 +497,12 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
             title: sessionLabel({ ...session, title: fullTitle }),
             searchTitle: fullTitle ?? "",
             subtitle: busy
-              ? `active · ${active.turns} turn(s) · running`
-              : `active · ${active.turns} turn(s)`,
+              ? `active · ${lineage}${active.turns} turn(s) · running`
+              : `active · ${lineage}${active.turns} turn(s)`,
             tooltip: active.id,
             active: true,
             busy,
-            branch: false,
+            branch: session.parentSessionId !== undefined,
             stored: false,
             pinned: session.pinned,
             archived: session.archived,
@@ -484,9 +513,6 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           });
           continue;
         }
-        const lineage = session.parentSessionId === undefined
-          ? ""
-          : `branch @ turn ${(session.forkPointSeq ?? 0) + 1} · `;
         items.push({
           id: session.id,
           title: sessionLabel(session),
@@ -509,14 +535,19 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           ...lineageFields,
         });
       }
+      const workspaceId = group.key.startsWith("workspace:")
+        ? group.key.slice("workspace:".length)
+        : undefined;
       const tooltip = group.key === "workspace:__unassigned__"
         ? vscode.l10n.t(messages.workspaceUnassignedTooltip)
-        : group.key.startsWith("workspace:")
-        ? group.key.slice("workspace:".length)
+        : workspaceId !== undefined
+        ? (isDigestWorkspaceId(workspaceId) ? group.label : workspaceScopeDescription(workspaceId))
         : group.label;
       return {
         key: group.key,
+        kind: group.kind,
         label: group.label,
+        ...(group.description !== undefined ? { description: group.description } : {}),
         tooltip,
         current: group.current,
         defaultExpanded: group.defaultExpanded,

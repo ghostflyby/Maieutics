@@ -1188,14 +1188,32 @@
   .mui-session-group-toggle[data-current="true"] {
     color: var(--mui-text);
   }
+  .mui-session-group-separator {
+    block-size: 1px;
+    margin: 6px 8px;
+    background: var(--mui-border-subtle);
+    flex-shrink: 0;
+  }
   .mui-session-group-name {
-    flex: 1;
+    flex: 0 1 auto;
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .mui-session-group-description {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--mui-muted);
+  }
   .mui-session-group-count {
+    margin-inline-start: auto;
+    flex-shrink: 0;
     font-size: 11px;
     font-weight: 500;
     color: var(--mui-muted);

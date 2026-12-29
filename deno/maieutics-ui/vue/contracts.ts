@@ -119,6 +119,7 @@ export interface SessionExplorerItem {
   readonly busy?: boolean;
   readonly state?: string;
   readonly branch?: boolean;
+  readonly depth?: number;
   readonly pinned?: boolean;
   readonly archived?: boolean;
   readonly workspaceId?: string;
@@ -128,6 +129,8 @@ export interface SessionExplorerItem {
 export interface SessionExplorerGroup {
   readonly key: string;
   readonly label?: string;
+  readonly description?: string;
+  readonly icon?: IconName;
   readonly tooltip?: string;
   readonly count?: number;
   readonly collapsible?: boolean;

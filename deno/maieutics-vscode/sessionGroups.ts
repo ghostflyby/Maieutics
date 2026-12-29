@@ -8,7 +8,13 @@
  * matches lead once, then the selected grouping orders the remaining rows.
  */
 
-import type { SessionsGroupBy, SessionsSortBy, SessionsStatus } from "./sessionsProtocol.ts";
+import type {
+  SessionsGroupBy,
+  SessionsGroupBySetting,
+  SessionsGroupKind,
+  SessionsSortBy,
+  SessionsStatus,
+} from "./sessionsProtocol.ts";
 
 /** The subset of the wire's StoredSession the grouping needs. */
 export interface SessionLike {
@@ -36,7 +42,9 @@ export interface SessionLike {
 /** One collapsible session group with a stable key across refreshes and filters. */
 export interface SessionGroup {
   key: string;
+  kind: SessionsGroupKind;
   label: string;
+  description?: string;
   current: boolean;
   defaultExpanded: boolean;
   sessions: SessionLike[];
@@ -59,6 +67,8 @@ export interface SessionGroupOptions {
   scope: string;
   status: SessionsStatus;
   currentWorkspaceId?: string;
+  currentWorkspaceLabel?: string;
+  activeSessionId?: string;
   groupBy: SessionsGroupBy;
   sortBy: SessionsSortBy;
   now?: Date | number;
@@ -257,6 +267,29 @@ export function orderWithLineage(
   return ordered;
 }
 
+/** Computes visible fork depth for each session inside one group; promoted orphans have depth 0. */
+export function lineageDepths(sessions: readonly SessionLike[]): Map<string, number> {
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  const depths = new Map<string, number>();
+  const compute = (id: string, visiting: Set<string>): number => {
+    const cached = depths.get(id);
+    if (cached !== undefined) return cached;
+    const session = byId.get(id);
+    const parent = session?.parentSessionId;
+    if (parent === undefined || !byId.has(parent) || visiting.has(parent)) {
+      depths.set(id, 0);
+      return 0;
+    }
+    visiting.add(id);
+    const depth = compute(parent, visiting) + 1;
+    visiting.delete(id);
+    depths.set(id, depth);
+    return depth;
+  };
+  for (const session of sessions) compute(session.id, new Set());
+  return depths;
+}
+
 function localDayStart(now: Date, daysBack: number): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysBack).getTime();
 }
@@ -287,6 +320,12 @@ export interface SessionScopeLabels {
   all?: string;
   unassigned?: string;
   workspace?: string;
+}
+
+/** Whether a workspace identity is a SHA-256 digest rather than a readable URI. */
+export function isDigestWorkspaceId(workspaceId: string): boolean {
+  return workspaceId.startsWith("workspace-sha256:") ||
+    workspaceId.startsWith("workspace-set-sha256:");
 }
 
 /** Readable identifier for a workspace scope beside its recorded display label. */
@@ -348,6 +387,42 @@ export function buildScopeOptions(
   return options;
 }
 
+/** Resolves automatic grouping from scope, kernel capability, and workspace ownership presence. */
+export function resolveGroupBy(
+  setting: SessionsGroupBySetting,
+  scope: string,
+  workspaceOwnershipSupported: boolean,
+  sessions: readonly SessionLike[] = [],
+): SessionsGroupBy {
+  if (setting !== "auto") return setting;
+  if (scope !== "all" || !workspaceOwnershipSupported) return "time";
+  if (
+    sessions.length > 0 && !sessions.some((session) => sessionWorkspaceId(session) !== undefined)
+  ) {
+    return "time";
+  }
+  return "workspace";
+}
+
+/** Computes the collapsed group keys for the current snapshot and search query.
+ * Explicit user collapses persist across query changes; default-collapsed groups expand while searching. */
+export function computeCollapsedGroups(
+  groups: readonly { key: string; defaultExpanded: boolean }[],
+  explicitCollapsed: ReadonlySet<string>,
+  explicitExpanded: ReadonlySet<string>,
+  filter: string,
+): Set<string> {
+  const searching = filter.trim().length > 0;
+  const collapsed = new Set<string>();
+  for (const group of groups) {
+    if (explicitCollapsed.has(group.key)) collapsed.add(group.key);
+    else if (!searching && !explicitExpanded.has(group.key) && !group.defaultExpanded) {
+      collapsed.add(group.key);
+    }
+  }
+  return collapsed;
+}
+
 /** Groups filtered sessions with pinned matches first, then the selected grouping. */
 export function groupSessions(
   sessions: readonly SessionLike[],
@@ -365,6 +440,7 @@ export function groupSessions(
   if (pinned.length > 0) {
     groups.push({
       key: PinnedGroupKey,
+      kind: "pinned",
       label: labels.pinned ?? "Pinned",
       current: false,
       defaultExpanded: true,
@@ -375,6 +451,7 @@ export function groupSessions(
     if (remaining.length > 0) {
       groups.push({
         key: AllGroupKey,
+        kind: "all",
         label: "",
         current: false,
         defaultExpanded: true,
@@ -391,18 +468,23 @@ export function groupSessions(
       members.push(session);
       grouped.set(workspaceId, members);
     }
+    const currentLabel = options.currentWorkspaceLabel?.trim();
     const entries = [...grouped.entries()].map(([workspaceId, members]) => {
       const current = matchesWorkspaceIdentity(workspaceId, options.currentWorkspaceId);
       const recordedLabel = members.find((session) => session.workspaceLabel?.trim())
         ?.workspaceLabel?.trim();
       const label = workspaceId === undefined
         ? labels.unassigned ?? "Unassigned"
-        : recordedLabel || labels.workspace || "Workspace";
+        : (current && currentLabel) || recordedLabel ||
+          (!isDigestWorkspaceId(workspaceId) ? workspaceScopeLabel(workspaceId) : undefined) ||
+          labels.workspace || "Workspace";
       const latest = members.reduce(
-        (max, session) => Math.max(max, sortTimestamp(session, "lastActivity")),
+        (max, session) => Math.max(max, sortTimestamp(session, options.sortBy)),
         0,
       );
-      return { workspaceId, label, current, latest, members };
+      const containsActive = options.activeSessionId !== undefined &&
+        members.some((session) => session.id === options.activeSessionId);
+      return { workspaceId, label, current, latest, containsActive, members };
     });
     entries.sort((a, b) => {
       if (a.current !== b.current) return a.current ? -1 : 1;
@@ -416,14 +498,27 @@ export function groupSessions(
       const idB = b.workspaceId ?? "";
       return idA < idB ? -1 : idA > idB ? 1 : 0;
     });
+    const labelCounts = new Map<string, number>();
+    for (const entry of entries) {
+      if (entry.workspaceId === undefined) continue;
+      labelCounts.set(entry.label, (labelCounts.get(entry.label) ?? 0) + 1);
+    }
     for (const [index, entry] of entries.entries()) {
+      const description = entry.workspaceId !== undefined &&
+          (labelCounts.get(entry.label) ?? 0) > 1 &&
+          !isDigestWorkspaceId(entry.workspaceId)
+        ? workspaceScopeDescription(entry.workspaceId)
+        : undefined;
       groups.push({
         key: entry.workspaceId === undefined
           ? UnassignedGroupKey
           : workspaceScopeId(entry.workspaceId),
+        kind: entry.workspaceId === undefined ? "unassigned" : "workspace",
         label: entry.label,
+        ...(description !== undefined ? { description } : {}),
         current: entry.current,
-        defaultExpanded: entry.current || index === 0,
+        defaultExpanded: entry.current || index === 0 || entry.containsActive ||
+          entries.length <= 3,
         sessions: orderWithLineage(entry.members, options.sortBy),
       });
     }
@@ -450,11 +545,14 @@ export function groupSessions(
   for (const [index, [bucket, label]] of definitions.entries()) {
     const members = buckets[index];
     if (members.length === 0) continue;
+    const containsActive = options.activeSessionId !== undefined &&
+      members.some((session) => session.id === options.activeSessionId);
     groups.push({
       key: `time:${bucket}`,
+      kind: "time",
       label,
       current: false,
-      defaultExpanded: first,
+      defaultExpanded: bucket !== "older" || first || containsActive,
       sessions: orderWithLineage(members, options.sortBy),
     });
     first = false;

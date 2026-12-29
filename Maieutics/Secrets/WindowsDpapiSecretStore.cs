@@ -38,6 +38,8 @@ internal sealed partial class WindowsDpapiSecretStore : ISecretStore
 
     public string BackendWireName => SecretStoreScope.BackendWireName(Backend);
 
+    internal string ScopePrefix => _scopePrefix;
+
     public ValueTask<byte[]?> TryGetAsync(SecretKey key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

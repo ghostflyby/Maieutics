@@ -7,7 +7,29 @@ namespace Maieutics;
 internal sealed record ResolvedApplicationPaths(
     ApplicationPaths Paths,
     bool IsCustomDataRoot,
-    bool IsCustomUserSkillsRoot);
+    bool IsCustomUserSkillsRoot)
+{
+    /// <summary>Applies <c>Maieutics:DataRoot</c> from loaded configuration when neither CLI nor
+    /// environment overrode <see cref="ApplicationPaths.DataRoot" />, keeping
+    /// <see cref="IsCustomDataRoot" /> in sync so secret stores and CLI commands share the exact
+    /// same isolation boundary.</summary>
+    internal ResolvedApplicationPaths ApplyConfiguredDataRoot(
+        IConfiguration configuration,
+        string currentDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
+
+        if (IsCustomDataRoot) return this;
+        var configuredDataRoot = configuration["Maieutics:DataRoot"];
+        if (string.IsNullOrWhiteSpace(configuredDataRoot)) return this;
+        return this with
+        {
+            Paths = Paths with { DataRoot = ApplicationPaths.NormalizePath(configuredDataRoot, currentDirectory) },
+            IsCustomDataRoot = true
+        };
+    }
+}
 
 internal interface IConfigRootPath { string ConfigRoot { get; } }
 internal interface IPluginsRootPath { string PluginsRoot { get; } }
@@ -273,26 +295,6 @@ internal sealed record ApplicationPaths(
         }
     }
 
-    /// <summary>Applies <c>Maieutics:DataRoot</c> from loaded configuration when neither CLI nor
-    /// environment overrode <see cref="DataRoot" />. Shared by all composition roots so host and
-    /// CLI commands always target the same data root.</summary>
-    internal ApplicationPaths ApplyConfiguredDataRoot(
-        IConfiguration configuration,
-        string currentDirectory,
-        bool isCustomDataRoot)
-    {
-        ArgumentNullException.ThrowIfNull(configuration);
-        ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
-
-        if (isCustomDataRoot) return this;
-        var configuredDataRoot = configuration["Maieutics:DataRoot"];
-        if (string.IsNullOrWhiteSpace(configuredDataRoot)) return this;
-        return this with
-        {
-            DataRoot = NormalizePath(configuredDataRoot, currentDirectory)
-        };
-    }
-
     public static ApplicationPaths Resolve() =>
         Resolve(
             [],
@@ -335,41 +337,43 @@ internal sealed record ApplicationPaths(
             ? null
             : Path.Combine(userProfile, ".agents", "skills");
 
+        // Standard .NET hierarchical environment variables (Maieutics__*) outrank shortcut aliases
+        // (MAIEUTICS_*), matching MaieuticsConfigurationSources.AddSharedSources.
         var configRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--config-dir", "--Maieutics:ConfigRoot"],
-            ["MAIEUTICS_CONFIG_DIR", "Maieutics__ConfigRoot"]) ?? defaultConfigRoot;
+            ["Maieutics__ConfigRoot", "MAIEUTICS_CONFIG_DIR"]) ?? defaultConfigRoot;
         var pluginsRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--plugins-dir", "--Maieutics:PluginsRoot"],
-            ["MAIEUTICS_PLUGINS_ROOT", "Maieutics__PluginsRoot"]) ?? Path.Combine(configRoot, "plugins");
+            ["Maieutics__PluginsRoot", "MAIEUTICS_PLUGINS_ROOT"]) ?? Path.Combine(configRoot, "plugins");
         var dataRootOverride = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--data-dir", "--Maieutics:DataRoot"],
-            ["MAIEUTICS_DATA_DIR", "Maieutics__DataRoot"]);
+            ["Maieutics__DataRoot", "MAIEUTICS_DATA_DIR"]);
         var dataRoot = dataRootOverride ?? defaultDataRoot;
         var isCustomDataRoot = dataRootOverride is not null;
         var cacheRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--cache-dir", "--Maieutics:CacheRoot"],
-            ["MAIEUTICS_CACHE_DIR", "Maieutics__CacheRoot"]) ?? defaultCacheRoot;
+            ["Maieutics__CacheRoot", "MAIEUTICS_CACHE_DIR"]) ?? defaultCacheRoot;
         var runtimeRoot = isWindows
             ? null
             : ResolveOverride(args, getEnvironmentVariable, currentDirectory,
                 ["--runtime-dir", "--Maieutics:RuntimeRoot"],
-                ["MAIEUTICS_RUNTIME_DIR", "Maieutics__RuntimeRoot"]) ?? defaultRuntimeRoot;
+                ["Maieutics__RuntimeRoot", "MAIEUTICS_RUNTIME_DIR"]) ?? defaultRuntimeRoot;
         var tempRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--temp-dir", "--Maieutics:TempRoot"],
-            ["MAIEUTICS_TEMP_DIR", "Maieutics__TempRoot"]) ?? defaultTempRoot;
+            ["Maieutics__TempRoot", "MAIEUTICS_TEMP_DIR"]) ?? defaultTempRoot;
         var configuredShareRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--share-dir", "--Maieutics:ShareRoot"],
-            ["MAIEUTICS_SHARE_DIR", "Maieutics__ShareRoot"]);
+            ["Maieutics__ShareRoot", "MAIEUTICS_SHARE_DIR"]);
         var shareRoot = BundledAssets.ResolveExternalRoot(configuredShareRoot, processPath, baseDirectory);
         var pluginApprovalsPath = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--plugin-approvals", "--Maieutics:PluginApprovalsPath"],
-            ["MAIEUTICS_PLUGIN_APPROVALS", "Maieutics__PluginApprovalsPath"]);
+            ["Maieutics__PluginApprovalsPath", "MAIEUTICS_PLUGIN_APPROVALS"]);
         var logDirectory = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--log-dir", "--Maieutics:LogDirectory"],
-            ["MAIEUTICS_LOG_DIR", "Maieutics__LogDirectory"]);
+            ["Maieutics__LogDirectory", "MAIEUTICS_LOG_DIR"]);
         var userSkillsOverride = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
             ["--user-skills-dir", "--Maieutics:Skills:UserRoot"],
-            ["MAIEUTICS_USER_SKILLS_DIR", "Maieutics__Skills__UserRoot"]);
+            ["Maieutics__Skills__UserRoot", "MAIEUTICS_USER_SKILLS_DIR"]);
         var userSkillsRoot = userSkillsOverride ?? defaultUserSkillsRoot;
         var isCustomUserSkillsRoot = userSkillsOverride is not null;
 
@@ -456,7 +460,7 @@ internal sealed record ApplicationPaths(
         return result;
     }
 
-    private static string NormalizePath(string path, string currentDirectory) =>
+    internal static string NormalizePath(string path, string currentDirectory) =>
         Path.IsPathFullyQualified(path)
             ? Path.GetFullPath(path)
             : Path.GetFullPath(path, currentDirectory);

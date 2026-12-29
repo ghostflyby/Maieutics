@@ -1194,8 +1194,8 @@ internal static class PluginCli
             currentDirectory,
             resolvedPaths.Paths,
             environmentVariables);
-        var effectivePaths = resolvedPaths.Paths.ApplyConfiguredDataRoot(
-            configuration, currentDirectory, resolvedPaths.IsCustomDataRoot);
+        resolvedPaths = resolvedPaths.ApplyConfiguredDataRoot(configuration, currentDirectory);
+        var effectivePaths = resolvedPaths.Paths;
         var manifestVariables = PluginManifestVariables.CreateTable(effectivePaths, effectivePaths);
         return (effectivePaths, compatibilityOptions, manifestVariables);
     }

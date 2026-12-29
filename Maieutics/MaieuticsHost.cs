@@ -175,7 +175,12 @@ public static partial class MaieuticsHost
             skillsOptions.UserRoot = applicationPaths.UserSkillsRoot;
         skillsOptions.Validate();
         if (!isCustomUserSkillsRoot && !string.IsNullOrWhiteSpace(skillsOptions.UserRoot))
-            applicationPaths = applicationPaths with { UserSkillsRoot = Path.GetFullPath(skillsOptions.UserRoot) };
+        {
+            resolvedPaths = resolvedPaths with
+            {
+                Paths = resolvedPaths.Paths with { UserSkillsRoot = Path.GetFullPath(skillsOptions.UserRoot) }
+            };
+        }
         // The process-sandbox mode (ADR 0045) is startup-fixed: the registered seam and the
         // spawn tool's presence both follow it, and the REPL polyfill treats the tool's
         // absence as its per-call fallback signal.
@@ -187,8 +192,9 @@ public static partial class MaieuticsHost
         // Transcript persistence is startup only: the stores either exist for the process's
         // lifetime or the process is ephemeral, and a reload cannot add them.
         // Allow maieutics.json to specify Maieutics:DataRoot when neither CLI nor env overrode it.
-        applicationPaths = applicationPaths.ApplyConfiguredDataRoot(
-            builder.Configuration, startupCurrentDirectory, isCustomDataRoot);
+        resolvedPaths = resolvedPaths.ApplyConfiguredDataRoot(builder.Configuration, startupCurrentDirectory);
+        applicationPaths = resolvedPaths.Paths;
+        isCustomDataRoot = resolvedPaths.IsCustomDataRoot;
         var secretsOptions = new MaieuticsSecretsOptions();
         builder.Configuration
             .GetSection($"{MaieuticsOptions.SectionName}:Secrets")

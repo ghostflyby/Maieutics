@@ -1,8 +1,12 @@
 using System.Text.Json;
 using Maieutics.Compatibility;
+using Maieutics.DenoRepl;
+using Maieutics.Frontend;
 using Maieutics.Plugins;
+using Maieutics.Secrets;
 using Maieutics.Skills;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
 
@@ -542,6 +546,158 @@ public sealed class PluginStorageConfigurationTests
         BeSamePath(fromCli.Paths.DataRoot, expectedCliData);
         BeSamePath(fromCli.Paths.PluginsLockPath, Path.Combine(expectedCliData, "plugins.lock.json"));
         BeSamePath(fromCli.ManifestVariables.Expand("${var.dataDir}"), expectedCliData);
+    }
+
+    [Fact]
+    public void HierarchicalEnvironmentVariablesOverrideShortcutAliasesForAllStorageRoots()
+    {
+        using var area = TempArea.Create("storage-env-precedence");
+        var shortcutRoot = Path.Combine(area.Path, "shortcut");
+        var hierarchicalRoot = Path.Combine(area.Path, "hierarchical");
+        var shortcutShare = Path.Combine(shortcutRoot, "share");
+        var hierarchicalShare = Path.Combine(hierarchicalRoot, "share");
+        Directory.CreateDirectory(shortcutShare);
+        Directory.CreateDirectory(hierarchicalShare);
+
+        var env = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["MAIEUTICS_CONFIG_DIR"] = Path.Combine(shortcutRoot, "config"),
+            ["Maieutics__ConfigRoot"] = Path.Combine(hierarchicalRoot, "config"),
+            ["MAIEUTICS_PLUGINS_ROOT"] = Path.Combine(shortcutRoot, "plugins"),
+            ["Maieutics__PluginsRoot"] = Path.Combine(hierarchicalRoot, "plugins"),
+            ["MAIEUTICS_DATA_DIR"] = Path.Combine(shortcutRoot, "data"),
+            ["Maieutics__DataRoot"] = Path.Combine(hierarchicalRoot, "data"),
+            ["MAIEUTICS_CACHE_DIR"] = Path.Combine(shortcutRoot, "cache"),
+            ["Maieutics__CacheRoot"] = Path.Combine(hierarchicalRoot, "cache"),
+            ["MAIEUTICS_RUNTIME_DIR"] = Path.Combine(shortcutRoot, "run"),
+            ["Maieutics__RuntimeRoot"] = Path.Combine(hierarchicalRoot, "run"),
+            ["MAIEUTICS_TEMP_DIR"] = Path.Combine(shortcutRoot, "tmp"),
+            ["Maieutics__TempRoot"] = Path.Combine(hierarchicalRoot, "tmp"),
+            ["MAIEUTICS_SHARE_DIR"] = shortcutShare,
+            ["Maieutics__ShareRoot"] = hierarchicalShare,
+            ["MAIEUTICS_PLUGIN_APPROVALS"] = Path.Combine(shortcutRoot, "approvals.json"),
+            ["Maieutics__PluginApprovalsPath"] = Path.Combine(hierarchicalRoot, "approvals.json"),
+            ["MAIEUTICS_LOG_DIR"] = Path.Combine(shortcutRoot, "logs"),
+            ["Maieutics__LogDirectory"] = Path.Combine(hierarchicalRoot, "logs"),
+            ["MAIEUTICS_USER_SKILLS_DIR"] = Path.Combine(shortcutRoot, "skills"),
+            ["Maieutics__Skills__UserRoot"] = Path.Combine(hierarchicalRoot, "skills"),
+        };
+
+        var resolved = ApplicationPaths.ResolveDetailed(
+            [],
+            key => env.GetValueOrDefault(key),
+            area.Path,
+            null,
+            area.Path);
+
+        Assert.True(resolved.IsCustomDataRoot);
+        Assert.True(resolved.IsCustomUserSkillsRoot);
+        BeSamePath(resolved.Paths.ConfigRoot, Path.Combine(hierarchicalRoot, "config"));
+        BeSamePath(resolved.Paths.PluginsRoot, Path.Combine(hierarchicalRoot, "plugins"));
+        BeSamePath(resolved.Paths.DataRoot, Path.Combine(hierarchicalRoot, "data"));
+        BeSamePath(resolved.Paths.CacheRoot, Path.Combine(hierarchicalRoot, "cache"));
+        BeSamePath(resolved.Paths.TempRoot, Path.Combine(hierarchicalRoot, "tmp"));
+        Assert.NotNull(resolved.Paths.ShareRoot);
+        BeSamePath(resolved.Paths.ShareRoot, hierarchicalShare);
+        BeSamePath(resolved.Paths.PluginApprovalsPath, Path.Combine(hierarchicalRoot, "approvals.json"));
+        Assert.NotNull(resolved.Paths.LogDirectory);
+        BeSamePath(resolved.Paths.LogDirectory, Path.Combine(hierarchicalRoot, "logs"));
+        Assert.NotNull(resolved.Paths.UserSkillsRoot);
+        BeSamePath(resolved.Paths.UserSkillsRoot, Path.Combine(hierarchicalRoot, "skills"));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.NotNull(resolved.Paths.RuntimeRoot);
+            BeSamePath(resolved.Paths.RuntimeRoot, Path.Combine(hierarchicalRoot, "run"));
+        }
+    }
+
+    [Fact]
+    public async Task JsonConfiguredDataRootIsolatesSecretStoreScope()
+    {
+        await using var area = TempArea.Create("json-dataroot-secrets");
+        var root = area.Path;
+        var configDir = Path.Combine(root, "config");
+        var configPath = Path.Combine(configDir, "maieutics.json");
+        var jsonDataRoot = Path.Combine(root, "json-data");
+        Directory.CreateDirectory(configDir);
+        await File.WriteAllTextAsync(
+            configPath,
+            JsonSerializer.Serialize(new { Maieutics = new { DataRoot = jsonDataRoot } }),
+            TestContext.Current.CancellationToken);
+
+        var runDir = OperatingSystem.IsWindows()
+            ? Path.Combine(root, "run")
+            : Path.Combine("/tmp", $"mc-sc-{Guid.NewGuid():N}"[..16]);
+
+        string[] args =
+        [
+            "--config", configPath,
+            "--runtime-dir", runDir,
+            "--temp-dir", Path.Combine(root, "tmp"),
+        ];
+
+        try
+        {
+            var builder = MaieuticsHost.CreateApplicationBuilder(args);
+            await using var app = builder.Build();
+            var dataRoot = app.Services.GetRequiredService<IDataRootPath>();
+            BeSamePath(dataRoot.DataRoot, jsonDataRoot);
+
+            var expectedScope = SecretStoreScope.ForDataRoot(jsonDataRoot, isCustomDataRoot: true);
+            Assert.NotEqual(SecretStoreScope.DefaultPrefix, expectedScope);
+
+            var secretStore = app.Services.GetRequiredService<ISecretStore>();
+            if (OperatingSystem.IsMacOS() && secretStore is MacOsKeychainSecretStore macStore)
+                Assert.Equal(expectedScope, macStore.ScopePrefix);
+            else if (OperatingSystem.IsWindows() && secretStore is WindowsDpapiSecretStore winStore)
+                Assert.Equal(expectedScope, winStore.ScopePrefix);
+            else if (OperatingSystem.IsLinux() && secretStore is LinuxSecretServiceStore linuxStore)
+                Assert.Equal(expectedScope, linuxStore.ScopePrefix);
+            else
+                Assert.IsType<RestrictedFileSecretStore>(secretStore);
+        }
+        finally
+        {
+            if (!OperatingSystem.IsWindows()) TempArea.DeleteTree(runDir);
+        }
+    }
+
+    [Fact]
+    public async Task OutputRendererRejectsUnsafeTempRootBeforeCreatingStagingDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Unix directory modes apply only on Unix platforms.");
+
+        await using var area = TempArea.Create("renderer-unsafe-temp");
+        var sharedTemp = Path.Combine(area.Path, "shared-tmp");
+        Directory.CreateDirectory(sharedTemp);
+        if (!OperatingSystem.IsWindows())
+        {
+            const UnixFileMode worldReadable =
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+            File.SetUnixFileMode(sharedTemp, worldReadable);
+
+            var paths = new ApplicationPaths(area.Path, Path.Combine(area.Path, "cache"), null, sharedTemp);
+            await using var renderer = new FrontendOutputRenderer(
+                FrontendOptions.Create(null),
+                new DenoReplOptions { Executable = "deno" },
+                paths,
+                paths,
+                paths,
+                TestApplicationPaths.BundledAssets,
+                TestPermissionPolicies.Unconfigured(),
+                NullLogger<FrontendOutputRenderer>.Instance);
+
+            var error = await Assert.ThrowsAsync<FrontendFailureException>(() =>
+                renderer.RenderAsync(
+                    new FrontendRenderMarkdown(1, "doc1", "# hi"),
+                    TestContext.Current.CancellationToken));
+            Assert.Equal("render_unavailable", error.Code);
+            Assert.False(Directory.Exists(paths.OutputRendererStagingRoot));
+            Assert.Equal(worldReadable, File.GetUnixFileMode(sharedTemp));
+        }
     }
 
     [Fact]

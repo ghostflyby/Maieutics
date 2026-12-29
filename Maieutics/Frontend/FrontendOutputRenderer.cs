@@ -28,6 +28,7 @@ internal enum FrontendRenderKind
 internal sealed class FrontendOutputRenderer(
     FrontendOptions frontend,
     DenoReplOptions deno,
+    ITempRootPath tempRoot,
     IOutputRendererStagingRootPath stagingRoot,
     IOutputRendererDenoCachePath denoCacheRoot,
     IBundledAssets assets,
@@ -516,6 +517,7 @@ internal sealed class FrontendOutputRenderer(
         var generation = new Generation();
         try
         {
+            ApplicationPaths.EnsureTempRoot(tempRoot);
             ApplicationPaths.EnsureOwnerOnlyDirectory(stagingRoot.OutputRendererStagingRoot, "--temp-dir or MAIEUTICS_TEMP_DIR");
             ApplicationPaths.EnsureOwnerOnlyDirectory(_directory, "--temp-dir or MAIEUTICS_TEMP_DIR");
             var entry = Path.Combine(_directory, "service.js");

@@ -15,7 +15,7 @@ public sealed class DenoModuleGraphWarmerTests
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var logger = new CollectingLogger();
         var options = new DenoReplOptions { Executable = "deno" };
-        using var modules = new DenoReplModule();
+        using var modules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         var warmer = new DenoModuleGraphWarmer(options, modules, logger);
 
         // StartAsync fires the background warm and returns immediately; it must not throw even if

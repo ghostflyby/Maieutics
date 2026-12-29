@@ -25,14 +25,14 @@ internal sealed class AgentSessionRegistry : IDisposable
 
     public AgentSessionRegistry(
         MaieuticsAgentPersistenceOptions persistence,
-        ApplicationPaths paths,
+        IAgentFamiliesRootPath familiesRoot,
         ObjectStore? objectStore = null)
     {
-        _familiesRoot = persistence.Enabled ? paths.AgentFamiliesRoot : null;
+        _familiesRoot = persistence.Enabled ? familiesRoot.AgentFamiliesRoot : null;
         var store = objectStore;
         _storeFactory = persistence.Enabled
             ? familyId => new SqliteTranscriptStore(
-                SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId),
+                SqliteTranscriptStore.FamilyDatabasePath(familiesRoot.AgentFamiliesRoot, familyId),
                 TryGetRecordedWorkspaceRoot,
                 store)
             : null;

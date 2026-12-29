@@ -47,8 +47,13 @@ internal sealed class FrontendOptions
     public static FrontendOptions Create(string? discoveryFile) => CreateCore(discoveryFile, false);
 
     /// <summary>Enables the browser listener, optionally also publishing discovery.</summary>
-    public static FrontendOptions CreateBrowser(string? discoveryFile) => CreateCore(discoveryFile ??
-        Path.Combine(Path.GetTempPath(), $"maieutics-web-{Environment.ProcessId}-{Guid.NewGuid():N}.json"), true);
+    public static FrontendOptions CreateBrowser(string? discoveryFile, ITempRootPath tempRoot)
+    {
+        ArgumentNullException.ThrowIfNull(tempRoot);
+        return CreateCore(
+            discoveryFile ?? Path.Combine(tempRoot.TempRoot, $"maieutics-web-{Environment.ProcessId}-{Guid.NewGuid():N}.json"),
+            true);
+    }
 
     private static FrontendOptions CreateCore(string? discoveryFile, bool browser)
     {

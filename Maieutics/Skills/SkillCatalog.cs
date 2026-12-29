@@ -166,11 +166,11 @@ internal sealed class SkillCatalog : IAsyncDisposable
         _onProgressiveCommit = onProgressiveCommit;
     }
 
-    private static readonly Lazy<SkillCatalog> SharedEmptyBuiltInCatalog = new(static () =>
-        Create([], TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<SkillCatalog>.Instance, includeBuiltIns: true));
+    internal static SkillCatalog CreateEmpty() =>
+        Create([], TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<SkillCatalog>.Instance, includeBuiltIns: false);
 
-    /// <summary>Shared read-only catalog holding built-in skills with no watched directories.</summary>
-    internal static SkillCatalog SharedEmptyBuiltIn => SharedEmptyBuiltInCatalog.Value;
+    internal static SkillCatalog CreateEmptyBuiltIn(IBundledAssets assets) =>
+        Create([], TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<SkillCatalog>.Instance, includeBuiltIns: true, assets: assets);
 
     /// <summary>The composition-root factory: creates the root directories, runs the initial
     /// scan, and starts the watcher pumps. Constructors stay side-effect free.
@@ -182,7 +182,9 @@ internal sealed class SkillCatalog : IAsyncDisposable
         IEnumerable<(SkillSource Source, string RootDirectory)> roots,
         TimeProvider timeProvider,
         ILogger<SkillCatalog> logger,
-        Action<SkillCatalogSnapshot>? onProgressiveCommit = null, bool includeBuiltIns = false)
+        Action<SkillCatalogSnapshot>? onProgressiveCommit = null,
+        bool includeBuiltIns = false,
+        IBundledAssets? assets = null)
     {
         ArgumentNullException.ThrowIfNull(roots);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -191,7 +193,8 @@ internal sealed class SkillCatalog : IAsyncDisposable
         var catalog = new SkillCatalog(roots, timeProvider, logger, onProgressiveCommit);
         if (includeBuiltIns)
         {
-            catalog._builtIns = BuiltInSkillSource.Load();
+            catalog._builtIns = BuiltInSkillSource.Load(
+                assets ?? throw new ArgumentNullException(nameof(assets), "IBundledAssets is required when includeBuiltIns is true."));
             catalog.RebuildSnapshot();
         }
         catalog.Start();

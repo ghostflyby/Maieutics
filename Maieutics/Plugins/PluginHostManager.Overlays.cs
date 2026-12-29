@@ -246,7 +246,8 @@ internal sealed partial class PluginHostManager
             modelCapabilities: _modelCapabilities,
             workspaceRouter: _workspaceRouter,
             permissionAcquirer: _permissionAcquirer,
-            lockFilePath: _lockFilePath);
+            lockStore: _lockStore,
+            tempRoot: _tempRoot);
 
     private async Task StartOverlayHostAsync(PluginHostManager child, string workspaceRoot)
     {

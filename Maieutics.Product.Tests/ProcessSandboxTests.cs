@@ -109,7 +109,8 @@ public sealed class ProcessSandboxTests : IDisposable
         if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
             Assert.Skip("Only macOS and Linux have a process sandbox launcher.");
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer,
-            locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap");
+            locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
+            tempRoot: TestApplicationPaths.Default);
 
         var launch = Assert.IsType<ProcessLaunchPlan.LaunchPlan>(
             sandbox.Plan(Policy(run: null), "/bin/echo", ["hi"]));
@@ -865,7 +866,7 @@ public sealed class ProcessSandboxTests : IDisposable
             () => new FixedLayerSource(new PermissionLayer { Kinds = kinds }),
             new NullVariableSource());
         return new ProcessSpawnFunctions(
-            new ProcessExecution(new PolicyProcessSandboxPolicy(mode)),
+            new ProcessExecution(new PolicyProcessSandboxPolicy(mode, tempRoot: TestApplicationPaths.Default)),
             acquirer,
             SessionWorkspaceRouter.Fixed(Workspace.Create(_workspace.Path, _workspace.Path)));
     }

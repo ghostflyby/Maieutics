@@ -3,30 +3,29 @@ using System.Text;
 
 namespace Maieutics.DenoExecution;
 
-internal sealed class DenoModuleCache(ApplicationPaths paths)
+internal sealed class DenoModuleCache(
+    IDenoRuntimeCachePath runtimeCachePath,
+    IPluginImportsCachePath pluginImportsCachePath,
+    IBundledAssets assets)
 {
-    internal static DenoModuleCache Default { get; } = new(ApplicationPaths.Resolve());
-    private readonly Lazy<string> _modules = new(() => Extract(Path.Combine(paths.CacheRoot, "runtime")));
+    private readonly Lazy<string> _modules = new(() => Extract(runtimeCachePath.DenoRuntimeCacheRoot, assets));
 
     internal string Root => _modules.Value;
 
-    /// <summary>Rebuildable cache directory for compiled presenter component bundles.</summary>
-    internal string PresenterComponentRoot => Path.Combine(paths.CacheRoot, "plugin-components");
-
     internal string StoreConfig(byte[] config) =>
-        Path.Combine(Materialize(Path.Combine(paths.CacheRoot, "plugin-imports"),
+        Path.Combine(Materialize(pluginImportsCachePath.PluginImportsCacheRoot,
             new Dictionary<string, byte[]> { ["deno.json"] = config }), "deno.json");
 
-    private static string Extract(string directory)
+    private static string Extract(string directory, IBundledAssets assets)
     {
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var name in BundledAssets.List("Deno/"))
+        foreach (var name in assets.List("Deno/"))
         {
             var path = name["Deno/".Length..];
             if (path.Split('/')[0] is not ("maieutics-deno-repl" or "maieutics-plugin-host" or
                 "maieutics-plugin-sdk" or "maieutics-runtime" or "shared" or "maieutics-repl-client" or
                 "maieutics-builtin-plugins")) continue;
-            using var source = BundledAssets.OpenRead(name)
+            using var source = assets.OpenRead(name)
                 ?? throw new InvalidOperationException($"Missing resource '{name}'.");
             using var buffer = new MemoryStream();
             source.CopyTo(buffer);

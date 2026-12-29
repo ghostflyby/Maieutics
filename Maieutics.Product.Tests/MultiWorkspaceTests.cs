@@ -492,7 +492,7 @@ public sealed class MultiWorkspaceTests
 
         var registry = new WorkspaceRegistry(paths);
         await using (var skillCatalogs = new WorkspaceSkillCatalogRegistry(
-                         skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+                         skillsOptions, TestApplicationPaths.Default, TestApplicationPaths.BundledAssets, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         using (var sessions = new AgentSessionRegistry(persistence, paths))
         {
             // Legacy <DataRoot>/workspaces migrates into <DataRoot>/workspaces/legacy and remains resolvable.
@@ -523,7 +523,7 @@ public sealed class MultiWorkspaceTests
         // After restart, the same session resolves to the persisted workspace rather than creating a new orphan.
         var registry2 = new WorkspaceRegistry(paths);
         await using (var skillCatalogs2 = new WorkspaceSkillCatalogRegistry(
-                         skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+                         skillsOptions, TestApplicationPaths.Default, TestApplicationPaths.BundledAssets, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         using (var sessions2 = new AgentSessionRegistry(persistence, paths))
         {
             var router2 = new SessionWorkspaceRouter(registry2, skillCatalogs2, sessions2);
@@ -536,7 +536,7 @@ public sealed class MultiWorkspaceTests
         await TempArea.DeleteAsync(allocatedRoot, token);
         var registry3 = new WorkspaceRegistry(paths);
         await using (var skillCatalogs3 = new WorkspaceSkillCatalogRegistry(
-                         skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
+                         skillsOptions, TestApplicationPaths.Default, TestApplicationPaths.BundledAssets, TimeProvider.System, NullLogger<SkillCatalog>.Instance))
         using (var sessions3 = new AgentSessionRegistry(persistence, paths))
         {
             var router3 = new SessionWorkspaceRouter(registry3, skillCatalogs3, sessions3);
@@ -661,7 +661,7 @@ public sealed class MultiWorkspaceTests
 
         var registry = new WorkspaceRegistry(paths);
         await using var skillCatalogs = new WorkspaceSkillCatalogRegistry(
-            skillsOptions, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+            skillsOptions, TestApplicationPaths.Default, TestApplicationPaths.BundledAssets, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
         using var sessionRegistry = new AgentSessionRegistry(persistence, paths);
         var router = new SessionWorkspaceRouter(registry, skillCatalogs, sessionRegistry);
 
@@ -766,6 +766,8 @@ public sealed class MultiWorkspaceTests
         var registry = new WorkspaceRegistry(paths);
         await using var skillCatalogs = new WorkspaceSkillCatalogRegistry(
             new SkillsOptions { Enabled = false },
+            TestApplicationPaths.Default,
+            TestApplicationPaths.BundledAssets,
             TimeProvider.System,
             NullLogger<SkillCatalog>.Instance);
         var profileStore = new WorkspacePermissionProfileStore(
@@ -940,6 +942,8 @@ public sealed class MultiWorkspaceTests
         var registry = new WorkspaceRegistry(paths);
         await using var skillCatalogs = new WorkspaceSkillCatalogRegistry(
             new SkillsOptions { Enabled = false },
+            TestApplicationPaths.Default,
+            TestApplicationPaths.BundledAssets,
             TimeProvider.System,
             NullLogger<SkillCatalog>.Instance);
         using var sessionRegistry = new AgentSessionRegistry(familiesRoot: null, storeFactory: null);
@@ -1021,7 +1025,7 @@ public sealed class MultiWorkspaceTests
         var discovery = new PluginDiscovery(
             Path.Combine(area.Path, "user-plugins"),
             "deno",
-            new PluginHostModule(new DenoModuleCache(paths)),
+            new PluginHostModule(new DenoModuleCache(paths, paths, TestApplicationPaths.BundledAssets)),
             includeBuiltInPlugins: false,
             manifestVariables: manifestVariables,
             logger: NullLogger.Instance,
@@ -1446,7 +1450,7 @@ public sealed class MultiWorkspaceTests
         var discovery = new PluginDiscovery(
             userPluginsRoot,
             "deno",
-            new PluginHostModule(new DenoModuleCache(paths)),
+            new PluginHostModule(new DenoModuleCache(paths, paths, TestApplicationPaths.BundledAssets)),
             includeBuiltInPlugins: false,
             manifestVariables: null,
             logger: NullLogger.Instance,
@@ -1816,6 +1820,8 @@ public sealed class MultiWorkspaceTests
 
         await using var catalogs = new WorkspaceSkillCatalogRegistry(
             new SkillsOptions { Enabled = true },
+            TestApplicationPaths.Default,
+            TestApplicationPaths.BundledAssets,
             TimeProvider.System,
             NullLogger<SkillCatalog>.Instance);
 
@@ -1861,9 +1867,9 @@ public sealed class MultiWorkspaceTests
         await using var overlayHost = new PluginHostManager(
             userPluginsRoot,
             globalDataRoot,
-            ReplControlHost.CreateSocketPath(),
+            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
             new DenoReplOptions { Executable = "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
@@ -2210,9 +2216,9 @@ public sealed class MultiWorkspaceTests
         await using var pluginHosts = new PluginHostManager(
             userPluginsRoot,
             Path.Combine(dataRoot, "plugin-data"),
-            ReplControlHost.CreateSocketPath(),
+            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
             new DenoReplOptions { Executable = "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,

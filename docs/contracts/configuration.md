@@ -11,10 +11,12 @@ The active file is selected once during process startup:
 1. `--config <path>`
 2. `MAIEUTICS_CONFIG`
 3. `maieutics.json` beside the executable, when present
-4. `ApplicationData/Maieutics/maieutics.json`
+4. `<ConfigRoot>/maieutics.json` (where `ConfigRoot` itself can be overridden via `--config-dir` /
+   `MAIEUTICS_CONFIG_DIR`; see [Storage layout](storage-layout.md))
 
-On macOS the user path is normally `~/Library/Application Support/Maieutics/maieutics.json`. Linux and Windows use the
-platform path returned by `Environment.SpecialFolder.ApplicationData`.
+On macOS the default user path is `~/Library/Application Support/Maieutics/maieutics.json`, on Linux
+`$XDG_CONFIG_HOME/Maieutics/maieutics.json` (fallback `~/.config/Maieutics/maieutics.json`), and on
+Windows `%APPDATA%\Maieutics\maieutics.json`.
 
 Explicit relative paths are resolved from the startup working directory. An explicit file must exist and contain valid
 JSON. The default user file is optional when environment variables and command-line arguments provide all required
@@ -37,26 +39,32 @@ code defaults
 
 For example, `Maieutics__DefaultProfile` overrides `MAIEUTICS_PROFILE`, while `--profile` overrides both.
 
-## Application data
+## Application data & machine-local storage
 
-`Maieutics:DataRoot` relocates machine-local persistent data, including Agent session families,
-objects, plugin data, the default plugin approval registry, and the default workspace home.
-Only the data root moves: the cache, runtime, and temporary roots keep their ADR 0022 platform
-locations. It defaults to the platform application-data directory described in ADR 0022. Set it
-with `Maieutics__DataRoot` or `--Maieutics:DataRoot <path>`; relative paths resolve against the
-startup working directory. The value is captured before storage is created and requires a
-restart to change. Tests select a temporary root before creating a host and delete it after
-the host is disposed. Configuration discovery and the plugin code root retain their own paths.
+Every machine-local storage root (`ConfigRoot`, `PluginsRoot`, `DataRoot`, `CacheRoot`,
+`RuntimeRoot`, `TempRoot`, `ShareRoot`, `PluginApprovalsPath`, `UserSkillsRoot`, and `LogDirectory`)
+can be relocated via CLI argument (highest precedence) or environment variable (second precedence).
+See [Storage layout & filesystem access](storage-layout.md) for the complete cross-platform table,
+narrow `ApplicationPaths` interfaces, and encapsulating services.
+
+`Maieutics:DataRoot` (also configurable via `--data-dir` / `MAIEUTICS_DATA_DIR`, or in
+`maieutics.json` when neither CLI nor environment overrides it) relocates machine-local persistent
+data, including Agent session families, objects, plugin data, `plugins.lock.json`,
+`endpoint-probes.json`, credentials/secrets, the default plugin approval registry, and managed
+workspaces. Moving `DataRoot` leaves `ConfigRoot`, `PluginsRoot`, `CacheRoot`, `RuntimeRoot`, and
+`TempRoot` at their own configured or platform-default locations. The value is captured once at
+startup and requires a restart to change.
 
 ## Local browser startup
 
 `maieutics --web` enables the bundled local browser host. The equivalent startup-fixed setting is
 `Maieutics:Frontend:Browser=true` (or `Maieutics__Frontend__Browser=true` in the environment). The CLI
-prints a one-use authorization link and an owner-only discovery file path; it does not launch a child
-browser or a UI server. The file permits explicit same-origin authorization recovery after refresh
-and is deleted on shutdown. `--frontend-discovery <path>` chooses that file explicitly when needed.
-Changes to browser/listener settings require a restart. Existing provider configuration and the
-fixed workspace apply unchanged. See [browser usage](../../deno/maieutics-web/README.md).
+prints a one-use authorization link and an owner-only discovery file path inside `TempRoot`; it does
+not launch a child browser or a UI server. The file permits explicit same-origin authorization
+recovery after refresh and is deleted on shutdown. `--frontend-discovery <path>` (or
+`MAIEUTICS_FRONTEND_DISCOVERY`) chooses that file explicitly when needed. Changes to browser/listener
+settings require a restart. Existing provider configuration and the workspace registry apply
+unchanged. See [browser usage](../../deno/maieutics-web/README.md).
 
 ## Workspace tools
 

@@ -89,9 +89,9 @@ internal sealed class WorkspaceCheckpointStore(
 
     public WorkspaceCheckpointStore(
         MaieuticsAgentPersistenceOptions persistence,
-        ApplicationPaths paths,
+        IAgentCheckpointsPath checkpointsPath,
         AgentObjectStoreSlot objectStore)
-        : this(persistence.Enabled ? paths.AgentCheckpointsPath : null, objectStore.Store)
+        : this(persistence.Enabled ? checkpointsPath.AgentCheckpointsPath : null, objectStore.Store)
     {
     }
 

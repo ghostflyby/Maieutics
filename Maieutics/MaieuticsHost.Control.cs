@@ -17,7 +17,9 @@ public static partial class MaieuticsHost
     {
         builder.Services.AddSingleton<DenoReplModule>();
         builder.Services.AddSingleton<DenoPermissionBroker>(static services =>
-            DenoPermissionBroker.Create(services.GetRequiredService<ILogger<DenoPermissionBroker>>()));
+            DenoPermissionBroker.Create(
+                services.GetRequiredService<IRuntimeRootPath>(),
+                services.GetRequiredService<ILogger<DenoPermissionBroker>>()));
         builder.Services.AddSingleton<ReplOwnerPolicyCache>();
         var processSandboxSignal = processSandboxMode switch
         {

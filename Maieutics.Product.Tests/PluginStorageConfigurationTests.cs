@@ -1,11 +1,13 @@
 using System.Text.Json;
+using Maieutics.Compatibility;
 using Maieutics.Plugins;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Maieutics.Product.Tests;
 
 public sealed class PluginStorageConfigurationTests
 {
-    // —— ApplicationPaths (ADR 0022 directory selection; the data root also hosts the Agent store) ——
+    // —— ApplicationPaths (platform root resolution, CLI > Env > default overrides, narrow interfaces) ——
 
     [Theory]
     [InlineData(true, false, @"C:\Users\u\AppData\Local", @"C:\Users\u\AppData\Roaming", null, "/Users/u",
@@ -41,17 +43,62 @@ public sealed class PluginStorageConfigurationTests
     public void DerivesLegacyAndAgentPathsFromTheDataRoot()
     {
         // The resolved data root already carries the product segment (<base>/Maieutics).
-        var paths = new ApplicationPaths("/base/Maieutics", "/base/Maieutics", null, "/tmp/Maieutics");
+        var paths = new ApplicationPaths("/base/Maieutics", "/cache/Maieutics", "/run/Maieutics", "/tmp/Maieutics", "/cfg/Maieutics");
+        BeSamePath(paths.ConfigRoot, "/cfg/Maieutics");
+        BeSamePath(paths.PluginsRoot, "/cfg/Maieutics/plugins");
         BeSamePath(paths.PluginDataRoot, "/base/Maieutics/plugin-data");
+        BeSamePath(paths.PluginApprovalsPath, "/base/Maieutics/plugin-approvals.json");
+        BeSamePath(paths.PluginsLockPath, "/base/Maieutics/plugins.lock.json");
+        BeSamePath(paths.EndpointProbesPath, "/base/Maieutics/endpoint-probes.json");
+        BeSamePath(paths.CredentialsRoot, "/base/Maieutics/credentials");
+        BeSamePath(paths.ChatGptAccountsPath, "/base/Maieutics/credentials/chatgpt-accounts.json");
+        BeSamePath(paths.SecretsRoot, "/base/Maieutics/secrets");
         BeSamePath(paths.AgentRoot, "/base/Maieutics/agent");
         BeSamePath(paths.AgentFamiliesRoot, "/base/Maieutics/agent/families");
+        BeSamePath(paths.AgentViewSessionsRoot, "/base/Maieutics/agent/view/sessions");
         BeSamePath(paths.AgentObjectsRoot, "/base/Maieutics/agent/objects");
         BeSamePath(paths.AgentStagingRoot, "/base/Maieutics/agent/objects/.staging");
+        BeSamePath(paths.AgentMemoryPath, "/base/Maieutics/agent/memory.json");
+        BeSamePath(paths.AgentCheckpointsPath, "/base/Maieutics/agent/checkpoints.db");
+        BeSamePath(paths.WorkspacesRoot, "/base/Maieutics/workspaces");
+        BeSamePath(paths.OutputRendererStagingRoot, "/tmp/Maieutics/rendering");
+        BeSamePath(paths.OutputRendererDenoCacheRoot, "/cache/Maieutics/output-renderer/deno");
+        BeSamePath(paths.DenoRuntimeCacheRoot, "/cache/Maieutics/runtime");
+        BeSamePath(paths.PluginImportsCacheRoot, "/cache/Maieutics/plugin-imports");
+        BeSamePath(paths.PresenterComponentCacheRoot, "/cache/Maieutics/plugin-components");
+    }
+
+    [Theory]
+    [InlineData(true, false, @"C:\Users\u\AppData\Roaming", null, "/Users/u",
+        "C:/Users/u/AppData/Roaming/Maieutics")]
+    [InlineData(false, true, "/Users/u/Library/Application Support", null, "/Users/u",
+        "/Users/u/Library/Application Support/Maieutics")]
+    [InlineData(false, false, "/home/u/.config", "/xdg/config", "/home/u",
+        "/xdg/config/Maieutics")]
+    [InlineData(false, false, "/home/u/.config", "relative/config", "/home/u",
+        "/home/u/.config/Maieutics")]
+    [InlineData(false, false, "", null, "/home/u",
+        "/home/u/.config/Maieutics")]
+    public void ResolvesThePlatformConfigRoot(
+        bool isWindows,
+        bool isMacOs,
+        string applicationData,
+        string? xdgConfigHome,
+        string userProfile,
+        string expected)
+    {
+        var root = ApplicationPaths.ResolveConfigRoot(
+            isWindows,
+            isMacOs,
+            applicationData,
+            xdgConfigHome,
+            userProfile);
+        BeSamePath(root, expected);
     }
 
     [Theory]
     [InlineData(true, false, @"C:\Users\u\AppData\Local", null, "/Users/u",
-        "C:/Users/u/AppData/Local/Maieutics")]
+        "C:/Users/u/AppData/Local/Maieutics/cache")]
     [InlineData(false, true, "", null, "/Users/u",
         "/Users/u/Library/Caches/Maieutics")]
     [InlineData(false, false, "", "/xdg/cache", "/home/u",
@@ -105,6 +152,219 @@ public sealed class PluginStorageConfigurationTests
         }
 
         BeSamePath(root!, expected);
+    }
+
+    [Fact]
+    public void CliArgumentsOverrideEnvironmentVariablesForAllStorageRoots()
+    {
+        using var area = TempArea.Create("storage-precedence");
+        var envRoot = Path.Combine(area.Path, "env");
+        var cliRoot = Path.Combine(area.Path, "cli");
+        var envShare = Path.Combine(envRoot, "share");
+        var cliShare = Path.Combine(cliRoot, "share");
+        Directory.CreateDirectory(envShare);
+        Directory.CreateDirectory(cliShare);
+
+        var env = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["MAIEUTICS_CONFIG_DIR"] = Path.Combine(envRoot, "config"),
+            ["MAIEUTICS_PLUGINS_ROOT"] = Path.Combine(envRoot, "plugins"),
+            ["MAIEUTICS_DATA_DIR"] = Path.Combine(envRoot, "data"),
+            ["MAIEUTICS_CACHE_DIR"] = Path.Combine(envRoot, "cache"),
+            ["MAIEUTICS_RUNTIME_DIR"] = Path.Combine(envRoot, "run"),
+            ["MAIEUTICS_TEMP_DIR"] = Path.Combine(envRoot, "tmp"),
+            ["MAIEUTICS_SHARE_DIR"] = envShare,
+            ["MAIEUTICS_PLUGIN_APPROVALS"] = Path.Combine(envRoot, "approvals.json"),
+            ["MAIEUTICS_LOG_DIR"] = Path.Combine(envRoot, "logs"),
+            ["MAIEUTICS_USER_SKILLS_DIR"] = Path.Combine(envRoot, "skills"),
+        };
+
+        var fromEnv = ApplicationPaths.Resolve(
+            [],
+            key => env.GetValueOrDefault(key),
+            area.Path,
+            null,
+            area.Path,
+            out var envIsCustomDataRoot);
+
+        Assert.True(envIsCustomDataRoot);
+        BeSamePath(fromEnv.ConfigRoot, Path.Combine(envRoot, "config"));
+        BeSamePath(fromEnv.PluginsRoot, Path.Combine(envRoot, "plugins"));
+        BeSamePath(fromEnv.DataRoot, Path.Combine(envRoot, "data"));
+        BeSamePath(fromEnv.CacheRoot, Path.Combine(envRoot, "cache"));
+        BeSamePath(fromEnv.TempRoot, Path.Combine(envRoot, "tmp"));
+        Assert.NotNull(fromEnv.ShareRoot);
+        BeSamePath(fromEnv.ShareRoot, envShare);
+        BeSamePath(fromEnv.PluginApprovalsPath, Path.Combine(envRoot, "approvals.json"));
+        Assert.NotNull(fromEnv.LogDirectory);
+        BeSamePath(fromEnv.LogDirectory, Path.Combine(envRoot, "logs"));
+        Assert.NotNull(fromEnv.UserSkillsRoot);
+        BeSamePath(fromEnv.UserSkillsRoot, Path.Combine(envRoot, "skills"));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.NotNull(fromEnv.RuntimeRoot);
+            BeSamePath(fromEnv.RuntimeRoot, Path.Combine(envRoot, "run"));
+        }
+
+        string[] args =
+        [
+            "--config-dir", Path.Combine(cliRoot, "config"),
+            "--plugins-dir", Path.Combine(cliRoot, "plugins"),
+            "--data-dir", Path.Combine(cliRoot, "data"),
+            "--cache-dir", Path.Combine(cliRoot, "cache"),
+            "--runtime-dir", Path.Combine(cliRoot, "run"),
+            "--temp-dir", Path.Combine(cliRoot, "tmp"),
+            "--share-dir", cliShare,
+            "--plugin-approvals", Path.Combine(cliRoot, "approvals.json"),
+            "--log-dir", Path.Combine(cliRoot, "logs"),
+            "--user-skills-dir", Path.Combine(cliRoot, "skills"),
+        ];
+
+        var fromCli = ApplicationPaths.Resolve(
+            args,
+            key => env.GetValueOrDefault(key),
+            area.Path,
+            null,
+            area.Path,
+            out var cliIsCustomDataRoot);
+
+        Assert.True(cliIsCustomDataRoot);
+        BeSamePath(fromCli.ConfigRoot, Path.Combine(cliRoot, "config"));
+        BeSamePath(fromCli.PluginsRoot, Path.Combine(cliRoot, "plugins"));
+        BeSamePath(fromCli.DataRoot, Path.Combine(cliRoot, "data"));
+        BeSamePath(fromCli.CacheRoot, Path.Combine(cliRoot, "cache"));
+        BeSamePath(fromCli.TempRoot, Path.Combine(cliRoot, "tmp"));
+        Assert.NotNull(fromCli.ShareRoot);
+        BeSamePath(fromCli.ShareRoot, cliShare);
+        BeSamePath(fromCli.PluginApprovalsPath, Path.Combine(cliRoot, "approvals.json"));
+        Assert.NotNull(fromCli.LogDirectory);
+        BeSamePath(fromCli.LogDirectory, Path.Combine(cliRoot, "logs"));
+        Assert.NotNull(fromCli.UserSkillsRoot);
+        BeSamePath(fromCli.UserSkillsRoot, Path.Combine(cliRoot, "skills"));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.NotNull(fromCli.RuntimeRoot);
+            BeSamePath(fromCli.RuntimeRoot, Path.Combine(cliRoot, "run"));
+        }
+    }
+
+    [Fact]
+    public async Task HostDiResolvesEveryNarrowPathInterfaceAndBundledAssetsFromOneInstance()
+    {
+        await using var area = TempArea.Create("storage-di");
+        var root = area.Path;
+        var configDir = Path.Combine(root, "config");
+        var configPath = Path.Combine(configDir, "maieutics.json");
+        Directory.CreateDirectory(configDir);
+        await File.WriteAllTextAsync(configPath, "{}", TestContext.Current.CancellationToken);
+
+        var runDir = OperatingSystem.IsWindows()
+            ? Path.Combine(root, "run")
+            : Path.Combine("/tmp", $"mc-di-{Guid.NewGuid():N}"[..16]);
+
+        string[] args =
+        [
+            "--config", configPath,
+            "--config-dir", configDir,
+            "--plugins-dir", Path.Combine(root, "plugins"),
+            "--data-dir", Path.Combine(root, "data"),
+            "--cache-dir", Path.Combine(root, "cache"),
+            "--runtime-dir", runDir,
+            "--temp-dir", Path.Combine(root, "tmp"),
+            "--plugin-approvals", Path.Combine(root, "approvals.json"),
+            "--log-dir", Path.Combine(root, "logs"),
+            "--user-skills-dir", Path.Combine(root, "skills"),
+        ];
+
+        try
+        {
+            var builder = MaieuticsHost.CreateApplicationBuilder(args);
+            await using var app = builder.Build();
+            var services = app.Services;
+
+            var dataRoot = services.GetRequiredService<IDataRootPath>();
+            Assert.Same(dataRoot, services.GetRequiredService<IConfigRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IPluginsRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<ICacheRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IRuntimeRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<ITempRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IShareRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<ILogDirectoryPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IUserSkillsRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IPluginDataRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IPluginApprovalsPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IPluginsLockPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IEndpointProbesPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<ICredentialsRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IChatGptAccountsPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<ISecretsRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IAgentRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IAgentFamiliesRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IAgentViewSessionsRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IAgentObjectsRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IAgentStagingRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IAgentMemoryPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IAgentCheckpointsPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IWorkspacesRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IOutputRendererStagingRootPath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IOutputRendererDenoCachePath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IDenoRuntimeCachePath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IPluginImportsCachePath>());
+            Assert.Same(dataRoot, services.GetRequiredService<IPresenterComponentCachePath>());
+
+            Assert.IsType<BundledAssets>(services.GetRequiredService<IBundledAssets>());
+            var lockStore = services.GetRequiredService<PluginLockStore>();
+            BeSamePath(lockStore.Path, Path.Combine(root, "data", "plugins.lock.json"));
+        }
+        finally
+        {
+            if (!OperatingSystem.IsWindows()) TempArea.DeleteTree(runDir);
+        }
+    }
+
+    [Fact]
+    public void CreateUnixSocketPathUsesRuntimeRootAndEnforcesLengthBudget()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Unix domain socket paths apply only on Unix platforms.");
+
+        using var area = TempArea.Create("runtime-sock");
+        var runDir = Path.Combine("/tmp", $"mc-rt-{Guid.NewGuid():N}"[..16]);
+        try
+        {
+            var paths = new ApplicationPaths(area.Path, area.Path, runDir, area.Path);
+            var socketPath = ApplicationPaths.CreateUnixSocketPath(paths, "c");
+
+            Assert.True(Directory.Exists(runDir));
+            var socketParent = Path.GetDirectoryName(socketPath);
+            Assert.NotNull(socketParent);
+            BeSamePath(socketParent, runDir);
+            Assert.StartsWith("c-", Path.GetFileName(socketPath));
+            Assert.EndsWith(".sock", socketPath);
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                    File.GetUnixFileMode(runDir));
+            }
+        }
+        finally
+        {
+            TempArea.DeleteTree(runDir);
+        }
+
+        var tooLongRuntime = Path.Combine(area.Path, new string('a', 110));
+        var tooLongPaths = new ApplicationPaths(area.Path, area.Path, tooLongRuntime, area.Path);
+        var error = Assert.Throws<InvalidOperationException>(() => ApplicationPaths.CreateUnixSocketPath(tooLongPaths, "c"));
+        Assert.Contains("MAIEUTICS_RUNTIME_DIR", error.Message);
+    }
+
+    [Fact]
+    public void PluginApprovalStoreEmptyDoesNotTouchDisk()
+    {
+        var store = PluginApprovalStore.Empty();
+        Assert.False(store.IsUsable);
+        Assert.Empty(store.Snapshot());
     }
 
     private static string Normalize(string path) => path.Replace('\\', '/');

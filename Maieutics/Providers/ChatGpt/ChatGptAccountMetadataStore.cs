@@ -23,9 +23,9 @@ internal sealed class ChatGptAccountMetadataStore
     private readonly Action? _onCrossProcessLockContended;
 
     public ChatGptAccountMetadataStore(
-        ApplicationPaths paths,
+        IChatGptAccountsPath accountsPath,
         ILogger<ChatGptAccountMetadataStore> logger)
-        : this(paths.ChatGptAccountsPath, logger)
+        : this(accountsPath.ChatGptAccountsPath, logger)
     {
     }
 

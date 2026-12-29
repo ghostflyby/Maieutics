@@ -126,7 +126,7 @@ internal sealed class SessionWorkspaceRouter
     internal SkillCatalog ResolveSkillCatalog(AgentSessionId? sessionId)
     {
         if (_fixedWorkspace is not null)
-            return _fixedSkillCatalog ?? SkillCatalog.SharedEmptyBuiltIn;
+            return _fixedSkillCatalog ?? SkillCatalog.CreateEmpty();
 
         return TryResolve(sessionId) is { } workspace
             ? SkillCatalogs.GetCatalog(workspace.RootPath)

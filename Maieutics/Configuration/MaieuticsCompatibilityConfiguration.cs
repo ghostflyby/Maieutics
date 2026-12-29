@@ -8,6 +8,28 @@ internal static class MaieuticsCompatibilityConfiguration
         IReadOnlyList<string> args,
         string applicationBaseDirectory,
         string currentDirectory,
+        IConfigRootPath configRoot,
+        IReadOnlyDictionary<string, string?>? environmentVariables = null)
+    {
+        var rawEnvironment = environmentVariables is null
+            ? MaieuticsConfigurationSources.ReadProcessEnvironment()
+            : new Dictionary<string, string?>(environmentVariables, StringComparer.OrdinalIgnoreCase);
+        Func<string, string?> getEnvironmentVariable = environmentVariables is null
+            ? Environment.GetEnvironmentVariable
+            : name => rawEnvironment.TryGetValue(name, out var value) ? value : null;
+        var configurationFile = MaieuticsConfigurationFile.Resolve(
+            args,
+            getEnvironmentVariable,
+            applicationBaseDirectory,
+            currentDirectory,
+            configRoot);
+        return BuildOptions(args, configurationFile, getEnvironmentVariable, rawEnvironment);
+    }
+
+    internal static MaieuticsCompatibilityOptions Resolve(
+        IReadOnlyList<string> args,
+        string applicationBaseDirectory,
+        string currentDirectory,
         string applicationDataDirectory,
         IReadOnlyDictionary<string, string?>? environmentVariables = null)
     {
@@ -23,6 +45,15 @@ internal static class MaieuticsCompatibilityConfiguration
             applicationBaseDirectory,
             currentDirectory,
             applicationDataDirectory);
+        return BuildOptions(args, configurationFile, getEnvironmentVariable, rawEnvironment);
+    }
+
+    private static MaieuticsCompatibilityOptions BuildOptions(
+        IReadOnlyList<string> args,
+        MaieuticsConfigurationFile configurationFile,
+        Func<string, string?> getEnvironmentVariable,
+        IReadOnlyDictionary<string, string?> rawEnvironment)
+    {
         var builder = new ConfigurationBuilder();
         MaieuticsConfigurationSources.AddSharedSources(
             builder,

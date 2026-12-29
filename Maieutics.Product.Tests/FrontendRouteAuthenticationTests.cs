@@ -516,7 +516,7 @@ public sealed class FrontendRouteAuthenticationTests
             var host = FrontendHost.CreateForTesting(
                 options, service, turnQueue, NullLogger<FrontendHost>.Instance, pluginSurface: plugins);
             host.MapEndpoints(application);
-            if (plugins is not null) new BrowserFrontend(options, TimeProvider.System).MapEndpoints(application);
+            if (plugins is not null) new BrowserFrontend(options, TimeProvider.System, TestApplicationPaths.BundledAssets).MapEndpoints(application);
             application.UseWebSockets();
             await application.StartAsync(cancellationToken);
             return new FrontendFixture(application, options, host, manager);

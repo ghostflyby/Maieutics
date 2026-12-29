@@ -132,9 +132,10 @@ public sealed class BundledAssetsTests
             Assert.Contains("Deno/maieutics-deno-repl/deno.json", embeddedNames);
         }
 
-        Assert.Contains("Skills/index.tsv", BundledAssets.List("Skills/"));
-        Assert.Contains("Deno/maieutics-deno-repl/deno.json", BundledAssets.List("Deno/"));
-        using var skillsIndex = BundledAssets.OpenRead("Skills/index.tsv");
+        var assets = TestApplicationPaths.BundledAssets;
+        Assert.Contains("Skills/index.tsv", assets.List("Skills/"));
+        Assert.Contains("Deno/maieutics-deno-repl/deno.json", assets.List("Deno/"));
+        using var skillsIndex = assets.OpenRead("Skills/index.tsv");
         Assert.NotNull(skillsIndex);
     }
 

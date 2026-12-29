@@ -26,7 +26,8 @@ public sealed class OutputRenderingPromptTests
                 "---\nname: example\ndescription: Example task procedure\n---\nRead on demand.\n", budget.Token);
         }
         await using var catalog = SkillCatalog.Create(
-            [(SkillSource.Workspace, area.Path)], TimeProvider.System, NullLogger<SkillCatalog>.Instance, includeBuiltIns: true);
+            [(SkillSource.Workspace, area.Path)], TimeProvider.System, NullLogger<SkillCatalog>.Instance,
+            includeBuiltIns: true, assets: TestApplicationPaths.BundledAssets);
         var readText = new WorkspaceFunctions(SessionWorkspaceRouter.Fixed(Workspace.Create(area.Path, area.Path))).Functions
             .Single(tool => tool.Name == "read_text");
         using var client = new ScriptedChatClient((_, _) => Answer(), (_, _) => Answer());

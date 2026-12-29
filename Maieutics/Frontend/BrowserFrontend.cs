@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Http;
 namespace Maieutics.Frontend;
 
 /// <summary>Public inert assets and a one-use, same-origin bootstrap for the local browser host.</summary>
-internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider clock)
+internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider clock, IBundledAssets assets)
 {
     private readonly Lock _gate = new();
     private byte[]? _grantHash;
@@ -117,14 +117,14 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider cloc
         if (name == "component-worker.js")
             context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src blob:; " +
                 "connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'";
-        var stream = BundledAssets.OpenRead($"Browser/{name}.gz");
+        var stream = assets.OpenRead($"Browser/{name}.gz");
         if (stream is null) return Results.NotFound();
         var headers = context.Response.Headers;
         headers.Vary = "Accept-Encoding";
         if (chunk) headers.CacheControl = "public, max-age=31536000, immutable";
         else if (name != "index.html" && context.Request.Query.TryGetValue("v", out var version))
         {
-            using var hash = BundledAssets.OpenRead($"Browser/{name}.sha256");
+            using var hash = assets.OpenRead($"Browser/{name}.sha256");
             if (hash is not null)
             {
                 using var reader = new StreamReader(hash);

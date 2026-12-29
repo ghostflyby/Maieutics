@@ -118,18 +118,14 @@ internal sealed partial class ReplControlHost : IDisposable
         }
     }
 
-    /// <summary>Creates a short socket path within the platform unix socket length limit.</summary>
-    internal static string CreateSocketPath()
-    {
-        var name = $"mc-{Guid.NewGuid():N}"[..15] + ".sock";
-        return Path.Combine(Path.GetTempPath(), name);
-    }
+    /// <summary>Creates a short socket path inside <paramref name="runtimeRoot" /> within the
+    /// platform Unix socket length limit.</summary>
+    internal static string CreateSocketPath(IRuntimeRootPath runtimeRoot) =>
+        ApplicationPaths.CreateUnixSocketPath(runtimeRoot, "c");
 
     /// <summary>Creates the platform-specific process-wide control-channel address.</summary>
-    internal static string CreateControlAddress()
-    {
-        return OperatingSystem.IsWindows() ? $"maieutics-{Guid.NewGuid():N}" : CreateSocketPath();
-    }
+    internal static string CreateControlAddress(IRuntimeRootPath runtimeRoot) =>
+        OperatingSystem.IsWindows() ? $"maieutics-{Guid.NewGuid():N}" : CreateSocketPath(runtimeRoot);
 
     /// <summary>Maps the control channel middleware and endpoints onto the application.</summary>
     internal void MapEndpoints(WebApplication application)

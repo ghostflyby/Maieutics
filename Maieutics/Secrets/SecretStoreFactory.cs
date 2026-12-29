@@ -7,21 +7,23 @@ namespace Maieutics.Secrets;
 internal static class SecretStoreFactory
 {
     internal static ISecretStore Create(
-        ApplicationPaths paths,
+        IDataRootPath dataRoot,
+        ISecretsRootPath secretsRoot,
         bool isCustomDataRoot,
         MaieuticsSecretsOptions options,
         ILogger? logger = null)
     {
-        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(dataRoot);
+        ArgumentNullException.ThrowIfNull(secretsRoot);
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
 
-        var scope = SecretStoreScope.ForDataRoot(paths.DataRoot, isCustomDataRoot);
+        var scope = SecretStoreScope.ForDataRoot(dataRoot.DataRoot, isCustomDataRoot);
         var mode = options.NormalizedBackend;
 
         if (mode == "file")
         {
-            return new RestrictedFileSecretStore(paths.SecretsRoot);
+            return new RestrictedFileSecretStore(secretsRoot.SecretsRoot);
         }
 
         if (OperatingSystem.IsMacOS())
@@ -31,13 +33,13 @@ internal static class SecretStoreFactory
 
             logger?.LogWarning(
                 "macOS Keychain is unavailable in this environment; falling back to mode-0600 secret storage under {SecretsRoot}.",
-                paths.SecretsRoot);
-            return new RestrictedFileSecretStore(paths.SecretsRoot);
+                secretsRoot.SecretsRoot);
+            return new RestrictedFileSecretStore(secretsRoot.SecretsRoot);
         }
 
         if (OperatingSystem.IsWindows())
         {
-            return new WindowsDpapiSecretStore(paths.SecretsRoot, scope);
+            return new WindowsDpapiSecretStore(secretsRoot.SecretsRoot, scope);
         }
 
         if (OperatingSystem.IsLinux())
@@ -54,8 +56,8 @@ internal static class SecretStoreFactory
 
             logger?.LogWarning(
                 "Linux Secret Service is unavailable; falling back to mode-0600 secret storage under {SecretsRoot}.",
-                paths.SecretsRoot);
-            return new RestrictedFileSecretStore(paths.SecretsRoot);
+                secretsRoot.SecretsRoot);
+            return new RestrictedFileSecretStore(secretsRoot.SecretsRoot);
         }
 
         if (mode == "native" || !options.AllowFileFallback)
@@ -65,7 +67,7 @@ internal static class SecretStoreFactory
                 "No platform-native secret store is available on this OS and file fallback is disabled.");
         }
 
-        return new RestrictedFileSecretStore(paths.SecretsRoot);
+        return new RestrictedFileSecretStore(secretsRoot.SecretsRoot);
     }
 }
 

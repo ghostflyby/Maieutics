@@ -29,7 +29,7 @@ public sealed class DenoPermissionBrokerTests
                 "try { console.log(\"PATH:\", Deno.env.get(\"PATH\")); }\n" +
                 "catch (e) { console.log(\"env DENIED:\", String(e).split(\"\\n\")[0]); }\n",
                 deadline.Token);
-            var broker = DenoPermissionBroker.Create(new CollectingLogger<DenoPermissionBroker>());
+            var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, new CollectingLogger<DenoPermissionBroker>());
 
             var output = await RunChildAsync(broker, CreatePolicy(root), scriptPath, deadline.Token);
 
@@ -59,7 +59,7 @@ public sealed class DenoPermissionBrokerTests
                 catch (e) { console.log("read DENIED:", String(e).split("\n")[0]); }
                 """,
                 deadline.Token);
-            var broker = DenoPermissionBroker.Create(new CollectingLogger<DenoPermissionBroker>());
+            var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, new CollectingLogger<DenoPermissionBroker>());
 
             var output = await RunChildAsync(broker, EffectivePolicy.Default, scriptPath, deadline.Token);
 
@@ -92,6 +92,7 @@ public sealed class DenoPermissionBrokerTests
             // A short policy-arrival wait makes the timeout path (and its cleanup) testable
             // without the production 10s bound.
             var broker = DenoPermissionBroker.Create(
+                TestApplicationPaths.Default,
                 new CollectingLogger<DenoPermissionBroker>(),
                 TimeSpan.FromMilliseconds(500));
 
@@ -300,7 +301,7 @@ public sealed class DenoPermissionBrokerTests
             await File.WriteAllTextAsync(firstPath, "payload", cancellationToken);
             await File.WriteAllTextAsync(secondPath, "payload", cancellationToken);
 
-            var broker = DenoPermissionBroker.Create(new CollectingLogger<DenoPermissionBroker>());
+            var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, new CollectingLogger<DenoPermissionBroker>());
             var pid = Environment.ProcessId;
 
             // First registration settles the slot for this pid.

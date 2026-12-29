@@ -3,22 +3,33 @@ using System.Reflection;
 namespace Maieutics;
 
 /// <summary>
-///     Resolves packaged runtime assets (Web UI, output renderer, Deno runtime modules, and built-in skills)
-///     from either an external Unix/Homebrew <c>share/maieutics</c> directory or embedded assembly resources.
+///     Service boundary for reading packaged runtime assets (Web UI, output renderer, Deno
+///     runtime modules, and built-in skills) from either an external <c>share/maieutics</c>
+///     directory or embedded assembly resources.
 /// </summary>
-internal static class BundledAssets
+internal interface IBundledAssets
 {
-    private const string ShareDirEnvironmentVariable = "MAIEUTICS_SHARE_DIR";
+    Stream? OpenRead(string logicalPath);
+
+    IReadOnlyList<string> List(string prefix);
+}
+
+/// <summary>
+///     Resolves packaged runtime assets from the injected <see cref="IShareRootPath" /> with
+///     per-file fallback to embedded assembly resources.
+/// </summary>
+internal sealed class BundledAssets(IShareRootPath shareRoot) : IBundledAssets
+{
     private const string RelativeShareDirectory = "share/maieutics";
 
-    private static readonly Lazy<string?> DefaultExternalRoot = new(() =>
-        ResolveExternalRoot(
-            Environment.GetEnvironmentVariable(ShareDirEnvironmentVariable),
-            Environment.ProcessPath,
-            AppContext.BaseDirectory));
+    private readonly string? _externalRoot = shareRoot.ShareRoot;
+    private readonly Assembly _assembly = typeof(BundledAssets).Assembly;
 
-    internal static Stream? OpenRead(string logicalPath) =>
-        OpenRead(logicalPath, DefaultExternalRoot.Value, typeof(BundledAssets).Assembly);
+    public Stream? OpenRead(string logicalPath) =>
+        OpenRead(logicalPath, _externalRoot, _assembly);
+
+    public IReadOnlyList<string> List(string prefix) =>
+        List(prefix, _externalRoot, _assembly);
 
     internal static Stream? OpenRead(string logicalPath, string? externalRoot, Assembly assembly)
     {
@@ -30,9 +41,6 @@ internal static class BundledAssets
 
         return assembly.GetManifestResourceStream(logicalPath);
     }
-
-    internal static IReadOnlyList<string> List(string prefix) =>
-        List(prefix, DefaultExternalRoot.Value, typeof(BundledAssets).Assembly);
 
     internal static IReadOnlyList<string> List(string prefix, string? externalRoot, Assembly assembly)
     {

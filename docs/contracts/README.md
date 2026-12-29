@@ -13,7 +13,9 @@ lives in [Build configuration](../../build/README.md).
 - [Web frontend protocol (v1)](web-frontend-protocol.md) — discovery file, bearer authentication,
   `/v1/` REST routes, conversation view, and WebSocket event streams
 - [Runtime configuration](configuration.md) — `maieutics.json` discovery, precedence, hot reload,
-  application data layout, and provider catalog rules
+  and provider catalog rules
+- [Storage layout & filesystem access](storage-layout.md) — machine-local roots, per-platform
+  defaults, CLI/environment overrides, narrow path interfaces, and single-service storage ownership
 - [Logging](logging.md) — log levels, categories, field escaping, child-process bridging, and the
   opt-in file sink
 - [Permissions & sandbox model](permissions-and-sandbox.md) — authorization layers, presets, tool

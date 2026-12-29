@@ -219,7 +219,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _pluginHosts = pluginHosts;
         _pluginActions = pluginActions;
         _pluginActorRelay = pluginActorRelay;
-        _componentCache = componentCache ?? (outputRenderer is null ? null : new FrontendPresenterComponentCache(outputRenderer));
+        _componentCache = componentCache;
         _taskResources = taskResources;
         _terminals = terminals;
         _chatGptAuth = chatGptAuth;
@@ -308,7 +308,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.WithMetadata(FrontendRouteMetadata.Instance);
         frontend.MapGet("/v1/agent/capabilities", HandleCapabilities);
         frontend.MapGet("/v1/render/styles/{version}", (string version) =>
-            _outputRenderer is not null && FrontendOutputRenderer.GetStyles(version) is { } styles
+            _outputRenderer is not null && _outputRenderer.GetStyles(version) is { } styles
                 ? Results.Json(styles, FrontendViewJsonContext.Default.FrontendRenderStyles)
                 : Results.NotFound());
         frontend.MapPost("/v1/render/markdown", HandleRenderMarkdown);

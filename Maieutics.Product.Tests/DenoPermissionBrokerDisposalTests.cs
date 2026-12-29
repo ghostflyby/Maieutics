@@ -31,7 +31,7 @@ public sealed class DenoPermissionBrokerDisposalTests
         // The test owns the broker's disposal explicitly: releasing it mid-test is the
         // behavior under test, so there is no using scope to auto-dispose behind it. The
         // finally re-disposes idempotently if an assertion fails first.
-        var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         NamedPipeServerStream? listener;
         if (broker.PipeListener is { } existing)
         {
@@ -102,7 +102,7 @@ public sealed class DenoPermissionBrokerDisposalTests
 
         // Disposal is the test's subject, so the broker is owned explicitly instead of a
         // using scope that would auto-dispose behind the manual release.
-        var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
+        var broker = DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance);
         var socketPath = broker.Address;
         Assert.True(File.Exists(socketPath));
         await broker.DisposeAsync();

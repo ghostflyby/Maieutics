@@ -2,13 +2,8 @@ using Maieutics.DenoExecution;
 
 namespace Maieutics.DenoRepl;
 
-internal sealed class DenoReplModule(DenoModuleCache cache) : IDisposable
+internal sealed class DenoReplModule(DenoModuleCache cache, ITempRootPath tempRoot) : IDisposable
 {
-    internal DenoReplModule()
-        : this(DenoModuleCache.Default)
-    {
-    }
-
     private readonly Lazy<MaterializedModules> _modules =
         new(() => Materialize(cache.Root));
 
@@ -37,8 +32,8 @@ internal sealed class DenoReplModule(DenoModuleCache cache) : IDisposable
     private readonly Lazy<string> _lockFile = new(() =>
     {
         var root = cache.Root;
-        var folder = Directory.CreateTempSubdirectory("mc-repl-lock-");
-        var path = Path.Combine(folder.FullName, "deno.lock");
+        var folder = ApplicationPaths.CreateTempSubdirectory(tempRoot, "mc-repl-lock-");
+        var path = Path.Combine(folder, "deno.lock");
         try
         {
             File.Copy(Path.Combine(root, "maieutics-deno-repl/deno.lock"), path);
@@ -46,7 +41,7 @@ internal sealed class DenoReplModule(DenoModuleCache cache) : IDisposable
         }
         catch
         {
-            folder.Delete(true);
+            Directory.Delete(folder, true);
             throw;
         }
     });

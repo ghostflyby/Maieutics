@@ -274,7 +274,7 @@ public sealed class DenoReplHostDeriveTests
         await using var harness = await CreateFactoryHarnessAsync(deadline.Token, registry, credentials);
 
         var options = new DenoReplOptions { HostDerivedRepl = true, StartupTimeout = TimeSpan.FromSeconds(30) };
-        using var replModules = new DenoReplModule();
+        using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         var factory = new LocalDenoReplSessionFactory(
             options,
             harness.ControlHost,
@@ -284,7 +284,7 @@ public sealed class DenoReplHostDeriveTests
             registry,
             credentials,
             NullLogger<DenoReplProcess>.Instance,
-            DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance),
+            DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance),
             TestPermissionPolicies.Unconfigured(),
             pluginHosts: harness.Manager);
 
@@ -354,7 +354,7 @@ public sealed class DenoReplHostDeriveTests
             // fast and deterministically when the graph is not already cached.
             AutoInstallModuleGraph = false
         };
-        using var replModules = new DenoReplModule();
+        using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         var factory = new LocalDenoReplSessionFactory(
             options,
             harness.ControlHost,
@@ -364,7 +364,7 @@ public sealed class DenoReplHostDeriveTests
             registry,
             credentials,
             NullLogger<DenoReplProcess>.Instance,
-            DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance),
+            DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance),
             TestPermissionPolicies.Unconfigured(),
             pluginHosts: harness.Manager);
 
@@ -457,7 +457,7 @@ public sealed class DenoReplHostDeriveTests
             ExecutionTimeout = TimeSpan.FromSeconds(60),
             AutoInstallModuleGraph = true
         };
-        using var replModules = new DenoReplModule();
+        using var replModules = new DenoReplModule(TestApplicationPaths.DenoModuleCache, TestApplicationPaths.Default);
         var factory = new LocalDenoReplSessionFactory(
             options,
             harness.ControlHost,
@@ -467,7 +467,7 @@ public sealed class DenoReplHostDeriveTests
             registry,
             credentials,
             NullLogger<DenoReplProcess>.Instance,
-            DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance),
+            DenoPermissionBroker.Create(TestApplicationPaths.Default, NullLogger<DenoPermissionBroker>.Instance),
             TestPermissionPolicies.Unconfigured(),
             pluginHosts: harness.Manager);
 
@@ -503,7 +503,7 @@ public sealed class DenoReplHostDeriveTests
         ReplControlSessionRegistry registry,
         ReplControlCredentialRegistry credentials, string pluginsRoot)
     {
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
         var manager = CreateManager(registry, broker: null, denoExecutable: null, socketPath, pluginsRoot);
         var controlHost = new ReplControlHost(
             socketPath,
@@ -597,7 +597,7 @@ public sealed class DenoReplHostDeriveTests
         var manager = CreateManager(registry, broker: null, FakeDenoExecutable.Path);
         await manager.StartAsync(cancellationToken);
 
-        var socketPath = ReplControlHost.CreateSocketPath();
+        var socketPath = ReplControlHost.CreateSocketPath(TestApplicationPaths.Default);
         var controlHost = new ReplControlHost(
             socketPath,
             registry,
@@ -707,9 +707,9 @@ public sealed class DenoReplHostDeriveTests
         return new PluginHostManager(
             pluginsRoot ?? Path.Combine(Path.GetTempPath(), $"mc-repl-derive-{Guid.NewGuid():N}"),
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            socketPath ?? ReplControlHost.CreateSocketPath(),
+            socketPath ?? ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
             new DenoReplOptions { Executable = denoExecutable ?? "deno" },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             registry,
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,

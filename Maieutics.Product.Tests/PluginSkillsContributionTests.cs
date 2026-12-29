@@ -109,9 +109,9 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
         return new PluginHostManager(
             root,
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
-            ReplControlHost.CreateSocketPath(),
+            ReplControlHost.CreateSocketPath(TestApplicationPaths.Default),
             new DenoReplOptions { Executable = FakeDenoExecutable.Path },
-            new PluginHostModule(),
+            new PluginHostModule(TestApplicationPaths.DenoModuleCache),
             new ReplControlSessionRegistry(),
             loggerFactory?.CreateLogger<PluginHostManager>() ?? NullLogger<PluginHostManager>.Instance,
             loggerFactory ?? NullLoggerFactory.Instance,

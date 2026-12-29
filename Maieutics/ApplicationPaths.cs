@@ -1,37 +1,97 @@
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+
 namespace Maieutics;
 
+internal interface IConfigRootPath { string ConfigRoot { get; } }
+internal interface IPluginsRootPath { string PluginsRoot { get; } }
+internal interface IDataRootPath { string DataRoot { get; } }
+internal interface ICacheRootPath { string CacheRoot { get; } }
+internal interface IRuntimeRootPath { string? RuntimeRoot { get; } }
+internal interface ITempRootPath { string TempRoot { get; } }
+internal interface IShareRootPath { string? ShareRoot { get; } }
+internal interface ILogDirectoryPath { string? LogDirectory { get; } }
+internal interface IUserSkillsRootPath { string? UserSkillsRoot { get; } }
+internal interface IPluginDataRootPath { string PluginDataRoot { get; } }
+internal interface IPluginApprovalsPath { string PluginApprovalsPath { get; } }
+internal interface IPluginsLockPath { string PluginsLockPath { get; } }
+internal interface IEndpointProbesPath { string EndpointProbesPath { get; } }
+internal interface ICredentialsRootPath { string CredentialsRoot { get; } }
+internal interface IChatGptAccountsPath { string ChatGptAccountsPath { get; } }
+internal interface ISecretsRootPath { string SecretsRoot { get; } }
+internal interface IAgentRootPath { string AgentRoot { get; } }
+internal interface IAgentFamiliesRootPath { string AgentFamiliesRoot { get; } }
+internal interface IAgentViewSessionsRootPath { string AgentViewSessionsRoot { get; } }
+internal interface IAgentObjectsRootPath { string AgentObjectsRoot { get; } }
+internal interface IAgentStagingRootPath { string AgentStagingRoot { get; } }
+internal interface IAgentMemoryPath { string AgentMemoryPath { get; } }
+internal interface IAgentCheckpointsPath { string AgentCheckpointsPath { get; } }
+internal interface IWorkspacesRootPath { string WorkspacesRoot { get; } }
+internal interface IOutputRendererStagingRootPath { string OutputRendererStagingRoot { get; } }
+internal interface IOutputRendererDenoCachePath { string OutputRendererDenoCacheRoot { get; } }
+internal interface IDenoRuntimeCachePath { string DenoRuntimeCacheRoot { get; } }
+internal interface IPluginImportsCachePath { string PluginImportsCacheRoot { get; } }
+internal interface IPresenterComponentCachePath { string PresenterComponentCacheRoot { get; } }
+
 /// <summary>
-///     Platform application directories owned by the composition root (ADR 0022). One place
-///     decides where the product's persistent data, caches, runtime endpoints, and temporary
-///     staging live so kernel modules derive their paths from this snapshot instead of calling
-///     <c>Environment.GetFolderPath</c> ad hoc. Configuration discovery and the plugins code
-///     root keep their existing locations.
+///     Platform application directories owned by the composition root. Every machine-local
+///     storage root can be overridden via CLI argument (highest priority) or environment variable,
+///     and each path property is exposed through a dedicated narrow interface so services inject
+///     only the exact path boundary they own.
 /// </summary>
-/// <param name="DataRoot">
-///     Machine-local persistent data (plugin databases, the Agent transcript store). Survives
-///     restarts and is the migration boundary for everything below it.
-/// </param>
-/// <param name="CacheRoot">Rebuildable derived data; the OS may purge it at any time.</param>
-/// <param name="RuntimeRoot">
-///     Process-lifetime rendezvous paths such as Unix sockets. <see langword="null" /> on
-///     Windows, where named pipes need no directory.
-/// </param>
-/// <param name="TempRoot">Single-run staging under the platform temporary directory.</param>
-// The snapshot is the composition root's single directory decision (ADR 0022): it carries
-// every platform root so modules never re-derive one, even where today's modules read only
-// some of them.
-// ReSharper disable NotAccessedPositionalProperty.Global
 internal sealed record ApplicationPaths(
     string DataRoot,
     string CacheRoot,
     string? RuntimeRoot,
-    string TempRoot)
+    string TempRoot,
+    string? ConfiguredConfigRoot = null,
+    string? ConfiguredPluginsRoot = null,
+    string? ConfiguredPluginApprovalsPath = null,
+    string? ShareRoot = null,
+    string? LogDirectory = null,
+    string? UserSkillsRoot = null)
+    : IConfigRootPath,
+      IPluginsRootPath,
+      IDataRootPath,
+      ICacheRootPath,
+      IRuntimeRootPath,
+      ITempRootPath,
+      IShareRootPath,
+      ILogDirectoryPath,
+      IUserSkillsRootPath,
+      IPluginDataRootPath,
+      IPluginApprovalsPath,
+      IPluginsLockPath,
+      IEndpointProbesPath,
+      ICredentialsRootPath,
+      IChatGptAccountsPath,
+      ISecretsRootPath,
+      IAgentRootPath,
+      IAgentFamiliesRootPath,
+      IAgentViewSessionsRootPath,
+      IAgentObjectsRootPath,
+      IAgentStagingRootPath,
+      IAgentMemoryPath,
+      IAgentCheckpointsPath,
+      IWorkspacesRootPath,
+      IOutputRendererStagingRootPath,
+      IOutputRendererDenoCachePath,
+      IDenoRuntimeCachePath,
+      IPluginImportsCachePath,
+      IPresenterComponentCachePath
 {
+    public string ConfigRoot => ConfiguredConfigRoot ?? DataRoot;
+
+    public string PluginsRoot => ConfiguredPluginsRoot ?? Path.Combine(ConfigRoot, "plugins");
+
     public string PluginDataRoot => Path.Combine(DataRoot, "plugin-data");
 
-    /// <summary>The persisted plugin approval registry (ADR 0037): one consent record per
-    /// plugin id, keyed by declaration fingerprint.</summary>
-    public string PluginApprovalsPath => Path.Combine(DataRoot, "plugin-approvals.json");
+    /// <summary>The persisted plugin approval registry: one consent record per plugin identity,
+    /// keyed by declaration fingerprint.</summary>
+    public string PluginApprovalsPath => ConfiguredPluginApprovalsPath ?? Path.Combine(DataRoot, "plugin-approvals.json");
+
+    /// <summary>The persisted lockfile pinning installed external plugins.</summary>
+    public string PluginsLockPath => Path.Combine(DataRoot, "plugins.lock.json");
 
     /// <summary>The persisted endpoint capability probe cache: one record per endpoint and
     /// model, TTL-bound and clearable from the GUI.</summary>
@@ -58,17 +118,32 @@ internal sealed record ApplicationPaths(
     /// <summary>Content-addressed blob objects.</summary>
     public string AgentObjectsRoot => Path.Combine(AgentRoot, "objects");
 
+    /// <summary>Same-volume ingest staging for atomic blob publication.</summary>
+    public string AgentStagingRoot => Path.Combine(AgentObjectsRoot, ".staging");
+
     /// <summary>The user- and project-scoped persistent memory notes.</summary>
     public string AgentMemoryPath => Path.Combine(AgentRoot, "memory.json");
 
     /// <summary>Run workspace checkpoints: bounded before-image metadata over the object store.</summary>
     public string AgentCheckpointsPath => Path.Combine(AgentRoot, "checkpoints.db");
 
-    /// <summary>Same-volume ingest staging for atomic blob publication.</summary>
-    public string AgentStagingRoot => Path.Combine(AgentObjectsRoot, ".staging");
+    /// <summary>Managed workspaces root and isolated external workspace state.</summary>
+    public string WorkspacesRoot => Path.Combine(DataRoot, "workspaces");
 
-    /// <summary>Private, rebuildable renderer staging; each process removes its own child directory.</summary>
-    public string OutputRendererStagingRoot => Path.Combine(DataRoot, ".rendering");
+    /// <summary>Process-private, rebuildable renderer staging under <see cref="TempRoot" />.</summary>
+    public string OutputRendererStagingRoot => Path.Combine(TempRoot, "rendering");
+
+    /// <summary>Dedicated Deno cache directory for the output renderer child.</summary>
+    public string OutputRendererDenoCacheRoot => Path.Combine(CacheRoot, "output-renderer", "deno");
+
+    /// <summary>Materialized Deno runtime and built-in plugin modules cache.</summary>
+    public string DenoRuntimeCacheRoot => Path.Combine(CacheRoot, "runtime");
+
+    /// <summary>Content-addressed plugin host root import-map cache.</summary>
+    public string PluginImportsCacheRoot => Path.Combine(CacheRoot, "plugin-imports");
+
+    /// <summary>Compiled presenter component bundle cache.</summary>
+    public string PresenterComponentCacheRoot => Path.Combine(CacheRoot, "plugin-components");
 
     /// <summary>Creates the directory that backs <see cref="AgentFamiliesRoot" /> when persistence is enabled.</summary>
     public void EnsureAgentRoot()
@@ -76,8 +151,91 @@ internal sealed record ApplicationPaths(
         Directory.CreateDirectory(AgentRoot);
     }
 
-    public static ApplicationPaths Resolve()
+    /// <summary>Registers this <see cref="ApplicationPaths" /> instance for every narrow path interface.</summary>
+    internal void RegisterServices(IServiceCollection services)
     {
+        services.AddSingleton(this);
+        services.AddSingleton<IConfigRootPath>(this);
+        services.AddSingleton<IPluginsRootPath>(this);
+        services.AddSingleton<IDataRootPath>(this);
+        services.AddSingleton<ICacheRootPath>(this);
+        services.AddSingleton<IRuntimeRootPath>(this);
+        services.AddSingleton<ITempRootPath>(this);
+        services.AddSingleton<IShareRootPath>(this);
+        services.AddSingleton<ILogDirectoryPath>(this);
+        services.AddSingleton<IUserSkillsRootPath>(this);
+        services.AddSingleton<IPluginDataRootPath>(this);
+        services.AddSingleton<IPluginApprovalsPath>(this);
+        services.AddSingleton<IPluginsLockPath>(this);
+        services.AddSingleton<IEndpointProbesPath>(this);
+        services.AddSingleton<ICredentialsRootPath>(this);
+        services.AddSingleton<IChatGptAccountsPath>(this);
+        services.AddSingleton<ISecretsRootPath>(this);
+        services.AddSingleton<IAgentRootPath>(this);
+        services.AddSingleton<IAgentFamiliesRootPath>(this);
+        services.AddSingleton<IAgentViewSessionsRootPath>(this);
+        services.AddSingleton<IAgentObjectsRootPath>(this);
+        services.AddSingleton<IAgentStagingRootPath>(this);
+        services.AddSingleton<IAgentMemoryPath>(this);
+        services.AddSingleton<IAgentCheckpointsPath>(this);
+        services.AddSingleton<IWorkspacesRootPath>(this);
+        services.AddSingleton<IOutputRendererStagingRootPath>(this);
+        services.AddSingleton<IOutputRendererDenoCachePath>(this);
+        services.AddSingleton<IDenoRuntimeCachePath>(this);
+        services.AddSingleton<IPluginImportsCachePath>(this);
+        services.AddSingleton<IPresenterComponentCachePath>(this);
+    }
+
+    /// <summary>Creates a unique socket path inside <paramref name="runtimeRoot" />, creating
+    /// the directory (owner-only 0700 on Unix) and verifying the OS Unix socket path budget.</summary>
+    internal static string CreateUnixSocketPath(IRuntimeRootPath runtimeRoot, string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(runtimeRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
+        var root = runtimeRoot.RuntimeRoot
+            ?? throw new InvalidOperationException("RuntimeRoot is unavailable on this platform.");
+        Directory.CreateDirectory(root);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var socketPath = Path.Combine(root, $"{prefix}-{Guid.NewGuid():N}"[..(prefix.Length + 9)] + ".sock");
+        const int unixSocketPathLimit = 103;
+        if (Encoding.UTF8.GetByteCount(socketPath) > unixSocketPathLimit)
+            throw new InvalidOperationException(
+                $"Unix socket path '{socketPath}' exceeds the {unixSocketPathLimit}-byte OS limit; set --runtime-dir or MAIEUTICS_RUNTIME_DIR to a shorter directory.");
+        return socketPath;
+    }
+
+    /// <summary>Creates a unique subdirectory under <paramref name="tempRoot" />.</summary>
+    internal static string CreateTempSubdirectory(ITempRootPath tempRoot, string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(tempRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
+        Directory.CreateDirectory(tempRoot.TempRoot);
+        var path = Path.Combine(tempRoot.TempRoot, $"{prefix}{Guid.NewGuid():N}");
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    public static ApplicationPaths Resolve() =>
+        Resolve(
+            [],
+            Environment.GetEnvironmentVariable,
+            Directory.GetCurrentDirectory(),
+            Environment.ProcessPath,
+            AppContext.BaseDirectory);
+
+    internal static ApplicationPaths Resolve(
+        IReadOnlyList<string> args,
+        Func<string, string?> getEnvironmentVariable,
+        string currentDirectory,
+        string? processPath,
+        string? baseDirectory,
+        out bool isCustomDataRoot)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
+
         var isWindows = OperatingSystem.IsWindows();
         // The platform is spelled macOS.
         // ReSharper disable once InconsistentNaming
@@ -86,11 +244,159 @@ internal sealed record ApplicationPaths(
         var applicationData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var tempPath = Path.GetTempPath();
+
+        var defaultConfigRoot = ResolveConfigRoot(
+            isWindows, isMacOS, applicationData, getEnvironmentVariable("XDG_CONFIG_HOME"), userProfile);
+        var defaultDataRoot = ResolveDataRoot(
+            isWindows, isMacOS, localApplicationData, applicationData, getEnvironmentVariable("XDG_DATA_HOME"), userProfile);
+        var defaultCacheRoot = ResolveCacheRoot(
+            isWindows, isMacOS, localApplicationData, getEnvironmentVariable("XDG_CACHE_HOME"), userProfile);
+        var defaultRuntimeRoot = ResolveRuntimeRoot(
+            isWindows, getEnvironmentVariable("XDG_RUNTIME_DIR"), tempPath, Environment.UserName);
+        var defaultTempRoot = Path.Combine(tempPath, "Maieutics");
+        var defaultUserSkillsRoot = string.IsNullOrWhiteSpace(userProfile)
+            ? null
+            : Path.Combine(userProfile, ".agents", "skills");
+
+        var configRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--config-dir", "--Maieutics:ConfigRoot"],
+            ["MAIEUTICS_CONFIG_DIR", "Maieutics__ConfigRoot"]) ?? defaultConfigRoot;
+        var pluginsRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--plugins-dir", "--Maieutics:PluginsRoot"],
+            ["MAIEUTICS_PLUGINS_ROOT", "Maieutics__PluginsRoot"]) ?? Path.Combine(configRoot, "plugins");
+        var dataRootOverride = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--data-dir", "--Maieutics:DataRoot"],
+            ["MAIEUTICS_DATA_DIR", "Maieutics__DataRoot"]);
+        var dataRoot = dataRootOverride ?? defaultDataRoot;
+        isCustomDataRoot = dataRootOverride is not null;
+        var cacheRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--cache-dir", "--Maieutics:CacheRoot"],
+            ["MAIEUTICS_CACHE_DIR", "Maieutics__CacheRoot"]) ?? defaultCacheRoot;
+        var runtimeRoot = isWindows
+            ? null
+            : ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+                ["--runtime-dir", "--Maieutics:RuntimeRoot"],
+                ["MAIEUTICS_RUNTIME_DIR", "Maieutics__RuntimeRoot"]) ?? defaultRuntimeRoot;
+        var tempRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--temp-dir", "--Maieutics:TempRoot"],
+            ["MAIEUTICS_TEMP_DIR", "Maieutics__TempRoot"]) ?? defaultTempRoot;
+        var configuredShareRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--share-dir", "--Maieutics:ShareRoot"],
+            ["MAIEUTICS_SHARE_DIR", "Maieutics__ShareRoot"]);
+        var shareRoot = BundledAssets.ResolveExternalRoot(configuredShareRoot, processPath, baseDirectory);
+        var pluginApprovalsPath = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--plugin-approvals", "--Maieutics:PluginApprovalsPath"],
+            ["MAIEUTICS_PLUGIN_APPROVALS", "Maieutics__PluginApprovalsPath"]);
+        var logDirectory = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--log-dir", "--Maieutics:LogDirectory"],
+            ["MAIEUTICS_LOG_DIR", "Maieutics__LogDirectory"]);
+        var userSkillsRoot = ResolveOverride(args, getEnvironmentVariable, currentDirectory,
+            ["--user-skills-dir", "--Maieutics:Skills:UserRoot"],
+            ["MAIEUTICS_USER_SKILLS_DIR", "Maieutics__Skills__UserRoot"]) ?? defaultUserSkillsRoot;
+
         return new ApplicationPaths(
-            ResolveDataRoot(isWindows, isMacOS, localApplicationData, applicationData, Environment.GetEnvironmentVariable("XDG_DATA_HOME"), userProfile),
-            ResolveCacheRoot(isWindows, isMacOS, localApplicationData, Environment.GetEnvironmentVariable("XDG_CACHE_HOME"), userProfile),
-            ResolveRuntimeRoot(isWindows, Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"), tempPath, Environment.UserName),
-            Path.Combine(tempPath, "Maieutics"));
+            DataRoot: dataRoot,
+            CacheRoot: cacheRoot,
+            RuntimeRoot: runtimeRoot,
+            TempRoot: tempRoot,
+            ConfiguredConfigRoot: configRoot,
+            ConfiguredPluginsRoot: pluginsRoot,
+            ConfiguredPluginApprovalsPath: pluginApprovalsPath,
+            ShareRoot: shareRoot,
+            LogDirectory: logDirectory,
+            UserSkillsRoot: userSkillsRoot);
+    }
+
+    internal static ApplicationPaths Resolve(
+        IReadOnlyList<string> args,
+        Func<string, string?> getEnvironmentVariable,
+        string currentDirectory,
+        string? processPath,
+        string? baseDirectory) =>
+        Resolve(args, getEnvironmentVariable, currentDirectory, processPath, baseDirectory, out _);
+
+    internal static string? ResolveOverride(
+        IReadOnlyList<string> args,
+        Func<string, string?> getEnvironmentVariable,
+        string currentDirectory,
+        string[] cliOptionNames,
+        string[] environmentNames)
+    {
+        var cliValue = GetCommandLineValue(args, cliOptionNames);
+        if (!string.IsNullOrWhiteSpace(cliValue))
+            return NormalizePath(cliValue, currentDirectory);
+
+        foreach (var envName in environmentNames)
+        {
+            var envValue = getEnvironmentVariable(envName);
+            if (!string.IsNullOrWhiteSpace(envValue))
+                return NormalizePath(envValue, currentDirectory);
+        }
+
+        return null;
+    }
+
+    private static string? GetCommandLineValue(IReadOnlyList<string> args, string[] optionNames)
+    {
+        string? result = null;
+        for (var index = 0; index < args.Count; index++)
+        {
+            var argument = args[index];
+            foreach (var option in optionNames)
+            {
+                if (string.Equals(argument, option, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (++index >= args.Count || args[index].StartsWith("--", StringComparison.Ordinal))
+                        throw new ArgumentException($"The {option} option requires a path.", nameof(args));
+                    result = args[index];
+                    break;
+                }
+
+                if (argument.StartsWith(option + "=", StringComparison.OrdinalIgnoreCase))
+                {
+                    result = argument[(option.Length + 1)..];
+                    break;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static string NormalizePath(string path, string currentDirectory) =>
+        Path.IsPathFullyQualified(path)
+            ? Path.GetFullPath(path)
+            : Path.GetFullPath(path, currentDirectory);
+
+    /// <summary>Pure resolver for the configuration root (<c>maieutics.json</c> and default
+    /// <c>plugins/</c>). Windows uses roaming AppData, macOS uses Application Support, and Linux
+    /// follows <c>$XDG_CONFIG_HOME</c> with <c>~/.config</c> fallback.</summary>
+    internal static string ResolveConfigRoot(
+        bool isWindows,
+        // The platform is spelled macOS.
+        // ReSharper disable once InconsistentNaming
+        bool isMacOS,
+        string applicationData,
+        string? xdgConfigHome,
+        string userProfile)
+    {
+        var baseDirectory = (isWindows, isMacOS) switch
+        {
+            (true, _) => applicationData,
+            (_, true) => applicationData,
+            _ => !string.IsNullOrWhiteSpace(xdgConfigHome) && Path.IsPathRooted(xdgConfigHome)
+                ? xdgConfigHome
+                : !string.IsNullOrWhiteSpace(applicationData)
+                    ? applicationData
+                    : Path.Combine(userProfile, ".config"),
+        };
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            throw new InvalidOperationException(
+                "Cannot resolve the platform configuration directory for Maieutics.");
+        }
+
+        return Path.Combine(baseDirectory, "Maieutics");
     }
 
     /// <summary>Pure resolver so tests can pin each platform shape without changing the OS.
@@ -111,8 +417,9 @@ internal sealed record ApplicationPaths(
         return Path.Combine(baseDirectory, "Maieutics");
     }
 
-    /// <summary>Windows keeps the cache beside the data root; macOS uses the dedicated caches
-    /// root the OS may purge; Linux follows <c>$XDG_CACHE_HOME</c> (absolute paths only).</summary>
+    /// <summary>Windows isolates caches in <c>Maieutics\cache</c> under local application data so
+    /// caches never overlap persistent data; macOS uses the dedicated caches root the OS may purge;
+    /// Linux follows <c>$XDG_CACHE_HOME</c> (absolute paths only).</summary>
     internal static string ResolveCacheRoot(
         bool isWindows,
         // The platform is spelled macOS.
@@ -122,13 +429,18 @@ internal sealed record ApplicationPaths(
         string? xdgCacheHome,
         string userProfile)
     {
-        var baseDirectory = isWindows
-            ? localApplicationData
-            : isMacOS
-                ? Path.Combine(userProfile, "Library", "Caches")
-                : !string.IsNullOrWhiteSpace(xdgCacheHome) && Path.IsPathRooted(xdgCacheHome)
-                    ? xdgCacheHome
-                    : Path.Combine(userProfile, ".cache");
+        if (isWindows)
+        {
+            if (string.IsNullOrWhiteSpace(localApplicationData))
+                throw new InvalidOperationException("Cannot resolve the platform cache directory for Maieutics.");
+            return Path.Combine(localApplicationData, "Maieutics", "cache");
+        }
+
+        var baseDirectory = isMacOS
+            ? Path.Combine(userProfile, "Library", "Caches")
+            : !string.IsNullOrWhiteSpace(xdgCacheHome) && Path.IsPathRooted(xdgCacheHome)
+                ? xdgCacheHome
+                : Path.Combine(userProfile, ".cache");
         if (string.IsNullOrWhiteSpace(baseDirectory))
         {
             throw new InvalidOperationException(
@@ -183,4 +495,3 @@ internal sealed record ApplicationPaths(
         return baseDirectory;
     }
 }
-// ReSharper restore NotAccessedPositionalProperty.Global

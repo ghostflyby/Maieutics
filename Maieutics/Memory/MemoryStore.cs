@@ -55,9 +55,9 @@ internal sealed class MemoryStore
     private readonly Dictionary<string, List<MemoryNote>> _scopes = new(StringComparer.Ordinal);
     private bool _loaded;
 
-    public MemoryStore(ApplicationPaths paths, SessionWorkspaceRouter workspaces)
+    public MemoryStore(IAgentMemoryPath memoryPath, SessionWorkspaceRouter workspaces)
         : this(
-            paths.AgentMemoryPath,
+            memoryPath.AgentMemoryPath,
             sessionId => workspaces.TryResolve(sessionId)?.RootPath,
             requireProjectWorkspace: true)
     {

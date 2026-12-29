@@ -180,7 +180,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private readonly PluginModelCapabilities? _modelCapabilities;
     private readonly SessionWorkspaceRouter? _workspaceRouter;
     private readonly PermissionPolicyAcquirer? _permissionAcquirer;
-    private readonly string? _lockFilePath;
+    private readonly PluginLockStore? _lockStore;
     private readonly Func<string, JsonElement?>? _settingsResolver;
     private readonly Func<string, bool>? _pluginEnabledResolver;
     private readonly IReadOnlySet<string> _reservedToolNames;
@@ -194,7 +194,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     public PluginHostManager(
         PluginHostOptions options,
-        ApplicationPaths applicationPaths,
+        IPluginDataRootPath pluginDataRoot,
+        PluginLockStore lockStore,
+        ITempRootPath tempRoot,
         DenoReplOptions denoOptions,
         PluginHostModule modules,
         ReplControlSessionRegistry sessionRegistry,
@@ -211,7 +213,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         IServiceProvider? services = null)
         : this(
             options.PluginsRoot,
-            applicationPaths.PluginDataRoot,
+            pluginDataRoot.PluginDataRoot,
             options.ControlSocketPath,
             denoOptions,
             modules,
@@ -233,7 +235,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             services: services,
             workspaceRouter: workspaces,
             permissionAcquirer: services?.GetService(typeof(PermissionPolicyAcquirer)) as PermissionPolicyAcquirer,
-            lockFilePath: Path.Combine(applicationPaths.DataRoot, "plugins.lock.json"))
+            lockStore: lockStore,
+            tempRoot: tempRoot)
     {
     }
 
@@ -267,8 +270,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         PluginModelCapabilities? modelCapabilities = null,
         SessionWorkspaceRouter? workspaceRouter = null,
         PermissionPolicyAcquirer? permissionAcquirer = null,
-        string? lockFilePath = null)
+        string? lockFilePath = null,
+        PluginLockStore? lockStore = null,
+        ITempRootPath? tempRoot = null)
     {
+        _tempRoot = tempRoot;
         _logger = logger;
         _loggerFactory = loggerFactory;
         _modules = modules;
@@ -294,7 +300,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         _modelCapabilities = modelCapabilities;
         _workspaceRouter = workspaceRouter;
         _permissionAcquirer = permissionAcquirer;
-        _lockFilePath = lockFilePath;
+        _lockStore = lockStore ?? (string.IsNullOrWhiteSpace(lockFilePath) ? null : new PluginLockStore(lockFilePath, timeProvider));
         _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
             manifestVariables, logger, _overlayWorkspaceRoot, _overlayWorkspacePluginsRoot,
             () => _runtimeConfiguration?.CompatibilityOptions ?? new MaieuticsCompatibilityOptions());
@@ -2620,11 +2626,15 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private PluginDeclarationReview? ReviewOwnDeclaration(string pluginId) =>
         _approvals.ReviewDeclaration(pluginId);
 
+    private readonly ITempRootPath? _tempRoot;
+
     private string WriteConfigFile(IReadOnlyList<PluginDescriptor> plugins)
     {
         var config = BuildConfig(plugins);
         var json = JsonSerializer.Serialize(config, PluginHostJsonContext.Default.PluginHostConfigFile);
-        var path = Path.Combine(Path.GetTempPath(), $"mc-plugins-{Guid.NewGuid():N}.json");
+        var tempDirectory = _tempRoot?.TempRoot ?? Path.Combine(_pluginDataRoot, ".host-config");
+        Directory.CreateDirectory(tempDirectory);
+        var path = Path.Combine(tempDirectory, $"mc-plugins-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, json);
         return path;
     }

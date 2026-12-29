@@ -54,8 +54,8 @@ internal sealed class EndpointProbeStore
     private readonly TimeProvider _timeProvider;
     private Dictionary<string, EndpointProbeEntry>? _entries;
 
-    public EndpointProbeStore(ApplicationPaths paths, TimeProvider timeProvider)
-        : this(paths.EndpointProbesPath, timeProvider)
+    public EndpointProbeStore(IEndpointProbesPath probesPath, TimeProvider timeProvider)
+        : this(probesPath.EndpointProbesPath, timeProvider)
     {
     }
 

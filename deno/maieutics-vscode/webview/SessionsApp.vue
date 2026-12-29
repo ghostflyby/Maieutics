@@ -106,11 +106,14 @@ const groupByName = (mode: SessionsGroupBy): string => {
   if (mode === "workspace") return localize(messages.sidebarGroupWorkspace);
   return localize(messages.sidebarGroupNone);
 };
+const autoGroupBy = computed<SessionsGroupBy | undefined>(() =>
+  props.state.autoGroupBy ?? (groupBySetting.value === "auto" ? props.state.groupBy : undefined)
+);
 const groupByOptions = computed(() => [
   {
     id: "auto",
     label: localize(messages.sidebarGroupAuto),
-    description: groupByName(props.state.groupBy),
+    ...(autoGroupBy.value !== undefined ? { description: groupByName(autoGroupBy.value) } : {}),
   },
   { id: "time", label: localize(messages.sidebarGroupTime) },
   { id: "workspace", label: localize(messages.sidebarGroupWorkspace) },

@@ -57,6 +57,7 @@ export interface SessionsSnapshot {
   status: SessionsStatus;
   groupBy: SessionsGroupBy;
   groupBySetting?: SessionsGroupBySetting;
+  autoGroupBy?: SessionsGroupBy;
   sortBy: SessionsSortBy;
   creationTimeAvailable: boolean;
   totalCount: number;

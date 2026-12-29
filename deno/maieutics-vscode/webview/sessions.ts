@@ -53,6 +53,7 @@ const state = reactive<SessionsSnapshot>({
   status: "active",
   groupBy: "time",
   groupBySetting: "auto",
+  autoGroupBy: "time",
   sortBy: "lastActivity",
   creationTimeAvailable: false,
   totalCount: 0,
@@ -160,6 +161,7 @@ globalThis.addEventListener("message", (event: MessageEvent<SessionsViewEvent>) 
   state.status = message.state.status;
   state.groupBy = message.state.groupBy;
   state.groupBySetting = message.state.groupBySetting ?? message.state.groupBy;
+  state.autoGroupBy = message.state.autoGroupBy;
   state.sortBy = message.state.sortBy;
   state.creationTimeAvailable = message.state.creationTimeAvailable;
   state.totalCount = message.state.totalCount;

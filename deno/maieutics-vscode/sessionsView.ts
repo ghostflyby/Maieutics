@@ -73,7 +73,21 @@ function resolvedGroupBy(
   scope: string,
   rows: readonly SessionLike[] = [],
 ): SessionsGroupBy {
-  return resolveGroupBy(env.groupBy, scope, env.workspaceOwnershipSupported, rows);
+  return resolveGroupBy(env.groupBy, scope, env.workspaceOwnershipSupported, rows, {
+    status: env.status,
+    currentWorkspaceId: env.workspaceId,
+  });
+}
+
+function resolvedAutoGroupBy(
+  env: SidebarEnvironment,
+  scope: string,
+  rows: readonly SessionLike[] = [],
+): SessionsGroupBy {
+  return resolveGroupBy("auto", scope, env.workspaceOwnershipSupported, rows, {
+    status: env.status,
+    currentWorkspaceId: env.workspaceId,
+  });
 }
 
 export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider {
@@ -91,6 +105,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     status: "active",
     groupBy: "time",
     groupBySetting: "auto",
+    autoGroupBy: "time",
     sortBy: "lastActivity",
     creationTimeAvailable: true,
     totalCount: 0,
@@ -366,6 +381,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       status: env.status,
       groupBy: resolvedGroupBy(env, scope, rows),
       groupBySetting: env.groupBy,
+      autoGroupBy: resolvedAutoGroupBy(env, scope, rows),
       sortBy: env.sortBy,
       creationTimeAvailable: rows.some((session) => session.createdAt !== undefined),
       totalCount: rows.length,
@@ -397,6 +413,24 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       state,
     };
     void Promise.resolve(view.webview.postMessage(event)).catch(() => {});
+  }
+
+  private sessionSubtitle(
+    session: SessionLike,
+    turns: number,
+    isActive: boolean,
+    busy: boolean,
+  ): string {
+    const parts: string[] = [];
+    if (isActive) parts.push(vscode.l10n.t(messages.sidebarSessionActive));
+    if (session.parentSessionId !== undefined) {
+      parts.push(
+        vscode.l10n.t(messages.sidebarSessionBranch, (session.forkPointSeq ?? 0) + 1),
+      );
+    }
+    parts.push(vscode.l10n.t(messages.sidebarSessionTurns, turns));
+    if (busy) parts.push(vscode.l10n.t(messages.sidebarSessionRunning));
+    return parts.join(" · ");
   }
 
   private async loadSnapshot(
@@ -487,18 +521,13 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           parentSessionId: session.parentSessionId,
           sortKey,
         };
-        const lineage = session.parentSessionId === undefined
-          ? ""
-          : `branch @ turn ${(session.forkPointSeq ?? 0) + 1} · `;
         if (active !== undefined && session.id === active.id) {
           const fullTitle = active.title ?? session.title;
           items.push({
             id: session.id,
             title: sessionLabel({ ...session, title: fullTitle }),
             searchTitle: fullTitle ?? "",
-            subtitle: busy
-              ? `active · ${lineage}${active.turns} turn(s) · running`
-              : `active · ${lineage}${active.turns} turn(s)`,
+            subtitle: this.sessionSubtitle(session, active.turns, true, busy),
             tooltip: active.id,
             active: true,
             busy,
@@ -517,9 +546,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           id: session.id,
           title: sessionLabel(session),
           searchTitle: session.title ?? "",
-          subtitle: busy
-            ? `${lineage}${session.turns} turn(s) · running`
-            : `${lineage}${session.turns} turn(s)`,
+          subtitle: this.sessionSubtitle(session, session.turns, false, busy),
           tooltip: session.parentSessionId === undefined
             ? `${session.id} · ${session.lastActivityAt}`
             : `${session.id} — fork of ${session.parentSessionId}`,

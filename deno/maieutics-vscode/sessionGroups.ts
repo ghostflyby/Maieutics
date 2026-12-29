@@ -387,17 +387,28 @@ export function buildScopeOptions(
   return options;
 }
 
-/** Resolves automatic grouping from scope, kernel capability, and workspace ownership presence. */
+/** Resolves automatic grouping from scope, capability, and visible non-pinned sessions. */
 export function resolveGroupBy(
   setting: SessionsGroupBySetting,
   scope: string,
   workspaceOwnershipSupported: boolean,
   sessions: readonly SessionLike[] = [],
+  options: {
+    status?: SessionsStatus;
+    currentWorkspaceId?: string;
+  } = {},
 ): SessionsGroupBy {
   if (setting !== "auto") return setting;
   if (scope !== "all" || !workspaceOwnershipSupported) return "time";
+  const visible = filterSessions(sessions, {
+    scope,
+    status: options.status ?? "all",
+    currentWorkspaceId: options.currentWorkspaceId,
+  });
+  const remaining = visible.filter((session) => session.pinned !== true);
   if (
-    sessions.length > 0 && !sessions.some((session) => sessionWorkspaceId(session) !== undefined)
+    remaining.length > 0 &&
+    !remaining.some((session) => sessionWorkspaceId(session) !== undefined)
   ) {
     return "time";
   }

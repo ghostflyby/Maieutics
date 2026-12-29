@@ -60,6 +60,7 @@ export function mountSidebarLayoutFixture(): void {
     status: "active",
     groupBy: grouping ? "workspace" : "time",
     groupBySetting: grouping ? "workspace" : "auto",
+    autoGroupBy: "time",
     sortBy: "lastActivity",
     creationTimeAvailable: true,
     totalCount: sample || lineage ? 4 : search ? 3 : grouping ? 5 : 0,
@@ -1282,6 +1283,21 @@ export async function runSidebarGroupingConformance(): Promise<string[]> {
       groupTrigger.textContent?.includes("Group: None"),
       `Group trigger did not update after selection: ${groupTrigger.textContent}`,
     );
+
+    groupTrigger.click();
+    await nextFrame(viewport);
+    const reopenedGroupMenu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(reopenedGroupMenu, "Group selector menu did not reopen");
+    const autoOption = [
+      ...reopenedGroupMenu.querySelectorAll<HTMLButtonElement>(".mui-menu-item"),
+    ].find((item) => item.querySelector(".vscode-selector-label")?.textContent?.trim() === "Auto");
+    assert(autoOption, "Group menu is missing Auto");
+    assert(
+      autoOption.querySelector(".vscode-selector-description")?.textContent?.trim() === "Time",
+      `Auto option showed wrong description after choosing None: ${autoOption.textContent}`,
+    );
+    groupTrigger.click();
+    await nextFrame(viewport);
 
     sortTrigger.click();
     await nextFrame(viewport);

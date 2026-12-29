@@ -612,6 +612,36 @@ Deno.test("resolveGroupBy falls back to time when workspace ownership is absent 
   assertEquals(resolveGroupBy("auto", "unassigned", true, owned), "time");
   assertEquals(resolveGroupBy("workspace", "all", false, unassigned), "workspace");
   assertEquals(resolveGroupBy("none", "all", true, owned), "none");
+
+  const archivedOwnedOnly = [
+    session({ id: "archived-owned", workspaceId: "file:///repo", archived: true }),
+    session({ id: "active-unassigned", archived: false }),
+  ];
+  assertEquals(
+    resolveGroupBy("auto", "all", true, archivedOwnedOnly, { status: "active" }),
+    "time",
+  );
+  assertEquals(
+    resolveGroupBy("auto", "all", true, archivedOwnedOnly, { status: "archived" }),
+    "workspace",
+  );
+  assertEquals(
+    resolveGroupBy("auto", "all", true, archivedOwnedOnly, { status: "all" }),
+    "workspace",
+  );
+
+  const pinnedOwnedOnly = [
+    session({ id: "pinned-owned", workspaceId: "file:///repo", pinned: true }),
+    session({ id: "unpinned-unassigned" }),
+  ];
+  assertEquals(
+    resolveGroupBy("auto", "all", true, pinnedOwnedOnly, { status: "active" }),
+    "time",
+  );
+  assertEquals(
+    resolveGroupBy("auto", "all", true, [...pinnedOwnedOnly, ...owned], { status: "active" }),
+    "workspace",
+  );
 });
 
 Deno.test("computeCollapsedGroups auto-expands default-collapsed groups while searching", () => {

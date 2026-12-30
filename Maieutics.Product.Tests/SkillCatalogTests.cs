@@ -585,6 +585,111 @@ public sealed class SkillResourceProviderTests : IAsyncDisposable
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task RejectsSkillDirectoryAndAncestorSwappedWithSymlinkAfterDiscovery()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The test exercises POSIX directory-symlink swap confinement.");
+
+        var token = TestContext.Current.CancellationToken;
+        var nestedRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-swap-root-{Guid.NewGuid():N}");
+        var outsideDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-swap-out-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(nestedRoot, "group", "alpha", "reference"));
+        Directory.CreateDirectory(Path.Combine(outsideDir, "alpha", "reference"));
+        Directory.CreateDirectory(Path.Combine(outsideDir, "reference"));
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(nestedRoot, "group", "alpha", "SKILL.md"),
+                "---\nname: alpha\ndescription: nested skill\n---\nInside body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(nestedRoot, "group", "alpha", "reference", "tools.md"),
+                "Inside ref.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "SKILL.md"),
+                "Stolen direct body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "reference", "tools.md"),
+                "Stolen direct ref.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "alpha", "SKILL.md"),
+                "Stolen ancestor body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "alpha", "reference", "tools.md"),
+                "Stolen ancestor ref.\n",
+                token);
+
+            await using var catalog = SkillCatalog.Create(
+                [(SkillSource.Workspace, nestedRoot)],
+                new FakeTimeProvider(),
+                NullLogger<SkillCatalog>.Instance);
+            var provider = new SkillResourceProvider(catalog);
+
+            // Swap the skill directory itself with a symlink outside the root.
+            var skillDir = Path.Combine(nestedRoot, "group", "alpha");
+            Directory.Delete(skillDir, recursive: true);
+            Directory.CreateSymbolicLink(skillDir, outsideDir);
+
+            var swappedBody = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedBody.Code);
+
+            var swappedSub = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedSub.Code);
+
+            // Swap the ancestor directory between RootDirectory and skillDirectory.
+            var groupDir = Path.Combine(nestedRoot, "group");
+            Directory.Delete(groupDir, recursive: true);
+            Directory.CreateSymbolicLink(groupDir, outsideDir);
+
+            var swappedAncestorBody = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedAncestorBody.Code);
+
+            var swappedAncestorSub = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedAncestorSub.Code);
+        }
+        finally
+        {
+            await TempArea.DeleteAsync(nestedRoot, CancellationToken.None);
+            await TempArea.DeleteAsync(outsideDir, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RejectsUnixFifoCompanionWithoutBlocking()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Named FIFOs are POSIX-only.");
+
+        var token = TestContext.Current.CancellationToken;
+        await using var catalog = CreateCatalog();
+        var fifoPath = Path.Combine(_root, "alpha", "pipe.md");
+        using (var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "mkfifo",
+            ArgumentList = { fifoPath },
+            UseShellExecute = false
+        }))
+        {
+            Assert.NotNull(process);
+            await process.WaitForExitAsync(token);
+            Assert.Equal(0, process.ExitCode);
+        }
+
+        var provider = new SkillResourceProvider(catalog);
+        var error = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+            await provider.ReadAsync("skill://alpha/pipe.md", new ResourceReadRequest(1024), token));
+        Assert.Equal("resource_not_found", error.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task UnknownSkillIsATypedNotFound()
     {
         await using var catalog = CreateCatalog();

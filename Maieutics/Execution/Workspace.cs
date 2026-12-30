@@ -447,6 +447,103 @@ internal sealed partial record WorkspaceSnapshot(
         }
     }
 
+    /// <summary>Opens a regular file strictly confined inside <paramref name="rootPath"/> by
+    /// walking every path segment from <paramref name="rootPath"/> with no-follow directory
+    /// handles on Unix (and per-component reparse-point validation on Windows). Opens the final
+    /// file non-blocking and verifies regular-file semantics on the open handle so FIFOs,
+    /// directories, devices, and swapped symlinks fail without blocking or escaping.</summary>
+    internal static FileStream OpenConfinedRegularFile(string rootPath, IReadOnlyList<string> segments)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
+        ArgumentNullException.ThrowIfNull(segments);
+        if (segments.Count == 0)
+            throw InvalidUri("A relative file path is required.");
+
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
+        if (OperatingSystem.IsWindows())
+        {
+            var fullPath = Path.GetFullPath(Path.Combine([fullRoot, .. segments]));
+            var relative = Path.GetRelativePath(fullRoot, fullPath);
+            if (Path.IsPathRooted(relative) ||
+                relative is "." or ".." ||
+                relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+                relative.StartsWith("../", StringComparison.Ordinal))
+                throw new WorkspaceException(
+                    "workspace_path_denied",
+                    "The path resolves outside the authorized root.");
+
+            ValidateComponentsForWindows(fullPath, fullRoot);
+            EnsureRegular(File.GetAttributes(fullPath));
+            var windowsStream = new FileStream(
+                fullPath,
+                new FileStreamOptions
+                {
+                    Mode = FileMode.Open,
+                    Access = FileAccess.Read,
+                    Share = FileShare.ReadWrite | FileShare.Delete,
+                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+                    BufferSize = 4_096
+                });
+            try
+            {
+                if (!windowsStream.CanSeek) throw NotRegular();
+                EnsureRegular(File.GetAttributes(fullPath));
+                return windowsStream;
+            }
+            catch
+            {
+                windowsStream.Dispose();
+                throw;
+            }
+        }
+
+        using var rootHandle = OpenUnixHandle(fullRoot, UnixOpenFlags.Directory);
+        SafeFileHandle? childDirectory = null;
+        try
+        {
+            var directoryHandle = rootHandle;
+            for (var index = 0; index < segments.Count - 1; index++)
+            {
+                var nextDirectory = OpenUnixHandleAt(
+                    directoryHandle,
+                    segments[index],
+                    UnixOpenFlags.Directory | UnixOpenFlags.NoFollow);
+                childDirectory?.Dispose();
+                childDirectory = nextDirectory;
+                directoryHandle = nextDirectory;
+            }
+
+            var fileHandle = OpenUnixHandleAt(
+                directoryHandle,
+                segments[^1],
+                UnixOpenFlags.NonBlocking | UnixOpenFlags.NoFollow);
+            try
+            {
+                if (WorkspaceFileIdentityReader.IsRegularFileDescriptor(
+                        fileHandle.DangerousGetHandle().ToInt32()) is false)
+                    throw NotRegular();
+
+                var stream = new FileStream(fileHandle, FileAccess.Read, 4_096, false);
+                if (!stream.CanSeek)
+                {
+                    stream.Dispose();
+                    throw NotRegular();
+                }
+
+                return stream;
+            }
+            catch
+            {
+                fileHandle.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            childDirectory?.Dispose();
+        }
+    }
+
     private FileStream OpenVerifiedRead(string path, IReadOnlyList<string> segments)
     {
         var stream = OpenRead(path, segments);
@@ -828,7 +925,7 @@ internal sealed partial record WorkspaceSnapshot(
         ValidateComponentsForWindows(path, record?.Target ?? RootPath);
     }
 
-    private void ValidateComponentsForWindows(string physicalPath, string baseRoot)
+    private static void ValidateComponentsForWindows(string physicalPath, string baseRoot)
     {
         if (!physicalPath.StartsWith(baseRoot, StringComparison.OrdinalIgnoreCase)) return;
 

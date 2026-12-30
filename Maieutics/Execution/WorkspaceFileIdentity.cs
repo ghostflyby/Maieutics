@@ -100,6 +100,45 @@ internal static partial class WorkspaceFileIdentityReader
         }
     }
 
+    /// <summary>Checks directly on an already-open POSIX descriptor whether it refers to a
+    /// regular file (<c>S_ISREG</c>), avoiding TOCTOU races and rejecting directories, FIFOs,
+    /// sockets, and device nodes without blocking. Returns null on unsupported platforms or
+    /// syscall failure.</summary>
+    internal static bool? IsRegularFileDescriptor(int descriptor)
+    {
+        try
+        {
+            if (OperatingSystem.IsMacOS())
+            {
+                if (FStat(descriptor, out var stat) != 0) return null;
+                return (stat.Mode & UnixFileTypeMask) == UnixRegularFileMode;
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                if (StatX(
+                        descriptor,
+                        string.Empty,
+                        AtEmptyPath,
+                        StatXBasicStats,
+                        out var stat) != 0)
+                    return null;
+
+                return (stat.Mode & UnixFileTypeMask) == UnixRegularFileMode;
+            }
+
+            return null;
+        }
+        catch (Exception exception) when (
+            exception is IOException or
+                DllNotFoundException or
+                EntryPointNotFoundException or
+                ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Opens a directory on Windows for attribute inspection: with
     /// <c>FILE_FLAG_OPEN_REPARSE_POINT</c> the handle is the reparse point itself (tag
     /// checks), without it the handle follows one link traversal (identity pins). An
@@ -257,6 +296,8 @@ internal static partial class WorkspaceFileIdentityReader
     private const int AtSymlinkNoFollow = 0x100;
     private const uint StatXBasicStats = 0x7FF;
     private const uint StatXBirthTime = 0x800;
+    private const ushort UnixFileTypeMask = 0xF000;
+    private const ushort UnixRegularFileMode = 0x8000;
 
     private const int FileReadAttributes = 0x00000080;
     private const int FileShareReadWriteDelete = 0x00000007;
@@ -274,6 +315,9 @@ internal static partial class WorkspaceFileIdentityReader
     {
         [FieldOffset(0)]
         public uint Device;
+
+        [FieldOffset(4)]
+        public ushort Mode;
 
         [FieldOffset(8)]
         public ulong Inode;
@@ -294,6 +338,9 @@ internal static partial class WorkspaceFileIdentityReader
     {
         [FieldOffset(0)]
         public uint Mask;
+
+        [FieldOffset(28)]
+        public ushort Mode;
 
         [FieldOffset(32)]
         public ulong Inode;

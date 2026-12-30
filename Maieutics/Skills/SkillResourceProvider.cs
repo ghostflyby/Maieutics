@@ -87,32 +87,17 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
                 $"No skill named '{skillName}' is in the current catalog.");
         }
 
-        // Read-time containment: lexical root check plus final link-target resolution, so a
-        // file swapped or relinked after discovery still cannot read outside its root.
-        if (!SkillDirectoryDiscovery.IsWithinRoot(descriptor.RootDirectory, bodyPath))
-        {
-            throw new ResourceException(
-                "resource_not_found",
-                $"The skill '{skillName}' no longer resolves inside its root.");
-        }
-
-        try
-        {
-            var link = new FileInfo(bodyPath).ResolveLinkTarget(returnFinalTarget: true);
-            if (link is not null && !SkillDirectoryDiscovery.IsWithinRoot(descriptor.RootDirectory, link.FullName))
-            {
-                throw new ResourceException(
-                    "resource_not_found",
-                    $"The skill '{skillName}' no longer resolves inside its root.");
-            }
-        }
-        catch (IOException exception)
-        {
-            throw new ResourceException("resource_not_found", exception.Message, exception);
-        }
-
-        return await ReadFileBoundedAsync(bodyPath, skillName, MimeType, request.MaxBytes, cancellationToken)
-            .ConfigureAwait(false);
+        var bodySegments = ResolveRootRelativeSegments(
+            descriptor,
+            [Path.GetFileName(bodyPath)],
+            skillName);
+        return await ReadConfinedFileBoundedAsync(
+            descriptor.RootDirectory,
+            bodySegments,
+            skillName,
+            MimeType,
+            request.MaxBytes,
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ResourceReadResult> ReadSubDocumentAsync(
@@ -140,74 +125,79 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
                 $"The skill resource '{skillName}/{string.Join('/', segments)}' exceeds the read limit.");
         }
 
-        if (descriptor.BodyPath is not { } bodyPath ||
-            Path.GetDirectoryName(bodyPath) is not { Length: > 0 } skillDirectory)
-        {
-            throw new ResourceException(
-                "resource_not_found",
-                $"The skill '{skillName}' does not provide companion files.");
-        }
-
-        var fullSkillDirectory = Path.GetFullPath(skillDirectory);
-        var fullRoot = Path.GetFullPath(descriptor.RootDirectory);
-        if (!string.Equals(fullSkillDirectory, fullRoot, StringComparison.Ordinal) &&
-            !SkillDirectoryDiscovery.IsWithinRoot(fullRoot, fullSkillDirectory))
-        {
-            throw new ResourceException(
-                "resource_not_found",
-                $"The skill '{skillName}' no longer resolves inside its root.");
-        }
-
-        var current = fullSkillDirectory;
-        for (var index = 0; index < segments.Count; index++)
-        {
-            current = Path.GetFullPath(Path.Combine(current, segments[index]));
-            if (!SkillDirectoryDiscovery.IsWithinRoot(fullSkillDirectory, current) ||
-                !SkillDirectoryDiscovery.IsWithinRoot(fullRoot, current))
-            {
-                throw new ResourceException(
-                    "resource_not_found",
-                    $"The skill resource resolves outside skill '{skillName}'.");
-            }
-
-            try
-            {
-                FileSystemInfo entry = index < segments.Count - 1
-                    ? new DirectoryInfo(current)
-                    : new FileInfo(current);
-                if (!entry.Exists)
-                {
-                    throw new ResourceException(
-                        "resource_not_found",
-                        $"The skill '{skillName}' does not contain '{string.Join('/', segments)}'.");
-                }
-
-                var link = entry.ResolveLinkTarget(returnFinalTarget: true);
-                if (link is not null &&
-                    (!SkillDirectoryDiscovery.IsWithinRoot(fullSkillDirectory, link.FullName) ||
-                     !SkillDirectoryDiscovery.IsWithinRoot(fullRoot, link.FullName)))
-                {
-                    throw new ResourceException(
-                        "resource_not_found",
-                        $"The skill resource links outside skill '{skillName}'.");
-                }
-            }
-            catch (IOException exception)
-            {
-                throw new ResourceException("resource_not_found", exception.Message, exception);
-            }
-        }
-
-        return await ReadFileBoundedAsync(
-            current,
+        var fullSegments = ResolveRootRelativeSegments(descriptor, segments, skillName);
+        return await ReadConfinedFileBoundedAsync(
+            descriptor.RootDirectory,
+            fullSegments,
             $"{skillName}/{string.Join('/', segments)}",
             ResolveMimeType(segments[^1]),
             request.MaxBytes,
             cancellationToken).ConfigureAwait(false);
     }
 
-    private static async ValueTask<ResourceReadResult> ReadFileBoundedAsync(
-        string filePath,
+    /// <summary>Builds the segment chain from <see cref="SkillDescriptor.RootDirectory"/>
+    /// through the skill directory down to the requested file so every directory component —
+    /// including ancestors of the skill directory and the skill directory itself — is pinned
+    /// by <see cref="WorkspaceSnapshot.OpenConfinedRegularFile"/>.</summary>
+    private static IReadOnlyList<string> ResolveRootRelativeSegments(
+        SkillDescriptor descriptor,
+        IReadOnlyList<string> relativeToSkillDirectory,
+        string skillName)
+    {
+        if (descriptor.BodyPath is not { } bodyPath ||
+            Path.GetDirectoryName(bodyPath) is not { Length: > 0 } skillDirectory)
+        {
+            throw new ResourceException(
+                "resource_not_found",
+                $"The skill '{skillName}' does not provide filesystem resources.");
+        }
+
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(descriptor.RootDirectory));
+        var fullSkillDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(skillDirectory));
+        var segments = new List<string>(relativeToSkillDirectory.Count + 4);
+        if (!string.Equals(fullSkillDirectory, fullRoot, StringComparison.Ordinal))
+        {
+            if (!SkillDirectoryDiscovery.IsWithinRoot(fullRoot, fullSkillDirectory))
+            {
+                throw new ResourceException(
+                    "resource_not_found",
+                    $"The skill '{skillName}' no longer resolves inside its root.");
+            }
+
+            var relative = Path.GetRelativePath(fullRoot, fullSkillDirectory);
+            foreach (var part in relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                         StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part is "." or "..")
+                {
+                    throw new ResourceException(
+                        "resource_not_found",
+                        $"The skill '{skillName}' no longer resolves inside its root.");
+                }
+
+                segments.Add(part);
+            }
+        }
+
+        foreach (var part in relativeToSkillDirectory)
+        {
+            if (string.IsNullOrEmpty(part) || part is "." or ".." ||
+                part.IndexOf('\0') >= 0 ||
+                part.IndexOf('/') >= 0 ||
+                part.IndexOf('\\') >= 0)
+            {
+                throw InvalidUri();
+            }
+
+            segments.Add(part);
+        }
+
+        return segments;
+    }
+
+    private static async ValueTask<ResourceReadResult> ReadConfinedFileBoundedAsync(
+        string rootDirectory,
+        IReadOnlyList<string> segments,
         string displayName,
         string mimeType,
         long requestMaxBytes,
@@ -216,26 +206,33 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
         Stream content;
         try
         {
-            content = File.OpenRead(filePath);
+            content = WorkspaceSnapshot.OpenConfinedRegularFile(rootDirectory, segments);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (
+            exception is WorkspaceException or IOException or UnauthorizedAccessException)
         {
             throw new ResourceException(
                 "resource_not_found",
-                $"The skill resource '{displayName}' can no longer be opened: {exception.Message}",
+                $"The skill resource '{displayName}' cannot be opened: {exception.Message}",
                 exception);
         }
 
         var bounded = new MemoryStream();
         await using (content)
         {
+            var limit = Math.Min(requestMaxBytes, MaximumSkillBytes);
+            if (content.CanSeek && content.Length > limit)
+                throw new ResourceException(
+                    "resource_too_large",
+                    $"The skill '{displayName}' exceeds the read limit.");
+
             var buffer = new byte[64 * 1024];
             long copied = 0;
             int read;
             while ((read = await content.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
             {
                 copied += read;
-                if (copied > Math.Min(requestMaxBytes, MaximumSkillBytes))
+                if (copied > limit)
                     throw new ResourceException(
                         "resource_too_large",
                         $"The skill '{displayName}' exceeds the read limit.");

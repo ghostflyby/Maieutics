@@ -30,12 +30,14 @@ internal sealed partial class SearchGlobs(IReadOnlyList<string>? include, IReadO
 
     /// <summary>Whether an exclude glob matches an entire directory subtree so local
     /// traversal can skip descending into it without counting its children against the
-    /// workspace entry limit.</summary>
+    /// workspace entry limit. Path-scoped patterns without a trailing <c>/**</c> (for example
+    /// <c>src/*</c>) only exclude direct matches and must not prune child directories whose
+    /// descendants can still pass file filtering.</summary>
     internal bool IsDirectoryExcluded(string relativePath, string directoryName)
     {
         foreach (var glob in _exclude)
         {
-            if (Matches(glob, relativePath, directoryName)) return true;
+            if (!glob.WholePath && Matches(glob, relativePath, directoryName)) return true;
             if (glob.SubtreeMatcher is not null && glob.SubtreeMatcher.IsMatch(relativePath))
                 return true;
         }

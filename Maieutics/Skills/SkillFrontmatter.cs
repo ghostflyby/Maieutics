@@ -157,31 +157,34 @@ internal static class SkillFrontmatter
             var next = lines[index + 1].TrimEnd('\r');
             if (string.IsNullOrWhiteSpace(next))
             {
-                if (parts.Count == 0)
-                {
-                    index++;
-                    continue;
-                }
-
-                // Only consume blank lines if another indented continuation follows.
+                // Advance past the entire blank run once so scanning stays O(n).
                 var lookahead = index + 2;
                 while (lookahead < closingFence && string.IsNullOrWhiteSpace(lines[lookahead].TrimEnd('\r')))
                     lookahead++;
-                if (lookahead < closingFence &&
-                    lines[lookahead].TrimEnd('\r') is { Length: > 0 } continuation &&
-                    continuation[0] is ' ' or '\t')
-                {
-                    index++;
-                    continue;
-                }
 
-                break;
+                index = lookahead - 1;
+                if (lookahead >= closingFence) break;
+
+                var candidate = lines[lookahead].TrimEnd('\r');
+                if (candidate.Length == 0 || candidate[0] is not (' ' or '\t'))
+                    break;
+                if (candidate.TrimStart().StartsWith('#'))
+                    break;
+
+                continue;
             }
 
             if (next[0] != ' ' && next[0] != '\t') break;
 
-            index++;
             var segment = next.Trim();
+            if (segment.StartsWith('#'))
+            {
+                index++;
+                if (parts.Count > 0) break;
+                continue;
+            }
+
+            index++;
             if (segment.Length > 0) parts.Add(segment);
         }
 

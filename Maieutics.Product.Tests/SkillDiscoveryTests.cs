@@ -466,6 +466,43 @@ public sealed class SkillFrontmatterTests
     }
 
     [Fact]
+    public void PlainScalarSkipsStandaloneIndentedCommentsAndScansBlankRunsLinearly()
+    {
+        var withComment = SkillFrontmatter.TryRead(
+            """
+            ---
+            name: alpha
+              # optional note
+            description: Example
+            ---
+
+            # Body
+            """,
+            out var name,
+            out var description,
+            out var error);
+
+        Assert.True(withComment);
+        Assert.Null(error);
+        Assert.Equal("alpha", name);
+        Assert.Equal("Example", description);
+
+        var manyBlanks = "---\nname: blank-test\ndescription: Start\n" +
+                         new string('\n', 50_000) +
+                         "  continued\n---\n";
+        var parsedBlanks = SkillFrontmatter.TryRead(
+            manyBlanks,
+            out var blankName,
+            out var blankDescription,
+            out var blankError);
+
+        Assert.True(parsedBlanks);
+        Assert.Null(blankError);
+        Assert.Equal("blank-test", blankName);
+        Assert.Equal("Start continued", blankDescription);
+    }
+
+    [Fact]
     public void IsValidNameAcceptsLowercaseAlphanumericAndHyphensOnly()
     {
         Assert.True(SkillDescriptor.IsValidName("a"));

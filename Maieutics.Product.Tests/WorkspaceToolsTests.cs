@@ -357,6 +357,26 @@ public sealed class WorkspaceToolsTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task SearchTextExcludeSingleLevelGlobDoesNotPruneNestedDirectories()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var workspace = TemporaryWorkspace.Create();
+        var srcDir = Directory.CreateDirectory(Path.Combine(workspace.Path, "src")).FullName;
+        var libDir = Directory.CreateDirectory(Path.Combine(srcDir, "lib")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(srcDir, "direct.cs"), "needle\n", token);
+        await File.WriteAllTextAsync(Path.Combine(libDir, "a.cs"), "needle\n", token);
+
+        var tool = Function(CreateFunctions(workspace.Path), "search_text");
+        var result = Result<SearchTextResult>(await InvokeAsync(
+                tool,
+                """{"query":"needle","exclude":["src/*"]}"""),
+            WorkspaceJsonSerializerContext.Default.SearchTextResult);
+
+        var match = Assert.Single(result.Matches);
+        Assert.Equal("workspace://local/src/lib/a.cs", match.Uri);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task SearchTextEnforcesFileDirectoryAndCancellationLimits()
     {
         using var workspace = TemporaryWorkspace.Create();

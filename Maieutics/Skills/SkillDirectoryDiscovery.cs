@@ -1,4 +1,5 @@
 using System.Text;
+using Maieutics.Execution;
 
 namespace Maieutics.Skills;
 
@@ -245,12 +246,19 @@ internal static class SkillDirectoryDiscovery
                 $"The skill path '{skillFilePath}' resolves outside its root.");
         }
 
+        // Pin the authorized root directory and its filesystem identity at discovery time so
+        // read-time opens reject a declared root that was later swapped or relinked.
+        var authorizedRoot = ResolveAuthorizedRoot(rootFullName);
+        var rootIdentity = WorkspaceFileIdentityReader.TryRead(authorizedRoot);
+
         // A symlinked (or junctioned) skill file that finally resolves outside its root is
         // rejected: its skill:// body would read outside the declared discovery scope.
         try
         {
             var link = new FileInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
-            if (link is not null && !IsWithinRoot(rootFullName, link.FullName))
+            if (link is not null &&
+                !IsWithinRoot(rootFullName, link.FullName) &&
+                !IsWithinRoot(authorizedRoot, link.FullName))
             {
                 return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
                     $"The skill path '{skillFilePath}' links outside its root.");
@@ -262,7 +270,32 @@ internal static class SkillDirectoryDiscovery
                 $"The skill path '{skillFilePath}' cannot be resolved: {exception.Message}");
         }
 
-        return new SkillDescriptor(name, description, source, rootFullName, fullPath);
+        return new SkillDescriptor(
+            name,
+            description,
+            source,
+            rootFullName,
+            fullPath,
+            RootIdentity: rootIdentity,
+            AuthorizedRootDirectory: authorizedRoot);
+    }
+
+    private static string ResolveAuthorizedRoot(string rootFullName)
+    {
+        try
+        {
+            var info = new DirectoryInfo(rootFullName);
+            if (info.LinkTarget is not null &&
+                info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                return Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.FullName));
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootFullName));
     }
 
     /// <summary>Ordinal containment check over resolved paths, matching the plugin

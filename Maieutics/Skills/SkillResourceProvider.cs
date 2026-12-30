@@ -87,13 +87,15 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
                 $"No skill named '{skillName}' is in the current catalog.");
         }
 
-        var bodySegments = ResolveRootRelativeSegments(
+        var (bodySegments, _) = ResolveRootRelativeSegments(
             descriptor,
             [Path.GetFileName(bodyPath)],
             skillName);
         return await ReadConfinedFileBoundedAsync(
-            descriptor.RootDirectory,
+            descriptor.AuthorizedRootDirectory ?? descriptor.RootDirectory,
             bodySegments,
+            descriptor.RootIdentity,
+            boundaryDepth: 0,
             skillName,
             MimeType,
             request.MaxBytes,
@@ -125,10 +127,12 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
                 $"The skill resource '{skillName}/{string.Join('/', segments)}' exceeds the read limit.");
         }
 
-        var fullSegments = ResolveRootRelativeSegments(descriptor, segments, skillName);
+        var (fullSegments, skillDirectoryDepth) = ResolveRootRelativeSegments(descriptor, segments, skillName);
         return await ReadConfinedFileBoundedAsync(
-            descriptor.RootDirectory,
+            descriptor.AuthorizedRootDirectory ?? descriptor.RootDirectory,
             fullSegments,
+            descriptor.RootIdentity,
+            boundaryDepth: skillDirectoryDepth,
             $"{skillName}/{string.Join('/', segments)}",
             ResolveMimeType(segments[^1]),
             request.MaxBytes,
@@ -139,7 +143,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
     /// through the skill directory down to the requested file so every directory component —
     /// including ancestors of the skill directory and the skill directory itself — is pinned
     /// by <see cref="WorkspaceSnapshot.OpenConfinedRegularFile"/>.</summary>
-    private static IReadOnlyList<string> ResolveRootRelativeSegments(
+    private static (IReadOnlyList<string> Segments, int SkillDirectoryDepth) ResolveRootRelativeSegments(
         SkillDescriptor descriptor,
         IReadOnlyList<string> relativeToSkillDirectory,
         string skillName)
@@ -179,6 +183,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
             }
         }
 
+        var skillDirectoryDepth = segments.Count;
         foreach (var part in relativeToSkillDirectory)
         {
             if (string.IsNullOrEmpty(part) || part is "." or ".." ||
@@ -192,12 +197,14 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
             segments.Add(part);
         }
 
-        return segments;
+        return (segments, skillDirectoryDepth);
     }
 
     private static async ValueTask<ResourceReadResult> ReadConfinedFileBoundedAsync(
         string rootDirectory,
         IReadOnlyList<string> segments,
+        WorkspaceFileIdentity? expectedRootIdentity,
+        int boundaryDepth,
         string displayName,
         string mimeType,
         long requestMaxBytes,
@@ -206,7 +213,12 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
         Stream content;
         try
         {
-            content = WorkspaceSnapshot.OpenConfinedRegularFile(rootDirectory, segments);
+            content = WorkspaceSnapshot.OpenConfinedRegularFile(
+                rootDirectory,
+                segments,
+                expectedRootIdentity,
+                boundaryDepth,
+                allowInBoundaryFinalSymlink: true);
         }
         catch (Exception exception) when (
             exception is WorkspaceException or IOException or UnauthorizedAccessException)

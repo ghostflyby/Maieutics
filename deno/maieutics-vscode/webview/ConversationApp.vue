@@ -418,17 +418,19 @@ const clearPendingDraftSaves = () => {
   pendingDraftQueue.clear();
 };
 
+const readErrorMessage = (error: unknown): string | undefined =>
+  typeof error === "object" && error !== null && "message" in error &&
+    typeof (error as { message?: unknown }).message === "string" &&
+    (error as { message: string }).message.length > 0
+    ? (error as { message: string }).message
+    : undefined;
+
 const reportDraftSaveError = (
   view: ConversationViewState,
   popoverId: number | undefined,
   error: unknown,
 ) => {
-  const errorMessage = typeof error === "object" && error !== null && "message" in error &&
-      typeof (error as { message?: unknown }).message === "string" &&
-      (error as { message: string }).message.length > 0
-    ? (error as { message: string }).message
-    : undefined;
-  const reason = errorMessage ?? localize(hostMessages.operationFailed);
+  const reason = readErrorMessage(error) ?? localize(hostMessages.operationFailed);
   const message = localize(hostMessages.pendingDraftSaveFailed, reason);
   const current = pendingInputPopover.value;
   if (
@@ -704,12 +706,18 @@ const initialPendingState = (
   const textValues: Record<string, string> = {};
   const fieldValues: Record<string, Record<string, string | boolean>> = {};
   for (const item of items) {
+    // A failed flush leaves local edits newer than the host snapshot.
+    const draft = pendingDraftQueue.get(item.requestId);
     if (item.kind === "text") {
-      textValues[item.requestId] = previousText?.[item.requestId] ?? item.initialValue ?? "";
+      textValues[item.requestId] = draft?.kind === "text"
+        ? draft.value
+        : previousText?.[item.requestId] ?? item.initialValue ?? "";
       continue;
     }
-    const existing = previousFields?.[item.requestId];
-    const record: Record<string, string | boolean> = existing ? { ...existing } : {};
+    const record: Record<string, string | boolean> = {
+      ...previousFields?.[item.requestId],
+      ...(draft?.kind === "elicitation" ? draft.fields : {}),
+    };
     for (const field of item.fields ?? []) {
       if (record[field.name] !== undefined) continue;
       const seed = field.initialValue !== undefined ? field.initialValue : field.defaultValue;
@@ -888,19 +896,22 @@ const submitPendingInput = async (
     }
     answer = { action: "accept", value: payload };
   }
-  pendingDraftQueue.delete(item.requestId);
-  if (pendingDraftQueue.size === 0 && draftFlushTimer !== undefined) {
-    clearTimeout(draftFlushTimer);
-    draftFlushTimer = undefined;
-  }
   pendingInputPopover.value = { ...current, busyId: item.requestId, error: undefined };
   try {
     await props.picker.answerPendingInput(item.requestId, answer, signal);
+    if (props.state.view === view) {
+      pendingDraftQueue.delete(item.requestId);
+      if (pendingDraftQueue.size === 0 && draftFlushTimer !== undefined) {
+        clearTimeout(draftFlushTimer);
+        draftFlushTimer = undefined;
+      }
+    }
     if (signal.aborted || props.state.view !== view || pendingInputPopover.value?.id !== id) {
       return;
     }
     await loadPendingInputsPopover(anchor, { id, owner });
-    if (pendingInputPopover.value?.id === id && pendingInputPopover.value.items.length === 0) {
+    const refreshed = pendingInputPopover.value;
+    if (refreshed?.id === id && !refreshed.error && refreshed.items.length === 0) {
       closePendingInputPopover(true, false);
     }
   } catch (error) {
@@ -909,9 +920,7 @@ const submitPendingInput = async (
     pendingInputPopover.value = {
       ...latest,
       busyId: undefined,
-      error: error instanceof Error && error.message
-        ? error.message
-        : localize(hostMessages.operationFailed),
+      error: readErrorMessage(error) ?? localize(hostMessages.operationFailed),
     };
     await nextTick();
     positionActivePopovers();

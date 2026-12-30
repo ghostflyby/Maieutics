@@ -48,6 +48,7 @@ export class ConversationInteractions {
       scoped: boolean;
       frame: EventFrame;
       progress: PendingInputProgress;
+      task?: Promise<void>;
     }
   >();
   private inputLifetime = new AbortController();
@@ -377,6 +378,13 @@ export class ConversationInteractions {
     if (!entry) return;
     const { frame, scoped, controller } = entry;
     const sessionId = scoped ? this.sessionId : undefined;
+    const retire = async () => {
+      if (this.requestControllers.get(requestId)?.controller === controller) {
+        this.requestControllers.delete(requestId);
+      }
+      controller.abort();
+      await entry.task;
+    };
     if (isApprovalRequest(frame.kind)) {
       const plan = planApproval(
         frame.prompt ?? "Allow this tool to run?",
@@ -398,7 +406,7 @@ export class ConversationInteractions {
         signal,
         sessionId,
       });
-      controller.abort();
+      await retire();
       return;
     }
     const generic = frame.kind === "request";
@@ -415,7 +423,7 @@ export class ConversationInteractions {
         const value = typeof answer.value === "string" ? answer.value : "";
         await client.submitInput(requestId, value, { signal, sessionId });
       }
-      controller.abort();
+      await retire();
       return;
     }
     if (answer.action !== "accept") {
@@ -424,7 +432,7 @@ export class ConversationInteractions {
         signal,
         sessionId,
       });
-      controller.abort();
+      await retire();
       return;
     }
     const rawValues = answer.value && typeof answer.value === "object" &&
@@ -450,7 +458,7 @@ export class ConversationInteractions {
       if (result.value !== undefined) coerced[field.name] = result.value;
     }
     await client.submitInput(requestId, coerced, { action: "accept", signal, sessionId });
-    controller.abort();
+    await retire();
   }
 
   private presentRequest(
@@ -471,7 +479,13 @@ export class ConversationInteractions {
     }
     const controller = new AbortController();
     const progress: PendingInputProgress = { fields: Object.create(null) };
-    const entry = { controller, scoped, frame, progress };
+    const entry: {
+      controller: AbortController;
+      scoped: boolean;
+      frame: EventFrame;
+      progress: PendingInputProgress;
+      task?: Promise<void>;
+    } = { controller, scoped, frame, progress };
     this.requestControllers.set(id, entry);
     this.inputs++;
     const signal = scoped
@@ -498,6 +512,7 @@ export class ConversationInteractions {
         this.inputs--;
         this.releaseWhenIdle();
       });
+    entry.task = task;
     this.pending.add(task);
   }
 

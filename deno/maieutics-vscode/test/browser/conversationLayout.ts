@@ -74,6 +74,8 @@ export interface ConversationAppFixture {
   };
   deferNextPendingAnswer(): {
     resolve(): void;
+    reject(error: Error): void;
+    answer(): PendingInputAnswer | undefined;
     aborted(): boolean;
   };
   readonly draftSaves: { requestId: string; draft: PendingInputDraft }[];
@@ -138,6 +140,7 @@ export async function mountConversationAppFixture(): Promise<void> {
   } | undefined;
   let deferredPendingAnswer: {
     resolve: () => void;
+    answer?: PendingInputAnswer;
     promise: Promise<void>;
     aborted: boolean;
   } | undefined;
@@ -265,6 +268,7 @@ export async function mountConversationAppFixture(): Promise<void> {
       calls.push({ method: "answerPendingInput", args: [requestId, answer.action ?? ""] });
       if (deferredPendingAnswer) {
         const active = deferredPendingAnswer;
+        active.answer = answer;
         deferredPendingAnswer = undefined;
         signal.addEventListener("abort", () => {
           active.aborted = true;
@@ -335,7 +339,7 @@ export async function mountConversationAppFixture(): Promise<void> {
     },
     deferNextPendingAnswer() {
       const gate = Promise.withResolvers<void>();
-      const state = {
+      const state: NonNullable<typeof deferredPendingAnswer> = {
         resolve: gate.resolve,
         promise: gate.promise,
         aborted: false,
@@ -343,6 +347,8 @@ export async function mountConversationAppFixture(): Promise<void> {
       deferredPendingAnswer = state;
       return {
         resolve: () => state.resolve(),
+        reject: gate.reject,
+        answer: () => state.answer,
         aborted: () => state.aborted,
       };
     },
@@ -1075,8 +1081,34 @@ async function checkConversationApp(): Promise<string[]> {
       "Draft save error alert did not clear after retry succeeded",
     );
 
+    const rejectedAnswer = fixture.deferNextPendingAnswer();
+    const failedCloseSave = fixture.deferNextDraftSave();
+    formInputs[1].value = "edited-before-submit";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    requireElement<HTMLButtonElement>(doc, '#pending-input-popover button[type="submit"]').click();
+    rejectedAnswer.reject(new Error("Answer rejected"));
+    await frame();
+    assert(doc.querySelector('#pending-input-popover [role="alert"]')?.textContent);
+    assert(!formInputs[1].disabled, "The failed answer did not remain editable");
+    pendingButton.click();
+    assertEquals(fixture.draftSaves.length, baseDraftCount + 6, "Rejected answer lost its draft");
+    pendingButton.click();
+    failedCloseSave.reject(new Error("Draft unavailable"));
+    await frame();
+    const reopenedFields = doc.querySelectorAll<HTMLInputElement>("#pending-input-popover input");
+    assertEquals(reopenedFields[0]?.value, "from-quick-input");
+    assertEquals(reopenedFields[1]?.value, "edited-before-submit");
+    const retryAfterReopen = fixture.waitForDraftSave(baseDraftCount + 7);
+    requireElement<HTMLButtonElement>(doc, '[data-draft-save-error="true"] button').click();
+    await retryAfterReopen;
+    await frame();
+    assertEquals(doc.querySelector('[data-draft-save-error="true"]'), null);
+    assertEquals(reopenedFields[1]?.value, "edited-before-submit");
+
     const stalePendingGate = fixture.deferNextPendingAnswer();
     requireElement<HTMLButtonElement>(doc, '#pending-input-popover button[type="submit"]').click();
+    const submitted = stalePendingGate.answer()?.value;
+    assertEquals(typeof submitted === "object" && submitted.input, "edited-before-submit");
     await frame();
     doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await frame();
@@ -1123,6 +1155,7 @@ async function checkConversationApp(): Promise<string[]> {
       "composer buttons open one anchored picker, filter models and keep drafts and attachments across changes",
       "late picker discovery and duplicate context clicks cannot change another panel or attach twice",
       "queue, pending input, and prompt arguments stay inside anchored in-webview popovers without VS Code QuickPick",
+      "rejected answers retain pending edits across reopening, failed draft saves and retry",
       "top search-history button and Cmd+F from composer open the same unified find widget",
     ];
   } finally {

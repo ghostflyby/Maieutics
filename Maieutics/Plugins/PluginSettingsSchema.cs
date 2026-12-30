@@ -350,7 +350,7 @@ internal sealed class PluginSettingsSchema
             }
         }
 
-        if (node.Type == "string" && node.MaxLength is { } maxLength &&
+        if (node is { Type: "string", MaxLength: { } maxLength } &&
             value.GetString() is { } textValue && textValue.Length > maxLength)
         {
             error = $"value exceeds maxLength {maxLength}";
@@ -513,7 +513,7 @@ internal sealed class PluginSettingsSchema
         var canonical = new List<string>(path.Length);
         foreach (var segment in path)
         {
-            if (node.Type == "array" && node.Items is { } items &&
+            if (node is { Type: "array", Items: { } items } &&
                 int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
                 index is >= 0 and <= 1_024)
             {
@@ -614,7 +614,7 @@ internal sealed class PluginSettingsSchema
 
     private static JsonElement MaskObject(PluginSettingsSchemaNode node, JsonElement value)
     {
-        if (node.Type == "object" && node.Properties is { } properties &&
+        if (node is { Type: "object", Properties: { } properties } &&
             value.ValueKind == JsonValueKind.Object)
         {
             var output = new JsonObject();
@@ -634,7 +634,7 @@ internal sealed class PluginSettingsSchema
             return ToElement(output);
         }
 
-        if (node.Type == "array" && node.Items is { } items && value.ValueKind == JsonValueKind.Array)
+        if (node is { Type: "array", Items: { } items } && value.ValueKind == JsonValueKind.Array)
         {
             var output = new JsonArray();
             foreach (var item in value.EnumerateArray())
@@ -649,7 +649,7 @@ internal sealed class PluginSettingsSchema
 
     private static bool IsEffectivelyWriteOnly(PluginSettingsSchemaNode node) =>
         node.WriteOnly ||
-        (node.Type == "array" && node.Items is { } items && IsEffectivelyWriteOnly(items));
+        (node is { Type: "array", Items: { } items } && IsEffectivelyWriteOnly(items));
 
     private static JsonElement FromWriter(Action<Utf8JsonWriter> write)
     {

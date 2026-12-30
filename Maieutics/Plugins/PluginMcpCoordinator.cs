@@ -79,15 +79,9 @@ internal sealed class PluginMcpCoordinator(
     Func<string, string?>? getPluginWorkspaceRoot = null,
     bool perWorkspaceRoots = false) : IAsyncDisposable
 {
-    private readonly PluginMcpDiscovery _discovery = discovery;
     private readonly Lock _gate = new();
-    private readonly PluginScopedMcpGenerationFactory _generationFactory = generationFactory;
-    private readonly McpAdjustmentChain? _adjustments = adjustments;
-    private readonly Func<string, string?>? _getPluginWorkspaceRoot = getPluginWorkspaceRoot;
-    private readonly bool _perWorkspaceRoots = perWorkspaceRoots;
 
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger _logger = logger;
     private readonly List<Task> _retirementObservers = [];
 
     private readonly Channel<byte> _revisionSignals = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
@@ -226,8 +220,7 @@ internal sealed class PluginMcpCoordinator(
                 Interlocked.Increment(ref _nextRevision),
                 normalized,
                 effectiveForced,
-                recreateGenerations || (superseded is { RecreateGenerations: true } &&
-                                        !superseded.Completion.Task.IsCompleted),
+                recreateGenerations || superseded is { RecreateGenerations: true, Completion.Task.IsCompleted: false },
                 completion);
             _latestRevision = revision;
         }
@@ -263,7 +256,7 @@ internal sealed class PluginMcpCoordinator(
         Func<string, bool>? isPluginVisible = null,
         CancellationToken cancellationToken = default)
     {
-        if (!_perWorkspaceRoots || string.IsNullOrWhiteSpace(workspaceRoot)) return;
+        if (!perWorkspaceRoots || string.IsNullOrWhiteSpace(workspaceRoot)) return;
         cancellationToken.ThrowIfCancellationRequested();
 
         var normalized = WorkspacePaths.Normalize(workspaceRoot);
@@ -314,7 +307,7 @@ internal sealed class PluginMcpCoordinator(
         McpServerGeneration? created = null;
         try
         {
-            created = await _generationFactory(definition, key.WorkspaceRoot, lifetimeToken)
+            created = await generationFactory(definition, key.WorkspaceRoot, lifetimeToken)
                 .ConfigureAwait(false);
 
             var committed = false;
@@ -329,8 +322,8 @@ internal sealed class PluginMcpCoordinator(
                     !_generations.ContainsKey(key))
                 {
                     _generations[key] = created;
-                    if (_adjustments is not null)
-                        _adjustmentFingerprints[key] = _adjustments.FingerprintFor(created.Id);
+                    if (adjustments is not null)
+                        _adjustmentFingerprints[key] = adjustments.FingerprintFor(created.Id);
                     committed = true;
                 }
             }
@@ -354,7 +347,7 @@ internal sealed class PluginMcpCoordinator(
         {
             lock (_gate) _pendingWorkspaceCreations.Remove(key);
             if (created is not null) await created.Retire().ConfigureAwait(false);
-            _logger.LogWarning(
+            logger.LogWarning(
                 exception,
                 "Plugin-discovered MCP server '{ServerId}' could not connect for workspace '{WorkspaceRoot}'.",
                 definition.Id,
@@ -466,7 +459,7 @@ internal sealed class PluginMcpCoordinator(
         foreach (var (registration, definitions) in _contributions)
         {
             if (!isPluginVisible(registration.PluginId)) continue;
-            var ownerWorkspace = NormalizeOwnerWorkspace(_getPluginWorkspaceRoot?.Invoke(registration.PluginId));
+            var ownerWorkspace = NormalizeOwnerWorkspace(getPluginWorkspaceRoot?.Invoke(registration.PluginId));
             if (ownerWorkspace is not null &&
                 (normalizedWorkspace is null || !WorkspacePaths.Equals(ownerWorkspace, normalizedWorkspace)))
                 continue;
@@ -582,7 +575,7 @@ internal sealed class PluginMcpCoordinator(
                 }
                 catch (Exception exception)
                 {
-                    _logger.LogWarning(
+                    logger.LogWarning(
                         exception,
                         "Plugin MCP registry revision {Revision} could not be applied; the previous snapshot remains active.",
                         revision.Number);
@@ -626,14 +619,14 @@ internal sealed class PluginMcpCoordinator(
 
             try
             {
-                var result = await _discovery(registration, cancellationToken).ConfigureAwait(false);
+                var result = await discovery(registration, cancellationToken).ConfigureAwait(false);
                 if (result.IsSuccess)
                 {
                     candidateContributions[registration] = result.Definitions.ToArray();
                     continue;
                 }
 
-                _logger.LogWarning(
+                logger.LogWarning(
                     "Plugin '{PluginId}' export '{ExportName}' MCP discovery failed ({Failure}); its previous contribution remains active.",
                     registration.PluginId,
                     registration.ExportName,
@@ -645,7 +638,7 @@ internal sealed class PluginMcpCoordinator(
             }
             catch (Exception exception)
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     exception,
                     "Plugin '{PluginId}' export '{ExportName}' MCP discovery raised an unexpected failure; its previous contribution remains active.",
                     registration.PluginId,
@@ -664,7 +657,7 @@ internal sealed class PluginMcpCoordinator(
         // contributions stay raw — so a later revision whose adjusters no longer
         // drop the server restores it without re-running discovery.
         var mergeContributions = candidateContributions;
-        if (_adjustments is not null)
+        if (adjustments is not null)
         {
             var view = candidateContributions
                 .SelectMany(pair => pair.Value.Select(definition =>
@@ -672,7 +665,7 @@ internal sealed class PluginMcpCoordinator(
                 .ToList();
             if (view.Count > 0)
             {
-                var dropped = await _adjustments.FoldCompositionAsync(view, cancellationToken)
+                var dropped = await adjustments.FoldCompositionAsync(view, cancellationToken)
                     .ConfigureAwait(false);
                 if (dropped.Count > 0)
                 {
@@ -703,7 +696,7 @@ internal sealed class PluginMcpCoordinator(
         var ordered = contributionSets
             .SelectMany(pair =>
             {
-                var ownerWorkspace = NormalizeOwnerWorkspace(_getPluginWorkspaceRoot?.Invoke(pair.Key.PluginId));
+                var ownerWorkspace = NormalizeOwnerWorkspace(getPluginWorkspaceRoot?.Invoke(pair.Key.PluginId));
                 return pair.Value.Select(definition => (OwnerWorkspace: ownerWorkspace, Definition: definition));
             })
             .OrderBy(static item => item.OwnerWorkspace is null ? 0 : 1)
@@ -717,7 +710,7 @@ internal sealed class PluginMcpCoordinator(
                 merged.TryGetValue(new McpGenerationKey(definition.Id, null), out var globalExisting) &&
                 !string.Equals(globalExisting.GenerationKey, definition.GenerationKey, StringComparison.Ordinal))
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     "Workspace MCP discovery produced a conflicting definition for global server '{ServerId}'; the previous snapshot remains active.",
                     definition.Id);
                 definitions = new Dictionary<McpGenerationKey, McpServerDefinition>();
@@ -732,7 +725,7 @@ internal sealed class PluginMcpCoordinator(
 
             if (string.Equals(existing.GenerationKey, definition.GenerationKey, StringComparison.Ordinal)) continue;
 
-            _logger.LogWarning(
+            logger.LogWarning(
                 "Plugin MCP discovery produced conflicting definitions for server '{ServerId}'; the previous snapshot remains active.",
                 definition.Id);
             definitions = new Dictionary<McpGenerationKey, McpServerDefinition>();
@@ -764,7 +757,7 @@ internal sealed class PluginMcpCoordinator(
             {
                 desired.Add((key, definition));
             }
-            else if (!_perWorkspaceRoots || !definition.RootsEnabled)
+            else if (!perWorkspaceRoots || !definition.RootsEnabled)
             {
                 desired.Add((key, definition));
             }
@@ -793,7 +786,7 @@ internal sealed class PluginMcpCoordinator(
                     continue;
                 }
 
-                var generation = await _generationFactory(definition, key.WorkspaceRoot, cancellationToken)
+                var generation = await generationFactory(definition, key.WorkspaceRoot, cancellationToken)
                     .ConfigureAwait(false);
                 created.Add(generation);
                 next[key] = generation;
@@ -857,7 +850,7 @@ internal sealed class PluginMcpCoordinator(
         // A retained generation whose adjuster chain changed re-projects its tool
         // surface over the live connection; freshly created generations already
         // projected with the current chain (ADR 0034).
-        if (_adjustments is not null)
+        if (adjustments is not null)
         {
             var createdSet = created.ToHashSet(ReferenceEqualityComparer.Instance);
             var pendingRefresh = new List<McpServerGeneration>();
@@ -865,7 +858,7 @@ internal sealed class PluginMcpCoordinator(
             {
                 foreach (var (key, generation) in next)
                 {
-                    var fingerprint = _adjustments.FingerprintFor(generation.Id);
+                    var fingerprint = adjustments.FingerprintFor(generation.Id);
                     if (createdSet.Contains(generation))
                     {
                         _adjustmentFingerprints[key] = fingerprint;
@@ -882,7 +875,7 @@ internal sealed class PluginMcpCoordinator(
 
             foreach (var generation in pendingRefresh)
             {
-                _logger.LogInformation(
+                logger.LogInformation(
                     "The adjustment chain changed for server '{ServerId}'; its tool surface will be re-projected.",
                     generation.Id);
                 generation.RequestToolRefresh();
@@ -919,7 +912,7 @@ internal sealed class PluginMcpCoordinator(
         }
         catch (Exception exception)
         {
-            _logger.LogError(
+            logger.LogError(
                 exception,
                 "Plugin-discovered MCP server '{ServerId}' failed to retire.",
                 generation.Id);

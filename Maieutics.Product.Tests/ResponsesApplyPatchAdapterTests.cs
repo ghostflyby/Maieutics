@@ -80,11 +80,13 @@ public sealed class ResponsesApplyPatchAdapterTests
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["patch"] = "*** Begin Patch\n*** Add File: docs/new.txt\n+one\n*** End Patch\n"
-            });
-        call.AdditionalProperties = new AdditionalPropertiesDictionary
+            })
         {
-            [ResponsesApplyPatchChatClient.OperationProperty] =
-                JsonDocument.Parse(CreateFileOperation).RootElement.Clone()
+            AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [ResponsesApplyPatchChatClient.OperationProperty] =
+                    JsonDocument.Parse(CreateFileOperation).RootElement.Clone()
+            }
         };
 
         var options = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions);

@@ -17,8 +17,6 @@ internal sealed class PluginWorkspaceCapabilities(
     SessionWorkspaceRouter workspaces,
     PermissionPolicyAcquirer? acquirer)
 {
-    private readonly SessionWorkspaceRouter _workspaces = workspaces;
-    private readonly PermissionPolicyAcquirer? _acquirer = acquirer;
     internal const int DefaultListDepth = 1;
     internal const int MaximumListDepth = 4;
     internal const int DefaultListEntries = 128;
@@ -69,13 +67,13 @@ internal sealed class PluginWorkspaceCapabilities(
 
         if (restrictedWorkspaceRoot is not null)
         {
-            var owning = _workspaces.Registry.TryGetByPath(restrictedWorkspaceRoot)
+            var owning = workspaces.Registry.TryGetByPath(restrictedWorkspaceRoot)
                          ?? throw new PluginCapabilityException(
                              "workspace_not_found",
                              $"The workspace '{restrictedWorkspaceRoot}' is not registered.");
             if (!string.IsNullOrWhiteSpace(request.WorkspaceRoot))
             {
-                var requested = _workspaces.Registry.TryGetByPath(request.WorkspaceRoot);
+                var requested = workspaces.Registry.TryGetByPath(request.WorkspaceRoot);
                 if (requested is null || !WorkspacePaths.Equals(requested.RootPath, owning.RootPath))
                     throw new PluginCapabilityException(
                         "workspace_forbidden",
@@ -84,7 +82,7 @@ internal sealed class PluginWorkspaceCapabilities(
 
             if (sessionId is { } addressed)
             {
-                var sessionWorkspace = _workspaces.TryResolve(addressed);
+                var sessionWorkspace = workspaces.TryResolve(addressed);
                 if (sessionWorkspace is null || !WorkspacePaths.Equals(sessionWorkspace.RootPath, owning.RootPath))
                     throw new PluginCapabilityException(
                         "workspace_forbidden",
@@ -96,12 +94,12 @@ internal sealed class PluginWorkspaceCapabilities(
 
         if (!string.IsNullOrWhiteSpace(request.WorkspaceRoot))
         {
-            var resolved = _workspaces.Registry.TryGetByPath(request.WorkspaceRoot)
+            var resolved = workspaces.Registry.TryGetByPath(request.WorkspaceRoot)
                            ?? throw new PluginCapabilityException(
                                "workspace_not_found",
                                $"The workspace '{request.WorkspaceRoot}' is not registered.");
             if (sessionId is { } addressed &&
-                _workspaces.TryResolve(addressed) is { } boundSessionWorkspace &&
+                workspaces.TryResolve(addressed) is { } boundSessionWorkspace &&
                 !WorkspacePaths.Equals(boundSessionWorkspace.RootPath, resolved.RootPath))
                 throw new PluginCapabilityException(
                     "workspace_forbidden",
@@ -109,7 +107,7 @@ internal sealed class PluginWorkspaceCapabilities(
             return (resolved, sessionId);
         }
 
-        if (_workspaces.TryResolve(sessionId) is { } bound)
+        if (workspaces.TryResolve(sessionId) is { } bound)
             return (bound, sessionId);
 
         throw new PluginCapabilityException(
@@ -251,7 +249,7 @@ internal sealed class PluginWorkspaceCapabilities(
                     continue;
                 }
 
-                if (!resolved.IsDirectory && !resolved.IsRegularFile) continue;
+                if (resolved is { IsDirectory: false, IsRegularFile: false }) continue;
                 try
                 {
                     EnforceRead(workspace, sessionId, resolved);
@@ -345,7 +343,7 @@ internal sealed class PluginWorkspaceCapabilities(
         try
         {
             WorkspacePermissionSurface.Enforce(
-                _acquirer,
+                acquirer,
                 workspace,
                 PermissionKind.Read,
                 path.FullPath,

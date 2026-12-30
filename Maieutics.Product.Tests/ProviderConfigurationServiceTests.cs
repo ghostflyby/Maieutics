@@ -192,8 +192,8 @@ public sealed class ProviderConfigurationServiceTests
                 TestContext.Current.CancellationToken);
 
             Assert.Equal(2, snapshot.Sources.Count);
-            Assert.Contains(snapshot.Sources, s => s.Id == "claude" && s.Provider == "Anthropic" && s.HasApiKey);
-            Assert.Contains(snapshot.Sources, s => s.Id == "gemini" && s.Provider == "Google" && s.HasApiKey);
+            Assert.Contains(snapshot.Sources, s => s is { Id: "claude", Provider: "Anthropic", HasApiKey: true });
+            Assert.Contains(snapshot.Sources, s => s is { Id: "gemini", Provider: "Google", HasApiKey: true });
 
             var rawJson = await File.ReadAllTextAsync(configPath, TestContext.Current.CancellationToken);
             Assert.DoesNotContain("sk-ant-test-key", rawJson, StringComparison.Ordinal);
@@ -599,9 +599,9 @@ public sealed class ProviderConfigurationServiceTests
                 TestContext.Current.CancellationToken);
 
             Assert.Equal("claude-fast", snapshot.DefaultProfile);
-            Assert.Contains(snapshot.Profiles, static p => p.Id == "default" && p.SourceId == "openai" && p.Model == "gpt-5");
-            Assert.Contains(snapshot.Profiles, static p => p.Id == "claude-old" && p.SourceId == "anthropic" && p.Model == "claude-4-sonnet");
-            Assert.Contains(snapshot.Profiles, static p => p.Id == "claude-fast" && p.SourceId == "anthropic" && p.Model == "claude-4-haiku");
+            Assert.Contains(snapshot.Profiles, static p => p is { Id: "default", SourceId: "openai", Model: "gpt-5" });
+            Assert.Contains(snapshot.Profiles, static p => p is { Id: "claude-old", SourceId: "anthropic", Model: "claude-4-sonnet" });
+            Assert.Contains(snapshot.Profiles, static p => p is { Id: "claude-fast", SourceId: "anthropic", Model: "claude-4-haiku" });
 
             // 5. Stale snapshot / cross-instance source-ownership protection:
             // Instance A captures snapshot while "default" belongs to "openai".
@@ -650,7 +650,7 @@ public sealed class ProviderConfigurationServiceTests
                     TestContext.Current.CancellationToken));
 
             var preserved = await service.GetSnapshotAsync(TestContext.Current.CancellationToken);
-            Assert.Contains(preserved.Profiles, static p => p.Id == "default" && p.SourceId == "anthropic" && p.Model == "claude-4-opus");
+            Assert.Contains(preserved.Profiles, static p => p is { Id: "default", SourceId: "anthropic", Model: "claude-4-opus" });
         }
         finally
         {

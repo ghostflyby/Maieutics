@@ -185,13 +185,15 @@ internal static class DenoReplPolicyBuilder
         // broker matches each request against discrete list entries; the spawn shell's
         // RenderKind drops a kind that carries any deny).
         var write = composed.For(PermissionKind.Write);
-        var kinds = new Dictionary<PermissionKind, PermissionKindRules>(composed.Kinds);
-        kinds[PermissionKind.Write] = new PermissionKindRules
+        var kinds = new Dictionary<PermissionKind, PermissionKindRules>(composed.Kinds)
         {
-            AllowAll = write.AllowAll,
-            DenyAll = write.DenyAll,
-            Allow = write.Allow,
-            Deny = [.. write.Deny, .. denied]
+            [PermissionKind.Write] = new()
+            {
+                AllowAll = write.AllowAll,
+                DenyAll = write.DenyAll,
+                Allow = write.Allow,
+                Deny = [.. write.Deny, .. denied]
+            }
         };
         return composed with { Kinds = kinds };
     }

@@ -299,7 +299,7 @@ internal static class SkillDirectoryDiscovery
                 boundaryDepth: 0,
                 allowInBoundaryFinalSymlink: true,
                 declaredRootAlias: rootFullName);
-            if (verified.CanSeek && verified.Length > MaximumBodyBytes)
+            if (verified is { CanSeek: true, Length: > MaximumBodyBytes })
             {
                 return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
                     $"The skill body '{skillFilePath}' exceeds {MaximumBodyBytes} bytes.");

@@ -56,7 +56,7 @@ internal static class SessionTitleGenerator
         return text[..length];
     }
 
-    private static string? Bound(string? text, int length) => text is null ? null : text[..Math.Min(text.Length, length)];
+    private static string? Bound(string? text, int length) => text?[..Math.Min(text.Length, length)];
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(Dictionary<string, string>))]

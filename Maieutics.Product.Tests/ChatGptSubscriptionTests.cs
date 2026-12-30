@@ -331,9 +331,7 @@ public sealed class ChatGptSubscriptionTests
             var catalog = models.GetModelProfileSelection();
             Assert.Equal("chatgpt", catalog.DefaultProfileId);
             Assert.Contains(catalog.Profiles, profile =>
-                profile.Id == "chatgpt" &&
-                profile.Provider == ChatGptProtocol.ProviderName &&
-                profile.Model == "dynamic-primary");
+                profile is { Id: "chatgpt", Provider: ChatGptProtocol.ProviderName, Model: "dynamic-primary" });
             Assert.Equal(300_000, models.GetContextWindow("chatgpt"));
 
             // Logout removes the synthetic source and profile cleanly.
@@ -1190,10 +1188,10 @@ public sealed class ChatGptSubscriptionTests
             var listed = sessionService.ListModelProfiles();
 
             // Synthetic default "chatgpt" covers gpt-6.3-astra once, while all other persisted models appear as @chatgpt/<id>.
-            Assert.Contains(listed, static p => p.Id == "chatgpt" && p.Model == "gpt-6.3-astra");
+            Assert.Contains(listed, static p => p is { Id: "chatgpt", Model: "gpt-6.3-astra" });
             Assert.DoesNotContain(listed, static p => p.Id == "@chatgpt/gpt-6.3-astra");
-            Assert.Contains(listed, static p => p.Id == "@chatgpt/gpt-6.2-sol" && p.Model == "gpt-6.2-sol");
-            Assert.Contains(listed, static p => p.Id == "@chatgpt/gpt-6-luna" && p.Model == "gpt-6-luna");
+            Assert.Contains(listed, static p => p is { Id: "@chatgpt/gpt-6.2-sol", Model: "gpt-6.2-sol" });
+            Assert.Contains(listed, static p => p is { Id: "@chatgpt/gpt-6-luna", Model: "gpt-6-luna" });
 
             // Selecting an automatic ChatGPT model via per-session profile override succeeds immediately.
             var resolved = models.PrepareProfileOverride("@chatgpt/gpt-6.2-sol");

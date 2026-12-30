@@ -391,7 +391,7 @@ public sealed class PluginModelProviderTests
     {
         public string ProviderName => "Plugin:test/provider";
 
-        public object ClientGenerationKey { get; } = new object();
+        public object ClientGenerationKey { get; } = new();
 
         public AgentModelCapabilities Capabilities =>
             AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling;

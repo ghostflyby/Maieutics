@@ -24,13 +24,10 @@ internal sealed class VariableTable(
     /// <c>${</c> in them as a token.</summary>
     internal static VariableTable Expanded { get; } = new(new NullVariableSource(), passthrough: true);
 
-    private readonly IPermissionVariableSource _source = source;
     private readonly IReadOnlyDictionary<string, string> _fixedVariables =
         fixedVariables ?? new Dictionary<string, string>(StringComparer.Ordinal);
     private readonly Func<string, string?> _getEnvironmentVariable =
         getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
-    private readonly bool _passthrough = passthrough;
-    private readonly AgentSessionId? _sessionId = sessionId;
 
     /// <summary>Returns a derived table whose <c>${var.workspace}</c> expands to
     /// <paramref name="workspaceRoot" /> while preserving all other fixed variables.</summary>
@@ -41,7 +38,7 @@ internal sealed class VariableTable(
         {
             ["workspace"] = WorkspacePaths.Normalize(workspaceRoot)
         };
-        return new VariableTable(_source, updated, _getEnvironmentVariable, _passthrough, _sessionId);
+        return new VariableTable(source, updated, _getEnvironmentVariable, passthrough, sessionId);
     }
 
     /// <summary>Expands every <c>${...}</c> token in <paramref name="pattern"/>. Patterns without
@@ -50,7 +47,7 @@ internal sealed class VariableTable(
     internal string Expand(string pattern)
     {
         ArgumentNullException.ThrowIfNull(pattern);
-        if (_passthrough || pattern.IndexOf("${", StringComparison.Ordinal) < 0) return pattern;
+        if (passthrough || pattern.IndexOf("${", StringComparison.Ordinal) < 0) return pattern;
 
         var builder = new StringBuilder(pattern.Length);
         var position = 0;
@@ -93,7 +90,7 @@ internal sealed class VariableTable(
 
             if (_fixedVariables.TryGetValue(variableName, out var fixedValue)) return fixedValue;
 
-            var liveValue = _source.GetVariable(variableName, _sessionId);
+            var liveValue = source.GetVariable(variableName, sessionId);
             if (liveValue is not null) return liveValue;
 
             throw Unknown($"Internal variable {variableName} is not defined.");

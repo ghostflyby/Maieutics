@@ -1146,8 +1146,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         foreach (var (relative, text) in overrides)
         {
             var segments = relative.Split(':');
-            if (TryGetJsonPath(effective, segments, out var current) && current is { } currentValue &&
-                currentValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+            if (TryGetJsonPath(effective, segments, out var current) && current is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Array) } currentValue &&
                 ScalarEquals(currentValue, text)) continue;
             if (text.Length == 0 &&
                 TryGetJsonPath(effective, segments, out var emptyValue) && emptyValue is { } emptyContainer &&
@@ -1236,8 +1235,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         foreach (var (relative, text) in overrides)
         {
             var segments = relative.Split(':');
-            if (TryGetJsonPath(effective, segments, out var current) && current is { } currentValue &&
-                currentValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+            if (TryGetJsonPath(effective, segments, out var current) && current is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Array) } currentValue &&
                 ScalarEquals(currentValue, text)) continue;
             JsonElement parsed;
             try

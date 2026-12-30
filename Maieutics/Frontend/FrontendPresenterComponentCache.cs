@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Configuration;
-using Maieutics.DenoExecution;
 using Maieutics.Plugins;
 
 namespace Maieutics.Frontend;

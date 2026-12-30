@@ -57,8 +57,7 @@ public sealed class AgentTurnStopAndTransformTests
         Assert.Equal(2, AgentTranscriptCodec.ReadContinuationMax(feedback));
         Assert.Equal("missing citation", AgentTranscriptCodec.ReadContinuationReason(feedback));
         Assert.Contains(requests[1], message =>
-            message.Role == ChatRole.User && message.Text == "Please cite the file." &&
-            message.AdditionalProperties is not null &&
+            message.Role == ChatRole.User && message is { Text: "Please cite the file.", AdditionalProperties: not null } &&
             message.AdditionalProperties.ContainsKey(AgentTranscriptCodec.ContinuationFeedbackPropertyName));
     }
 

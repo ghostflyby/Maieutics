@@ -29,16 +29,6 @@ internal sealed class MaieuticsCommandExecutor(
     PermissionPolicyAcquirer? permissionAcquirer,
     ChatGptAuthService? chatGptAuth)
 {
-    private readonly MaieuticsAgentSessionManager? _sessionManager = sessionManager;
-    private readonly IMaieuticsModelProfileController? _runtimeConfiguration = runtimeConfiguration;
-    private readonly SessionWorkspaceRouter? _workspaces = workspaces;
-    private readonly MaieuticsStatusProvider? _statusProvider = statusProvider;
-    private readonly IMaieuticsMcpController? _mcpController = mcpController;
-    private readonly PluginHostManager? _pluginHosts = pluginHosts;
-    private readonly PermissionOverrideRegistry? _permissionOverrides = permissionOverrides;
-    private readonly PermissionPolicyAcquirer? _permissionAcquirer = permissionAcquirer;
-    private readonly ChatGptAuthService? _chatGptAuth = chatGptAuth;
-
     internal static MaieuticsCommandExecutor CreateForTesting(
         MaieuticsAgentSessionManager? sessionManager = null,
         IMaieuticsModelProfileController? runtimeConfiguration = null,
@@ -59,13 +49,13 @@ internal sealed class MaieuticsCommandExecutor(
             permissionOverrides,
             permissionAcquirer,
             chatGptAuth);
-    internal PluginHostManager? Plugins => _pluginHosts;
+    internal PluginHostManager? Plugins => pluginHosts;
 
     private string? ResolveWorkspaceRoot(AgentSessionId? session) =>
-        _workspaces?.TryResolve(session)?.RootPath;
+        workspaces?.TryResolve(session)?.RootPath;
 
     internal bool IsCommand(string text, AgentSessionId? session = null) => MaieuticsCommandLanguage.IsCommandCell(text) ||
-        _pluginHosts?.ForWorkspace(ResolveWorkspaceRoot(session)).FindCommand(text) is not null;
+        pluginHosts?.ForWorkspace(ResolveWorkspaceRoot(session)).FindCommand(text) is not null;
 
     /// <summary>The command cell's markdown rendering plus whether this execution moved
     /// the foreground session (a switch the calling notebook should follow).</summary>
@@ -87,14 +77,14 @@ internal sealed class MaieuticsCommandExecutor(
         var originalArguments = code.Split((char[]?)null,
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var workspaceRoot = ResolveWorkspaceRoot(session);
-        if (_pluginHosts is not null &&
+        if (pluginHosts is not null &&
             code.TrimStart().StartsWith('/') &&
-            await _pluginHosts.ForWorkspace(workspaceRoot).FindCommandAsync(code, cancellationToken)
+            await pluginHosts.ForWorkspace(workspaceRoot).FindCommandAsync(code, cancellationToken)
                 .ConfigureAwait(false) is { } command)
         {
             var input = code.TrimStart()[originalArguments[0].Length..].TrimStart();
             if (input.Length <= 32_000 &&
-                await _pluginHosts.ForWorkspace(workspaceRoot).InvokeProviderAsync(command,
+                await pluginHosts.ForWorkspace(workspaceRoot).InvokeProviderAsync(command,
                     new("execute", command.Name, input, session?.Value.ToString("N")),
                     cancellationToken).ConfigureAwait(false) is { } reply &&
                 PluginHostManager.ProviderField(reply, "markdown", 64_000) is { } markdown)
@@ -161,14 +151,14 @@ internal sealed class MaieuticsCommandExecutor(
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Session, StringComparison.OrdinalIgnoreCase))
             {
-                if (_sessionManager is null)
+                if (sessionManager is null)
                     throw new MaieuticsCommandException(
                         MaieuticsCommandException.Unavailable, "Session commands are not available in this host.");
 
                 if (arguments.Length == 3 &&
                     string.Equals(arguments[2], MaieuticsCommandLanguage.Compact, StringComparison.OrdinalIgnoreCase))
                     return new MaieuticsCommandAnswer(
-                        await CompactSessionAsync(_sessionManager, session, cancellationToken).ConfigureAwait(false),
+                        await CompactSessionAsync(sessionManager, session, cancellationToken).ConfigureAwait(false),
                         MovedForeground: false);
 
                 var titleTokenCount = originalArguments[0].Equals(
@@ -196,14 +186,14 @@ internal sealed class MaieuticsCommandExecutor(
         AgentSessionId? session,
         CancellationToken cancellationToken)
     {
-        if (_runtimeConfiguration is null)
+        if (runtimeConfiguration is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Model profile commands are not available in this host.");
 
         if (arguments.Length == 2 ||
             (arguments.Length == 3 &&
              string.Equals(arguments[2], MaieuticsCommandLanguage.Current, StringComparison.OrdinalIgnoreCase)))
-            return RenderCurrent(_runtimeConfiguration.GetModelProfileSelection(), session);
+            return RenderCurrent(runtimeConfiguration.GetModelProfileSelection(), session);
 
         if (arguments.Length >= 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Available, StringComparison.OrdinalIgnoreCase))
@@ -215,14 +205,14 @@ internal sealed class MaieuticsCommandExecutor(
                 !string.Equals(arg, MaieuticsCommandLanguage.LegacyRoot, StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(arg, MaieuticsCommandLanguage.Model, StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(arg, MaieuticsCommandLanguage.Available, StringComparison.OrdinalIgnoreCase));
-            var groups = await _runtimeConfiguration.GetDiscoveredModelsAsync(
+            var groups = await runtimeConfiguration.GetDiscoveredModelsAsync(
                 sourceId, refresh, cancellationToken).ConfigureAwait(false);
-            return RenderAvailable(groups, _runtimeConfiguration.GetModelProfileSelection());
+            return RenderAvailable(groups, runtimeConfiguration.GetModelProfileSelection());
         }
 
         if (arguments.Length == 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.List, StringComparison.OrdinalIgnoreCase))
-            return RenderList(_runtimeConfiguration.GetModelProfileSelection());
+            return RenderList(runtimeConfiguration.GetModelProfileSelection());
 
         if (arguments.Length == 4 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Use, StringComparison.OrdinalIgnoreCase))
@@ -230,14 +220,14 @@ internal sealed class MaieuticsCommandExecutor(
             if (session is { } addressed)
             {
                 // Session-scoped: only this session's next turns run on the profile.
-                _sessionManager?.SetProfileOverride(addressed, arguments[3]);
+                sessionManager?.SetProfileOverride(addressed, arguments[3]);
             }
             else
             {
-                await _runtimeConfiguration.SelectModelProfileAsync(arguments[3], cancellationToken).ConfigureAwait(false);
+                await runtimeConfiguration.SelectModelProfileAsync(arguments[3], cancellationToken).ConfigureAwait(false);
             }
 
-            return RenderCurrent(_runtimeConfiguration.GetModelProfileSelection(), session);
+            return RenderCurrent(runtimeConfiguration.GetModelProfileSelection(), session);
         }
 
         if (arguments.Length == 3 &&
@@ -245,14 +235,14 @@ internal sealed class MaieuticsCommandExecutor(
         {
             if (session is { } addressed)
             {
-                _sessionManager?.SetProfileOverride(addressed, null);
+                sessionManager?.SetProfileOverride(addressed, null);
             }
             else
             {
-                _runtimeConfiguration.ResetModelProfile();
+                runtimeConfiguration.ResetModelProfile();
             }
 
-            return RenderCurrent(_runtimeConfiguration.GetModelProfileSelection(), session);
+            return RenderCurrent(runtimeConfiguration.GetModelProfileSelection(), session);
         }
 
         throw new MaieuticsCommandException(
@@ -261,13 +251,13 @@ internal sealed class MaieuticsCommandExecutor(
 
     private string ExecuteMcpCommand(string[] arguments, AgentSessionId? session)
     {
-        if (_mcpController is null)
+        if (mcpController is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "MCP commands are not available in this host.");
 
         if (arguments.Length == 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.List, StringComparison.OrdinalIgnoreCase))
-            return RenderMcpList(_mcpController.GetMcpServers(ResolveWorkspaceRoot(session)));
+            return RenderMcpList(mcpController.GetMcpServers(ResolveWorkspaceRoot(session)));
 
         throw new MaieuticsCommandException(
             MaieuticsCommandException.CommandError, "Unknown MCP command or invalid arguments.");
@@ -281,11 +271,11 @@ internal sealed class MaieuticsCommandExecutor(
         AgentSessionId? session,
         CancellationToken cancellationToken)
     {
-        if (_pluginHosts is null)
+        if (pluginHosts is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Plugin commands are not available in this host.");
 
-        var scoped = _pluginHosts.ForWorkspace(ResolveWorkspaceRoot(session));
+        var scoped = pluginHosts.ForWorkspace(ResolveWorkspaceRoot(session));
 
         if (arguments.Length == 2 ||
             (arguments.Length == 3 &&
@@ -456,14 +446,14 @@ internal sealed class MaieuticsCommandExecutor(
 
     private string ExecutePromptsCommand(AgentSessionId? session)
     {
-        if (_sessionManager is null)
+        if (sessionManager is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Prompt orchestration is not available in this host.");
 
-        var sessionId = session ?? _sessionManager.Id;
+        var sessionId = session ?? sessionManager.Id;
         return PromptOrchestrationRenderer.Render(
-            _sessionManager.PromptOrchestrator.DescribeContributors(),
-            _sessionManager.PromptReports.Get(sessionId),
+            sessionManager.PromptOrchestrator.DescribeContributors(),
+            sessionManager.PromptReports.Get(sessionId),
             sessionId);
     }
 
@@ -504,12 +494,12 @@ internal sealed class MaieuticsCommandExecutor(
 
     private string ExecuteWorkspaceCommand(string code, string[] arguments, int pathTokenCount, AgentSessionId? session)
     {
-        if (_workspaces is null)
+        if (workspaces is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Workspace commands are not available in this host.");
 
-        var targetSession = session ?? _sessionManager?.Id;
-        var workspace = _workspaces.Resolve(targetSession);
+        var targetSession = session ?? sessionManager?.Id;
+        var workspace = workspaces.Resolve(targetSession);
         if (arguments.Length == 2 ||
             (arguments.Length == 3 && string.Equals(
                 arguments[2],
@@ -576,11 +566,11 @@ internal sealed class MaieuticsCommandExecutor(
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.CommandError, "The status command does not accept arguments.");
 
-        if (_statusProvider is null)
+        if (statusProvider is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Status is not available in this host.");
 
-        var snapshot = await _statusProvider.CaptureAsync(session, cancellationToken).ConfigureAwait(false);
+        var snapshot = await statusProvider.CaptureAsync(session, cancellationToken).ConfigureAwait(false);
         return MaieuticsStatusRenderer.Render(snapshot);
     }
 
@@ -593,14 +583,14 @@ internal sealed class MaieuticsCommandExecutor(
     /// comma-bearing, or unresolvable pattern fails the command instead of a later launch.</summary>
     private string ExecutePermissionsCommand(string[] arguments, AgentSessionId? session)
     {
-        if (_permissionOverrides is null || _permissionAcquirer is null)
+        if (permissionOverrides is null || permissionAcquirer is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Permission commands are not available in this host.");
 
         PermissionPreset preset;
         try
         {
-            preset = _permissionAcquirer.Preset;
+            preset = permissionAcquirer.Preset;
         }
         catch (PermissionException exception)
         {
@@ -613,7 +603,7 @@ internal sealed class MaieuticsCommandExecutor(
                 MaieuticsCommandLanguage.Current,
                 StringComparison.OrdinalIgnoreCase)))
             return RenderPermissions(
-                _permissionAcquirer.Acquire(PermissionLayer.Empty, session),
+                permissionAcquirer.Acquire(PermissionLayer.Empty, session),
                 session,
                 preset);
 
@@ -625,8 +615,8 @@ internal sealed class MaieuticsCommandExecutor(
                     MaieuticsCommandException.CommandError,
                     "The permissions clear command requires an addressing session.");
 
-            _permissionOverrides.Clear(cleared);
-            return RenderPermissions(_permissionAcquirer.Acquire(PermissionLayer.Empty, session), session, preset);
+            permissionOverrides.Clear(cleared);
+            return RenderPermissions(permissionAcquirer.Acquire(PermissionLayer.Empty, session), session, preset);
         }
 
         var isAllow = string.Equals(arguments[2], MaieuticsCommandLanguage.Allow, StringComparison.OrdinalIgnoreCase);
@@ -662,7 +652,7 @@ internal sealed class MaieuticsCommandExecutor(
                         "absolute or use a ${env.*}/${var.*} token (for example ${var.workspace}/docs).");
                 }
 
-            var current = _permissionOverrides.TryGet(addressed) ?? PermissionLayer.Empty;
+            var current = permissionOverrides.TryGet(addressed) ?? PermissionLayer.Empty;
             var delta = new PermissionLayer
             {
                 Kinds = new Dictionary<PermissionKind, PermissionKindRules>
@@ -678,15 +668,15 @@ internal sealed class MaieuticsCommandExecutor(
                 // The passthrough merge validates shape (empty, stray '*', comma); the
                 // acquisition below resolves every token so a bad variable fails here.
                 composed = PermissionLayerStore.Build([current, delta], VariableTable.Expanded);
-                _permissionAcquirer.Acquire(new PermissionLayer { Kinds = composed.Kinds }, addressed);
+                permissionAcquirer.Acquire(new PermissionLayer { Kinds = composed.Kinds }, addressed);
             }
             catch (PermissionException exception)
             {
                 throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, exception.Message);
             }
 
-            _permissionOverrides.Set(addressed, new PermissionLayer { Kinds = composed.Kinds });
-            return RenderPermissions(_permissionAcquirer.Acquire(PermissionLayer.Empty, session), session, preset);
+            permissionOverrides.Set(addressed, new PermissionLayer { Kinds = composed.Kinds });
+            return RenderPermissions(permissionAcquirer.Acquire(PermissionLayer.Empty, session), session, preset);
         }
 
         throw new MaieuticsCommandException(
@@ -752,7 +742,7 @@ internal sealed class MaieuticsCommandExecutor(
         AgentSessionId? session,
         ref bool movedForeground)
     {
-        if (_sessionManager is null)
+        if (sessionManager is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Session commands are not available in this host.");
 
@@ -762,30 +752,30 @@ internal sealed class MaieuticsCommandExecutor(
                 MaieuticsCommandLanguage.Current,
                 StringComparison.OrdinalIgnoreCase)))
             return session is { } addressed
-                ? RenderSessionFor(_sessionManager, addressed)
-                : RenderSession(_sessionManager);
+                ? RenderSessionFor(sessionManager, addressed)
+                : RenderSession(sessionManager);
 
         if (arguments.Length == 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.List, StringComparison.OrdinalIgnoreCase))
-            return RenderStoredSessions(_sessionManager);
+            return RenderStoredSessions(sessionManager);
 
         if (arguments.Length == 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.New, StringComparison.OrdinalIgnoreCase))
         {
-            _sessionManager.StartNew();
+            sessionManager.StartNew();
             movedForeground = true;
-            return RenderSession(_sessionManager);
+            return RenderSession(sessionManager);
         }
 
         if (arguments.Length >= 5 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Rename, StringComparison.OrdinalIgnoreCase))
         {
-            var sessionId = ResolveStoredSessionId(_sessionManager, arguments[3]);
+            var sessionId = ResolveStoredSessionId(sessionManager, arguments[3]);
             var title = GetRemainderAfterTokens(code, titleTokenCount);
             string? stored;
             try
             {
-                stored = _sessionManager.SetTitle(sessionId, title);
+                stored = sessionManager.SetTitle(sessionId, title);
             }
             catch (ArgumentException exception)
             {
@@ -802,10 +792,10 @@ internal sealed class MaieuticsCommandExecutor(
         if (arguments.Length == 4 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Resume, StringComparison.OrdinalIgnoreCase))
         {
-            var sessionId = ResolveStoredSessionId(_sessionManager, arguments[3]);
+            var sessionId = ResolveStoredSessionId(sessionManager, arguments[3]);
             try
             {
-                _sessionManager.Resume(sessionId);
+                sessionManager.Resume(sessionId);
                 movedForeground = true;
             }
             catch (AgentException exception)
@@ -814,17 +804,17 @@ internal sealed class MaieuticsCommandExecutor(
                     MaieuticsCommandException.CommandError, exception.Message);
             }
 
-            return RenderSession(_sessionManager);
+            return RenderSession(sessionManager);
         }
 
         if (arguments.Length == 5 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Fork, StringComparison.OrdinalIgnoreCase))
         {
-            var sessionId = ResolveStoredSessionId(_sessionManager, arguments[3]);
-            var forkPointSeq = ResolveForkPointSeq(_sessionManager, sessionId, arguments[4]);
+            var sessionId = ResolveStoredSessionId(sessionManager, arguments[3]);
+            var forkPointSeq = ResolveForkPointSeq(sessionManager, sessionId, arguments[4]);
             try
             {
-                var forkId = _sessionManager.Fork(sessionId, forkPointSeq);
+                var forkId = sessionManager.Fork(sessionId, forkPointSeq);
                 movedForeground = true;
                 return $"**Session** `{forkId.Value.ToString("N")[..12]}` — forked from `{sessionId.Value.ToString("N")[..12]}` " +
                        $"at turn {forkPointSeq + 1} and made active.";
@@ -846,13 +836,13 @@ internal sealed class MaieuticsCommandExecutor(
                     MaieuticsCommandException.CommandError,
                     "The GC grace period must be a non-negative number of hours.");
 
-            return RenderGc(_sessionManager, graceHours);
+            return RenderGc(sessionManager, graceHours);
         }
 
         if (arguments.Length == 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Repair, StringComparison.OrdinalIgnoreCase))
         {
-            var links = _sessionManager.RepairObjectView();
+            var links = sessionManager.RepairObjectView();
             return $"**View** ensured {links} object link(s) under view/sessions.";
         }
 
@@ -1006,9 +996,9 @@ internal sealed class MaieuticsCommandExecutor(
         // A stale override (removed by a reload) falls back exactly like the
         // turn path does instead of failing the render.
         string? sessionOverride = null;
-        if (session is { } addressed && _sessionManager is not null)
+        if (session is { } addressed && sessionManager is not null)
         {
-            sessionOverride = _sessionManager.GetProfileOverride(addressed);
+            sessionOverride = sessionManager.GetProfileOverride(addressed);
         }
 
         var selected = selection.Profiles.Single(profile => profile.IsSelected);
@@ -1018,7 +1008,7 @@ internal sealed class MaieuticsCommandExecutor(
             ? selected
             : selection.Profiles.FirstOrDefault(candidate =>
                   string.Equals(candidate.Id, sessionOverride, StringComparison.OrdinalIgnoreCase)) ??
-              _runtimeConfiguration?.GetRegisteredAutomaticProfile(sessionOverride);
+              runtimeConfiguration?.GetRegisteredAutomaticProfile(sessionOverride);
         if (profile is null)
         {
             profile = selected;
@@ -1243,7 +1233,7 @@ internal sealed class MaieuticsCommandExecutor(
 
     private async Task<string> ExecuteAuthCommandAsync(string[] arguments, CancellationToken cancellationToken)
     {
-        if (_chatGptAuth is null)
+        if (chatGptAuth is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable,
                 "Subscription authentication is not available in this host.");
@@ -1252,7 +1242,7 @@ internal sealed class MaieuticsCommandExecutor(
             (arguments.Length == 3 &&
              string.Equals(arguments[2], MaieuticsCommandLanguage.Status, StringComparison.OrdinalIgnoreCase)))
         {
-            return RenderAuthStatus(_chatGptAuth);
+            return RenderAuthStatus(chatGptAuth);
         }
 
         if (string.Equals(arguments[2], MaieuticsCommandLanguage.Login, StringComparison.OrdinalIgnoreCase))
@@ -1286,7 +1276,7 @@ internal sealed class MaieuticsCommandExecutor(
 
             try
             {
-                var started = await _chatGptAuth.StartLoginAsync(
+                var started = await chatGptAuth.StartLoginAsync(
                         account,
                         deviceMode ? ChatGptLoginMode.Device : ChatGptLoginMode.Pkce,
                         cancellationToken)
@@ -1316,7 +1306,7 @@ internal sealed class MaieuticsCommandExecutor(
             var account = arguments.Length == 5 ? arguments[4] : ChatGptProtocol.DefaultAccount;
             try
             {
-                var removed = await _chatGptAuth.LogoutAsync(account, cancellationToken).ConfigureAwait(false);
+                var removed = await chatGptAuth.LogoutAsync(account, cancellationToken).ConfigureAwait(false);
                 return removed
                     ? $"Signed out ChatGPT subscription account {MarkdownText.CodeSpan(account)}."
                     : $"ChatGPT subscription account {MarkdownText.CodeSpan(account)} was not signed in.";

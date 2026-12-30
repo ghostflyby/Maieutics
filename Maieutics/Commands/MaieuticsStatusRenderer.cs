@@ -148,7 +148,7 @@ internal static class MaieuticsStatusRenderer
         if (snapshot.PluginRecommendations is { Count: > 0 } recommendations)
         {
             var notInstalled = recommendations.Count(static item => !item.Installed);
-            var pendingApproval = recommendations.Count(static item => item.Installed && !item.Approved);
+            var pendingApproval = recommendations.Count(static item => item is { Installed: true, Approved: false });
             output.Append("- Plugin recommendations: ")
                 .Append(MarkdownText.CodeSpan(recommendations.Count.ToString()))
                 .Append(" (")

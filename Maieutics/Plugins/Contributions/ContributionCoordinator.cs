@@ -105,7 +105,6 @@ internal sealed partial class ContributionCoordinator(ILogger logger)
         _active = next;
     }
 
-    private readonly ILogger _logger = logger;
     private readonly Lock _flightGate = new();
 
     private readonly Dictionary<(string KindName, string PluginId), ReconcileFlight> _flights =
@@ -406,7 +405,7 @@ internal sealed partial class ContributionCoordinator(ILogger logger)
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(
+            logger.LogWarning(
                 exception,
                 "Reconciling plugin '{PluginId}' {Kind} contributions failed; its last contribution stays active.",
                 pluginId,

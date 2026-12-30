@@ -11,7 +11,7 @@ internal sealed class WorkspaceResourceProvider(SessionWorkspaceRouter workspace
 
     public ResourceProviderClass Class => ResourceProviderClass.BuiltIn;
 
-    public IReadOnlyList<ResourceClaim> Claims { get; } = [new ResourceClaim("workspace", "local")];
+    public IReadOnlyList<ResourceClaim> Claims { get; } = [new("workspace", "local")];
 
     public async ValueTask<ResourceReadResult> ReadAsync(
         string uri,

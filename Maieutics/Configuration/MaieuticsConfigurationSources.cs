@@ -31,7 +31,7 @@ internal static class MaieuticsConfigurationSources
         var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
         {
-            if (entry.Key is string key && entry.Value is string value)
+            if (entry is { Key: string key, Value: string value })
                 result[key] = value;
         }
 

@@ -244,7 +244,6 @@ internal sealed class FrontendCommRouter(IFrontendCommUplink uplink)
 
     private const int RetainedSessionPlanes = 4;
 
-    private readonly IFrontendCommUplink _uplink = uplink;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, FrontendCommStream> _planes = new(StringComparer.Ordinal);
     private readonly Queue<string> _planeOrder = [];
@@ -336,7 +335,7 @@ internal sealed class FrontendCommRouter(IFrontendCommUplink uplink)
 
         try
         {
-            await _uplink.PushToReplAsync(sessionId, message, cancellationToken).ConfigureAwait(false);
+            await uplink.PushToReplAsync(sessionId, message, cancellationToken).ConfigureAwait(false);
         }
         catch (InvalidOperationException exception)
         {

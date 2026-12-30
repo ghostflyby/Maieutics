@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Maieutics.Agent;
 using Maieutics.Commands;
@@ -11,13 +12,13 @@ using Microsoft.Extensions.Logging;
 namespace Maieutics.Frontend;
 
 /// <summary>Source-generated payloads for kernel-side artifact presenter invocations.</summary>
-[System.Text.Json.Serialization.JsonSourceGenerationOptions(
-    PropertyNamingPolicy = System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-[System.Text.Json.Serialization.JsonSerializable(typeof(FrontendArtifactPresenterRequest))]
-[System.Text.Json.Serialization.JsonSerializable(typeof(FrontendArtifactPresenterResponse))]
-[System.Text.Json.Serialization.JsonSerializable(typeof(FrontendArtifactComponentProps))]
-internal sealed partial class FrontendArtifactJsonContext : System.Text.Json.Serialization.JsonSerializerContext;
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(FrontendArtifactPresenterRequest))]
+[JsonSerializable(typeof(FrontendArtifactPresenterResponse))]
+[JsonSerializable(typeof(FrontendArtifactComponentProps))]
+internal sealed partial class FrontendArtifactJsonContext : JsonSerializerContext;
 
 internal sealed record FrontendArtifactPresenterRequest(
     string? MimeType,
@@ -69,15 +70,18 @@ internal sealed partial class FrontendArtifactRenderer(
     private static partial Regex FenceOpening();
 
     private sealed record CacheEntry(string Html, long Sequence);
+
     private sealed record PresenterRegistry(
         Dictionary<string, ActiveArtifactPresenter> Fences,
         Dictionary<string, ActiveArtifactPresenter> MimeTypes);
+
     private sealed class SessionState
     {
         internal Queue<DateTimeOffset> Invocations { get; } = new();
         internal int InFlight { get; set; }
         internal DateTimeOffset LastSeen { get; set; }
     }
+
     private long _sequence;
 
     internal async ValueTask<FrontendRenderMarkdown> PrepareAsync(
@@ -129,9 +133,8 @@ internal sealed partial class FrontendArtifactRenderer(
                 }
                 break;
             }
-            ActiveArtifactPresenter? presenter;
             var kind = "fence";
-            if (!presenters.Fences.TryGetValue(language, out presenter) &&
+            if (!presenters.Fences.TryGetValue(language, out var presenter) &&
                 language.Contains('/') &&
                 presenters.MimeTypes.TryGetValue(language, out var mimePresenter))
             {
@@ -281,11 +284,11 @@ internal sealed partial class FrontendArtifactRenderer(
             {
                 if (!options.InteractiveComponents) return null;
                 var component = await hosts.GetComponentSourceAsync(
-                    presenter.PluginId, presenter.Presenter.Name, workspaceRoot, timeout.Token)
+                        presenter.PluginId, presenter.Presenter.Name, workspaceRoot, timeout.Token)
                     .ConfigureAwait(false);
                 if (component is null) return null;
                 JsonElement? parsedPayload = null;
-                if (source.Length > 1 && source.Length <= MaximumInputBytes &&
+                if (source.Length is > 1 and <= MaximumInputBytes &&
                     (source[0] == '{' || source[0] == '[') &&
                     TryParseJson(source, out var payloadJson))
                     parsedPayload = payloadJson;
@@ -381,9 +384,9 @@ internal sealed partial class FrontendArtifactRenderer(
         var encodedProps = System.Net.WebUtility.HtmlEncode(props.GetRawText());
         var fallback = System.Net.WebUtility.HtmlEncode(source);
         return "<div class=\"maieutics-artifact\" data-maieutics-artifact=\"true\">" +
-            "<div class=\"presentation-component\" data-presenter=\"" + presenterName +
-            "\" data-plugin-id=\"" + pluginId + "\" data-props=\"" + encodedProps + "\">" +
-            "<pre class=\"maieutics-artifact-fallback\">" + fallback + "</pre></div></div>";
+               "<div class=\"presentation-component\" data-presenter=\"" + presenterName +
+               "\" data-plugin-id=\"" + pluginId + "\" data-props=\"" + encodedProps + "\">" +
+               "<pre class=\"maieutics-artifact-fallback\">" + fallback + "</pre></div></div>";
     }
 
     private bool TryAcquireQuota(string sessionKey)
@@ -544,7 +547,7 @@ internal sealed partial class FrontendArtifactRenderer(
                     }
                     break;
                 case "table":
-                    if (block.Columns is { } columns && block.Rows is { } rows)
+                    if (block is { Columns: { } columns, Rows: { } rows })
                     {
                         builder.Append("<table><thead><tr>");
                         foreach (var column in columns.Take(64))

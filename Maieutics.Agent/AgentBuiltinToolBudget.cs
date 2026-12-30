@@ -11,7 +11,7 @@ internal sealed class AgentBuiltinToolBudget(int? maximum)
     {
         if (maximum is not { } limit) return;
         foreach (var content in contents)
-            if (content is ToolCallContent call && call is not FunctionCallContent &&
+            if (content is ToolCallContent call and not FunctionCallContent &&
                 _calls.Add((iteration, call.CallId)) && _calls.Count > limit)
                 throw new AgentToolLimitExceededException("MaxBuiltinToolCalls", limit);
     }

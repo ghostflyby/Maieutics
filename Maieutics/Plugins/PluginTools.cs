@@ -768,9 +768,6 @@ internal sealed class PluginToolCoordinator(
     Func<IReadOnlySet<string>> reservedToolNames,
     ILogger logger) : IAsyncDisposable
 {
-    private readonly Func<string, string, string, JsonElement?, CancellationToken, TimeSpan?, string?, Task<ExtensionCallOutcome>> _invoke = invoke;
-    private readonly Func<IReadOnlySet<string>> _reservedToolNames = reservedToolNames;
-    private readonly ILogger _logger = logger;
     private readonly Lock _gate = new();
 
     private readonly Dictionary<(string PluginId, string ExportName), PluginToolDefinition> _definitions =
@@ -877,7 +874,7 @@ internal sealed class PluginToolCoordinator(
             return _definitions.Values
                 .OrderBy(static definition => definition.PluginId, StringComparer.Ordinal)
                 .ThenBy(static definition => definition.ExportName, StringComparer.Ordinal)
-                .Select(definition => (AIFunction)new PluginToolAIFunction(definition, _invoke))
+                .Select(definition => (AIFunction)new PluginToolAIFunction(definition, invoke))
                 .ToArray();
         }
     }
@@ -961,7 +958,7 @@ internal sealed class PluginToolCoordinator(
             }
             catch (Exception exception)
             {
-                _logger.LogError(exception, "The plugin tool describe pass failed unexpectedly.");
+                logger.LogError(exception, "The plugin tool describe pass failed unexpectedly.");
             }
         }
     }
@@ -971,7 +968,7 @@ internal sealed class PluginToolCoordinator(
         ExtensionCallOutcome outcome;
         try
         {
-            outcome = await _invoke(
+            outcome = await invoke(
                 pluginId,
                 exportName,
                 ReplExtensionPointName.Tool,
@@ -986,7 +983,7 @@ internal sealed class PluginToolCoordinator(
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(
+            logger.LogWarning(
                 exception,
                 "Describing the tool export '{PluginId}/{ExportName}' failed.",
                 pluginId,
@@ -997,7 +994,7 @@ internal sealed class PluginToolCoordinator(
 
         if (outcome.IsError)
         {
-            _logger.LogWarning(
+            logger.LogWarning(
                 "Describing the tool export '{PluginId}/{ExportName}' failed: {Code}: {Message}",
                 pluginId,
                 exportName,
@@ -1014,7 +1011,7 @@ internal sealed class PluginToolCoordinator(
                 out var definition,
                 out var error))
         {
-            _logger.LogWarning(
+            logger.LogWarning(
                 "The tool export '{PluginId}/{ExportName}' declared an invalid tool: {Error}",
                 pluginId,
                 exportName,
@@ -1023,10 +1020,10 @@ internal sealed class PluginToolCoordinator(
             return;
         }
 
-        var reserved = _reservedToolNames();
+        var reserved = reservedToolNames();
         if (reserved.Contains(definition.Name))
         {
-            _logger.LogWarning(
+            logger.LogWarning(
                 "The tool export '{PluginId}/{ExportName}' declared the reserved tool name '{Name}'; the tool is hidden.",
                 pluginId,
                 exportName,
@@ -1077,7 +1074,7 @@ internal sealed class PluginToolCoordinator(
             }
             catch (Exception exception)
             {
-                _logger.LogError(exception, "The plugin tool coordinator failed during disposal.");
+                logger.LogError(exception, "The plugin tool coordinator failed during disposal.");
             }
         }
 

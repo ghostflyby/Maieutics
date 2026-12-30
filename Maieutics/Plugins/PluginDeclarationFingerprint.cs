@@ -347,11 +347,7 @@ internal static class PluginDeclarationFingerprint
                descriptor.Extensions.Count == 0 &&
                descriptor.McpServers.Count == 0 &&
                descriptor.Triggers.Count == 0 &&
-               descriptor.AgentHooks.Count == 0 && !descriptor.InspectionsContentReadAll &&
-               !descriptor.InspectionsUserInputRead && !descriptor.InspectionsAssistantOutputRead &&
-               !descriptor.InspectionsToolResultTransform && !descriptor.InspectionsTurnStopSubagents &&
-               descriptor.ToolResultTransformFailurePolicy == "failOpen" &&
-               descriptor.SettingsSchema is null && descriptor.ActorRequester is null &&
+               descriptor.AgentHooks.Count == 0 && descriptor is { InspectionsContentReadAll: false, InspectionsUserInputRead: false, InspectionsAssistantOutputRead: false, InspectionsToolResultTransform: false, InspectionsTurnStopSubagents: false, ToolResultTransformFailurePolicy: "failOpen", SettingsSchema: null, ActorRequester: null } &&
                HasNoGrants(descriptor.Permissions);
     }
 

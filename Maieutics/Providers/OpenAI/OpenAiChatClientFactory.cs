@@ -443,7 +443,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                                     new AuthenticationHeaderValue("Bearer", options.ApiKey);
                             }
 
-                            if (options.UsesAzureTransport && options.ApiVersion is { Length: > 0 } version)
+                            if (options is { UsesAzureTransport: true, ApiVersion: { Length: > 0 } version })
                                 request.RequestUri = AzureOpenAiAuthHandler.AppendApiVersion(
                                     request.RequestUri,
                                     version);

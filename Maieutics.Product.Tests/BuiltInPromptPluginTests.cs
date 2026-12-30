@@ -83,7 +83,7 @@ public sealed class BuiltInPromptPluginTests
             new CompactionPromptContext(null, "auto", 2, 1, 1, 512), null, deadline.Token);
         Assert.Contains(compaction, static entry => entry.Source == "builtin:compaction");
         Assert.Contains(host.Manager.SnapshotSubagentProfiles(), static profile =>
-            profile.PluginId == "builtin:subagent-profiles" && profile.Declaration.Name == "researcher");
+            profile is { PluginId: "builtin:subagent-profiles", Declaration.Name: "researcher" });
     }
 
     [Fact(Timeout = 120_000)]
@@ -112,7 +112,7 @@ public sealed class BuiltInPromptPluginTests
             deadline.Token);
 
         var agentsMd = Assert.Single(entries,
-            static entry => entry.Source == "builtin:agents-md" && entry.Phase == PromptPhase.Workspace);
+            static entry => entry is { Source: "builtin:agents-md", Phase: PromptPhase.Workspace });
         Assert.Contains("Workspace instructions from TASKS.md (workspace root)", agentsMd.Content);
         Assert.Equal(200, agentsMd.Content.Length);
         Assert.EndsWith("…", agentsMd.Content, StringComparison.Ordinal);

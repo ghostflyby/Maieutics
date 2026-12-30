@@ -39,21 +39,14 @@ internal sealed class DenoReplExecutionCollector(
 
     private readonly Dictionary<string, int> _digestIndexByDisplayId = new(StringComparer.Ordinal);
     private readonly List<DenoReplDisplayDigest> _digests = [];
-    private readonly Dictionary<string, ReplDisplayId> _displayIds = displayIds;
-    private readonly string _executionId = executionId;
-    private readonly int _generation = generation;
-    private readonly DenoReplOptions _options = options;
     private readonly List<DenoReplOutputItem> _outputs = [];
-    private readonly IDenoReplPresentationSink _presentation = presentation;
     private readonly ReplOutputRateLimiter _rateLimiter = rateLimiter ?? new ReplOutputRateLimiter(options);
-    private readonly string _sessionId = sessionId;
     private int _bundleSkippedCount;
     private int _clearCount;
     private int _digestBytes;
     private bool _digestTruncated;
     private int _displayCount;
     private int _displaySkippedCount;
-    private readonly ILogger? _logger = logger;
     private int _modelBytes;
     private int _omittedBytes;
     private bool _presentationBudgetWarned;
@@ -63,8 +56,6 @@ internal sealed class DenoReplExecutionCollector(
     private int _rateSkippedCount;
     private bool _truncated;
     private int _updateCount;
-
-    private readonly IReplDisplayObjectStore? _displayObjectStore = displayObjectStore;
 
     internal async Task<DenoReplExecutionResult> ConsumeAsync(
         IDenoReplConnection connection,
@@ -165,7 +156,7 @@ internal sealed class DenoReplExecutionCollector(
             // endpoint and are observed through the ReplOutputFrame overload. Input requests
             // remain on the eval channel.
             case ReplEvalInputRequestEvent input:
-                var value = await _presentation.RequestInputAsync(
+                var value = await presentation.RequestInputAsync(
                     input.Prompt,
                     input.Password,
                     cancellationToken).ConfigureAwait(false);
@@ -181,7 +172,7 @@ internal sealed class DenoReplExecutionCollector(
         ReplOutputFrame frame,
         CancellationToken cancellationToken)
     {
-        if (!string.Equals(frame.ExecutionId, _executionId, StringComparison.Ordinal)) return;
+        if (!string.Equals(frame.ExecutionId, executionId, StringComparison.Ordinal)) return;
 
         switch (frame)
         {
@@ -209,7 +200,7 @@ internal sealed class DenoReplExecutionCollector(
             case ReplOutputClearOutputFrame clear:
                 if (TryReservePresentationEvent())
                 {
-                    await _presentation.ClearOutputAsync(clear.Wait, cancellationToken).ConfigureAwait(false);
+                    await presentation.ClearOutputAsync(clear.Wait, cancellationToken).ConfigureAwait(false);
                     _clearCount++;
                 }
                 break;
@@ -228,8 +219,8 @@ internal sealed class DenoReplExecutionCollector(
             _ => throw new InvalidOperationException($"Unknown REPL eval terminal '{terminal.GetType().Name}'.")
         };
         return new DenoReplExecutionResult(
-            _sessionId,
-            _generation,
+            sessionId,
+            generation,
             null,
             status,
             _outputs,
@@ -285,7 +276,7 @@ internal sealed class DenoReplExecutionCollector(
         // An update that cannot target a previous display is skipped from presentation and has no
         // digest entry to fold into.
         if (display.IsUpdate &&
-            (display.DisplayId is null || !_displayIds.ContainsKey(display.DisplayId)))
+            (display.DisplayId is null || !displayIds.ContainsKey(display.DisplayId)))
         {
             _displaySkippedCount++;
             return;
@@ -317,7 +308,7 @@ internal sealed class DenoReplExecutionCollector(
                     placeholder.TryGetInt32(out var index))
                 {
                     var bytes = display.ResolveBuffer(index);
-                    if (_displayObjectStore is { } objects)
+                    if (displayObjectStore is { } objects)
                     {
                         // Binary payloads become immutable content-addressed objects: the
                         // bundle carries a URL the frontend fetches natively over HTTP —
@@ -356,26 +347,26 @@ internal sealed class DenoReplExecutionCollector(
     {
         if (isUpdate)
         {
-            if (innerDisplayId is null || !_displayIds.TryGetValue(innerDisplayId, out var displayId))
+            if (innerDisplayId is null || !displayIds.TryGetValue(innerDisplayId, out var displayId))
             {
                 _displaySkippedCount++;
                 return;
             }
 
-            await _presentation.UpdateDisplayAsync(displayId, bundle, metadata, cancellationToken).ConfigureAwait(false);
+            await presentation.UpdateDisplayAsync(displayId, bundle, metadata, cancellationToken).ConfigureAwait(false);
             _updateCount++;
             return;
         }
 
         if (innerDisplayId is { } tracked)
         {
-            if (!_displayIds.TryGetValue(tracked, out var outerDisplayId))
+            if (!displayIds.TryGetValue(tracked, out var outerDisplayId))
             {
                 outerDisplayId = new ReplDisplayId(Guid.NewGuid().ToString("N"));
-                _displayIds.Add(tracked, outerDisplayId);
+                displayIds.Add(tracked, outerDisplayId);
             }
 
-            await _presentation.DisplayTrackedAsync(
+            await presentation.DisplayTrackedAsync(
                 bundle,
                 outerDisplayId,
                 metadata,
@@ -383,7 +374,7 @@ internal sealed class DenoReplExecutionCollector(
         }
         else
         {
-            await _presentation.DisplayAsync(bundle, metadata, cancellationToken).ConfigureAwait(false);
+            await presentation.DisplayAsync(bundle, metadata, cancellationToken).ConfigureAwait(false);
         }
 
         _displayCount++;
@@ -412,7 +403,7 @@ internal sealed class DenoReplExecutionCollector(
                 IsUpdate = existing.IsUpdate || display.IsUpdate
             };
             var updatedCost = DigestCost(updated);
-            if (_digestBytes - DigestCost(existing) + updatedCost <= _options.MaxModelDisplayDigestBytes)
+            if (_digestBytes - DigestCost(existing) + updatedCost <= options.MaxModelDisplayDigestBytes)
             {
                 _digests[index] = updated;
                 _digestBytes = _digestBytes - DigestCost(existing) + updatedCost;
@@ -429,7 +420,7 @@ internal sealed class DenoReplExecutionCollector(
 
         var entry = new DenoReplDisplayDigest(mediaTypes, preview, displayId, display.IsUpdate);
         var cost = DigestCost(entry);
-        if (_digestBytes + cost > _options.MaxModelDisplayDigestBytes)
+        if (_digestBytes + cost > options.MaxModelDisplayDigestBytes)
         {
             _digestTruncated = true;
             return;
@@ -463,9 +454,9 @@ internal sealed class DenoReplExecutionCollector(
     {
         if (value is null || value.Length == 0) return value;
         var bytes = Encoding.UTF8.GetByteCount(value);
-        return bytes <= _options.MaxDisplayDigestPreviewBytes
+        return bytes <= options.MaxDisplayDigestPreviewBytes
             ? value
-            : TruncateUtf8(value, _options.MaxDisplayDigestPreviewBytes, out _);
+            : TruncateUtf8(value, options.MaxDisplayDigestPreviewBytes, out _);
     }
 
     private static bool IsBinaryMime(string mime)
@@ -492,7 +483,7 @@ internal sealed class DenoReplExecutionCollector(
             return;
         }
 
-        var available = _options.MaxPresentationTextBytes - _presentationTextBytes;
+        var available = options.MaxPresentationTextBytes - _presentationTextBytes;
         if (available <= 0)
         {
             _displaySkippedCount++;
@@ -503,7 +494,7 @@ internal sealed class DenoReplExecutionCollector(
         var fullBytes = Encoding.UTF8.GetByteCount(text);
         var selected = fullBytes <= available ? text : TruncateUtf8(text, available, out _);
         _presentationTextBytes += Encoding.UTF8.GetByteCount(selected);
-        if (selected.Length > 0) await _presentation.WriteStderrAsync(selected, cancellationToken).ConfigureAwait(false);
+        if (selected.Length > 0) await presentation.WriteStderrAsync(selected, cancellationToken).ConfigureAwait(false);
         if (fullBytes > available && !_presentationTextTruncated)
         {
             _presentationTextTruncated = true;
@@ -517,13 +508,13 @@ internal sealed class DenoReplExecutionCollector(
     /// content was previously silent, which made diagnosis require ad-hoc capture.</summary>
     private void WarnStderrPresentationBudgetExhausted()
     {
-        if (_presentationBudgetWarned || _logger is null) return;
+        if (_presentationBudgetWarned || logger is null) return;
 
         _presentationBudgetWarned = true;
-        _logger.LogWarning(
+        logger.LogWarning(
             "Stderr presentation for REPL session {SessionId} execution {ExecutionId} stopped early: the presentation budget is exhausted.",
-            _sessionId,
-            _executionId);
+            sessionId,
+            executionId);
     }
 
     private async ValueTask PresentErrorAsync(
@@ -533,7 +524,7 @@ internal sealed class DenoReplExecutionCollector(
         CancellationToken cancellationToken)
     {
         if (!TryReservePresentationEvent()) return;
-        var available = _options.MaxPresentationTextBytes - _presentationTextBytes;
+        var available = options.MaxPresentationTextBytes - _presentationTextBytes;
         if (available <= 0)
         {
             _displaySkippedCount++;
@@ -543,21 +534,21 @@ internal sealed class DenoReplExecutionCollector(
         var selected = TruncateUtf8(value, available, out var selectedBytes);
         _presentationTextBytes += selectedBytes;
         if (selectedBytes < Encoding.UTF8.GetByteCount(value)) _displaySkippedCount++;
-        await _presentation.PublishErrorAsync(name, selected, traceback, cancellationToken).ConfigureAwait(false);
+        await presentation.PublishErrorAsync(name, selected, traceback, cancellationToken).ConfigureAwait(false);
     }
 
     private bool CanPresentBundle(ReplDisplayBundle bundle, IReadOnlyDictionary<string, JsonElement> metadata)
     {
         if (!TryReservePresentationEvent()) return false;
         var bytes = CountJsonBytes(bundle.Data) + CountJsonBytes(metadata);
-        if (bytes <= _options.MaxPresentationBundleBytes) return true;
+        if (bytes <= options.MaxPresentationBundleBytes) return true;
         _bundleSkippedCount++;
         return false;
     }
 
     private bool TryReservePresentationEvent()
     {
-        if (_presentationEvents < _options.MaxPresentationEventsPerExecution)
+        if (_presentationEvents < options.MaxPresentationEventsPerExecution)
         {
             _presentationEvents++;
             return true;
@@ -573,7 +564,7 @@ internal sealed class DenoReplExecutionCollector(
 
     private void AddText(string kind, string text)
     {
-        var available = _options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes;
+        var available = options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes;
         var fullBytes = Encoding.UTF8.GetByteCount(text);
         if (available <= 0)
         {
@@ -590,7 +581,7 @@ internal sealed class DenoReplExecutionCollector(
 
     private void AddTextResult(string text)
     {
-        var available = _options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes;
+        var available = options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes;
         var fullBytes = Encoding.UTF8.GetByteCount(text);
         if (available <= 0)
         {
@@ -619,7 +610,7 @@ internal sealed class DenoReplExecutionCollector(
             return;
         }
 
-        var available = Math.Max(0, _options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes);
+        var available = Math.Max(0, options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes);
         var selected = TruncateUtf8(value, available, out var selectedBytes);
         if (selected.Length > 0)
         {
@@ -631,7 +622,7 @@ internal sealed class DenoReplExecutionCollector(
 
     private bool TryReserveModelBytes(int contentBytes)
     {
-        if (contentBytes > _options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes) return false;
+        if (contentBytes > options.MaxModelOutputBytes - _modelBytes - ModelItemOverheadBytes) return false;
         _modelBytes += ModelItemOverheadBytes + contentBytes;
         return true;
     }

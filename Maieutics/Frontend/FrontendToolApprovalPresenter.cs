@@ -114,7 +114,7 @@ internal sealed class FrontendToolApprovalPresenter(
                         FrontendEventJsonContext.Default.FrontendInputRequest));
                     return ValueTask.FromResult(new HumanPresentation(presented));
                 }).ConfigureAwait(false);
-            if (answer.Outcome == "cancel" && answer.RawValue is null)
+            if (answer is { Outcome: "cancel", RawValue: null })
                 return AgentToolApprovalDecision.Deny(presented
                     ? "The approval request timed out or was cancelled."
                     : "No frontend answered the approval request.");

@@ -266,7 +266,7 @@ public sealed class PluginSettingsAndHookContractTests
         Assert.Equal("Dynamic expanded prompt.", result.Text);
         Assert.Contains(harness.Manager.SnapshotPromptTemplates(),
             template => template.Name == "summarize" && template.PluginId == id &&
-                        template.Arguments.Count == 1 && template.Arguments[0].Name == "tone");
+                        template.Arguments is [{ Name: "tone" }]);
         var ordinary = await harness.Manager.ExpandPromptTemplateInvocationAsync(
             "/not-a-template it's ordinary text", Guid.NewGuid().ToString("N"), "/workspace", budget.Token);
         Assert.False(ordinary.Found);

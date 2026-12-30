@@ -69,7 +69,7 @@ internal sealed partial class ContributionCoordinator
                 var canonical = ReplExtensionPointName.Canonicalize(extensionPoint);
                 if (canonical is null)
                 {
-                    _logger.LogWarning(
+                    logger.LogWarning(
                         "Plugin '{PluginId}' export '{ExportName}' registered unknown extension point '{Name}'; " +
                         "this kernel version never dispatches it.",
                         plugin.PluginId,
@@ -160,7 +160,7 @@ internal sealed partial class ContributionCoordinator
         }
 
         foreach (var diagnostic in descriptor.ExtensionDiagnostics)
-            _logger.LogWarning("Plugin '{PluginId}': {Diagnostic}.", LogText.Escape(descriptor.Id), LogText.Escape(diagnostic));
+            logger.LogWarning("Plugin '{PluginId}': {Diagnostic}.", LogText.Escape(descriptor.Id), LogText.Escape(diagnostic));
     }
 
 }

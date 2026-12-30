@@ -47,6 +47,6 @@ public sealed class NativeDocumentProjectionTests
             block.GetProperty("source").GetProperty("data").GetString());
         Assert.DoesNotContain(session.GetTranscriptSnapshot().Turns.SelectMany(turn => turn.Messages)
             .SelectMany(message => message.Contents), static content =>
-            content is DataContent data && data.MediaType == "application/pdf");
+            content is DataContent { MediaType: "application/pdf" });
     }
 }

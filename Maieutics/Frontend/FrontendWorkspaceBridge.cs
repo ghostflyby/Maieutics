@@ -26,10 +26,7 @@ internal sealed class FrontendWorkspaceBridge(
     SessionWorkspaceRouter workspaces,
     ILogger<FrontendWorkspaceBridge> logger) : IWorkspaceIoBridge
 {
-    private readonly FrontendIdeSockets _sockets = sockets;
-    private readonly IdeRequestRegistry _requests = requests;
     private readonly SessionWorkspaceRouter _workspaces = workspaces;
-    private readonly ILogger<FrontendWorkspaceBridge> _logger = logger;
 
     /// <summary>The elected authority's coverage: the physical directory prefixes of
     /// the workspace folders it answered at election time (ADR 0042 decision 12's
@@ -55,7 +52,7 @@ internal sealed class FrontendWorkspaceBridge(
                                         AgentSessionId.TryParse(sessionId, out var parsed)
             ? parsed
             : null;
-        return _sockets.TryGetAuthority(sessionId) is { } authority
+        return sockets.TryGetAuthority(sessionId) is { } authority
             ? new Channel(this, authority, parsedSession)
             : null;
     }
@@ -401,17 +398,17 @@ internal sealed class FrontendWorkspaceBridge(
         CancellationToken cancellationToken,
         bool tolerateUnsupported = false)
     {
-        var registration = _requests.Begin();
+        var registration = requests.Begin();
         try
         {
-            _logger.LogDebug(
+            logger.LogDebug(
                 "Sending workspace IDE request {RequestId} ({Method}) to authority {AuthorityId} for session {SessionId}.",
                 registration.RequestId, method, authority.RegistrationId, authority.SessionId);
             var envelope = JsonSerializer.SerializeToElement(
                 new IdeRequestEnvelope(
                     new IdeRequestPayload(registration.RequestId, method, parameters)),
                 IdeFunctionJsonContext.Default.IdeRequestEnvelope);
-            var sent = await _sockets
+            var sent = await sockets
                 .TrySendToAsync(
                     authority.RegistrationId,
                     new FrontendEventFrame("ide.request", Data: envelope.GetProperty("ideRequest").Clone()),
@@ -419,7 +416,7 @@ internal sealed class FrontendWorkspaceBridge(
                 .ConfigureAwait(false);
             if (!sent)
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     "Workspace IDE request {RequestId} ({Method}) lost authority {AuthorityId} for session {SessionId}.",
                     registration.RequestId, method, authority.RegistrationId, authority.SessionId);
                 throw new AgentToolException(
@@ -437,7 +434,7 @@ internal sealed class FrontendWorkspaceBridge(
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     "Workspace IDE request {RequestId} ({Method}) timed out after {TimeoutSeconds} seconds waiting for authority {AuthorityId} in session {SessionId}.",
                     registration.RequestId, method, RequestTimeout.TotalSeconds,
                     authority.RegistrationId, authority.SessionId);
@@ -446,7 +443,7 @@ internal sealed class FrontendWorkspaceBridge(
                     $"The IDE frontend did not answer '{method}' within {RequestTimeout.TotalSeconds:N0} seconds.");
             }
 
-            _logger.LogDebug(
+            logger.LogDebug(
                 "Workspace IDE request {RequestId} ({Method}) answered with {Code} for session {SessionId}.",
                 registration.RequestId, method, answer.ErrorCode ?? "ok", authority.SessionId);
             if (answer.ErrorCode is { } code)
@@ -491,14 +488,14 @@ internal sealed class FrontendWorkspaceBridge(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _logger.LogDebug(
+            logger.LogDebug(
                 "Workspace IDE request {RequestId} ({Method}) cancelled for session {SessionId}.",
                 registration.RequestId, method, authority.SessionId);
             throw;
         }
         finally
         {
-            _requests.Abandon(registration.RequestId);
+            requests.Abandon(registration.RequestId);
         }
     }
 

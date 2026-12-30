@@ -536,7 +536,7 @@ public sealed class WorkspaceEditToolTests
         {
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [PermissionKind.Instructions] = new PermissionKindRules { Allow = [Path.Combine(root, "AGENTS.md")] }
+                [PermissionKind.Instructions] = new() { Allow = [Path.Combine(root, "AGENTS.md")] }
             }
         });
 
@@ -548,7 +548,7 @@ public sealed class WorkspaceEditToolTests
         {
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [PermissionKind.Write] = new PermissionKindRules { Allow = [root] }
+                [PermissionKind.Write] = new() { Allow = [root] }
             }
         });
         var writeGrantForbidden = await Record.ExceptionAsync(() => InvokeWrite("workspace://local/AGENTS.md"));

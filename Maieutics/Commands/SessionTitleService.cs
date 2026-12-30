@@ -18,10 +18,6 @@ internal sealed class SessionTitleService(
     ISessionTitleSource? titleSource = null,
     IMaieuticsRuntimeConfiguration? runtime = null) : IAsyncDisposable
 {
-    private readonly MaieuticsAgentSessionManager _sessions = sessions;
-    private readonly ILogger _logger = logger;
-    private readonly ISessionTitleSource? _titleSource = titleSource;
-    private readonly IMaieuticsRuntimeConfiguration? _runtime = runtime;
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Channel<Job> _queue = Channel.CreateBounded<Job>(64);
@@ -43,7 +39,7 @@ internal sealed class SessionTitleService(
 
     internal void Changed(AgentSessionId id)
     {
-        var state = _sessions.GetTitleState(id);
+        var state = sessions.GetTitleState(id);
         TaskCompletionSource previous;
         Job? cancel = null;
         lock (_gate)
@@ -68,7 +64,7 @@ internal sealed class SessionTitleService(
         {
             Task wait;
             lock (_gate) wait = _changed.Task;
-            if (_sessions.GetTitleState(id).Revision != revision) return;
+            if (sessions.GetTitleState(id).Revision != revision) return;
             await wait.WaitAsync(token).ConfigureAwait(false);
         }
     }
@@ -94,14 +90,14 @@ internal sealed class SessionTitleService(
 
     internal async Task RegenerateAsync(AgentSessionId id, CancellationToken token)
     {
-        var state = _sessions.GetTitleState(id);
+        var state = sessions.GetTitleState(id);
         if (state.Manual || Mode(state) == "manual")
             throw new ArgumentException("Unlock the title and select auto or initial mode before regenerating.");
         Update(id, current => current with { ControlRevision = current.ControlRevision + 1, Initial = "eligible" });
-        var captured = _sessions.GetTitleState(id);
-        var session = _sessions.Resolve(id);
+        var captured = sessions.GetTitleState(id);
+        var session = sessions.Resolve(id);
         if (session.GetTranscriptSnapshot().Turns.IsEmpty) return;
-        var lease = await _sessions.AcquireTitleProfileAsync(id, token).ConfigureAwait(false);
+        var lease = await sessions.AcquireTitleProfileAsync(id, token).ConfigureAwait(false);
         var transferred = false;
         try { transferred = Committed(session, AgentRunId.Create(), captured, lease); }
         finally { if (!transferred) await lease.DisposeAsync().ConfigureAwait(false); }
@@ -111,8 +107,8 @@ internal sealed class SessionTitleService(
     {
         while (true)
         {
-            var state = _sessions.GetTitleState(id);
-            if (_sessions.TrySetTitleState(id, state, change(state) with { Revision = state.Revision + 1 })) return;
+            var state = sessions.GetTitleState(id);
+            if (sessions.TrySetTitleState(id, state, change(state) with { Revision = state.Revision + 1 })) return;
         }
     }
 
@@ -121,7 +117,7 @@ internal sealed class SessionTitleService(
         try { await lease.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception)
         {
-            _logger.LogWarning("Title profile cleanup failed ({FailureType}).", exception.GetType().Name);
+            logger.LogWarning("Title profile cleanup failed ({FailureType}).", exception.GetType().Name);
         }
     }
 
@@ -132,7 +128,7 @@ internal sealed class SessionTitleService(
         if (string.IsNullOrWhiteSpace(title) || title.Length > 80 || title.Any(char.IsControl))
             throw new AgentToolException("invalid_title", "Use a non-empty single-line task title of at most 80 characters.");
         title = title.Trim();
-        var state = _sessions.GetTitleState(context.SessionId);
+        var state = sessions.GetTitleState(context.SessionId);
         var reason = state.Manual ? "manual_title" : Mode(state) != "auto" || state.ControlRevision != control
             ? "mode_disabled" : state.Title == title ? "unchanged" : null;
         if (reason is not null)
@@ -146,7 +142,7 @@ internal sealed class SessionTitleService(
 
     internal AgentRunProfile Decorate(AgentRunProfile profile, AgentSessionId id)
     {
-        var state = _sessions.GetTitleState(id);
+        var state = sessions.GetTitleState(id);
         if (state.Manual || Mode(state) != "auto" || !profile.Capabilities.HasFlag(AgentModelCapabilities.FunctionCalling)) return profile;
         var tool = AIFunctionFactory.Create(
             (AIFunctionArguments arguments, string title) => System.Text.Json.JsonSerializer.SerializeToElement(
@@ -174,7 +170,7 @@ internal sealed class SessionTitleService(
         try { return CommitCore(session, runId, captured, lease); }
         catch (Exception exception)
         {
-            _logger.LogWarning("Title metadata update failed for {SessionId} ({FailureType}).", session.Id, exception.GetType().Name);
+            logger.LogWarning("Title metadata update failed for {SessionId} ({FailureType}).", session.Id, exception.GetType().Name);
             return false;
         }
     }
@@ -186,7 +182,7 @@ internal sealed class SessionTitleService(
         {
             UpdateProposal(proposal);
         }
-        var state = _sessions.GetTitleState(session.Id);
+        var state = sessions.GetTitleState(session.Id);
         if (lease is null || !Eligible(state) || state.ControlRevision != captured.ControlRevision) return false;
         var transcript = session.GetTranscriptSnapshot();
         var request = transcript.Turns.LastOrDefault()?.Messages.FirstOrDefault(message => message.Role == ChatRole.User)?.Text;
@@ -198,12 +194,12 @@ internal sealed class SessionTitleService(
             Initial = "pending",
             Revision = state.Revision + 1
         };
-        if (!_sessions.TrySetTitleState(session.Id, state, pending)) return false;
+        if (!sessions.TrySetTitleState(session.Id, state, pending)) return false;
         var job = new Job(session.Id, pending, request[..Math.Min(request.Length, 1500)],
-            answer is null ? null : answer[..Math.Min(answer.Length, 1000)], lease, _sessions.TryPinSession(session.Id), _lifetime.Token);
+            answer?[..Math.Min(answer.Length, 1000)], lease, sessions.TryPinSession(session.Id), _lifetime.Token);
         lock (_gate)
         {
-            var current = _sessions.GetTitleState(session.Id);
+            var current = sessions.GetTitleState(session.Id);
             if (!_stopped && current.ControlRevision == pending.ControlRevision && current.Initial == "pending" &&
                 _queue.Writer.TryWrite(job))
             {
@@ -220,7 +216,7 @@ internal sealed class SessionTitleService(
         // Admission failed: the caller still owns the lease.
         job.ReleaseWithoutLease();
         Settle(session.Id, pending, null);
-        _logger.LogWarning("Initial title request for {SessionId} skipped: title queue unavailable.", session.Id);
+        logger.LogWarning("Initial title request for {SessionId} skipped: title queue unavailable.", session.Id);
         return false;
     }
 
@@ -228,11 +224,11 @@ internal sealed class SessionTitleService(
     {
         while (true)
         {
-            var state = _sessions.GetTitleState(proposal.SessionId);
+            var state = sessions.GetTitleState(proposal.SessionId);
             if (state.Manual || Mode(state) != "auto" || state.ControlRevision != proposal.Control) return;
             var next = state with { Title = proposal.Title, Source = "tool", Initial = "settled", Revision = state.Revision + 1 };
             if (state.Title == proposal.Title && state.Initial == "settled") return;
-            if (_sessions.TrySetTitleState(proposal.SessionId, state, next)) return;
+            if (sessions.TrySetTitleState(proposal.SessionId, state, next)) return;
         }
     }
 
@@ -240,9 +236,9 @@ internal sealed class SessionTitleService(
     {
         try
         {
-            var current = _sessions.GetTitleState(id);
+            var current = sessions.GetTitleState(id);
             if (current.ControlRevision != captured.ControlRevision || current.Initial != "pending") return;
-            _sessions.TrySetTitleState(id, current, current with
+            sessions.TrySetTitleState(id, current, current with
             {
                 Title = title ?? current.Title,
                 Source = title is null ? current.Source : "initial",
@@ -252,7 +248,7 @@ internal sealed class SessionTitleService(
         }
         catch (Exception exception)
         {
-            _logger.LogWarning("Settling title metadata failed for {SessionId} ({FailureType}).", id, exception.GetType().Name);
+            logger.LogWarning("Settling title metadata failed for {SessionId} ({FailureType}).", id, exception.GetType().Name);
         }
     }
 
@@ -281,7 +277,7 @@ internal sealed class SessionTitleService(
         catch (OperationCanceledException) when (job.Token.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            _logger.LogWarning("Initial title request failed for {SessionId} ({FailureType}).", job.Id, exception.GetType().Name);
+            logger.LogWarning("Initial title request failed for {SessionId} ({FailureType}).", job.Id, exception.GetType().Name);
         }
         finally
         {
@@ -289,7 +285,7 @@ internal sealed class SessionTitleService(
             try { await job.DisposeAsync().ConfigureAwait(false); }
             catch (Exception exception)
             {
-                _logger.LogWarning("Title profile cleanup failed for {SessionId} ({FailureType}).", job.Id, exception.GetType().Name);
+                logger.LogWarning("Title profile cleanup failed for {SessionId} ({FailureType}).", job.Id, exception.GetType().Name);
             }
             lock (_gate)
             {
@@ -301,18 +297,18 @@ internal sealed class SessionTitleService(
 
     private async Task<string?> GenerateTitleAsync(Job job)
     {
-        if (_titleSource is not null)
+        if (titleSource is not null)
         {
-            var provider = _runtime?.GetSessionTitleProviderId() ?? "builtin:session-title";
+            var provider = runtime?.GetSessionTitleProviderId() ?? "builtin:session-title";
             var started = Stopwatch.GetTimestamp();
             SessionTitleCallResult? result;
             try
             {
-                result = await _titleSource.GetSessionTitleAsync(
+                result = await titleSource.GetSessionTitleAsync(
                     new SessionTitleContext(
                         job.Request, job.Answer, job.State.Title,
                         job.Lease.Profile.ModelIdentity?.ProfileId.Value,
-                        _sessions.GetSessionWorkspaceRoot(job.Id)),
+                        sessions.GetSessionWorkspaceRoot(job.Id)),
                     provider,
                     null,
                     job.Token).ConfigureAwait(false);
@@ -323,7 +319,7 @@ internal sealed class SessionTitleService(
             }
             catch (Exception exception)
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     "Session title provider '{Provider}' failed ({FailureType}); using the C# generator.",
                     provider, exception.GetType().Name);
                 result = null;
@@ -331,7 +327,7 @@ internal sealed class SessionTitleService(
 
             if (result is { Executed: true })
             {
-                _logger.LogDebug(
+                logger.LogDebug(
                     "Session title provider '{Provider}' {Status} in {DurationMs} ms ({Characters} chars).",
                     provider,
                     result.Title is null ? "declined" : "returned a candidate",
@@ -342,12 +338,12 @@ internal sealed class SessionTitleService(
 
             if (result is { TimedOut: true })
             {
-                _logger.LogDebug(
+                logger.LogDebug(
                     "Session title provider '{Provider}' timed out; skipping C# fallback.", provider);
                 return null;
             }
 
-            _logger.LogDebug(
+            logger.LogDebug(
                 "Session title provider '{Provider}' was unavailable; using the C# generator.", provider);
         }
 

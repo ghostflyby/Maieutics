@@ -16,7 +16,6 @@ internal sealed class FrontendCommittedHistory(
     private const int PageByteBudget = 6 * 1024 * 1024;
     private const int CursorLifetimeSeconds = 600;
     private readonly byte[] _cursorKey = RandomNumberGenerator.GetBytes(32);
-    private readonly ISearchTextProjector _projector = projector;
 
     internal ReadOnlyMemory<byte> Read(string sessionId, string? cursor, int limit, long start)
     {
@@ -112,7 +111,7 @@ internal sealed class FrontendCommittedHistory(
                     SearchMatchMode.Source));
             }
         }
-        var projected = await _projector.ProjectAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
+        var projected = await projector.ProjectAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
         for (var index = 0; index < contexts.Count; index++)
         {
             var context = contexts[index];

@@ -81,7 +81,7 @@ public sealed class AgentSubagentFunctionsTests
         {
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [PermissionKind.Read] = new PermissionKindRules { Deny = ["/secret"] }
+                [PermissionKind.Read] = new() { Deny = ["/secret"] }
             }
         };
         var client = new ScriptedChatClient(

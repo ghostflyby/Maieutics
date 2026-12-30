@@ -49,11 +49,6 @@ internal sealed class SkillsContributionDelivery(
         SkillsContributionKind.Instance.Metadata.MaxComputedEntries
         ?? throw new InvalidOperationException("The skills metadata must declare the computed-entries bound.");
 
-    private readonly PluginHostManager _host = host;
-    private readonly ContributionSlotTable _table = table;
-    private readonly ContributionCoordinator _engine = engine;
-    private readonly ILogger _logger = logger;
-
     public string KindName { get; } = kindName;
 
     public ContributionDeliveryShape Shape => ContributionDeliveryShape.PerPlugin;
@@ -64,9 +59,9 @@ internal sealed class SkillsContributionDelivery(
     {
         // The slot table owns no lock: every method — this read included — runs under the
         // host manager's gate, matching the reconcile and commit paths.
-        lock (_host.Gate)
+        lock (host.Gate)
         {
-            return _table.HoldsFace(pluginId);
+            return table.HoldsFace(pluginId);
         }
     }
 
@@ -86,7 +81,7 @@ internal sealed class SkillsContributionDelivery(
         // elsewhere: CaptureSkillPassInputLock takes the gate itself, and the invoke below
         // must await without holding it.
         // ReSharper disable once InconsistentlySynchronizedField
-        var input = _host.CaptureSkillPassInputLock(pluginId, KindName, ExtensionPointName);
+        var input = host.CaptureSkillPassInputLock(pluginId, KindName, ExtensionPointName);
         if (input.Descriptor is null)
         {
             RemoveContribution(pluginId);
@@ -127,7 +122,7 @@ internal sealed class SkillsContributionDelivery(
             // ReSharper disable once InconsistentlySynchronizedField
             foreach (var exportName in input.GeneratorExports)
             {
-                var outcome = await _host.InvokeExtensionPointAsync(
+                var outcome = await host.InvokeExtensionPointAsync(
                     pluginId,
                     exportName,
                     ExtensionPointName,
@@ -136,7 +131,7 @@ internal sealed class SkillsContributionDelivery(
                 if (outcome.IsError)
                 {
                     invokeFailed = true;
-                    _logger.LogWarning(
+                    logger.LogWarning(
                         "Plugin '{PluginId}' skill generator '{Export}' failed ({Code}): {Message}; keeping its last good contribution.",
                         pluginId,
                         exportName,
@@ -148,7 +143,7 @@ internal sealed class SkillsContributionDelivery(
                 if (ParseGeneratedSkills(outcome.Value) is not { Count: > 0 } parsed)
                 {
                     invokeFailed = true;
-                    _logger.LogWarning(
+                    logger.LogWarning(
                         "Plugin '{PluginId}' skill generator '{Export}' returned no usable descriptors; keeping its last good contribution.",
                         pluginId,
                         exportName);
@@ -160,14 +155,14 @@ internal sealed class SkillsContributionDelivery(
                 // every export's part, so sibling exports never replace each other.
                 // Exports that vanished keep their sticky part until the plugin's
                 // slot itself is removed.
-                lock (_host.Gate)
+                lock (host.Gate)
                 {
                     // The token recheck keeps a straggler pass from writing a dead
                     // generation's sticky part into a cleared slot bag: the stop path
                     // cancels the lifetime before it clears, so a pass that already
                     // received its invokes must not commit them afterwards.
                     if (input.InvokeToken.IsCancellationRequested) return;
-                    _table.SetGenerated(
+                    table.SetGenerated(
                         pluginId,
                         new SlotSourceKey(pluginId, exportName, ExtensionPointName),
                         Wrap(parsed));
@@ -179,16 +174,16 @@ internal sealed class SkillsContributionDelivery(
             // The generation token check declines a commit racing the stop path —
             // the stop cancels the lifetime BEFORE it clears every contribution,
             // so a straggler pass cannot resurrect a cleared slot.
-            lock (_host.Gate)
+            lock (host.Gate)
             {
-                if (input.InvokeToken.IsCancellationRequested || _host.IsApprovalBlockedLock(pluginId)) return;
-                _engine.SetRetryPending(KindName, pluginId, invokeFailed);
-                _table.SetDeclared(pluginId, Wrap(contribution));
+                if (input.InvokeToken.IsCancellationRequested || host.IsApprovalBlockedLock(pluginId)) return;
+                engine.SetRetryPending(KindName, pluginId, invokeFailed);
+                table.SetDeclared(pluginId, Wrap(contribution));
                 skillCatalog.UpdatePluginSkillContribution(
                     pluginId,
-                    Unwrap(_table.Compose(pluginId)),
+                    Unwrap(table.Compose(pluginId)),
                     input.Descriptor.Scope == PluginScope.Workspace ? input.Descriptor.WorkspaceRoot : null);
-                _table.MarkSlotHeld(pluginId);
+                table.MarkSlotHeld(pluginId);
             }
         }
         catch (OperationCanceledException)
@@ -199,7 +194,7 @@ internal sealed class SkillsContributionDelivery(
         {
             // One plugin's poison degrades only that plugin: its sticky parts stay
             // as the contribution, and other plugins' passes are unaffected.
-            _logger.LogWarning(
+            logger.LogWarning(
                 exception,
                 "Reconciling plugin '{PluginId}' skill contributions failed; its last contributions stay active.",
                 pluginId);
@@ -212,12 +207,12 @@ internal sealed class SkillsContributionDelivery(
     public void RemoveContribution(string pluginId)
     {
         if (skillCatalog is null) return;
-        lock (_host.Gate)
+        lock (host.Gate)
         {
-            if (!_table.Remove(pluginId)) return;
+            if (!table.Remove(pluginId)) return;
             // The slot is gone (blocked or removed): no retry can succeed anymore.
-            _engine.SetRetryPending(KindName, pluginId, pending: false);
-            skillCatalog.RemovePluginSkillContribution(pluginId, _host.OverlayWorkspaceRoot);
+            engine.SetRetryPending(KindName, pluginId, pending: false);
+            skillCatalog.RemovePluginSkillContribution(pluginId, host.OverlayWorkspaceRoot);
         }
     }
 
@@ -230,14 +225,14 @@ internal sealed class SkillsContributionDelivery(
     {
         if (skillCatalog is null) return null;
 
-        lock (_host.Gate)
+        lock (host.Gate)
         {
-            _table.SetPublished(pluginId, Wrap(published));
+            table.SetPublished(pluginId, Wrap(published));
             skillCatalog.UpdatePluginSkillContribution(
                 pluginId,
-                Unwrap(_table.Compose(pluginId)),
-                _host.OverlayWorkspaceRoot);
-            _table.MarkSlotHeld(pluginId);
+                Unwrap(table.Compose(pluginId)),
+                host.OverlayWorkspaceRoot);
+            table.MarkSlotHeld(pluginId);
         }
 
         return published.Count(static skill => skill.Diagnostic is null);
@@ -247,9 +242,9 @@ internal sealed class SkillsContributionDelivery(
     /// that held one, so the caller can detach them from the catalog under the gate.</summary>
     public IReadOnlyList<string> ClearAll()
     {
-        lock (_host.Gate)
+        lock (host.Gate)
         {
-            return _table.ClearAll();
+            return table.ClearAll();
         }
     }
 

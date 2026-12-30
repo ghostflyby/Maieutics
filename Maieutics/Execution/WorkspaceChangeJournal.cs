@@ -50,7 +50,7 @@ internal sealed class WorkspaceChangeJournal(WorkspaceCheckpointStore? checkpoin
             _entries.AddLast(change);
             _bytes += change.RetainedBytes;
             while ((_bytes > MaximumBytes || _entries.Count > MaximumEntries) &&
-                   _entries.Count > 1 && _entries.First is { } oldest)
+                   _entries is { Count: > 1, First: { } oldest })
             {
                 _bytes -= oldest.Value.RetainedBytes;
                 _entries.RemoveFirst();

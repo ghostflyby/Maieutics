@@ -730,5 +730,5 @@ internal sealed class FrontendManagement(
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid session id.");
 
     private static FrontendFileChange ToFile(WorkspaceChange file) => new(file.Id.ToString("N"), file.RunId.ToString(),
-        file.Path, file.BeforeRevision, file.AfterRevision, file.CanRevert && !file.Reverted, file.Reverted);
+        file.Path, file.BeforeRevision, file.AfterRevision, file is { CanRevert: true, Reverted: false }, file.Reverted);
 }

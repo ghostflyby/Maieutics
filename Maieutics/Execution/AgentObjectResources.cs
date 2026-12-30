@@ -18,7 +18,7 @@ internal sealed class AgentObjectResourceProvider(IAgentObjectStore store) : IRe
 
     public ResourceProviderClass Class => ResourceProviderClass.BuiltIn;
 
-    public IReadOnlyList<ResourceClaim> Claims => [new ResourceClaim("objects")];
+    public IReadOnlyList<ResourceClaim> Claims => [new("objects")];
 
     public ValueTask<ResourceReadResult> ReadAsync(
         string uri,

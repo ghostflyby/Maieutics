@@ -529,7 +529,7 @@ internal static class CompatibilityPluginAdapters
                         }
 
                         var timeoutMs = hookEvent == "Stop" ? 10_000 : 5_000;
-                        if (handler.Timeout is { } seconds && seconds > 0)
+                        if (handler.Timeout is { } seconds and > 0)
                             timeoutMs = Math.Clamp(seconds * 1000, 1, 60_000);
 
                         var hookName = $"{hookEvent}:{groupIndex}:{handlerIndex}";

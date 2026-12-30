@@ -192,8 +192,7 @@ internal sealed class FrontendPluginActionDispatcher(
                             owner, runId, callId, callId.ToString(), function.Name,
                             arguments.Clone(), transformStatus, envelope.Clone()),
                         cancellationToken).ConfigureAwait(false) ?? AgentToolPostInvokeTransformDecision.Keep;
-                    if (decision.Action == AgentToolPostInvokeTransformAction.Replace &&
-                        decision.Result is { } replacement &&
+                    if (decision is { Action: AgentToolPostInvokeTransformAction.Replace, Result: { } replacement } &&
                         AgentToolPostInvokeValidation.IsValidReplacement(envelope, replacement, out _))
                         envelope = replacement.Clone();
                 }

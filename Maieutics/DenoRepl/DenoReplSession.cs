@@ -21,13 +21,8 @@ internal sealed class DenoReplSession(
         new(StringComparer.Ordinal);
 
     private readonly SemaphoreSlim _executionGate = new(1, 1);
-    private readonly IDenoReplSessionFactory _factory = factory;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ILogger<DenoReplSession> _logger = logger;
-    private readonly DenoReplOptions _options = options;
-    private readonly IDenoReplPresentationRouter _presentationRouter = presentationRouter;
-    private readonly IReplDisplayObjectStore? _displayObjectStore = displayObjectStore;
 
     /// <summary>Session-lifetime display rate limiter, shared by every execution so the sliding
     /// budget accumulates across turns (aligned with jupyter_server's global iopub rate limit).
@@ -108,7 +103,7 @@ internal sealed class DenoReplSession(
             SetState(DenoReplSessionState.Starting);
             try
             {
-                var started = await _factory.StartAsync(
+                var started = await factory.StartAsync(
                     WorkingDirectory,
                     SessionId,
                     OwnerSessionId,
@@ -126,7 +121,7 @@ internal sealed class DenoReplSession(
             catch (Exception exception)
             {
                 SetState(DenoReplSessionState.Faulted);
-                _logger.LogWarning(exception, "Could not start Deno REPL session {SessionId}.", SessionId);
+                logger.LogWarning(exception, "Could not start Deno REPL session {SessionId}.", SessionId);
                 throw new AgentToolException(
                     "repl_start_failed",
                     $"Deno REPL session '{SessionId}' could not be started: {GetSafeMessage(exception)}");
@@ -152,12 +147,12 @@ internal sealed class DenoReplSession(
             if (GetState() == DenoReplSessionState.Faulted) throw CreateFaultedException();
             var activeRuntime = _runtime ?? throw CreateFaultedException();
             SetState(DenoReplSessionState.Busy);
-            var sink = await _presentationRouter.WaitForCallAsync(
+            var sink = await presentationRouter.WaitForCallAsync(
                 OwnerSessionId,
                 callId,
                 cancellationToken).ConfigureAwait(false);
             var execution = await activeRuntime.Connection.ExecuteAsync(code, cancellationToken).ConfigureAwait(false);
-            using var timeout = new CancellationTokenSource(_options.ExecutionTimeout);
+            using var timeout = new CancellationTokenSource(options.ExecutionTimeout);
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 _lifetime.Token,
@@ -166,13 +161,13 @@ internal sealed class DenoReplSession(
             var collector = new DenoReplExecutionCollector(
                 SessionId,
                 GetGeneration(),
-                _options,
+                options,
                 sink,
                 _displayIds,
                 execution.ExecutionId,
                 _rateLimiter,
-                _displayObjectStore,
-                logger: _logger);
+                displayObjectStore,
+                logger: logger);
             var completion = collector.ConsumeAsync(activeRuntime.Connection, execution, outputEvents, wait.Token);
             try
             {
@@ -201,7 +196,7 @@ internal sealed class DenoReplSession(
             catch (Exception exception)
             {
                 MarkFaulted();
-                _logger.LogWarning(exception, "Deno execution failed for session {SessionId}.", SessionId);
+                logger.LogWarning(exception, "Deno execution failed for session {SessionId}.", SessionId);
                 throw new AgentToolException(
                     "repl_faulted",
                     $"Deno REPL session '{SessionId}' failed during execution: {GetSafeMessage(exception)}");
@@ -238,7 +233,7 @@ internal sealed class DenoReplSession(
                     _displayIds.Clear();
                     _generation = checked(_generation + 1);
                 }
-                var started = await _factory.StartAsync(
+                var started = await factory.StartAsync(
                     WorkingDirectory,
                     SessionId,
                     OwnerSessionId,
@@ -257,7 +252,7 @@ internal sealed class DenoReplSession(
             catch (Exception exception)
             {
                 MarkFaulted();
-                _logger.LogWarning(exception, "Could not restart Deno REPL session {SessionId}.", SessionId);
+                logger.LogWarning(exception, "Could not restart Deno REPL session {SessionId}.", SessionId);
                 throw new AgentToolException(
                     "repl_restart_failed",
                     $"Deno REPL session '{SessionId}' could not be restarted: {GetSafeMessage(exception)}");
@@ -333,7 +328,7 @@ internal sealed class DenoReplSession(
         {
             var cancellation = activeRuntime.Connection.CancelAsync(execution.ExecutionId, CancellationToken.None);
             await Task.WhenAll(cancellation, completion)
-                .WaitAsync(_options.InterruptGracePeriod, CancellationToken.None)
+                .WaitAsync(options.InterruptGracePeriod, CancellationToken.None)
                 .ConfigureAwait(false);
             return false;
         }
@@ -344,7 +339,7 @@ internal sealed class DenoReplSession(
         }
         catch (Exception exception)
         {
-            _logger.LogDebug(exception, "Deno REPL session {SessionId} did not drain after cancellation.", SessionId);
+            logger.LogDebug(exception, "Deno REPL session {SessionId} did not drain after cancellation.", SessionId);
             await activeRuntime.TerminateAsync().ConfigureAwait(false);
             return true;
         }
@@ -364,7 +359,7 @@ internal sealed class DenoReplSession(
             if (!cancellationToken.IsCancellationRequested)
             {
                 MarkFaulted();
-                _logger.LogWarning(
+                logger.LogWarning(
                     "Deno REPL session {SessionId} process exited unexpectedly with code {ExitCode}.",
                     SessionId,
                     value.ExitCode);
@@ -378,7 +373,7 @@ internal sealed class DenoReplSession(
             if (!cancellationToken.IsCancellationRequested)
             {
                 MarkFaulted();
-                _logger.LogWarning(exception, "Deno REPL session {SessionId} channel failed.", SessionId);
+                logger.LogWarning(exception, "Deno REPL session {SessionId} channel failed.", SessionId);
             }
         }
     }

@@ -400,7 +400,7 @@ internal sealed partial class PluginHostManager
                     SystemPromptContributionKind.CollectionWaitBudget).ConfigureAwait(false) is not { } outcome)
                 return null;
 
-            if (!outcome.IsError && outcome.Value is not null) return outcome;
+            if (outcome is { IsError: false, Value: not null }) return outcome;
             if (!outcome.IsError)
             {
                 _logger.LogWarning("Plugin '{PluginId}' SystemPrompt hook returned no instruction array.", registration.PluginId);

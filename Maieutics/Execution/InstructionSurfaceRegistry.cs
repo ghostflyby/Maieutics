@@ -10,7 +10,6 @@ namespace Maieutics.Execution;
 /// patterns. Core rules are evaluated first and can never be removed by a plugin.</summary>
 internal sealed class InstructionSurfaceRegistry(Func<string?, IReadOnlyList<string>>? declaredPatterns)
 {
-    private readonly Func<string?, IReadOnlyList<string>>? _declaredPatterns = declaredPatterns;
     private readonly ConcurrentDictionary<string, Regex> _matchers = new(StringComparer.Ordinal);
     private const int MaximumCachedMatchers = 256;
 
@@ -31,8 +30,8 @@ internal sealed class InstructionSurfaceRegistry(Func<string?, IReadOnlyList<str
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
         var normalized = Normalize(relativePath);
         if (IsCoreInstructionSurface(normalized)) return true;
-        if (_declaredPatterns is null) return false;
-        foreach (var pattern in _declaredPatterns(workspaceRoot))
+        if (declaredPatterns is null) return false;
+        foreach (var pattern in declaredPatterns(workspaceRoot))
         {
             if (pattern.Length == 0) continue;
             if (_matchers.Count >= MaximumCachedMatchers) _matchers.Clear();

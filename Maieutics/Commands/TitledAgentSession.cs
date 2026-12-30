@@ -44,7 +44,6 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
 
     private sealed class Run(IAgentRun inner) : IAgentRun
     {
-        private readonly IAgentRun _inner = inner;
         private Task<AgentRunResult>? _completion;
         internal static Run Start(TitledAgentSession owner, IAgentRun inner, MaieuticsAgentSessionManager sessions,
             SessionTitleState captured, IAgentRunProfileLease? namingLease)
@@ -53,13 +52,13 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
             run._completion = run.FinishAsync(owner, sessions, captured, namingLease);
             return run;
         }
-        public AgentRunId Id => _inner.Id;
-        public AgentSessionId SessionId => _inner.SessionId;
-        public IAsyncEnumerable<AgentEvent> Events => _inner.Events;
+        public AgentRunId Id => inner.Id;
+        public AgentSessionId SessionId => inner.SessionId;
+        public IAsyncEnumerable<AgentEvent> Events => inner.Events;
         public Task<AgentRunResult> Completion => _completion ?? throw new InvalidOperationException("The product run has not started.");
         public async Task CancelAsync(CancellationToken cancellationToken = default)
         {
-            await _inner.CancelAsync(cancellationToken).ConfigureAwait(false);
+            await inner.CancelAsync(cancellationToken).ConfigureAwait(false);
             try { await Completion.WaitAsync(cancellationToken).ConfigureAwait(false); }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -71,7 +70,7 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
         {
             try
             {
-                var result = await _inner.Completion.ConfigureAwait(false);
+                var result = await inner.Completion.ConfigureAwait(false);
                 if (sessions.Titles.Committed(owner, Id, captured, namingLease)) namingLease = null;
                 return result;
             }
@@ -84,7 +83,7 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
         }
         public async ValueTask DisposeAsync()
         {
-            try { await _inner.DisposeAsync().ConfigureAwait(false); }
+            try { await inner.DisposeAsync().ConfigureAwait(false); }
             finally { try { await Completion.ConfigureAwait(false); } catch (Exception) { /* Completion owns the terminal cause. */ } }
         }
     }

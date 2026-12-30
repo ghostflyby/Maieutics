@@ -1102,8 +1102,8 @@ public sealed class MultiWorkspaceTests
             [discoveredWorkspacePlugin, zUserPlugin],
             new HashSet<string>());
         Assert.Empty(mergeResult.ExcludedPluginIds);
-        Assert.Contains(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@ws/lib@1");
-        Assert.DoesNotContain(mergeResult.Imports, pair => pair.Key == "@shared/lib" && pair.Value == "jsr:@user/lib@1");
+        Assert.Contains(mergeResult.Imports, pair => pair is { Key: "@shared/lib", Value: "jsr:@ws/lib@1" });
+        Assert.DoesNotContain(mergeResult.Imports, pair => pair is { Key: "@shared/lib", Value: "jsr:@user/lib@1" });
     }
 
     [Fact(Timeout = 60_000)]
@@ -2079,7 +2079,7 @@ public sealed class MultiWorkspaceTests
         Assert.Same(rematerialized, pluginHosts.TryGetActiveOverlay(workspace.RootPath));
         Assert.Contains(
             pluginHosts.ForWorkspace(workspace.RootPath).ListPluginApprovals(),
-            static p => p.PluginId == "plugins" && p.Scope == PluginScope.Workspace);
+            static p => p is { PluginId: "plugins", Scope: PluginScope.Workspace });
 
         var materialized = await pluginHosts.EnsureWorkspaceHostReadyAsync(wsDep.RootPath, token);
         Assert.NotSame(pluginHosts, materialized);

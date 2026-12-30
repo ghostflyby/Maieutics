@@ -1628,8 +1628,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         // and must degrade visibly, not silently.
         PluginHostConfigPlugin? replacement = null;
         var shipOwnerReload = true;
-        var effectiveVariables = owner.Scope == PluginScope.Workspace &&
-                                 owner.WorkspaceRoot is { Length: > 0 } ownerWorkspaceRoot
+        var effectiveVariables = owner is { Scope: PluginScope.Workspace, WorkspaceRoot: { Length: > 0 } ownerWorkspaceRoot }
             ? _manifestVariables?.WithWorkspace(ownerWorkspaceRoot)
             : _manifestVariables;
         if (CompatibilityPluginAdapters.TryLoad(
@@ -3028,12 +3027,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         return new EffectivePolicy(
             new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [PermissionKind.Run] = new PermissionKindRules
+                [PermissionKind.Run] = new()
                 {
                     AllowAll = run.AllowAll,
                     Allow = ResolvePluginRunGrantValues(descriptor.RootDirectory, run.Values)
                 },
-                [PermissionKind.Env] = new PermissionKindRules
+                [PermissionKind.Env] = new()
                 {
                     AllowAll = env.AllowAll,
                     Allow = env.Values

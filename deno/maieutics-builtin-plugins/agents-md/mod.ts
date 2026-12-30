@@ -121,7 +121,7 @@ export const instructions: SystemPrompt = defineExtensionPoint("SystemPrompt", a
 
 function normalizeInstructionUri(uri: string | undefined): string {
   const trimmed = (uri ?? "").trim();
-  if (trimmed.length === 0) return "workspace://local/AGENTS.md";
+  if (trimmed.length === 0) return "workspace://local";
   if (trimmed.toLowerCase().startsWith("workspace://")) return trimmed;
   const segments = trimmed.replace(/^\/+|\/+$/g, "").split("/").filter((segment) =>
     segment.length > 0
@@ -151,6 +151,11 @@ function capabilityErrorCode(error: unknown): string | undefined {
 
 function capabilityErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isInvalidPathError(code: string | undefined): boolean {
+  return code === "workspace_invalid_uri" || code === "workspace_path_denied" ||
+    code === "workspace_symbolic_link_not_allowed";
 }
 
 function isAbsentFileError(code: string | undefined): boolean {
@@ -189,7 +194,10 @@ export const readInstructions: Tool = defineTool({
       if (code === "workspace_read_forbidden") {
         throw new ToolError(code, capabilityErrorMessage(error));
       }
-      throw new ToolError("instructions_path_invalid", capabilityErrorMessage(error));
+      if (isInvalidPathError(code)) {
+        throw new ToolError("instructions_path_invalid", capabilityErrorMessage(error));
+      }
+      throw new ToolError("instructions_read_failed", capabilityErrorMessage(error));
     }
     if (!stat.exists) {
       throw new ToolError(

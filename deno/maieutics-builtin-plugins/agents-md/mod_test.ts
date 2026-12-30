@@ -120,6 +120,29 @@ Deno.test("agents-md bounds sections, reads ancestors, and reports missing targe
     const missing = await call({ uri: "workspace://local/missing" }, "call-2");
     assertEquals(missing.outcome, "error");
     assertEquals((missing as { code: string }).code, "instructions_path_not_found");
+
+    const rootPresent = await call({}, "call-3");
+    assertEquals(rootPresent.outcome, "ok");
+    assertEquals(
+      (rootPresent as { value: { uri: string; files: { uri: string }[] } }).value.uri,
+      "workspace://local/",
+    );
+    assertEquals(
+      (rootPresent as { value: { files: { uri: string }[] } }).value.files.map((f) => f.uri),
+      ["workspace://local/AGENTS.md"],
+    );
+
+    files.delete("workspace://local/AGENTS.md");
+    const rootWithoutAgents = await call({}, "call-4");
+    assertEquals(rootWithoutAgents.outcome, "ok");
+    assertEquals(
+      (rootWithoutAgents as { value: { uri: string; files: unknown[] } }).value.uri,
+      "workspace://local/",
+    );
+    assertEquals(
+      (rootWithoutAgents as { value: { files: unknown[] } }).value.files,
+      [],
+    );
   } finally {
     if (original) Object.defineProperty(globalThis, "self", original);
     else Reflect.deleteProperty(globalThis, "self");

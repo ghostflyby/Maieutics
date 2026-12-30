@@ -11,8 +11,8 @@ maieutics:
 
 Choose the smallest extension point that fits the task. Use the public
 `@maieutics/plugin-sdk` entry point. See [Plugin API reference](plugin-api.md)
-for the complete manifest schema, capability catalog, and extension-point
-reference. A plugin package declares worker modules
+(`skill://maieutics-plugin-api`) for the complete manifest schema, capability
+catalog, and extension-point reference. A plugin package declares worker modules
 and contributions in `maieutics.json`. For example, a workspace-aware system
 instruction can use this declaration.
 

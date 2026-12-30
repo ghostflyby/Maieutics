@@ -170,6 +170,7 @@ internal sealed partial class ReplControlHost : IDisposable
             {
             }
         });
+        application.MapGet("/v1/tools", HandleToolListAsync);
         application.MapPost("/v1/tool.invoke", HandleToolInvokeAsync);
         if (_resources is not null) application.MapGet("/v1/resource", HandleResourceGetAsync);
         if (_orchestration is not null)
@@ -190,6 +191,7 @@ internal sealed partial class ReplControlHost : IDisposable
     {
         return path.StartsWithSegments("/health") ||
                path.StartsWithSegments("/ws") ||
+               path.StartsWithSegments("/v1/tools") ||
                path.StartsWithSegments("/v1/tool.invoke") ||
                path.StartsWithSegments("/v1/resource") ||
                path.StartsWithSegments("/v1/model/subagents") ||
@@ -722,6 +724,17 @@ internal sealed partial class ReplControlHost : IDisposable
     private static JsonElement Payload<T>(T value)
     {
         return JsonSerializer.SerializeToElement(value, JsonTypeInfoFor<T>());
+    }
+
+    private async Task HandleToolListAsync(HttpContext context)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new ScriptToolListPayload(_toolExecutor.ListTools()),
+            ReplControlJsonContext.Default.ScriptToolListPayload);
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        context.Response.ContentType = "application/json";
+        context.Response.ContentLength = bytes.Length;
+        await context.Response.Body.WriteAsync(bytes, context.RequestAborted).ConfigureAwait(false);
     }
 
     private async Task HandleToolInvokeAsync(HttpContext context)

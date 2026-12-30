@@ -704,7 +704,7 @@ internal sealed class PluginToolAIFunction(
         var callId = context.CallId.Value.ToString("D");
         var request = PluginToolProtocol.CreateCallRequest(
             callId,
-            context.SessionId.Value.ToString("D"),
+            context.SessionId.ToString(),
             ToolJson.CreateArguments(arguments.ToDictionary(static pair => pair.Key, static pair => pair.Value)));
 
         ExtensionCallOutcome outcome;

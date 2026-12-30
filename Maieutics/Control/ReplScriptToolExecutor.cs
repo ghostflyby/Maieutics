@@ -70,6 +70,14 @@ internal sealed class ReplScriptToolExecutor : IPluginToolExecutor
 
     internal bool TryCancel(string correlationId) => _operations.TryCancel(correlationId);
 
+    internal IReadOnlyList<ScriptToolSchemaPayload> ListTools() =>
+        _scriptTools
+            .Select(static function => new ScriptToolSchemaPayload(
+                function.Name,
+                function.Description,
+                function.JsonSchema.Clone()))
+            .ToArray();
+
     /// <summary>Nested capability callbacks skip hooks to prevent recursion.</summary>
     public Task<JsonElement> InvokeCapabilityToolAsync(
         string tool,

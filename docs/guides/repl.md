@@ -27,15 +27,21 @@ console.log((await response.text()).slice(0, 800))
 ```
 
 For a registered resource scheme, `fetch(uri)` reads through the resource bridge.
-HTTP requests follow network policy. Use `api.tools.invoke(name, args)` for a
-script-callable tool and `api.tools.start(name, args)` to observe progress.
-Check the available tool schema before supplying arguments.
+HTTP requests follow network policy. Use `await api.tools.list()` to inspect
+script-callable tool names and JSON input schemas, `api.tools.invoke(name, args)`
+to call a tool, and `api.tools.start(name, args)` to observe progress.
+
+The REPL starts with `Deno.cwd()` set to the workspace root. Direct Deno
+filesystem operations follow the workspace and mounted-project permission grants
+rather than the terminal's `/tmp` write grant; use `api.terminal.run` when a
+command needs `/tmp`.
 
 ## Tasks and processes
 
-Use `api.model.spawnSubagent(options)` only for authorized delegation. Track an
-existing task with `api.tasks.get(uri)`. A task reference is awaitable and exposes
-an abort controller.
+Use `api.model.spawnSubagent(options)` only for authorized delegation. Discover
+active `task://` URIs via `api.resources.list()` and track an existing task with
+`api.tasks.get(uri)`. A task reference is awaitable and exposes an abort
+controller.
 
 Use `api.terminal.run({ executable, args, timeoutSeconds })` for a one-shot
 command. The wrapper maps `args` and `timeoutSeconds` to the direct tool's

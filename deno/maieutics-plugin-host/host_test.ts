@@ -1399,6 +1399,71 @@ Deno.test("host.repl.derive with report:false stays silent on the bus", async ()
   }
 });
 
+Deno.test("host.repl.derive sets child workingDirectory and rejects empty workingDirectory", async () => {
+  const reports: HostReplReport[] = [];
+  const reporter: ReplReporter = (report) => reports.push(report);
+  const repls = makeReplManager(reporter);
+  const dir = await Deno.makeTempDir();
+  const realDir = await Deno.realPath(dir);
+  const probeUrl = new URL(
+    `file://${dir.replaceAll("\\", "/")}/cwd_probe.ts`,
+  ).href;
+  const actorUrl = new URL(
+    "../maieutics-plugin-sdk/actor-runtime/worker_runtime.ts",
+    import.meta.url,
+  ).href;
+  await Deno.writeTextFile(
+    `${dir}/deno.json`,
+    JSON.stringify({ imports: { "@maieutics/plugin-sdk/actor": "./nonexistent.ts" } }),
+  );
+  await Deno.writeTextFile(
+    `${dir}/cwd_probe.ts`,
+    `import { serveProcess } from ${JSON.stringify(actorUrl)};\n` +
+      `export const rpc = {\n` +
+      `  pregestBrokerPath: () => Promise.resolve(""),\n` +
+      `  initialize: () => Promise.resolve({ sessionId: Deno.env.get("MAIEUTICS_REPL_SESSION") ?? "", generation: 0 }),\n` +
+      `  startRepl: () => Promise.resolve(),\n` +
+      `  status: () => Promise.resolve({ started: true, ready: true }),\n` +
+      `  execute: () => Promise.resolve({ ok: true, data: Deno.cwd() }),\n` +
+      `  disposeRepl: () => Promise.resolve(),\n` +
+      `};\n` +
+      `serveProcess(rpc);\n`,
+  );
+  const replConfigPath = new URL("../maieutics-deno-repl/deno.json", import.meta.url);
+  try {
+    await repls.derive(deriveEnvelope({
+      sessionId: "repl-bad-cwd",
+      generation: 0,
+      entryUrl: probeUrl,
+      env: {},
+      workingDirectory: "",
+    }));
+    assertEquals(
+      reports.filter((r) => r.type === "host.repl.deriveFailed").map((r) => r.payload.message),
+      ["host.repl.derive workingDirectory must be a non-empty string."],
+    );
+
+    const handle = await repls.derive(deriveEnvelope({
+      sessionId: "repl-cwd-ok",
+      generation: 0,
+      entryUrl: probeUrl,
+      env: { MAIEUTICS_REPL_SESSION: "repl-cwd-ok", MAIEUTICS_REPL_GENERATION: "0" },
+      permissions: { read: true, env: true },
+      workingDirectory: dir,
+      configFile: decodeURIComponent(
+        Deno.build.os === "windows" ? replConfigPath.pathname.slice(1) : replConfigPath.pathname,
+      ),
+    }));
+    assert(handle !== undefined, "derive with workingDirectory must succeed");
+    const result = await handle.actor.execute("");
+    assertEquals(result.ok, true);
+    assertEquals(await Deno.realPath(String(result.data)), realDir);
+  } finally {
+    await repls.disposeAll();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 /**
  * A minimal real permission broker: the .NET DenoPermissionBroker shape
  * (JSON-lines over a unix socket). The host's env-forwarding test must point

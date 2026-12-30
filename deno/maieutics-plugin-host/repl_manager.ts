@@ -118,6 +118,12 @@ export interface ReplDeriveRequest {
   permissions?: HostReplPermissions;
   /** Whether the host reports spawned/exited/deriveFailed (default true). */
   report?: boolean;
+  /** Initial working directory for the derived REPL child (workspace root). */
+  workingDirectory?: string;
+  /** Optional Deno config file path (--config=...) for the REPL child. */
+  configFile?: string;
+  /** Optional Deno lockfile path (--lock=...) for the REPL child. */
+  lockFile?: string;
 }
 
 /**
@@ -210,6 +216,24 @@ function parseDeriveRequest(payload: unknown): ReplDeriveRequest {
   if (value.report !== undefined && typeof value.report !== "boolean") {
     throw new Error("host.repl.derive report must be a boolean.");
   }
+  if (
+    value.workingDirectory !== undefined &&
+    (typeof value.workingDirectory !== "string" || value.workingDirectory.length === 0)
+  ) {
+    throw new Error("host.repl.derive workingDirectory must be a non-empty string.");
+  }
+  if (
+    value.configFile !== undefined &&
+    (typeof value.configFile !== "string" || value.configFile.length === 0)
+  ) {
+    throw new Error("host.repl.derive configFile must be a non-empty string.");
+  }
+  if (
+    value.lockFile !== undefined &&
+    (typeof value.lockFile !== "string" || value.lockFile.length === 0)
+  ) {
+    throw new Error("host.repl.derive lockFile must be a non-empty string.");
+  }
   return {
     sessionId,
     generation,
@@ -217,6 +241,9 @@ function parseDeriveRequest(payload: unknown): ReplDeriveRequest {
     env,
     permissions: value.permissions === undefined ? undefined : parsePermissions(value.permissions),
     report: value.report,
+    workingDirectory: value.workingDirectory,
+    configFile: value.configFile,
+    lockFile: value.lockFile,
   };
 }
 
@@ -363,12 +390,21 @@ export class ReplManager {
       { sessionId, generation },
       Deno.env.get(BROKER_ENV),
     );
+    const cwd = request.workingDirectory ??
+      (typeof env.MAIEUTICS_WORKSPACE_ROOT === "string" && env.MAIEUTICS_WORKSPACE_ROOT.length > 0
+        ? env.MAIEUTICS_WORKSPACE_ROOT
+        : undefined);
+    const denoArgs: string[] = [];
+    if (request.configFile !== undefined) denoArgs.push(`--config=${request.configFile}`);
+    if (request.lockFile !== undefined) denoArgs.push(`--lock=${request.lockFile}`);
     let actor: SpawnedProcess<HostReplRpc>;
     try {
       actor = await spawnProcess<HostReplRpc>(
         resolveReplEntry(entryUrl),
         {
           env,
+          ...(cwd === undefined ? {} : { cwd }),
+          ...(denoArgs.length === 0 ? {} : { denoArgs }),
           permissions,
           onDeath: (reason: unknown) => this.#handleDeath(sessionId, generation, reason),
         },

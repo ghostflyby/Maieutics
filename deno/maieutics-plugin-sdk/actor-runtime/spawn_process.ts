@@ -47,6 +47,8 @@ export interface SpawnProcessOptions<
    * callers that need inheritance merge the parent environment themselves.
    */
   env?: Record<string, string | undefined>;
+  /** Initial working directory of the child process. Defaults to inheriting the parent's cwd. */
+  cwd?: string;
 }
 
 /**
@@ -83,7 +85,7 @@ export async function spawnProcess<
 
 async function startProcess(
   entrypoint: string,
-  options: Pick<SpawnProcessOptions, "permissions" | "denoArgs" | "env">,
+  options: Pick<SpawnProcessOptions, "permissions" | "denoArgs" | "env" | "cwd">,
 ) {
   const { spawn: cpSpawn } = await import("node:child_process");
   const args = ["run", ...permissionArgs(options.permissions), entrypoint];
@@ -92,6 +94,7 @@ async function startProcess(
     stdio: ["ipc", "pipe", "pipe"],
     serialization: "advanced",
     ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
   } as never);
   const pid = child.pid;
   if (pid === undefined) {

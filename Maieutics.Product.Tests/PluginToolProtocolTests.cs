@@ -559,6 +559,48 @@ public sealed class PluginToolProtocolTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task TheToolBridgePassesCanonicalSessionIdentifierToPluginWorkers()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string? observedSessionId = null;
+        using var document = JsonDocument.Parse("""{"type":"object"}""");
+        var definition = new PluginToolDefinition(
+            "plugin-1",
+            "./main",
+            "read_instructions",
+            "Read workspace instructions.",
+            document.RootElement.Clone(),
+            TimeSpan.FromSeconds(30),
+            PluginToolAnnotations.Default);
+        var function = new PluginToolAIFunction(
+            definition,
+            (_, _, _, request, _, _, _) =>
+            {
+                observedSessionId = request?.GetProperty("sessionId").GetString();
+                return Task.FromResult(ExtensionCallOutcome.Result(
+                    JsonSerializer.SerializeToElement(new { outcome = "ok", value = new { ok = true } })));
+            });
+        var sessionId = AgentSessionId.Create();
+        var arguments = new AIFunctionArguments
+        {
+            Context = new Dictionary<object, object?>
+            {
+                [typeof(AgentToolContext)] = new AgentToolContext(
+                    sessionId,
+                    AgentRunId.Create(),
+                    AgentToolCallId.Create(),
+                    static (_, _) => ValueTask.CompletedTask)
+            }
+        };
+
+        await function.InvokeAsync(arguments, token);
+
+        Assert.Equal(sessionId.ToString(), observedSessionId);
+        Assert.True(AgentSessionId.TryParse(observedSessionId, out var parsed));
+        Assert.Equal(sessionId, parsed);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task PluginApprovalScopeAllowsTheSameTargetAndAsksAgainForAnother()
     {
         var token = TestContext.Current.CancellationToken;

@@ -1,6 +1,10 @@
 ---
 title: Plugin API reference
 description: Complete manifest schema, capability catalog, extension points, tool definitions, and host configuration for Maieutics plugins.
+maieutics:
+  skill: maieutics-plugin-api
+  appliesTo:
+    capabilities: ["FunctionCalling"]
 ---
 
 # Plugin API reference

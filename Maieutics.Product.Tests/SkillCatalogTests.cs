@@ -504,16 +504,83 @@ public sealed class SkillResourceProviderTests : IAsyncDisposable
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task RejectsEveryUriShapeExceptTheVerbatimSkillForm()
+    public async Task RejectsEveryMalformedSkillUriShape()
     {
         await using var catalog = CreateCatalog();
         var provider = new SkillResourceProvider(catalog);
 
         foreach (var uri in new[]
-                     { "skill://Alpha", "skill://alpha/extra", "skill://alpha#frag", "not-a-uri", "skill://" })
+                     {
+                         "skill://Alpha",
+                         "skill://alpha/",
+                         "skill://alpha//extra",
+                         "skill://alpha/../secret",
+                         "skill://alpha/reference/%2e%2e/secret",
+                         "skill://alpha?q=1",
+                         "skill://alpha#frag",
+                         "not-a-uri",
+                         "skill://"
+                     })
         {
             var act = () => provider.ReadAsync(uri, new ResourceReadRequest(long.MaxValue), TestContext.Current.CancellationToken);
             Assert.Equal("resource_invalid_uri", (await Assert.ThrowsAnyAsync<ResourceException>(async () => { await act.Invoke(); })).Code);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ServesCompanionSubDocumentsConfinedToSkillDirectory()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var catalog = CreateCatalog();
+        var refDir = Directory.CreateDirectory(Path.Combine(_root, "alpha", "reference", "tools")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(_root, "alpha", "reference", "tools.md"), "# Tools index\n", token);
+        await File.WriteAllTextAsync(Path.Combine(refDir, "step.md"), "Step detail.\n", token);
+        var provider = new SkillResourceProvider(catalog);
+
+        var indexResult = await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token);
+        using (var reader = new StreamReader(indexResult.Content))
+        {
+            Assert.Contains("# Tools index", await reader.ReadToEndAsync(token));
+            Assert.Equal("text/markdown", indexResult.MimeType);
+        }
+
+        var nestedResult = await provider.ReadAsync("skill://alpha/reference/tools/step.md", new ResourceReadRequest(long.MaxValue), token);
+        using (var reader = new StreamReader(nestedResult.Content))
+        {
+            Assert.Contains("Step detail.", await reader.ReadToEndAsync(token));
+        }
+
+        var missing = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+            await provider.ReadAsync("skill://alpha/reference/missing.md", new ResourceReadRequest(long.MaxValue), token));
+        Assert.Equal("resource_not_found", missing.Code);
+
+        var directory = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+            await provider.ReadAsync("skill://alpha/reference", new ResourceReadRequest(long.MaxValue), token));
+        Assert.Equal("resource_not_found", directory.Code);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var outsideDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-sub-out-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(outsideDir);
+            try
+            {
+                var secret = Path.Combine(outsideDir, "secret.md");
+                await File.WriteAllTextAsync(secret, "outside", token);
+                File.CreateSymbolicLink(Path.Combine(_root, "alpha", "escape.md"), secret);
+                Directory.CreateSymbolicLink(Path.Combine(_root, "alpha", "escape-dir"), outsideDir);
+
+                var escapedFile = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                    await provider.ReadAsync("skill://alpha/escape.md", new ResourceReadRequest(long.MaxValue), token));
+                Assert.Equal("resource_not_found", escapedFile.Code);
+
+                var escapedDir = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                    await provider.ReadAsync("skill://alpha/escape-dir/secret.md", new ResourceReadRequest(long.MaxValue), token));
+                Assert.Equal("resource_not_found", escapedDir.Code);
+            }
+            finally
+            {
+                Directory.Delete(outsideDir, recursive: true);
+            }
         }
     }
 

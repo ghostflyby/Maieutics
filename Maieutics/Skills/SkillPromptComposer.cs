@@ -38,7 +38,7 @@ internal static class SkillPromptComposer
         output.AppendLine("## Skills");
         output.AppendLine();
         output.AppendLine(
-            "The following skills are available. Each is a named, reusable procedure; read its body with `read_text` on the `skill://` URI when a task matches.");
+            "The following skills are available. Each is a named, reusable procedure; read its body with `read_text` on `skill://{name}` (and companion files referenced inside it with `skill://{name}/{relative-path}`) when a task matches.");
         var composed = 0;
         var omitted = 0;
         foreach (var group in applicable.GroupBy(static skill => skill.Source).OrderBy(static group => group.Key))

@@ -198,6 +198,24 @@ internal static partial class WorkspaceFileIdentityReader
         }
     }
 
+    /// <summary>Expands Windows 8.3 short path components (for example <c>RUNNER~1</c>) to
+    /// their long names via <c>GetLongPathNameW</c> without following symlinks or junctions.
+    /// Returns null on non-Windows platforms or when the path does not exist.</summary>
+    internal static string? TryGetLongPath(string path)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path)) return null;
+        var buffer = new char[512];
+        while (true)
+        {
+            var length = GetLongPathName(path, buffer, (uint)buffer.Length);
+            if (length == 0) return null;
+            if (length < buffer.Length)
+                return Path.TrimEndingDirectorySeparator(new string(buffer, 0, (int)length));
+            if (length > 32_768) return null;
+            buffer = new char[length + 1];
+        }
+    }
+
     /// <summary>Reads the identity of an already-open Windows handle — the pin check for a
     /// managed hop opened through the registered target path. Null on failure, which skips
     /// the pin rather than failing the read.</summary>
@@ -495,4 +513,14 @@ internal static partial class WorkspaceFileIdentityReader
         [Out] char[] filePath,
         uint filePathLength,
         uint flags);
+
+    [LibraryImport(
+        "kernel32.dll",
+        EntryPoint = "GetLongPathNameW",
+        StringMarshalling = StringMarshalling.Utf16,
+        SetLastError = true)]
+    private static partial uint GetLongPathName(
+        string shortPath,
+        [Out] char[] longPath,
+        uint bufferLength);
 }

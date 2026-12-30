@@ -494,6 +494,31 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Equal(denied, argv[mask + 1]);
     }
 
+    [Fact]
+    public void TheBubblewrapRendererBindsSystemTempWritableWithoutDuplicateSyntheticDir()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("This checks Linux bubblewrap mount arguments.");
+        var resolvedTmp = PolicyProcessSandboxPolicy.ResolveRealPath("/tmp") ?? "/tmp";
+        var writableProfile = new PolicyProcessSandboxPolicy.SandboxProfile(
+            ["/tmp"], ["/tmp"], [], TrustedPaths: ["/tmp"], NetworkAllowed: false);
+
+        var argv = PolicyProcessSandboxPolicy.RenderBubblewrap("bwrap", writableProfile, "unused", []).ToList();
+
+        var bindIndex = argv.IndexOf("--bind");
+        Assert.True(bindIndex >= 0);
+        Assert.Equal(resolvedTmp, argv[bindIndex + 1]);
+        Assert.Equal(resolvedTmp, argv[bindIndex + 2]);
+        if (resolvedTmp == "/tmp")
+            Assert.DoesNotContain("--dir", argv);
+
+        var deniedProfile = new PolicyProcessSandboxPolicy.SandboxProfile(
+            ["/tmp"], ["/tmp"], ["/tmp"], TrustedPaths: ["/tmp"], NetworkAllowed: false);
+        var deniedArgv = PolicyProcessSandboxPolicy.RenderBubblewrap("bwrap", deniedProfile, "unused", []).ToList();
+        var mask = deniedArgv.IndexOf("--tmpfs");
+        Assert.True(mask >= 0);
+        Assert.Equal(resolvedTmp, deniedArgv[mask + 1]);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

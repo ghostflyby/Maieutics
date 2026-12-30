@@ -130,7 +130,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         var writableRoots = new List<string>();
         if (_workspaceRoot?.Invoke(sessionId, workspaceRoot) is { Length: > 0 } resolvedWorkspaceRoot)
             writableRoots.Add(resolvedWorkspaceRoot);
-        if (OperatingSystem.IsMacOS()) writableRoots.Add("/tmp");
+        writableRoots.AddRange(WorkspacePermissionSurface.SystemTempPaths());
         if (_trustedProjectRoots?.Invoke(sessionId, workspaceRoot) is { } projects) writableRoots.AddRange(projects);
         writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
         writableRoots.AddRange(Profiles(sessionId, workspaceRoot).SelectMany(item => item.CacheRoots).Where(Directory.Exists));
@@ -382,10 +382,11 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             trusted.Add(trustedWorkspaceRoot);
         }
 
-        // Registered project roots are kernel-owned mount targets like the root: trusting their
-        // spelling keeps a symlinked ancestor (macOS /var -> /private/var) from silently
-        // dropping the grant the baseline just issued.
+        // Registered project roots and system temp roots are kernel-owned targets like the
+        // workspace root: trusting their spelling keeps a symlinked ancestor (macOS
+        // /var -> /private/var) from silently dropping the baseline grant.
         if (trustedProjectRoots is not null) trusted.AddRange(trustedProjectRoots);
+        trusted.AddRange(WorkspacePermissionSurface.SystemTempPaths());
 
         // Fail-closed network switch: only an unqualified grant turns the network on; any
         // denial at all (host allowlists are not expressible in a launch profile) keeps it off.
@@ -400,7 +401,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             NetworkAllowed: networkAllowed,
             WriteDeniedPaths: write.Deny,
             HostRead: hostRead,
-            OptionalProtectedPaths: hostRead ? optionalProtectedPaths : null);
+            OptionalProtectedPaths: optionalProtectedPaths);
     }
 
     /// <summary>The read-only basics every spawned tool needs on its platform: the system

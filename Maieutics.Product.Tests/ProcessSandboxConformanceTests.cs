@@ -18,7 +18,8 @@ namespace Maieutics.Product.Tests;
 [Trait("Category", "Sandbox")]
 public sealed class ProcessSandboxConformanceTests : IDisposable
 {
-    private readonly TemporaryWorkspace _workspace = TemporaryWorkspace.Create();
+    private readonly TemporaryWorkspace _workspace = TemporaryWorkspace.CreateUnder(
+        Path.Combine(AppContext.BaseDirectory, ".sandbox-conformance"));
 
     private string PhysicalParent => PolicyProcessSandboxPolicy.ResolveRealPath(_workspace.ParentPath) ?? _workspace.ParentPath;
     private string PhysicalWorkspace => Path.Combine(PhysicalParent, "workspace");
@@ -118,7 +119,10 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
 
         Assert.Contains(context.RootPath, profile.ReadOnlyPaths);
         Assert.Contains(project, profile.ReadOnlyPaths);
-        Assert.Equal(OperatingSystem.IsMacOS() && writesAllowed, profile.WritablePaths.Contains("/tmp"));
+        foreach (var tempPath in WorkspacePermissionSurface.SystemTempPaths())
+            Assert.Equal(writesAllowed, profile.WritablePaths.Contains(tempPath));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(writesAllowed, profile.WritablePaths.Contains("/tmp"));
         var direct = TestPermissionPolicies.Unconfigured(preset).Acquire(
             WorkspacePermissionSurface.ModelToolBaseline(snapshot, preset));
         Assert.DoesNotContain("/tmp", direct.For(PermissionKind.Write).Allow);
@@ -378,7 +382,6 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         using var budget = Budget(TestContext.Current.CancellationToken);
         var name = $"maieutics-ungranted-{Guid.NewGuid():N}";
         var paths = new List<string> { "/" + name, "/dev/" + name };
-        if (OperatingSystem.IsLinux()) paths.Add("/tmp/" + name);
         try
         {
             foreach (var path in paths)
@@ -393,6 +396,84 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         {
             foreach (var path in paths)
                 if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnixCommandsCanWriteToSystemTempUnderWritablePreset(bool hostRead)
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var path = $"/tmp/maieutics-{Guid.NewGuid():N}";
+        var functions = CreateFunctions(readMode: hostRead
+            ? MaieuticsProcessSandboxReadMode.HostRead : MaieuticsProcessSandboxReadMode.Allowlist);
+        try
+        {
+            var result = await ShellAsync(functions, "printf temp-ok >\"$1\" && cat \"$1\"", [path], null, budget.Token);
+            AssertSuccess(result);
+            Assert.Equal("temp-ok", result.GetProperty("stdout").GetString());
+            Assert.Equal("temp-ok", await File.ReadAllTextAsync(path, budget.Token));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task UnixReadOnlyPresetCannotWriteToSystemTemp()
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var path = $"/tmp/maieutics-ro-{Guid.NewGuid():N}";
+        var functions = CreateFunctions(preset: PermissionPreset.ReadOnly);
+        try
+        {
+            var result = await ShellAsync(functions, "printf blocked >\"$1\"", [path], null, budget.Token);
+            Assert.True(result.GetProperty("sandboxed").GetBoolean());
+            Assert.NotEqual(0, result.GetProperty("exitCode").GetInt32());
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnixCommandsRespectExplicitSystemTempDenials(bool denyRead)
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var deniedPath = $"/tmp/maieutics-denied-{Guid.NewGuid():N}";
+        var siblingPath = $"/tmp/maieutics-sibling-{Guid.NewGuid():N}";
+        await File.WriteAllTextAsync(deniedPath, "original", budget.Token);
+        var kind = denyRead ? PermissionKind.Read : PermissionKind.Write;
+        var functions = CreateFunctions(new() { [kind] = new() { Deny = [deniedPath] } });
+        try
+        {
+            var denied = await ShellAsync(
+                functions,
+                denyRead ? "cat \"$1\"" : "printf overwritten >\"$1\"",
+                [deniedPath],
+                null,
+                budget.Token);
+            Assert.True(denied.GetProperty("sandboxed").GetBoolean());
+            Assert.NotEqual(0, denied.GetProperty("exitCode").GetInt32());
+            Assert.Equal("original", await File.ReadAllTextAsync(deniedPath, budget.Token));
+
+            var allowed = await ShellAsync(functions, "printf ok >\"$1\"", [siblingPath], null, budget.Token);
+            AssertSuccess(allowed);
+            Assert.Equal("ok", await File.ReadAllTextAsync(siblingPath, budget.Token));
+        }
+        finally
+        {
+            if (File.Exists(deniedPath)) File.Delete(deniedPath);
+            if (File.Exists(siblingPath)) File.Delete(siblingPath);
         }
     }
 
@@ -878,12 +959,15 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         Func<string>? createTemporaryDirectory = null,
         string? workspaceRoot = null,
         MaieuticsProcessSandboxReadMode readMode = MaieuticsProcessSandboxReadMode.Allowlist,
-        IReadOnlyList<string>? protectedPaths = null)
+        IReadOnlyList<string>? protectedPaths = null,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         var kinds = rules is null ? new Dictionary<PermissionKind, PermissionKindRules>() : new(rules);
         kinds[PermissionKind.Run] = new() { AllowAll = true };
         var acquirer = new PermissionPolicyAcquirer(
-            () => new LayerSource(new PermissionLayer { Kinds = kinds }), new VariableSource());
+            () => new LayerSource(new PermissionLayer { Kinds = kinds }),
+            new VariableSource(),
+            () => preset);
         var root = workspaceRoot ?? _workspace.Path;
         return new ProcessSpawnFunctions(
             new ProcessExecution(new PolicyProcessSandboxPolicy(

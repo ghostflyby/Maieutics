@@ -23,9 +23,13 @@ internal sealed class TemporaryWorkspace : IDisposable
         _area.Dispose();
     }
 
-    internal static TemporaryWorkspace Create()
+    internal static TemporaryWorkspace Create() => Create(TempArea.Create("workspace-tests"));
+
+    internal static TemporaryWorkspace CreateUnder(string parentDirectory) =>
+        Create(TempArea.CreateUnder(parentDirectory, "workspace-tests"));
+
+    private static TemporaryWorkspace Create(TempArea area)
     {
-        var area = TempArea.Create("workspace-tests");
         Directory.CreateDirectory(System.IO.Path.Combine(area.Path, "workspace"));
         return new TemporaryWorkspace(area);
     }

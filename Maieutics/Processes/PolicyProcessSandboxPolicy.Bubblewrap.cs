@@ -84,7 +84,8 @@ internal sealed partial class PolicyProcessSandboxPolicy
         }
 
         argv.AddRange(["--dev", "/dev", "--remount-ro", "/dev",
-            "--proc", "/proc", "--remount-ro", "/proc", "--dir", "/tmp"]);
+            "--proc", "/proc", "--remount-ro", "/proc"]);
+        if (!mounted.ContainsKey("/tmp")) argv.AddRange(["--dir", "/tmp"]);
         var exposedRoots = mounted.Keys.Concat(["/dev", "/proc", "/tmp"]).ToArray();
 
         foreach (var path in writeDenials)
@@ -117,7 +118,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
             }
             else if (requiredReadDenials.Contains(path, StringComparer.Ordinal) ||
                      !optionalReadDenials.Contains(path, StringComparer.Ordinal) ||
-                     !mounted.Any(grant => grant.Value && SandboxContains(grant.Key, path)) ||
+                     (profile.HostRead && !mounted.Any(grant => grant.Value && SandboxContains(grant.Key, path))) ||
                      !IsMissing(path))
                 throw new NotSupportedException(
                     $"The Linux sandbox cannot mask the missing denied path '{path}' inside an exposed directory.");
@@ -132,7 +133,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
             if (!masked.Any(parent => SandboxContains(parent, resolvedSource))) MaskDirectory(resolvedSource);
         }
 
-        // Synthetic ancestors (including shared /tmp) are not additional write grants.
+        // Synthetic ancestors (such as / and unmounted /tmp) are not additional write grants.
         // Remounting this mount leaves the explicitly writable child bind mounts writable.
         argv.AddRange(["--remount-ro", "/", "--", executable]);
         argv.AddRange(arguments);

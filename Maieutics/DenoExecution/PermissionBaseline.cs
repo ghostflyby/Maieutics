@@ -118,7 +118,7 @@ internal static class PermissionBaseline
         // to jsr.io:443.
         if (workspace is not null)
         {
-            var workspaceBaseline = WorkspacePermissionSurface.ModelToolBaseline(workspace, preset);
+            var workspaceBaseline = WorkspacePermissionSurface.ProcessBaseline(workspace, preset);
             if (workspaceBaseline.Kinds.TryGetValue(PermissionKind.Read, out var workspaceRead))
                 AddDistinct(read, workspaceRead.Allow);
             if (workspaceBaseline.Kinds.TryGetValue(PermissionKind.Write, out var workspaceWrite))

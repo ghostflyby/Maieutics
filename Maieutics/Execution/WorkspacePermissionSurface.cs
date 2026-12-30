@@ -30,27 +30,112 @@ internal static class WorkspacePermissionSurface
     internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace, PermissionPreset preset) =>
         BuildBaseline(workspace, preset, forProcess: false);
 
-    /// <summary>Terminal and captured commands can also use the macOS system temporary directory
-    /// under writable presets. Direct workspace and REPL file operations keep their own grants.</summary>
+    /// <summary>Terminal, captured commands, and REPL execution also receive read and write
+    /// access to the platform's system temporary directories under writable presets.</summary>
     internal static PermissionLayer ProcessBaseline(WorkspaceSnapshot workspace, PermissionPreset preset) =>
         BuildBaseline(workspace, preset, forProcess: true);
+
+    /// <summary>Platform system temporary directories granted to process and REPL execution
+    /// under writable presets: <c>/tmp</c> (plus <c>/private/tmp</c> on macOS) and
+    /// <see cref="Path.GetTempPath"/> (plus its physical target when symlinked), excluding
+    /// entries whose spelling cannot travel in a Deno permission pattern.</summary>
+    internal static IReadOnlyList<string> SystemTempPaths()
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var results = new List<string>(4);
+
+        if (!OperatingSystem.IsWindows()) Add("/tmp");
+        if (OperatingSystem.IsMacOS()) Add("/private/tmp");
+
+        AddTempCandidate(Path.GetTempPath());
+        if (OperatingSystem.IsWindows())
+        {
+            AddTempCandidate(Environment.GetEnvironmentVariable("TEMP"));
+            AddTempCandidate(Environment.GetEnvironmentVariable("TMP"));
+        }
+
+        return results;
+
+        void AddTempCandidate(string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) return;
+            var fullTemp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+            Add(fullTemp);
+            if (OperatingSystem.IsWindows())
+            {
+                if (TryResolveWindowsCanonicalPath(fullTemp) is { Length: > 0 } canonicalTemp)
+                    Add(canonicalTemp);
+            }
+            else if (Processes.PolicyProcessSandboxPolicy.ResolveRealPath(fullTemp) is { Length: > 0 } resolvedTemp)
+            {
+                Add(Path.TrimEndingDirectorySeparator(resolvedTemp));
+            }
+        }
+
+        void Add(string path)
+        {
+            if (path.Length == 0 ||
+                path.Contains(',') ||
+                path.Contains("${", StringComparison.Ordinal))
+                return;
+            foreach (var existing in results)
+                if (string.Equals(existing, path, comparison))
+                    return;
+            results.Add(path);
+        }
+    }
+
+    /// <summary>Resolves a Windows directory's canonical long path (expanding 8.3 short names
+    /// such as <c>RUNNER~1</c>) via <c>GetFinalPathNameByHandleW</c>, stripping the Win32
+    /// extended-length prefix so it matches Deno's permission request spellings.</summary>
+    internal static string? TryResolveWindowsCanonicalPath(string path)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            using var handle = WorkspaceFileIdentityReader.OpenDirectoryHandle(path, followReparse: true);
+            if (handle.IsInvalid) return null;
+            var finalPath = WorkspaceFileIdentityReader.TryGetFinalPath(handle);
+            if (string.IsNullOrEmpty(finalPath)) return null;
+            if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                return @"\\" + finalPath[@"\\?\UNC\".Length..];
+            if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+                return finalPath[@"\\?\".Length..];
+            return finalPath;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
 
     private static PermissionLayer BuildBaseline(WorkspaceSnapshot workspace, PermissionPreset preset, bool forProcess)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         var roots = MountedProjectRoots(workspace);
-        var read = new List<string>(roots.Count + 1) { workspace.RootPath };
+        var tempPaths = forProcess && preset != PermissionPreset.ReadOnly
+            ? SystemTempPaths()
+            : [];
+        var read = new List<string>(roots.Count + tempPaths.Count + 1) { workspace.RootPath };
         read.AddRange(roots);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        foreach (var tempPath in tempPaths)
+        {
+            if (!read.Contains(tempPath, StringComparer.FromComparison(comparison)))
+                read.Add(tempPath);
+        }
 
         var kinds = new Dictionary<PermissionKind, PermissionKindRules>
         {
             [PermissionKind.Read] = new() { Allow = read }
         };
         if (preset != PermissionPreset.ReadOnly)
-            kinds[PermissionKind.Write] = new()
-            {
-                Allow = forProcess && OperatingSystem.IsMacOS() ? [.. read, "/tmp"] : [.. read]
-            };
+            kinds[PermissionKind.Write] = new() { Allow = [.. read] };
         if (PermissionPresets.NetGrant(preset) is { } net)
             kinds[PermissionKind.Net] = net;
 

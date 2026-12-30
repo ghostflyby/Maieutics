@@ -121,8 +121,9 @@ OS can have several causes. Check the target path before retrying.
 
 Prefer workspace paths for durable files. The private temporary directory
 and sandboxed terminal state are removed on disposal. Environment policy
-controls whether `TMPDIR` and `XDG_STATE_HOME` are supplied. On macOS writable
-presets also grant processes access to `/tmp` subject to denials.
+controls whether `TMPDIR` and `XDG_STATE_HOME` are supplied. Writable presets
+also grant access to the platform's system temporary directories subject to
+denials.
 
 If policy permits, request approval for a specific one-shot command using
 `outsideSandbox=true` with a timeout. Approved commands outside the sandbox

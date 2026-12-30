@@ -780,6 +780,10 @@ public sealed class SkillResourceProviderTests : IAsyncDisposable
                 Path.Combine(alphaDir, "guide.md"),
                 "---\nname: alpha\ndescription: symlinked guide\n---\nGuide body.\n",
                 token);
+            await File.WriteAllTextAsync(
+                Path.Combine(alphaRefDir, "guide.md"),
+                "Reference guide.\n",
+                token);
             File.CreateSymbolicLink(Path.Combine(alphaDir, "SKILL.md"), "guide.md");
             File.CreateSymbolicLink(Path.Combine(alphaRefDir, "link.md"), "../guide.md");
             File.CreateSymbolicLink(Path.Combine(alphaRefDir, "broken-dotdot.md"), "missing/../guide.md");
@@ -860,6 +864,70 @@ public sealed class SkillResourceProviderTests : IAsyncDisposable
         {
             DeleteDirectoryLinkIfPresent(aliasRootDir);
             await TempArea.DeleteAsync(realRootDir, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RepointingSymlinkedRootAliasDoesNotMixMetadataAndBodyOnRescan()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var firstRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-alias-first-{Guid.NewGuid():N}");
+        var secondRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-alias-second-{Guid.NewGuid():N}");
+        var aliasRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-alias-link-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(firstRoot, "example"));
+        Directory.CreateDirectory(Path.Combine(secondRoot, "example"));
+        Directory.CreateDirectory(Path.Combine(secondRoot, "injected"));
+        CreateDirectoryLink(aliasRoot, firstRoot);
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(firstRoot, "example", "SKILL.md"),
+                "---\nname: example\ndescription: first\n---\nBody first.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(secondRoot, "example", "SKILL.md"),
+                "---\nname: example\ndescription: second\n---\nBody second.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(secondRoot, "injected", "SKILL.md"),
+                "---\nname: injected\ndescription: injected\n---\nInjected body.\n",
+                token);
+
+            var clock = new FakeTimeProvider();
+            await using var catalog = SkillCatalog.Create(
+                [(SkillSource.Workspace, aliasRoot)],
+                clock,
+                NullLogger<SkillCatalog>.Instance);
+            var provider = new SkillResourceProvider(catalog);
+
+            var before = Assert.Single(await provider.ListAsync(token));
+            Assert.Equal("first", before.Description);
+
+            // Repoint the configured alias to a different directory and trigger a rescan.
+            DeleteDirectoryLinkIfPresent(aliasRoot);
+            CreateDirectoryLink(aliasRoot, secondRoot);
+
+            var debounceArmed = catalog.WatcherDebounceRegistered;
+            var nextSnapshot = catalog.WaitForNextSnapshotAsync();
+            catalog.RecordWatchedChange(Path.Combine(aliasRoot, "example", "SKILL.md"));
+            catalog.RecordWatchedChange(Path.Combine(aliasRoot, "injected", "SKILL.md"));
+            await debounceArmed.WaitAsync(token);
+            clock.Advance(SkillCatalog.RescanDebounce + TimeSpan.FromMilliseconds(50));
+            await nextSnapshot.WaitAsync(token);
+
+            var after = Assert.Single(await provider.ListAsync(token));
+            Assert.Equal("skill://example", after.Uri);
+            Assert.Equal("first", after.Description);
+
+            var read = await provider.ReadAsync("skill://example", new ResourceReadRequest(long.MaxValue), token);
+            using var reader = new StreamReader(read.Content);
+            Assert.Contains("Body first.", await reader.ReadToEndAsync(token));
+        }
+        finally
+        {
+            DeleteDirectoryLinkIfPresent(aliasRoot);
+            await TempArea.DeleteAsync(firstRoot, CancellationToken.None);
+            await TempArea.DeleteAsync(secondRoot, CancellationToken.None);
         }
     }
 

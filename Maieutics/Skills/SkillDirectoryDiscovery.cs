@@ -217,30 +217,71 @@ internal static class SkillDirectoryDiscovery
         SkillSource source,
         string fallbackName)
     {
+        var fullPath = Path.GetFullPath(skillFilePath);
+        if (!IsWithinRoot(rootFullName, fullPath))
+        {
+            return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                $"The skill path '{skillFilePath}' resolves outside its root.");
+        }
+
+        // Reuse the pinned authorization root and identity captured when the root initialized
+        // so rescans never re-authorize a root that was later swapped or relinked.
+        var authorizedRoot = rootPin.AuthorizedRootDirectory;
+        var rootIdentity = rootPin.Identity;
+
+        // A symlinked (or junctioned) skill file that finally resolves outside its root is
+        // rejected before opening: its skill:// body would read outside the declared scope.
         try
         {
-            var info = new FileInfo(skillFilePath);
-            if (info.Length > MaximumBodyBytes)
+            var link = new FileInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
+            if (link is not null &&
+                !IsWithinRoot(rootFullName, link.FullName) &&
+                !IsWithinRoot(authorizedRoot, link.FullName))
+            {
+                return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                    $"The skill path '{skillFilePath}' links outside its root.");
+            }
+        }
+        catch (IOException exception)
+        {
+            return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                $"The skill path '{skillFilePath}' cannot be resolved: {exception.Message}");
+        }
+
+        // Open through the exact same confined-open path used at read time and parse
+        // frontmatter directly from that verified handle so metadata and body can never
+        // diverge across a swapped or repointed root alias.
+        var relative = Path.GetRelativePath(rootFullName, fullPath);
+        var bodySegments = relative.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        string body;
+        try
+        {
+            using var verified = WorkspaceSnapshot.OpenConfinedRegularFile(
+                authorizedRoot,
+                bodySegments,
+                rootIdentity,
+                boundaryDepth: 0,
+                allowInBoundaryFinalSymlink: true,
+                declaredRootAlias: rootFullName);
+            if (verified.CanSeek && verified.Length > MaximumBodyBytes)
+            {
+                return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                    $"The skill body '{skillFilePath}' exceeds {MaximumBodyBytes} bytes.");
+            }
+
+            if (!TryReadBoundedUtf8(verified, MaximumBodyBytes, out body))
             {
                 return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
                     $"The skill body '{skillFilePath}' exceeds {MaximumBodyBytes} bytes.");
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (
+            exception is WorkspaceException or IOException or UnauthorizedAccessException)
         {
             return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
-                $"The skill body '{skillFilePath}' cannot be inspected: {exception.Message}");
-        }
-
-        string body;
-        try
-        {
-            body = File.ReadAllText(skillFilePath, Encoding.UTF8);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
-                $"The skill body '{skillFilePath}' cannot be read: {exception.Message}");
+                $"The skill body '{skillFilePath}' cannot be read within its root: {exception.Message}");
         }
 
         if (!SkillFrontmatter.TryRead(body, out var frontmatterName, out var description, out var parseError))
@@ -259,62 +300,6 @@ internal static class SkillDirectoryDiscovery
                 "The skill has no description; a catalog entry requires one.");
         }
 
-        // Containment is checked last so the diagnostic for an escaping path is the one
-        // reported even when the file also parses.
-        var fullPath = Path.GetFullPath(skillFilePath);
-        if (!IsWithinRoot(rootFullName, fullPath))
-        {
-            return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
-                $"The skill path '{skillFilePath}' resolves outside its root.");
-        }
-
-        // Reuse the pinned authorization root and identity captured when the root initialized
-        // so rescans never re-authorize a root that was later swapped or relinked.
-        var authorizedRoot = rootPin.AuthorizedRootDirectory;
-        var rootIdentity = rootPin.Identity;
-
-        // A symlinked (or junctioned) skill file that finally resolves outside its root is
-        // rejected: its skill:// body would read outside the declared discovery scope.
-        try
-        {
-            var link = new FileInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
-            if (link is not null &&
-                !IsWithinRoot(rootFullName, link.FullName) &&
-                !IsWithinRoot(authorizedRoot, link.FullName))
-            {
-                return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
-                    $"The skill path '{skillFilePath}' links outside its root.");
-            }
-        }
-        catch (IOException exception)
-        {
-            return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
-                $"The skill path '{skillFilePath}' cannot be resolved: {exception.Message}");
-        }
-
-        // Verify through the exact same confined-open path used at read time so discovery
-        // and serving enforce identical root-pinning, regular-file, and symlink rules.
-        var relative = Path.GetRelativePath(rootFullName, fullPath);
-        var bodySegments = relative.Split(
-            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-            StringSplitOptions.RemoveEmptyEntries);
-        try
-        {
-            using var verified = WorkspaceSnapshot.OpenConfinedRegularFile(
-                authorizedRoot,
-                bodySegments,
-                rootIdentity,
-                boundaryDepth: 0,
-                allowInBoundaryFinalSymlink: true,
-                declaredRootAlias: rootFullName);
-        }
-        catch (Exception exception) when (
-            exception is WorkspaceException or IOException or UnauthorizedAccessException)
-        {
-            return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
-                $"The skill path '{skillFilePath}' cannot be opened within its root: {exception.Message}");
-        }
-
         return new SkillDescriptor(
             name,
             description,
@@ -323,6 +308,29 @@ internal static class SkillDirectoryDiscovery
             fullPath,
             RootIdentity: rootIdentity,
             AuthorizedRootDirectory: authorizedRoot);
+    }
+
+    private static bool TryReadBoundedUtf8(Stream stream, long maximumBytes, out string text)
+    {
+        using var bounded = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        long copied = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            copied += read;
+            if (copied > maximumBytes)
+            {
+                text = string.Empty;
+                return false;
+            }
+
+            bounded.Write(buffer, 0, read);
+        }
+
+        var decoded = Encoding.UTF8.GetString(bounded.GetBuffer(), 0, (int)bounded.Length);
+        text = decoded.Length > 0 && decoded[0] == '\uFEFF' ? decoded[1..] : decoded;
+        return true;
     }
 
     private static string ResolveAuthorizedRoot(string rootFullName)

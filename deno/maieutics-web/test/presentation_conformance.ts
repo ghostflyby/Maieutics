@@ -648,7 +648,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       "live forms restore and submit over the addressed comm plane and release on MIME replacement",
     );
     await show(
-      `<script setup>import {ref} from 'vue';const ready=ref(true)</script>\n\n<p class="boundary-probe">Boundary probe</p>`,
+      `<script setup>import {ref} from 'vue';const lines=ref(Array.from({length: 60}, (_, i) => \`Line \${i + 1}\`))</script>\n\n<div class="boundary-probe"><p v-for="line in lines" :key="line">{{ line }}</p></div>`,
       "assistant",
     );
     await waitFor(
@@ -662,15 +662,44 @@ export async function runBrowserConformance(): Promise<string[]> {
       componentBoundary instanceof HTMLElement,
       "component boundary was not identified",
     );
+    const mountedContainer = find(root, '[data-vue-state="mounted"]');
+    assert(
+      mountedContainer instanceof HTMLElement,
+      "mounted component container was not identified",
+    );
     equal(
-      componentBoundary.style.getPropertyPriority("max-height"),
-      "important",
-      "protected component did not constrain its host boundary",
+      componentBoundary.style.getPropertyValue("max-height"),
+      "",
+      "protected component unexpectedly capped host max-height",
+    );
+    equal(
+      componentBoundary.style.getPropertyValue("overflow"),
+      "",
+      "protected component unexpectedly turned host into a scroll container",
+    );
+    equal(
+      mountedContainer.style.getPropertyValue("max-height"),
+      "",
+      "protected component unexpectedly capped container max-height",
+    );
+    equal(
+      mountedContainer.style.getPropertyValue("overflow"),
+      "",
+      "protected component unexpectedly turned container into a scroll container",
     );
     equal(
       componentBoundary.style.getPropertyPriority("contain"),
       "important",
       "protected component did not contain its host boundary",
+    );
+    equal(
+      mountedContainer.style.getPropertyPriority("isolation"),
+      "important",
+      "protected component did not isolate its mounted container",
+    );
+    assert(
+      componentBoundary.getBoundingClientRect().height > 1000,
+      `protected component should expand inline to its full natural height (got ${componentBoundary.getBoundingClientRect().height}px)`,
     );
     await show("Plain boundary probe", "markdown");
     await waitFor(
@@ -700,7 +729,9 @@ export async function runBrowserConformance(): Promise<string[]> {
       "",
       "component host transform leaked into Markdown",
     );
-    passed.push("leaving a protected component restores its shadow host boundary styles");
+    passed.push(
+      "protected components render fully inline and restore shadow host boundary styles on leave",
+    );
     const streamingIntro = "Intro paragraph\n\nHeader | Value\n| ---";
     await show(streamingIntro, "markdown", undefined, true);
     await waitFor(

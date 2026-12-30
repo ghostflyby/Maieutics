@@ -1061,10 +1061,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 workspaceRoot,
                 context.RequestAborted).ConfigureAwait(false);
             if (value.Kind is not ("void" or "value") ||
-                (value.Kind == "void" && value.ValueGraph is not null) ||
-                (value.Kind == "value" && value.ValueGraph is not { Length: > 0 }) ||
-                (value.Kind == "value" &&
-                    value.ValueGraph is { Length: > ActorWireProtocol.MaximumValueGraphBytes }))
+                value is { Kind: "void", ValueGraph: not null } ||
+                value is { Kind: "value", ValueGraph: not { Length: > 0 } } ||
+                value is { Kind: "value", ValueGraph.Length: > ActorWireProtocol.MaximumValueGraphBytes })
                 throw new FrontendFailureException(
                     "actor_result_encoding",
                     "The Actor result could not be decoded.");
@@ -3465,7 +3464,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             {
                 if (clientClosed.IsCompleted) return;
                 // A tool may have answered or expired while its run is still active.
-                if (frame.Type == "input.request" && frame.RequestId is { } requestId &&
+                if (frame is { Type: "input.request", RequestId: { } requestId } &&
                     FrontendToolApprovalPresenter.OwnsRequestId(requestId) &&
                     _toolApprovalPresenter?.IsPending(requestId) != true)
                     continue;

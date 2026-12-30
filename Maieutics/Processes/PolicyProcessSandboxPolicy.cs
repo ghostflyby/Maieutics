@@ -365,7 +365,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             foreach (var profile in profiles)
             {
                 system.AddRange(profile.ReadOnlyRoots.Where(Directory.Exists));
-                if (write.DenyAll || (!write.AllowAll && write.Allow.Count == 0)) continue;
+                if (write.DenyAll || write is { AllowAll: false, Allow.Count: 0 }) continue;
                 foreach (var root in profile.CacheRoots.Where(Directory.Exists))
                 {
                     system.Add(root);
@@ -390,7 +390,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
 
         // Fail-closed network switch: only an unqualified grant turns the network on; any
         // denial at all (host allowlists are not expressible in a launch profile) keeps it off.
-        var networkAllowed = net.AllowAll && !net.DenyAll && net.Deny.Count == 0;
+        var networkAllowed = net is { AllowAll: true, DenyAll: false, Deny.Count: 0 };
 
         hostRead |= read.AllowAll;
         return new SandboxProfile(
@@ -487,7 +487,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         builder.Append(profile.NetworkAllowed
             ? "(allow network*)"
             : "(deny network*)");
-        if (profile.HostRead && profile.NetworkAllowed)
+        if (profile is { HostRead: true, NetworkAllowed: true })
             builder.Append("(deny network* (local unix-socket))(deny network-outbound (remote unix-socket))");
         builder.Append("(allow process-exec*)(allow process-fork)");
         foreach (var path in profile.ReadDeniedPaths.Concat(profile.OptionalProtectedPaths ?? []).Distinct(StringComparer.Ordinal))

@@ -109,7 +109,7 @@ internal sealed class TerminalRegistry(
             }
 
             // Retain the handle if the child or its output stream outlives the wait.
-            if (result.State == "completed" && result.Settled)
+            if (result is { State: "completed", Settled: true })
             {
                 await RemoveAndDisposeAsync(ownerSessionId, session).ConfigureAwait(false);
             }

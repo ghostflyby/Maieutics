@@ -37,11 +37,9 @@ internal sealed class ChatGptAuthTransportHandler(
         "stream_options"
     ];
 
-    private readonly ChatGptAuthService _auth = auth;
     private readonly string _account = ChatGptAuthService.NormalizeAccount(account);
     private readonly string? _workspaceId = string.IsNullOrWhiteSpace(workspaceId) ? null : workspaceId.Trim();
     private readonly string _originator = string.IsNullOrWhiteSpace(originator) ? ChatGptProtocol.DefaultOriginator : originator.Trim();
-    private readonly ILogger? _logger = logger;
     private ChatGptResolvedToken? _lastResolvedToken;
 
     internal ChatGptResolvedToken? LastResolvedToken => Volatile.Read(ref _lastResolvedToken);
@@ -67,7 +65,7 @@ internal sealed class ChatGptAuthTransportHandler(
             }
         }
 
-        var token = await _auth.AcquireAccessTokenAsync(_account, failedGeneration: null, cancellationToken)
+        var token = await auth.AcquireAccessTokenAsync(_account, failedGeneration: null, cancellationToken)
             .ConfigureAwait(false);
         Volatile.Write(ref _lastResolvedToken, token);
         using var firstAttempt = CloneRequest(request, bufferedBody, contentType, isResponsesPost, token);
@@ -76,7 +74,7 @@ internal sealed class ChatGptAuthTransportHandler(
             return await FinalizeResponseAsync(response, isResponsesPost, cancellationToken).ConfigureAwait(false);
 
         response.Dispose();
-        var refreshed = await _auth.AcquireAccessTokenAsync(
+        var refreshed = await auth.AcquireAccessTokenAsync(
                 _account,
                 failedGeneration: token.Generation,
                 cancellationToken)
@@ -323,7 +321,7 @@ internal sealed class ChatGptAuthTransportHandler(
         bool isResponsesPost,
         CancellationToken cancellationToken)
     {
-        if (!isResponsesPost || _logger is null || (int)response.StatusCode < 400)
+        if (!isResponsesPost || logger is null || (int)response.StatusCode < 400)
             return;
 
         var statusCode = (int)response.StatusCode;
@@ -337,7 +335,7 @@ internal sealed class ChatGptAuthTransportHandler(
             var contentLength = originalContent.Headers.ContentLength;
             if (contentLength is > ProviderErrors.MaximumErrorBodyBytes)
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     "ChatGPT Codex responses request failed with HTTP {StatusCode} (type={ErrorType}, code={ErrorCode}).",
                     statusCode,
                     "none",
@@ -374,7 +372,7 @@ internal sealed class ChatGptAuthTransportHandler(
                 contentReplaced = true;
             }
 
-            _logger.LogWarning(
+            logger.LogWarning(
                 "ChatGPT Codex responses request failed with HTTP {StatusCode} (type={ErrorType}, code={ErrorCode}).",
                 statusCode,
                 errorType ?? "none",

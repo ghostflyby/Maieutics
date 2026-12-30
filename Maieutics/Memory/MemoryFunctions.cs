@@ -144,7 +144,7 @@ internal sealed class MemoryResourceProvider(MemoryStore store) : IResourceCatal
 
     public ResourceProviderClass Class => ResourceProviderClass.BuiltIn;
 
-    public IReadOnlyList<ResourceClaim> Claims { get; } = [new ResourceClaim(Scheme)];
+    public IReadOnlyList<ResourceClaim> Claims { get; } = [new(Scheme)];
 
     public ValueTask<ResourceReadResult> ReadAsync(
         string uri,

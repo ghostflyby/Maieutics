@@ -37,7 +37,7 @@ public sealed class AgentDocumentInputTests
         Assert.Equal(Pdf, content.Data.ToArray());
         Assert.DoesNotContain(session.GetTranscriptSnapshot().Turns.SelectMany(turn => turn.Messages)
             .SelectMany(message => message.Contents), static item =>
-            item is DataContent data && data.MediaType == "application/pdf");
+            item is DataContent { MediaType: "application/pdf" });
     }
 
     [Fact(Timeout = 30_000)]

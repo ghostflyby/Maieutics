@@ -35,10 +35,6 @@ internal sealed class SubagentProfileRegistry(
     Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
     ILogger<SubagentProfileRegistry>? logger = null)
 {
-    private readonly Func<PluginHostManager?> _pluginsAccessor = pluginsAccessor;
-    private readonly Func<IMaieuticsRuntimeConfiguration?>? _runtimeAccessor = runtimeAccessor;
-    private readonly ILogger<SubagentProfileRegistry>? _logger = logger;
-
     public SubagentProfileRegistry(
         PluginHostManager plugins,
         IMaieuticsRuntimeConfiguration runtime,
@@ -58,14 +54,14 @@ internal sealed class SubagentProfileRegistry(
     internal IReadOnlyList<SubagentProfileDefinition> Snapshot(string? workspaceRoot = null)
     {
         var declared = new Dictionary<string, PluginSubagentProfile>(StringComparer.Ordinal);
-        foreach (var profile in _pluginsAccessor()?.ForWorkspace(workspaceRoot).SnapshotSubagentProfiles() ?? [])
+        foreach (var profile in pluginsAccessor()?.ForWorkspace(workspaceRoot).SnapshotSubagentProfiles() ?? [])
         {
             if (declared.TryGetValue(profile.Declaration.Name, out var existing) &&
                 (!profile.IsBuiltIn || existing.IsBuiltIn) &&
                 (!profile.IsBuiltIn && existing.IsBuiltIn ||
                  string.CompareOrdinal(profile.PluginId, existing.PluginId) >= 0))
             {
-                _logger?.LogWarning(
+                logger?.LogWarning(
                     "Subagent profile '{Name}' from plugin '{PluginId}' is shadowed by '{ExistingPluginId}'.",
                     profile.Declaration.Name, profile.PluginId, existing.PluginId);
                 continue;
@@ -75,12 +71,12 @@ internal sealed class SubagentProfileRegistry(
         }
 
         var workspaceSeen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var profile in _pluginsAccessor()?.ForWorkspace(workspaceRoot).SnapshotWorkspaceSubagentProfiles() ?? [])
+        foreach (var profile in pluginsAccessor()?.ForWorkspace(workspaceRoot).SnapshotWorkspaceSubagentProfiles() ?? [])
         {
             var name = profile.Declaration.Name;
             if (!workspaceSeen.Add(name))
             {
-                _logger?.LogWarning(
+                logger?.LogWarning(
                     "Workspace subagent profile '{Name}' from '{Source}' is shadowed by a higher-precedence workspace asset.",
                     name, profile.PluginId);
                 continue;
@@ -88,7 +84,7 @@ internal sealed class SubagentProfileRegistry(
 
             if (declared.TryGetValue(name, out var existing))
             {
-                _logger?.LogWarning(
+                logger?.LogWarning(
                     "Subagent profile '{Name}' from plugin '{PluginId}' is shadowed by workspace asset '{Source}'.",
                     name, existing.PluginId, profile.PluginId);
             }
@@ -97,7 +93,7 @@ internal sealed class SubagentProfileRegistry(
         }
 
         var overrides = new Dictionary<string, SubagentProfileOverride>(StringComparer.Ordinal);
-        foreach (var profile in _runtimeAccessor?.Invoke()?.SnapshotSubagentProfileOverrides() ?? [])
+        foreach (var profile in runtimeAccessor?.Invoke()?.SnapshotSubagentProfileOverrides() ?? [])
             overrides[profile.Name] = profile;
 
         var result = new List<SubagentProfileDefinition>();
@@ -122,7 +118,7 @@ internal sealed class SubagentProfileRegistry(
         {
             if (config.Description is not { } description || config.Instructions is not { } instructions)
             {
-                _logger?.LogWarning(
+                logger?.LogWarning(
                     "Subagent profile override '{Name}' has no matching plugin profile and no description/instructions.",
                     name);
                 continue;

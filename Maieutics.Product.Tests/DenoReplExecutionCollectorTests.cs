@@ -335,7 +335,7 @@ public sealed class DenoReplExecutionCollectorTests
             null,
             JsonSerializer.SerializeToElement(new Dictionary<string, string>
             {
-                ["text/plain"] = new string('x', 100)
+                ["text/plain"] = new('x', 100)
             }),
             isUpdate: false));
         output.End();
@@ -504,7 +504,7 @@ public sealed class DenoReplExecutionCollectorTests
             null,
             JsonSerializer.SerializeToElement(new Dictionary<string, string>
             {
-                ["text/plain"] = new string('x', 200)
+                ["text/plain"] = new('x', 200)
             }),
             isUpdate: false));
         output.End();
@@ -705,7 +705,7 @@ public sealed class DenoReplExecutionCollectorTests
             limiter);
         var data = JsonSerializer.SerializeToElement(new Dictionary<string, string>
         {
-            ["text/plain"] = new string('x', 64)
+            ["text/plain"] = new('x', 64)
         });
         output.Publish(OutputFrames.Display(1, "execution-1", null, data, isUpdate: false));
         output.Publish(OutputFrames.Display(2, "execution-1", null, data, isUpdate: false));

@@ -57,7 +57,7 @@ internal sealed class InstructionSurfaceContributionKind : ContributionKindContr
             normalized.Any(char.IsControl) ||
             normalized.StartsWith('/') ||
             normalized.StartsWith("//", StringComparison.Ordinal) ||
-            (normalized.Length >= 2 && normalized[1] == ':'))
+            normalized is [_, ':', ..])
             return Reject("must be a workspace-relative normalized glob");
 
         var segments = normalized.Split('/');

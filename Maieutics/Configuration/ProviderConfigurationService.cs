@@ -702,7 +702,7 @@ internal sealed class ProviderConfigurationService(
         for (var index = 0; index < submittedItems.Length; index++)
         {
             var item = submittedItems[index];
-            if (itemSchema.Type == "object" && itemSchema.Properties is not null &&
+            if (itemSchema is { Type: "object", Properties: not null } &&
                 item.ValueKind == JsonValueKind.Object)
             {
                 var mergedItem = MergeSubmittedSettings(new JsonObject(), item, itemSchema);
@@ -764,8 +764,8 @@ internal sealed class ProviderConfigurationService(
 
     private static bool ContainsWriteOnly(PluginSettingsSchemaNode node) =>
         node.WriteOnly ||
-        (node.Type == "array" && node.Items is { } items && ContainsWriteOnly(items)) ||
-        (node.Type == "object" && node.Properties is { } properties &&
+        (node is { Type: "array", Items: { } items } && ContainsWriteOnly(items)) ||
+        (node is { Type: "object", Properties: { } properties } &&
          properties.Values.Any(ContainsWriteOnly));
 
     private static void ApplySchemaDefaults(JsonNode node, PluginSettingsSchemaNode schema)
@@ -789,7 +789,7 @@ internal sealed class ProviderConfigurationService(
 
     private static bool IsEffectivelyWriteOnly(PluginSettingsSchemaNode node) =>
         node.WriteOnly ||
-        (node.Type == "array" && node.Items is { } items && IsEffectivelyWriteOnly(items));
+        (node is { Type: "array", Items: { } items } && IsEffectivelyWriteOnly(items));
 
     private static bool TryGetPropertyValue(JsonElement element, string name, out JsonElement value)
     {
@@ -849,7 +849,7 @@ internal sealed class ProviderConfigurationService(
             return true;
         }
 
-        if (node.Type == "object" && node.Properties is not null)
+        if (node is { Type: "object", Properties: not null })
         {
             foreach (var (name, childSchema) in node.Properties)
             {
@@ -957,14 +957,14 @@ internal sealed class ProviderConfigurationService(
                 continue;
             }
 
-            if (child.Type == "object" && child.Properties is not null)
+            if (child is { Type: "object", Properties: not null })
             {
                 if (!SubmittedWriteOnlyValuesMatch(property.Value, effectiveValue, child, secretScope))
                     return false;
                 continue;
             }
 
-            if (child.Type == "array" && child.Items is { } items &&
+            if (child is { Type: "array", Items: { } items } &&
                 (secretScope || ContainsWriteOnly(items)) &&
                 property.Value.ValueKind == JsonValueKind.Array)
             {
@@ -992,12 +992,12 @@ internal sealed class ProviderConfigurationService(
         {
             var item = submitted[index];
             var effectiveItem = effective[index];
-            if (itemSchema.Type == "object" && itemSchema.Properties is not null)
+            if (itemSchema is { Type: "object", Properties: not null })
             {
                 if (!SubmittedWriteOnlyValuesMatch(item, effectiveItem, itemSchema, inheritedWriteOnly))
                     return false;
             }
-            else if (itemSchema.Type == "array" && itemSchema.Items is { } nested &&
+            else if (itemSchema is { Type: "array", Items: { } nested } &&
                      item.ValueKind == JsonValueKind.Array)
             {
                 if (!SubmittedWriteOnlyArrayMatches(item, effectiveItem, nested, inheritedWriteOnly))

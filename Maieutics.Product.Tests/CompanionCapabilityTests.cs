@@ -367,7 +367,7 @@ public sealed class CompanionCapabilityTests
             Assert.Null(runtime.ResolvePromptContributor("builtin:subagent-profiles"));
             var registry = new SubagentProfileRegistry(() => pluginHosts, () => runtime);
             Assert.Contains(registry.Snapshot(), static profile =>
-                profile.Name == "researcher" && profile.Source == "builtin:subagent-profiles");
+                profile is { Name: "researcher", Source: "builtin:subagent-profiles" });
         }
         finally
         {
@@ -464,15 +464,15 @@ public sealed class CompanionCapabilityTests
         var review = Assert.IsType<PluginDeclarationReview>(
             harness.Manager.ReviewDeclaration(pluginId));
         Assert.Contains(review.Proposed, static item =>
-            item.Kind == "capability" && item.Name == "model.complete");
+            item is { Kind: "capability", Name: "model.complete" });
         Assert.Contains(review.Proposed, static item =>
-            item.Kind == "capability" && item.Name == "session.read");
+            item is { Kind: "capability", Name: "session.read" });
         Assert.Contains(review.Proposed, static item =>
-            item.Kind == "extension" && item.Name == "SubagentProfile");
+            item is { Kind: "extension", Name: "SubagentProfile" });
         Assert.Contains(review.Proposed, static item =>
-            item.Kind == "extension" && item.Name == "CompactionPrompt");
+            item is { Kind: "extension", Name: "CompactionPrompt" });
         Assert.Contains(review.Proposed, static item =>
-            item.Kind == "extension" && item.Name == "SessionTitle");
+            item is { Kind: "extension", Name: "SessionTitle" });
     }
 
     [Fact(Timeout = 60_000)]

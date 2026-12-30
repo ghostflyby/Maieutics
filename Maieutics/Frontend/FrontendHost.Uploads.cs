@@ -85,7 +85,7 @@ internal sealed partial class FrontendHost
         var origin = request.Headers.Origin.ToString();
         if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) ||
             uri.GetLeftPart(UriPartial.Authority) != origin || uri.UserInfo.Length != 0 ||
-            !(uri.Scheme == "vscode-webview" && uri.Host.Length > 0 ||
+            !(uri is { Scheme: "vscode-webview", Host.Length: > 0 } ||
               uri.Scheme == "https" && uri.Host.EndsWith(".vscode-cdn.net", StringComparison.OrdinalIgnoreCase)))
         {
             response.StatusCode = StatusCodes.Status403Forbidden;

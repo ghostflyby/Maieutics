@@ -39,8 +39,6 @@ internal sealed class SlotSourceKeyComparer : IEqualityComparer<SlotSourceKey>
 /// name shadows by first occurrence — key sorting would flip the winner.</summary>
 internal sealed class ContributionSlotTable(string kindName)
 {
-    private readonly string _kindName = kindName;
-
     /// <summary>Sticky generated parts keyed by the full registration triple. Iteration
     /// order is first-write order (Dictionary semantics); a generated part may outlive
     /// its plugin's slot presence (a pass whose commit was declined leaves its sticky
@@ -52,7 +50,7 @@ internal sealed class ContributionSlotTable(string kindName)
     /// <summary>Declared and published parts plus slot presence, per plugin id.</summary>
     private readonly Dictionary<string, SlotParts> _slots = new(StringComparer.Ordinal);
 
-    public string KindName => _kindName;
+    public string KindName => kindName;
 
     public bool HoldsFace(string pluginId) =>
         _slots.TryGetValue(pluginId, out var parts) && parts.Held;

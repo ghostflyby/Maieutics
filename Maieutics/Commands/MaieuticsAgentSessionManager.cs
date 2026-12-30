@@ -533,9 +533,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         lock (stripe)
         {
             previousRoot = _workspaces?.TryGetWorkspaceRoot(sessionId);
-            var assignment = _workspaces is not null
-                ? _workspaces.RunUnderAllocationLock(() => AssignWorkspaceCore(sessionId, workspace, workspaceRoot))
-                : AssignWorkspaceCore(sessionId, workspace, workspaceRoot);
+            var assignment = _workspaces?.RunUnderAllocationLock(() => AssignWorkspaceCore(sessionId, workspace, workspaceRoot)) ?? AssignWorkspaceCore(sessionId, workspace, workspaceRoot);
             if (!assignment.Assigned) return false;
             boundRoot = assignment.RootPath;
         }

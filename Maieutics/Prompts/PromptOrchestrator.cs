@@ -197,8 +197,7 @@ internal sealed class PromptOrchestrator
             total,
             maxInstructionCharacters,
             [.. ordered.Select(static segment => segment.Report)]);
-        if (_reports is not null && context.RunKind == AgentRunKind.Root &&
-            context.SessionId is { } sessionId)
+        if (_reports is not null && context is { RunKind: AgentRunKind.Root, SessionId: { } sessionId })
             _reports.Set(sessionId, report);
         return new PromptCompositionResult(sections, report);
     }

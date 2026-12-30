@@ -25,8 +25,11 @@ public sealed class NativeImageProjectionTests
         var tool = Assert.Single(tools.Functions, function => function.Name == "read_image");
         var context = new AgentToolContext(AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(),
             static (_, _) => ValueTask.CompletedTask);
-        var arguments = new AIFunctionArguments { ["uri"] = "workspace://local/probe.png" };
-        arguments.Context = new Dictionary<object, object?> { [typeof(AgentToolContext)] = context };
+        var arguments = new AIFunctionArguments
+        {
+            ["uri"] = "workspace://local/probe.png",
+            Context = new Dictionary<object, object?> { [typeof(AgentToolContext)] = context }
+        };
         byte[] image = [137, 80, 78, 71, 13, 10, 26, 10, 1];
         await File.WriteAllBytesAsync(Path.Combine(workspace.Path, "probe.png"), image, token);
 

@@ -89,7 +89,7 @@ public sealed class ProviderErrorTests
         Assert.Equal(streaming ? "agent_provider_rate_limited" : "agent_provider_authentication", failed.Code);
         Assert.Contains(streaming ? "rate limit" : "API key", failed.Message ?? "");
         if (streaming)
-            Assert.Contains(frames, frame => frame.Type == "text.delta" && frame.Text == "partial");
+            Assert.Contains(frames, frame => frame is { Type: "text.delta", Text: "partial" });
         else
             Assert.Contains("HTTP 401", failed.Message ?? "");
         Assert.DoesNotContain("sk-test-secret", failed.Message ?? "");

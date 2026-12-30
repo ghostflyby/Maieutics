@@ -85,7 +85,7 @@ public sealed class FrontendConversationViewTests
         ]));
         var page = view.Page(null, 80, null);
         Assert.DoesNotContain(page.Entries, entry => entry.Kind == "continuation");
-        Assert.Contains(page.Entries, entry => entry.Kind == "message" && entry.Preview == "System note.");
+        Assert.Contains(page.Entries, entry => entry is { Kind: "message", Preview: "System note." });
     }
 
     [Fact]
@@ -222,7 +222,7 @@ public sealed class FrontendConversationViewTests
             AgentMessage: new FrontendMessage("assistant", [new FrontendMessagePart("text", "next answer")])));
         view.Publish(new FrontendEventFrame("run.completed", RunId: "live", Usage: new FrontendUsage(9, 4, 13)));
         var live = Assert.Single(view.Page(null, 80, null).Entries,
-            entry => entry.Kind == "message" && entry.InteractionId == "live");
+            entry => entry is { Kind: "message", InteractionId: "live" });
         Assert.Equal(new FrontendUsage(9, 4, 13), live.Usage);
     }
 

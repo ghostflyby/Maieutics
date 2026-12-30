@@ -299,7 +299,7 @@ internal sealed class GeminiChatClient : IChatClient
         var materialized = messages as IReadOnlyList<ChatMessage> ?? messages.ToArray();
         var functionNames = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var content in materialized.SelectMany(static message => message.Contents))
-            if (content is FunctionCallContent call && call.CallId.Length > 0)
+            if (content is FunctionCallContent { CallId.Length: > 0 } call)
                 functionNames[call.CallId] = call.Name;
 
         var buffer = new ArrayBufferWriter<byte>();
@@ -447,8 +447,7 @@ internal sealed class GeminiChatClient : IChatClient
         }
 
         if (properties.TryGetValue(RawPartsProperty, out var parts) &&
-            parts is JsonElement rawParts &&
-            rawParts.ValueKind == JsonValueKind.Array)
+            parts is JsonElement { ValueKind: JsonValueKind.Array } rawParts)
         {
             foreach (var rawItem in rawParts.EnumerateArray()) rawItem.WriteTo(writer);
             return true;

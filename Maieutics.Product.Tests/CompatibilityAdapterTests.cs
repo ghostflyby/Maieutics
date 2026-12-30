@@ -145,10 +145,10 @@ public sealed class CompatibilityAdapterTests
         Assert.Equal("Bash", hook.Matcher);
         var review = PluginDeclarationFingerprint.Describe(descriptor);
         Assert.Contains(review, static item =>
-            item.Kind == "externalHookCommand" && item.Value is not null &&
+            item is { Kind: "externalHookCommand", Value: not null } &&
             item.Value.Contains("sandbox=require") && item.Value.Contains("matcher=Bash") &&
             item.Value.Contains("printf"));
-        Assert.Contains(review, static item => item.Kind == "compatibility" && item.Value == "claude-plugin");
+        Assert.Contains(review, static item => item is { Kind: "compatibility", Value: "claude-plugin" });
 
         var promptEntry = descriptor.Extensions.Single(static entry =>
             entry.Kind == "SubagentProfile");
@@ -266,8 +266,13 @@ public sealed class CompatibilityAdapterTests
             {"plugins":[{"name":"suggested","source":"https://example.invalid/repo.git","ref":"v1","rationale":"Useful"}]}
             """, TestContext.Current.CancellationToken);
 
-        var options = new MaieuticsCompatibilityOptions();
-        options.ClaudeWorkspace.ReadOnlyAssets = true;
+        var options = new MaieuticsCompatibilityOptions
+        {
+            ClaudeWorkspace =
+            {
+                ReadOnlyAssets = true
+            }
+        };
         var assets = WorkspaceCompatibilityAssets.Load(root, options);
         Assert.Equal(2, assets.Descriptors.Count);
         Assert.Contains(assets.Descriptors, static descriptor => descriptor.Id == "workspace:.agents");
@@ -598,9 +603,9 @@ public sealed class CompatibilityAdapterTests
         Assert.True(blocked.Allowed);
         var review = await harness.Manager.ForWorkspace(null).ReviewDeclarationAsync(pluginId, TestContext.Current.CancellationToken);
         Assert.NotNull(review);
-        Assert.Contains(review.Proposed, static item => item.Kind == "compatibility" && item.Value == "claude-plugin");
-        Assert.Contains(review.Proposed, static item => item.Kind == "observation" && item.Name == "userInputRead");
-        Assert.Contains(review.Proposed, static item => item.Kind == "capability" && item.Name == "model.complete");
+        Assert.Contains(review.Proposed, static item => item is { Kind: "compatibility", Value: "claude-plugin" });
+        Assert.Contains(review.Proposed, static item => item is { Kind: "observation", Name: "userInputRead" });
+        Assert.Contains(review.Proposed, static item => item is { Kind: "capability", Name: "model.complete" });
         await harness.Manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken);
         Assert.Contains(harness.Manager.SnapshotPromptTemplates(), static template => template.Name == "review");
         var denied = await harness.Manager.EvaluateUserPromptSubmitAsync(
@@ -650,7 +655,7 @@ public sealed class CompatibilityAdapterTests
             Path.Combine(workspaceArea.Path, "plugins"), TestContext.Current.CancellationToken);
         var scoped = harness.Manager.ForWorkspace(workspace);
         var templates = scoped.SnapshotPromptTemplates();
-        Assert.Contains(templates, static template => template.Name == "hello" && template.Source == "workspace");
+        Assert.Contains(templates, static template => template is { Name: "hello", Source: "workspace" });
         var expanded = await harness.Manager.ExpandPromptTemplateInvocationAsync(
             "/hello world", AgentSessionId.Create().ToString(), workspace, TestContext.Current.CancellationToken);
         Assert.True(expanded.Found);
@@ -667,7 +672,7 @@ public sealed class CompatibilityAdapterTests
         var hostManager = harness.Manager;
         var registry = new SubagentProfileRegistry(() => hostManager);
         Assert.Contains(registry.Snapshot(workspace),
-            static profile => profile.Name == "reviewer" && profile.Source == "workspace:.agents");
+            static profile => profile is { Name: "reviewer", Source: "workspace:.agents" });
     }
 
     [Fact]

@@ -19,9 +19,6 @@ internal sealed class WorkspaceSkillCatalogRegistry(
     private static StringComparer PathComparer => WorkspacePaths.PathComparer;
 
     private readonly Lock _gate = new();
-    private readonly SkillsOptions _skillsOptions = skillsOptions;
-    private readonly TimeProvider _timeProvider = timeProvider;
-    private readonly ILogger<SkillCatalog> _logger = logger;
     private readonly Dictionary<string, SkillCatalog> _catalogs = new(PathComparer);
     private readonly Dictionary<string, IReadOnlyList<SkillDescriptor>> _globalPluginSkills =
         new(StringComparer.Ordinal);
@@ -47,8 +44,8 @@ internal sealed class WorkspaceSkillCatalogRegistry(
 
             var catalog = SkillCatalog.Create(
                 ComposeSkillRoots(normalized),
-                _timeProvider,
-                _logger,
+                timeProvider,
+                logger,
                 includeBuiltIns: true,
                 assets: bundledAssets);
             ApplyPluginSkillsLocked(catalog, normalized);
@@ -68,8 +65,8 @@ internal sealed class WorkspaceSkillCatalogRegistry(
 
             var catalog = SkillCatalog.Create(
                 ComposeSkillRoots(workspaceRoot: null),
-                _timeProvider,
-                _logger,
+                timeProvider,
+                logger,
                 includeBuiltIns: true,
                 assets: bundledAssets);
             ApplyPluginSkillsLocked(catalog, workspaceRoot: null);
@@ -228,9 +225,9 @@ internal sealed class WorkspaceSkillCatalogRegistry(
 
     private IEnumerable<(SkillSource Source, string RootDirectory)> ComposeSkillRoots(string? workspaceRoot)
     {
-        if (!_skillsOptions.Enabled) yield break;
+        if (!skillsOptions.Enabled) yield break;
 
-        if (_skillsOptions.WorkspaceRoot is { Length: > 0 } configuredWorkspace)
+        if (skillsOptions.WorkspaceRoot is { Length: > 0 } configuredWorkspace)
             yield return (SkillSource.Workspace, configuredWorkspace);
         else if (!string.IsNullOrWhiteSpace(workspaceRoot))
         {
@@ -239,7 +236,7 @@ internal sealed class WorkspaceSkillCatalogRegistry(
                 yield return (SkillSource.Workspace, Path.Combine(workspaceRoot, ".claude", "skills"));
         }
 
-        if (_skillsOptions.UserRoot is { Length: > 0 } userConfigured)
+        if (skillsOptions.UserRoot is { Length: > 0 } userConfigured)
             yield return (SkillSource.User, userConfigured);
         else if (userSkillsRoot.UserSkillsRoot is { Length: > 0 } resolvedUserSkills)
             yield return (SkillSource.User, resolvedUserSkills);

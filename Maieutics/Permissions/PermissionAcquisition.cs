@@ -49,10 +49,6 @@ internal sealed class PermissionPolicyAcquirer(
     IPermissionVariableSource variables,
     Func<PermissionPreset>? preset = null)
 {
-    private readonly Func<IPermissionLayerSource> _layers = layers;
-    private readonly IPermissionVariableSource _variables = variables;
-    private readonly Func<PermissionPreset>? _preset = preset;
-
     public PermissionPolicyAcquirer(
         IPermissionLayerSource layers,
         IPermissionVariableSource variables,
@@ -66,15 +62,15 @@ internal sealed class PermissionPolicyAcquirer(
     /// scope; consumers without one keep the historical <see cref="PermissionPreset.WorkspaceWrite"/>
     /// posture. The preset is not applied to any baseline implicitly: only consumers that build
     /// their baseline from it (the workspace plane and the Deno REPL) gain workspace access.</summary>
-    internal PermissionPreset Preset => _preset is null ? PermissionPreset.WorkspaceWrite : _preset();
+    internal PermissionPreset Preset => preset?.Invoke() ?? PermissionPreset.WorkspaceWrite;
 
     public EffectivePolicy Acquire(PermissionLayer baseline, AgentSessionId? sessionId = null)
     {
         ArgumentNullException.ThrowIfNull(baseline);
-        ArgumentNullException.ThrowIfNull(_layers);
-        ArgumentNullException.ThrowIfNull(_variables);
+        ArgumentNullException.ThrowIfNull(layers);
+        ArgumentNullException.ThrowIfNull(variables);
 
-        var source = _layers();
+        var source = layers();
         var composed = new List<PermissionLayer>(5) { baseline };
         if (source.AppDefaults is { } appDefaults) composed.Add(appDefaults);
         if (source.WorkspaceProfile is { } workspaceProfile) composed.Add(workspaceProfile);
@@ -84,7 +80,7 @@ internal sealed class PermissionPolicyAcquirer(
         if (sessionId is { } id && source.GetSessionOverride(id) is { } sessionOverride)
             composed.Add(sessionOverride);
 
-        return PermissionLayerStore.Build(composed, new VariableTable(_variables, sessionId: sessionId));
+        return PermissionLayerStore.Build(composed, new VariableTable(variables, sessionId: sessionId));
     }
 }
 

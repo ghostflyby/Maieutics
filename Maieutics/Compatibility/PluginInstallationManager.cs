@@ -37,7 +37,6 @@ internal sealed class PluginInstallationManager(
         runProcess ?? RunProcessAsync;
     private readonly MaieuticsCompatibilityOptions _compatibilityOptions =
         compatibilityOptions ?? new MaieuticsCompatibilityOptions();
-    private readonly VariableTable? _manifestVariables = manifestVariables;
 
     internal sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
 
@@ -67,7 +66,7 @@ internal sealed class PluginInstallationManager(
             var resolved = await FetchAsync(spec, staging, cancellationToken).ConfigureAwait(false);
             if (!CompatibilityPluginAdapters.TryLoad(
                     staging,
-                    _manifestVariables,
+                    manifestVariables,
                     _compatibilityOptions,
                     allowStandalone: true,
                     out _,
@@ -102,7 +101,7 @@ internal sealed class PluginInstallationManager(
                 importAttempted = true;
                 ApplyImportPlan(importPlan);
                 if (!CompatibilityPluginAdapters.TryLoad(
-                        target, _manifestVariables, _compatibilityOptions, allowStandalone: true,
+                        target, manifestVariables, _compatibilityOptions, allowStandalone: true,
                         out _, out var installedDescriptor, out var installedError) ||
                     installedDescriptor is null)
                     throw new PluginInstallException($"The installed plugin could not be loaded: {installedError}");
@@ -216,7 +215,7 @@ internal sealed class PluginInstallationManager(
         {
             var resolved = await FetchAsync(spec, staging, cancellationToken).ConfigureAwait(false);
             if (!CompatibilityPluginAdapters.TryLoad(
-                    staging, _manifestVariables, _compatibilityOptions, allowStandalone: true,
+                    staging, manifestVariables, _compatibilityOptions, allowStandalone: true,
                     out _, out var newDescriptor, out var error,
                     identityHint: pluginId) || newDescriptor is null)
                 throw new PluginInstallException($"The updated source is not a valid plugin: {error}");
@@ -236,7 +235,7 @@ internal sealed class PluginInstallationManager(
             PluginDeclarationReviewItem[] oldItems = [];
             if (Directory.Exists(target) &&
                 CompatibilityPluginAdapters.TryLoad(
-                    target, _manifestVariables, _compatibilityOptions, allowStandalone: true,
+                    target, manifestVariables, _compatibilityOptions, allowStandalone: true,
                     out _, out var oldDescriptor, out _) && oldDescriptor is not null)
             {
                 oldFingerprint = PluginDeclarationFingerprint.Compute(oldDescriptor);
@@ -278,7 +277,7 @@ internal sealed class PluginInstallationManager(
             {
                 ApplyImportPlan(importPlan);
                 if (!CompatibilityPluginAdapters.TryLoad(
-                        target, _manifestVariables, _compatibilityOptions, allowStandalone: true,
+                        target, manifestVariables, _compatibilityOptions, allowStandalone: true,
                         out _, out var installedDescriptor, out var installedError) ||
                     installedDescriptor is null)
                     throw new PluginInstallException(
@@ -334,7 +333,7 @@ internal sealed class PluginInstallationManager(
         if (isRegistry)
         {
             var spec = ParseSource(removed.SourceUri, null);
-            if (spec.JsrPackageName is { } package && spec.JsrVersion is { } version)
+            if (spec is { JsrPackageName: { } package, JsrVersion: { } version })
                 approvalKeys.Add(PluginModuleIdentity.ForJsr(package, version));
         }
 

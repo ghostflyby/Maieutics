@@ -48,7 +48,7 @@ internal sealed class ReplyOnceLedger
         lock (_gate)
         {
             entry.Users--;
-            if (entry.Users <= 0 && entry.Completed.Count == 0 &&
+            if (entry is { Users: <= 0, Completed.Count: 0 } &&
                 _entries.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
                 _entries.Remove(key);
         }

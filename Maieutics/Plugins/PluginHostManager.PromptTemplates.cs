@@ -216,7 +216,7 @@ internal sealed partial class PluginHostManager
             var outcome = await _invocations.InvokeDeclaredAsync(
                 providerDescriptor, registration, serialized, budget.Token, TimeSpan.FromSeconds(5))
                 .ConfigureAwait(false);
-            if (outcome is { } result && !result.IsError &&
+            if (outcome is { IsError: false } result &&
                 TryReadProviderText(result.Value, out var expanded))
                 return new PromptTemplateExpansionResult(true, true, name, expanded);
             _logger.LogWarning(

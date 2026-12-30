@@ -79,8 +79,6 @@ internal sealed class WorkspaceCheckpointStore(
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private readonly Lock _gate = new();
-    private readonly string? _databasePath = databasePath;
-    private readonly ObjectStore? _objectStore = objectStore;
     private readonly Dictionary<Guid, Builder> _active = [];
     private readonly Dictionary<(Guid Session, Guid Run), Guid> _runIndex = [];
     private readonly HashSet<Guid> _pinned = [];
@@ -148,7 +146,7 @@ internal sealed class WorkspaceCheckpointStore(
                     .Where(item => item.RunId == run)
                     .Select(item => item.ToSummary())
                     .ToList();
-                if (_databasePath is not null)
+                if (databasePath is not null)
                 {
                     foreach (var persisted in ReadPersistedSummariesLocked(sessionId: null, run))
                         if (matches.All(item => item.Id != persisted.Id)) matches.Add(persisted);
@@ -156,7 +154,7 @@ internal sealed class WorkspaceCheckpointStore(
                 return matches.OrderByDescending(item => item.CreatedAt).ToArray();
             }
 
-            if (_databasePath is not null)
+            if (databasePath is not null)
                 return ReadPersistedSummariesLocked(sessionId, runId: null);
 
             return _active.Values
@@ -174,7 +172,7 @@ internal sealed class WorkspaceCheckpointStore(
         {
             if (_disposed) return null;
             if (_active.TryGetValue(checkpointId, out var builder)) return builder.ToReview();
-            if (_databasePath is null) return null;
+            if (databasePath is null) return null;
             TrimPersistedLocked([checkpointId]);
             return ReadPersistedReviewLocked(checkpointId);
         }
@@ -191,10 +189,10 @@ internal sealed class WorkspaceCheckpointStore(
                 builder.ByUri.TryGetValue(file.Uri, out var captured) &&
                 captured.Before is { } before)
                 return before;
-            if (file.BeforeSha256 is null || _objectStore is null) return null;
+            if (file.BeforeSha256 is null || objectStore is null) return null;
             try
             {
-                using var stream = _objectStore.Open(file.BeforeSha256);
+                using var stream = objectStore.Open(file.BeforeSha256);
                 using var buffer = new MemoryStream();
                 stream.CopyTo(buffer);
                 return buffer.ToArray();
@@ -218,7 +216,7 @@ internal sealed class WorkspaceCheckpointStore(
                 return true;
             }
 
-            if (_databasePath is null) return false;
+            if (databasePath is null) return false;
             using var command = RequiredConnectionLocked().CreateCommand();
             command.CommandText = "UPDATE checkpoints SET restored = 1 WHERE id = $id;";
             command.Parameters.AddWithValue("$id", checkpointId.ToString("N"));
@@ -236,7 +234,7 @@ internal sealed class WorkspaceCheckpointStore(
             foreach (var builder in _active.Values)
                 foreach (var file in builder.Files)
                     if (file.BeforeSha256 is { } sha) ids.Add(sha);
-            if (_databasePath is null) return ids;
+            if (databasePath is null) return ids;
             using var command = RequiredConnectionLocked().CreateCommand();
             command.CommandText = "SELECT DISTINCT before_sha256 FROM checkpoint_files WHERE before_sha256 IS NOT NULL;";
             using var reader = command.ExecuteReader();
@@ -274,7 +272,7 @@ internal sealed class WorkspaceCheckpointStore(
         {
             lock (_gate)
             {
-                if (_databasePath is null) return _active.Count;
+                if (databasePath is null) return _active.Count;
                 using var command = RequiredConnectionLocked().CreateCommand();
                 command.CommandText = "SELECT COUNT(*) FROM checkpoints;";
                 return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
@@ -287,7 +285,7 @@ internal sealed class WorkspaceCheckpointStore(
     /// pinned checkpoint are never candidates.</summary>
     private void TrimPersistedLocked(IReadOnlyCollection<Guid>? pinned = null)
     {
-        if (_databasePath is null) return;
+        if (databasePath is null) return;
         try
         {
             var keep = new HashSet<Guid>(_active.Keys);
@@ -330,7 +328,7 @@ internal sealed class WorkspaceCheckpointStore(
             if (oldest is null) break;
             _active.Remove(oldest.Id);
             _runIndex.Remove((oldest.SessionId.Value, oldest.RunId.Value));
-            if (_databasePath is null) continue;
+            if (databasePath is null) continue;
             try { DeletePersistedLocked(oldest.Id); }
             catch (Exception exception) when (exception is SqliteException or IOException) { }
         }
@@ -338,8 +336,8 @@ internal sealed class WorkspaceCheckpointStore(
 
     private void PersistBeforeImagesLocked(Builder builder)
     {
-        if (_databasePath is null) return;
-        if (_objectStore is null)
+        if (databasePath is null) return;
+        if (objectStore is null)
         {
             builder.MarkIncomplete("object_store_unavailable");
             return;
@@ -351,7 +349,7 @@ internal sealed class WorkspaceCheckpointStore(
             try
             {
                 using var stream = new MemoryStream(before, writable: false);
-                _objectStore.Ingest(stream);
+                objectStore.Ingest(stream);
                 file.Persisted = true;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -363,7 +361,7 @@ internal sealed class WorkspaceCheckpointStore(
 
     private void PersistLocked(Builder builder)
     {
-        if (_databasePath is null) return;
+        if (databasePath is null) return;
         try
         {
             var connection = RequiredConnectionLocked();
@@ -445,7 +443,7 @@ internal sealed class WorkspaceCheckpointStore(
 
     private void PersistStateLocked(Builder builder)
     {
-        if (_databasePath is null) return;
+        if (databasePath is null) return;
         try
         {
             using var command = RequiredConnectionLocked().CreateCommand();
@@ -571,12 +569,12 @@ internal sealed class WorkspaceCheckpointStore(
 
     private SqliteConnection? ConnectionLocked()
     {
-        if (_databasePath is null) return null;
+        if (databasePath is null) return null;
         if (_connection is not null) return _connection;
         SqliteProviderInit.EnsureInitialized();
-        var directory = Path.GetDirectoryName(Path.GetFullPath(_databasePath));
+        var directory = Path.GetDirectoryName(Path.GetFullPath(databasePath));
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-        var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False");
+        var connection = new SqliteConnection($"Data Source={databasePath};Pooling=False");
         try
         {
             connection.Open();

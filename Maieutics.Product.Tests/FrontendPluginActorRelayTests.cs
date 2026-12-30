@@ -155,9 +155,7 @@ public sealed class FrontendPluginActorRelayTests
 
         var items = PluginDeclarationFingerprint.Describe(withActorA);
         Assert.Contains(items, item =>
-            item.Kind == "frontendActor" &&
-            item.Name == "math" &&
-            item.Value == "./main → math");
+            item is { Kind: "frontendActor", Name: "math", Value: "./main → math" });
 
         var actorOnly = baseDescriptor with
         {
@@ -1050,7 +1048,7 @@ public sealed class FrontendPluginActorRelayTests
 
         public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces(string? workspaceRoot) =>
         [
-            new FrontendPluginSurfaceEntry(
+            new(
                 "demo",
                 "demo",
                 "Approved",

@@ -6,8 +6,6 @@ namespace Maieutics.Plugins;
 
 internal sealed class PluginHostModule(DenoModuleCache cache)
 {
-    private readonly DenoModuleCache _cache = cache;
-
     /// <summary>Import-map keys owned by the host materialization itself. Plugin
     /// imports colliding with these are skipped: overriding them would redirect the
     /// host or the SDK away from the pinned copies.</summary>
@@ -59,7 +57,7 @@ internal sealed class PluginHostModule(DenoModuleCache cache)
             writer.WriteNumber("minimumDependencyAge", 0);
             writer.WriteEndObject();
         }
-        var configFile = _cache.StoreConfig(stream.ToArray());
+        var configFile = cache.StoreConfig(stream.ToArray());
         _configFile = configFile;
         return configFile;
     }
@@ -67,7 +65,7 @@ internal sealed class PluginHostModule(DenoModuleCache cache)
     public string SdkUrl => $"{SdkDirectory}/mod.ts";
     public string HostUrl => new Uri(Path.Combine(ModuleDirectory, "maieutics-plugin-host/mod.ts")).AbsoluteUri;
     public string WorkerEntryUrl => new Uri(Path.Combine(ModuleDirectory, "maieutics-plugin-host/worker_entry.ts")).AbsoluteUri;
-    public string ModuleDirectory => _cache.Root;
+    public string ModuleDirectory => cache.Root;
     /// <summary>Materialized embedded built-in plugin packages; each child directory carries
     /// its own maieutics.json and is registered under the reserved <c>builtin:</c> id namespace.</summary>
     public string BuiltinPluginsDirectory => Path.Combine(ModuleDirectory, "maieutics-builtin-plugins");

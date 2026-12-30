@@ -756,7 +756,7 @@ public sealed class AgentSession : IAgentSession
                 {
                     var text = content switch
                     {
-                        TextContent textContent when textContent.Text.Length > 0 => textContent.Text,
+                        TextContent { Text.Length: > 0 } textContent => textContent.Text,
                         FunctionCallContent call => $"[tool call] {call.Name}",
                         FunctionResultContent result => $"[tool result] {result.Result}",
                         _ => null
@@ -951,8 +951,7 @@ public sealed class AgentSession : IAgentSession
                         decision = AgentTurnStopDecision.Accept;
                     }
 
-                    var feedback = decision.Action == AgentTurnStopAction.Continue &&
-                                   decision.Feedback is { } rawFeedback
+                    var feedback = decision is { Action: AgentTurnStopAction.Continue, Feedback: { } rawFeedback }
                         ? BoundText(SanitizeFeedbackText(rawFeedback), 6_144)
                         : string.Empty;
                     if (decision.Action == AgentTurnStopAction.Continue &&
@@ -1741,8 +1740,7 @@ public sealed class AgentSession : IAgentSession
                     transformDecision = AgentToolPostInvokeTransformDecision.Keep;
                 }
 
-                if (transformDecision.Action == AgentToolPostInvokeTransformAction.Replace &&
-                    transformDecision.Result is { } replacement)
+                if (transformDecision is { Action: AgentToolPostInvokeTransformAction.Replace, Result: { } replacement })
                 {
                     if (AgentToolPostInvokeValidation.IsValidReplacement(envelope, replacement, out var rejection))
                     {

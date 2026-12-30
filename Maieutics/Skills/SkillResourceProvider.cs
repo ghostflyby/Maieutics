@@ -23,8 +23,6 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
 
     private const string MimeType = "text/markdown";
 
-    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs = catalogs;
-
     public SkillResourceProvider(SessionWorkspaceRouter workspaces)
         : this(workspaces.ResolveSkillCatalog)
     {
@@ -39,7 +37,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
 
     public ResourceProviderClass Class => ResourceProviderClass.BuiltIn;
 
-    public IReadOnlyList<ResourceClaim> Claims => [new ResourceClaim(Scheme)];
+    public IReadOnlyList<ResourceClaim> Claims => [new(Scheme)];
 
     public async ValueTask<ResourceReadResult> ReadAsync(
         string uri,
@@ -357,7 +355,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
         AgentSessionId? sessionId)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var snapshot = _catalogs(sessionId).Current;
+        var snapshot = catalogs(sessionId).Current;
         var entries = snapshot.Skills
             .Select(skill => new ResourceCatalogEntry(
                 Id,
@@ -373,7 +371,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
 
     private SkillDescriptor? FindCurrent(string name, AgentSessionId? sessionId)
     {
-        foreach (var skill in _catalogs(sessionId).Current.Skills)
+        foreach (var skill in catalogs(sessionId).Current.Skills)
             if (string.Equals(skill.Name, name, StringComparison.Ordinal))
                 return skill;
         return null;

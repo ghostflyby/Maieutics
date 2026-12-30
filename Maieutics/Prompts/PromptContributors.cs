@@ -14,9 +14,6 @@ internal sealed class SkillsPromptContributor(
     Func<AgentSessionId?, SkillCatalog> catalogs,
     AIFunction? readText) : IPromptContributor
 {
-    private readonly Func<AgentSessionId?, SkillCatalog> _catalogs = catalogs;
-    private readonly AIFunction? _readText = readText;
-
     internal SkillsPromptContributor(SessionWorkspaceRouter workspaces, AIFunction? readText)
         : this(workspaces.ResolveSkillCatalog, readText)
     {
@@ -39,9 +36,9 @@ internal sealed class SkillsPromptContributor(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_readText is null ||
-            !context.Tools.Any(tool => ReferenceEquals(tool, _readText)) ||
-            SkillPromptComposer.Compose(null, _catalogs(context.SessionId).Current, context.ToolNames,
+        if (readText is null ||
+            !context.Tools.Any(tool => ReferenceEquals(tool, readText)) ||
+            SkillPromptComposer.Compose(null, catalogs(context.SessionId).Current, context.ToolNames,
                 context.Capabilities, context.OutputTarget?.Kind) is not { } section)
             return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
 

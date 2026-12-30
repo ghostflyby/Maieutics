@@ -80,7 +80,7 @@ public sealed class PromptOrchestratorTests
 
         Assert.Equal(["moved", "0123…"], result.Sections);
         var disabled = Assert.Single(result.Report.Entries,
-            static entry => entry.Id == "disabled" && entry.Status == PromptEntryStatus.Disabled);
+            static entry => entry is { Id: "disabled", Status: PromptEntryStatus.Disabled });
         Assert.Equal(PromptPhase.Session, disabled.Phase);
         var moved = Assert.Single(result.Report.Entries, static entry => entry.Id == "moved");
         Assert.Equal(PromptPhase.Capabilities, moved.Phase);
@@ -382,7 +382,7 @@ public sealed class PromptOrchestratorTests
         internal JsonElement? Options { get; private set; }
 
         internal IReadOnlyList<SystemPromptContribution> Entries { get; init; } =
-            [new SystemPromptContribution("builtin:agents-md", "style", "0123456789")];
+            [new("builtin:agents-md", "style", "0123456789")];
 
         internal IReadOnlyList<SystemPromptProviderDescriptor> Providers { get; init; } = [];
 

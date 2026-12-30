@@ -13,9 +13,6 @@ internal sealed class PluginCapabilityService(
     PluginCapabilityDispatcher dispatcher,
     TimeProvider timeProvider) : IHostedService, IAsyncDisposable
 {
-    private readonly PluginHostManager _pluginHosts = pluginHosts;
-    private readonly PluginCapabilityDispatcher _dispatcher = dispatcher;
-    private readonly TimeProvider _timeProvider = timeProvider;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Lock _gate = new();
     private Task? _pump;
@@ -87,8 +84,8 @@ internal sealed class PluginCapabilityService(
         Task? pump;
         lock (_gate) pump = _pump;
         if (pump is not null) await pump.ConfigureAwait(false);
-        using var shutdownBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
-        await _dispatcher.DrainAsync(shutdownBudget.Token).ConfigureAwait(false);
+        using var shutdownBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30), timeProvider);
+        await dispatcher.DrainAsync(shutdownBudget.Token).ConfigureAwait(false);
         _lifetime.Dispose();
     }
 
@@ -96,10 +93,10 @@ internal sealed class PluginCapabilityService(
     {
         try
         {
-            await foreach (var invocation in _pluginHosts.CapabilityInvocations.ReadAllAsync(_lifetime.Token)
+            await foreach (var invocation in pluginHosts.CapabilityInvocations.ReadAllAsync(_lifetime.Token)
                                .ConfigureAwait(false))
             {
-                _dispatcher.Dispatch(invocation.Socket, invocation.Envelope, invocation.Generation, invocation.Owner);
+                dispatcher.Dispatch(invocation.Socket, invocation.Envelope, invocation.Generation, invocation.Owner);
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)

@@ -309,10 +309,10 @@ internal sealed class FrontendConversationView(
                     }
                     foreach (var row in _rows.Where(row => row.Entry.InteractionId == run &&
                         (row.Entry.State == "open" ||
-                         frame.Type == "run.completed" && frame.Truncated is not true && row.Entry.Kind == "message" && !row.Truncated)).ToArray())
+                         frame is { Type: "run.completed", Truncated: not true } && row.Entry.Kind == "message" && !row.Truncated)).ToArray())
                     {
                         // Failed, interrupted and truncated replies stay passive.
-                        if (row.Entry.Kind == "message" && !row.Truncated && frame.Type == "run.completed" && frame.Truncated is not true)
+                        if (row.Entry.Kind == "message" && !row.Truncated && frame is { Type: "run.completed", Truncated: not true })
                         {
                             var attach = ReferenceEquals(row, usageTarget);
                             usagePublished |= attach;
@@ -395,7 +395,7 @@ internal sealed class FrontendConversationView(
 
         var operations = new List<FrontendViewOperation>();
         var text = DescribeChildRun(summary);
-        if (frame.Type == "run.completed" && frame.Text is { Length: > 0 } report)
+        if (frame is { Type: "run.completed", Text: { Length: > 0 } report })
             text = string.Concat(text, "\n\n", report);
         PutLocked($"{childRunId}:child-run", childRunId, "child-run", text,
             terminal ? "sealed" : "open", operations, usage: frame.Usage);
@@ -544,8 +544,7 @@ internal sealed class FrontendConversationView(
         {
             if (epoch is not null && _approvedEpoch == epoch) return;
             candidates = _rows
-                .Where(row => row.Entry.Kind == "tool" &&
-                    row.Entry.Presentation is { Component: { } })
+                .Where(row => row.Entry is { Kind: "tool", Presentation.Component: { } })
                 .Select(row => (
                     PluginId: row.Entry.Presentation?.PluginId ?? string.Empty,
                     Presenter: row.Entry.Presentation?.Component?.Presenter ?? string.Empty))

@@ -18,8 +18,6 @@ internal sealed class ToolVisibilityChatClient(
     IReadOnlySet<string> hiddenToolNames,
     IReadOnlySet<string>? fallbackHiddenToolNames = null) : IChatClient
 {
-    private readonly IChatClient _inner = inner;
-    private readonly IReadOnlySet<string> _hiddenToolNames = hiddenToolNames;
     private readonly IReadOnlySet<string> _fallbackHiddenToolNames = fallbackHiddenToolNames ?? hiddenToolNames;
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -27,7 +25,7 @@ internal sealed class ToolVisibilityChatClient(
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        return await _inner.GetResponseAsync(messages, HideTools(options), cancellationToken).ConfigureAwait(false);
+        return await inner.GetResponseAsync(messages, HideTools(options), cancellationToken).ConfigureAwait(false);
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -35,7 +33,7 @@ internal sealed class ToolVisibilityChatClient(
         ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        await foreach (var update in _inner
+        await foreach (var update in inner
                            .GetStreamingResponseAsync(messages, HideTools(options), cancellationToken)
                            .ConfigureAwait(false))
             yield return update;
@@ -43,12 +41,12 @@ internal sealed class ToolVisibilityChatClient(
 
     public object? GetService(Type serviceType, object? serviceKey = null)
     {
-        return _inner.GetService(serviceType, serviceKey);
+        return inner.GetService(serviceType, serviceKey);
     }
 
     public void Dispose()
     {
-        _inner.Dispose();
+        inner.Dispose();
     }
 
     private ChatOptions? HideTools(ChatOptions? options)
@@ -57,7 +55,7 @@ internal sealed class ToolVisibilityChatClient(
 
         var hidden = options.AdditionalProperties?.ContainsKey(AgentChatOptionKeys.DisableApplyPatch) == true
             ? _fallbackHiddenToolNames
-            : _hiddenToolNames;
+            : hiddenToolNames;
         var filtered = tools.Where(tool => !hidden.Contains(tool.Name)).ToList();
         if (filtered.Count == tools.Count) return options;
 

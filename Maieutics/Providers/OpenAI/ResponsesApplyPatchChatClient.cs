@@ -227,12 +227,14 @@ internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["patch"] = ApplyPatchText.Render(item.Operation!)
-            });
-        call.AdditionalProperties = new AdditionalPropertiesDictionary
+            })
         {
-            [OperationProperty] = JsonDocument
-                .Parse(ModelReaderWriter.Write(item.Operation!, JsonFormat, ModelContext).ToString())
-                .RootElement.Clone()
+            AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [OperationProperty] = JsonDocument
+                    .Parse(ModelReaderWriter.Write(item.Operation!, JsonFormat, ModelContext).ToString())
+                    .RootElement.Clone()
+            }
         };
         return call;
     }

@@ -351,11 +351,7 @@ internal sealed class AgentSubagentHost(
     IAgentObjectStore? objectStore,
     Func<AgentSubagentOwner?>? rootOwner = null)
 {
-    private readonly IAgentRunProfileProvider _profileProvider = profileProvider;
-
     private readonly IAgentObjectStore? _objectStore = objectStore;
-
-    private readonly Func<AgentSubagentOwner?>? _rootOwner = rootOwner;
 
     private readonly Lock _gate = new();
     private readonly Dictionary<AgentRunId, List<ChildRecord>> _childrenByParent = [];
@@ -418,14 +414,14 @@ internal sealed class AgentSubagentHost(
         }
 
         var linkedCts = new CancellationTokenSource();
-        var owner = _rootOwner?.Invoke() ?? new AgentSubagentOwner(sessionId, RunId: null);
+        var owner = rootOwner?.Invoke() ?? new AgentSubagentOwner(sessionId, RunId: null);
         AgentSession childSession;
         IAgentRun childRun;
         try
         {
             childSession = new AgentSession(
                 new ChildProfileProvider(
-                    _profileProvider.AcquireAsync, subagents, spec,
+                    profileProvider.AcquireAsync, subagents, spec,
                     ApplyToolFilters(ResolveTools(spec.Tools, availableTools), spec)),
                 objectStore: _objectStore)
             {
@@ -931,7 +927,7 @@ internal sealed class AgentSubagentHost(
         private IReadOnlyList<AIFunction> ResolveTools(IReadOnlyList<string>? allowlist)
         {
             if (allowlist is null)
-                return [.. parentTools.Values.Where(tool => IsChildTool(tool))];
+                return [.. parentTools.Values.Where(IsChildTool)];
 
             var resolved = new List<AIFunction>(allowlist.Count);
             foreach (var name in allowlist)

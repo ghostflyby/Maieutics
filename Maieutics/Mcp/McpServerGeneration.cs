@@ -887,7 +887,6 @@ internal sealed class McpServerGeneration
     {
         private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Lock _gate = new();
-        private readonly ILogger _logger = logger;
         private CancellationTokenSource? _subscriptionLifetime;
         private int _references = 1;
         private bool _retired;
@@ -940,7 +939,7 @@ internal sealed class McpServerGeneration
             }
             catch (Exception exception)
             {
-                _logger.LogDebug(
+                logger.LogDebug(
                     exception,
                     "MCP server {ServerId} subscription stream unavailable ({FailureType}); relying on capability-driven notifications.",
                     definition.Id,
@@ -1040,7 +1039,7 @@ internal sealed class McpServerGeneration
 
                     exposed.Add(new TimeoutAIFunction(
                         new ClassifiedAIFunction(
-                            new ProgressReportingAIFunction(tool, definition.Id, _logger, elicitationCoordinator),
+                            new ProgressReportingAIFunction(tool, definition.Id, logger, elicitationCoordinator),
                             Classify(tool), definition.Id),
                         definition.RequestTimeout, definition.Id));
                     info.Add(new MaieuticsMcpToolInfo(name, name, true));
@@ -1104,7 +1103,7 @@ internal sealed class McpServerGeneration
                 // McpException = unsupported/refused; anything else (a malformed payload
                 // surfacing as JsonException, a listing timeout) is the same tolerance:
                 // the catalog stays empty, the connection lives.
-                _logger.LogDebug(
+                logger.LogDebug(
                     "MCP server {ServerId} does not expose usable prompts ({FailureType}); its prompt catalog stays empty.",
                     definition.Id,
                     exception.GetType().Name);
@@ -1133,7 +1132,7 @@ internal sealed class McpServerGeneration
             }
             catch (McpException exception)
             {
-                _logger.LogDebug(
+                logger.LogDebug(
                     "MCP server {ServerId} does not expose resources ({FailureType}); its resource catalog stays empty.",
                     definition.Id,
                     exception.GetType().Name);
@@ -1154,7 +1153,7 @@ internal sealed class McpServerGeneration
             }
             catch (McpException exception)
             {
-                _logger.LogDebug(
+                logger.LogDebug(
                     "MCP server {ServerId} does not expose resource templates ({FailureType}).",
                     definition.Id,
                     exception.GetType().Name);
@@ -1181,7 +1180,7 @@ internal sealed class McpServerGeneration
                 cancellationToken).ConfigureAwait(false);
             if (adjusted is null)
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     "The MCP adjustment chain for server '{ServerId}' produced no listing; its tools are not exposed.",
                     definition.Id);
                 return;
@@ -1199,7 +1198,7 @@ internal sealed class McpServerGeneration
                     aliasOfValue.GetString() is not { Length: > 0 } remoteName ||
                     !byName.TryGetValue(remoteName, out var source))
                 {
-                    _logger.LogWarning(
+                    logger.LogWarning(
                         "The MCP adjustment chain for server '{ServerId}' returned an entry with no input identity; it is dropped.",
                         definition.Id);
                     continue;
@@ -1218,7 +1217,7 @@ internal sealed class McpServerGeneration
 
                 if (!exposedNames.Add(exposedName))
                 {
-                    _logger.LogWarning(
+                    logger.LogWarning(
                         "The MCP adjustment chain for server '{ServerId}' produced duplicate exposed name '{Name}'; it is dropped.",
                         definition.Id,
                         exposedName);
@@ -1227,7 +1226,7 @@ internal sealed class McpServerGeneration
 
                 AIFunction surface = new TimeoutAIFunction(
                     new ClassifiedAIFunction(
-                        new ProgressReportingAIFunction(source, definition.Id, _logger, elicitationCoordinator),
+                        new ProgressReportingAIFunction(source, definition.Id, logger, elicitationCoordinator),
                         Classify(source), definition.Id),
                     definition.RequestTimeout, definition.Id);
                 if (exposedName != remoteName || description is not null || schema is not null)

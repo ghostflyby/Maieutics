@@ -103,7 +103,7 @@ internal sealed class FrontendOutputRenderer(
         var supplied = Encoding.UTF8.GetBytes(value.Nonce ?? string.Empty);
         lock (_stateGate)
         {
-            return value.Version == 1 && value.Port is > 0 and <= 65535 && !_closed &&
+            return value is { Version: 1, Port: > 0 and <= 65535 } && !_closed &&
                    _generation is { Stopping: false, Exited: false } generation &&
                    CryptographicOperations.FixedTimeEquals(supplied, Encoding.UTF8.GetBytes(generation.Nonce)) &&
                    generation.Ready.TrySetResult(value.Port);
@@ -170,7 +170,7 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid template render request.");
         if (vue && request.Vue is not { Version: 1, Format: "markdown" or "sfc" })
             throw new FrontendFailureException("invalid_request", "Invalid Vue component request.");
-        if ((request.Progressive is true && !assistant) || (request.CompileOnly is true && request.Progressive is not true))
+        if ((request.Progressive is true && !assistant) || request is { CompileOnly: true, Progressive: not true })
             throw new FrontendFailureException("invalid_request", "Invalid progressive rendering request.");
         if (request.ReplyId is not null &&
             (!(assistant || kind == FrontendRenderKind.PluginFragment) ||
@@ -504,8 +504,7 @@ internal sealed class FrontendOutputRenderer(
         lock (_stateGate)
         {
             previous = _generation;
-            if (previous is { Exited: false, Stopping: false, Port: not null, Process: { } process } &&
-                !process.Completion.IsCompleted) return previous;
+            if (previous is { Exited: false, Stopping: false, Port: not null, Process: { Completion.IsCompleted: false } }) return previous;
         }
         if (previous is not null) await RetireAsync(previous).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
@@ -620,7 +619,7 @@ internal sealed class FrontendOutputRenderer(
         bool unexpected;
         lock (_stateGate)
         {
-            unexpected = completed && !generation.Stopping && !generation.ExitReported && !_closed;
+            unexpected = completed && generation is { Stopping: false, ExitReported: false } && !_closed;
             generation.ExitReported |= unexpected;
             generation.Exited = true;
             generation.Port = null;
@@ -648,8 +647,7 @@ internal sealed class FrontendOutputRenderer(
         lock (_stateGate)
         {
             // A request can notice Completion before the observer's continuation gets scheduled.
-            if (!_closed && !generation.Stopping && !generation.ExitReported &&
-                generation.Process is { } process && process.Completion.IsCompleted)
+            if (!_closed && generation is { Stopping: false, ExitReported: false, Process: { Completion.IsCompleted: true } process })
             {
                 generation.ExitReported = true;
                 exited = process;

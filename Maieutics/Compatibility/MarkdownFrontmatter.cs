@@ -262,7 +262,7 @@ internal static class MarkdownFrontmatter
         value = null;
         error = string.Empty;
         var trimmed = raw.Trim();
-        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+        if (trimmed is ['"', _, ..] && trimmed[^1] == '"')
         {
             var builder = new StringBuilder(trimmed.Length - 2);
             for (var i = 1; i < trimmed.Length - 1; i++)
@@ -286,7 +286,7 @@ internal static class MarkdownFrontmatter
 
             value = builder.ToString();
         }
-        else if (trimmed.Length >= 2 && trimmed[0] == '\'' && trimmed[^1] == '\'')
+        else if (trimmed is ['\'', _, ..] && trimmed[^1] == '\'')
         {
             value = trimmed[1..^1].Replace("''", "'", StringComparison.Ordinal);
         }

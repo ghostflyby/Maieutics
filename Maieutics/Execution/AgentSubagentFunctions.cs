@@ -201,7 +201,7 @@ internal sealed class AgentSubagentFunctions
     {
         if (arguments.Context?.TryGetValue(typeof(IAgentSubagentSpawner), out var value) == true &&
             value is AgentSubagentHost.Spawner spawner && ResourceRegistry.TryParseUri(uri, out var address) &&
-            address.Scheme == TaskResourceProvider.Scheme && address.Authority == AgentTaskResourceSource.AgentAuthority &&
+            address is { Scheme: TaskResourceProvider.Scheme, Authority: AgentTaskResourceSource.AgentAuthority } &&
             AgentTaskResourceSource.ParseTaskUri(address) is { } child && child.sessionId == context.SessionId &&
             spawner.OwnsChild(child.runId))
             return (spawner, child.runId);

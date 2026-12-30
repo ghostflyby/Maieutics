@@ -88,8 +88,7 @@ internal sealed record FrontendTurnSubmission
         {
             switch (item)
             {
-                case FrontendPluginContext plugin when
-                    plugin.Provider is { Length: > 0 and <= 64 } && plugin.Name is { Length: > 0 and <= 256 } &&
+                case FrontendPluginContext { Provider.Length: > 0 and <= 64, Name.Length: > 0 and <= 256 } plugin when
                     !plugin.Name.Any(char.IsControl) && plugin.Reference is { Length: 64 } &&
                     plugin.Reference.All(char.IsAsciiHexDigit):
                     characters += plugin.Provider.Length + plugin.Name.Length + plugin.Reference.Length;
@@ -99,8 +98,7 @@ internal sealed record FrontendTurnSubmission
                     characters += skill.Name.Length;
                     captured.Add(skill);
                     break;
-                case FrontendPromptContext prompt when
-                    prompt.ServerId is { Length: > 0 and <= 1024 } &&
+                case FrontendPromptContext { ServerId.Length: > 0 and <= 1024 } prompt when
                     McpPromptReferenceGrammar.IsValidServerIdSegment(prompt.ServerId) &&
                     McpPromptReferenceGrammar.IsValidPromptName(prompt.Name):
                     characters += prompt.ServerId.Length + prompt.Name.Length;
@@ -113,8 +111,8 @@ internal sealed record FrontendTurnSubmission
                     }
                     captured.Add(prompt with { Arguments = arguments.ToImmutableDictionary(StringComparer.Ordinal) });
                     break;
-                case FrontendObjectContext attachment when
-                    attachment.Sha256 is { Length: 64 } sha && sha.All(static c => c is >= '0' and <= '9' or >= 'a' and <= 'f') &&
+                case FrontendObjectContext { Sha256: { Length: 64 } sha } attachment when
+                    sha.All(static c => c is >= '0' and <= '9' or >= 'a' and <= 'f') &&
                     attachment.MediaType is { Length: > 0 and <= 256 } mediaType && MediaTypePattern.IsMatch(mediaType) &&
                     attachment.Name is { Length: <= 1024 } name && !name.Any(char.IsControl):
                     characters += attachment.Sha256.Length + attachment.MediaType.Length + attachment.Name.Length;

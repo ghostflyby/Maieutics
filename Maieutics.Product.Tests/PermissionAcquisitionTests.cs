@@ -248,7 +248,7 @@ public sealed class PermissionAcquisitionTests
         {
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [kinds] = new PermissionKindRules
+                [kinds] = new()
                 {
                     AllowAll = allowAll,
                     DenyAll = denyAll,

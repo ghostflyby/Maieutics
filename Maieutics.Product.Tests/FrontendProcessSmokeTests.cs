@@ -151,8 +151,11 @@ public sealed class FrontendProcessSmokeTests
         budget.CancelAfter(TimeSpan.FromSeconds(90));
         await using var workspace = TempArea.Create("process-smoke");
         await using var host = TempArea.Create("process-host-smoke");
+        await using var ordinaryHost = TempArea.CreateUnder(
+            Path.Combine(AppContext.BaseDirectory, ".process-smoke-fixtures"),
+            "process-host-ordinary");
         var dataRoot = Path.Combine(host.Path, "data");
-        var ordinary = Path.Combine(host.Path, "tool.conf");
+        var ordinary = Path.Combine(ordinaryHost.Path, "tool.conf");
         var discoveryFile = Path.Combine(host.Path, "discovery.json");
         var agentRoot = Directory.CreateDirectory(Path.Combine(dataRoot, "agent")).FullName;
         var protectedFile = Path.Combine(agentRoot, "protected.txt");

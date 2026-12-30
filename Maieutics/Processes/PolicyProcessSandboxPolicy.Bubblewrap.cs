@@ -118,7 +118,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
             }
             else if (requiredReadDenials.Contains(path, StringComparer.Ordinal) ||
                      !optionalReadDenials.Contains(path, StringComparer.Ordinal) ||
-                     !mounted.Any(grant => grant.Value && SandboxContains(grant.Key, path)) ||
+                     (profile.HostRead && !mounted.Any(grant => grant.Value && SandboxContains(grant.Key, path))) ||
                      !IsMissing(path))
                 throw new NotSupportedException(
                     $"The Linux sandbox cannot mask the missing denied path '{path}' inside an exposed directory.");

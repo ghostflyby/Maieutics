@@ -1,3 +1,4 @@
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Maieutics.Processes;
 
@@ -9,9 +10,15 @@ namespace Maieutics.DenoExecution;
 /// broker never prompts. Deny-wins follows the store's overlay rule.</summary>
 internal static class DenoPermissionResolver
 {
+    // Deno sends the literal "<TMP>" sentinel for Deno.makeTempFile / Deno.makeTempDir when no
+    // explicit dir is supplied; resolve it against the platform system temp roots rather than
+    // treating it as a relative file name inside the working directory.
+    private const string DenoTempSentinel = "<TMP>";
+
     internal static bool NeedsWorkingDirectory(string permission, string? value)
     {
-        if (string.IsNullOrEmpty(value)) return false;
+        if (string.IsNullOrEmpty(value) || string.Equals(value, DenoTempSentinel, StringComparison.Ordinal))
+            return false;
         var kind = ParseKind(permission);
         return kind is { } parsed && IsPathRequest(parsed, value) && IsRelativePath(value);
     }
@@ -93,6 +100,13 @@ internal static class DenoPermissionResolver
             : StringComparison.Ordinal;
         var candidates = new List<string>(4);
 
+        if (string.Equals(value, DenoTempSentinel, StringComparison.Ordinal))
+        {
+            foreach (var tempPath in WorkspacePermissionSurface.SystemTempPaths())
+                AddWithMacTempAlias(candidates, tempPath, comparison);
+            return candidates;
+        }
+
         if (!IsRelativePath(value))
         {
             AddWithMacTempAlias(candidates, value, comparison);
@@ -119,8 +133,8 @@ internal static class DenoPermissionResolver
                 }
                 else if (IsStrictlyInside(physicalRegistered, normalizedLive, comparison))
                 {
-                    var suffix = normalizedLive[(physicalRegistered.Length + 1)..];
-                    var logicalLive = Path.Combine(normalizedRegistered, suffix);
+                    var relative = Path.GetRelativePath(physicalRegistered, normalizedLive);
+                    var logicalLive = Path.Combine(normalizedRegistered, relative);
                     AddWithMacTempAlias(candidates, CombineAnchored(logicalLive, value), comparison);
                 }
             }
@@ -173,7 +187,7 @@ internal static class DenoPermissionResolver
             // lexical paths, while refusing to expand a symlink at the grant's own leaf.
             if (!IsRelativePath(pattern) &&
                 !IsLeafLink(pattern) &&
-                PolicyProcessSandboxPolicy.ResolveRealPath(pattern) is { Length: > 0 } physical)
+                TryResolveCanonicalPath(pattern) is { Length: > 0 } physical)
             {
                 AddWithMacTempAlias(expanded, Path.TrimEndingDirectorySeparator(physical), comparison);
             }
@@ -189,7 +203,10 @@ internal static class DenoPermissionResolver
             var trimmed = Path.TrimEndingDirectorySeparator(path);
             if (trimmed.Length == 0) return false;
             var info = new FileInfo(trimmed);
-            return info.LinkTarget is not null || (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0);
+            if (info.LinkTarget is not null) return true;
+            if (info.Exists || Directory.Exists(trimmed))
+                return (File.GetAttributes(trimmed) & FileAttributes.ReparsePoint) != 0;
+            return false;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -296,7 +313,7 @@ internal static class DenoPermissionResolver
             return null;
         }
 
-        if (PolicyProcessSandboxPolicy.ResolveRealPath(normalized) is { } direct)
+        if (TryResolveCanonicalPath(normalized) is { } direct)
             return direct;
 
         var missing = new Stack<string>();
@@ -309,7 +326,7 @@ internal static class DenoPermissionResolver
             var name = Path.GetFileName(cursor);
             if (!string.IsNullOrEmpty(name)) missing.Push(name);
             cursor = parent;
-            if (PolicyProcessSandboxPolicy.ResolveRealPath(cursor) is not { } resolvedAncestor)
+            if (TryResolveCanonicalPath(cursor) is not { } resolvedAncestor)
                 continue;
 
             var combined = resolvedAncestor;
@@ -317,6 +334,11 @@ internal static class DenoPermissionResolver
             return combined;
         }
     }
+
+    private static string? TryResolveCanonicalPath(string path) =>
+        OperatingSystem.IsWindows()
+            ? WorkspacePermissionSurface.TryResolveWindowsCanonicalPath(path)
+            : PolicyProcessSandboxPolicy.ResolveRealPath(path);
 
     private static PermissionKind? ParseKind(string permission)
     {

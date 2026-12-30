@@ -49,19 +49,30 @@ internal static class WorkspacePermissionSurface
         if (!OperatingSystem.IsWindows()) Add("/tmp");
         if (OperatingSystem.IsMacOS()) Add("/private/tmp");
 
-        var systemTemp = Path.GetTempPath();
-        if (!string.IsNullOrWhiteSpace(systemTemp))
+        AddTempCandidate(Path.GetTempPath());
+        if (OperatingSystem.IsWindows())
         {
-            var fullTemp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(systemTemp));
+            AddTempCandidate(Environment.GetEnvironmentVariable("TEMP"));
+            AddTempCandidate(Environment.GetEnvironmentVariable("TMP"));
+        }
+
+        return results;
+
+        void AddTempCandidate(string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) return;
+            var fullTemp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
             Add(fullTemp);
-            if (!OperatingSystem.IsWindows() &&
-                Processes.PolicyProcessSandboxPolicy.ResolveRealPath(fullTemp) is { Length: > 0 } resolvedTemp)
+            if (OperatingSystem.IsWindows())
+            {
+                if (TryResolveWindowsCanonicalPath(fullTemp) is { Length: > 0 } canonicalTemp)
+                    Add(canonicalTemp);
+            }
+            else if (Processes.PolicyProcessSandboxPolicy.ResolveRealPath(fullTemp) is { Length: > 0 } resolvedTemp)
             {
                 Add(Path.TrimEndingDirectorySeparator(resolvedTemp));
             }
         }
-
-        return results;
 
         void Add(string path)
         {
@@ -73,6 +84,31 @@ internal static class WorkspacePermissionSurface
                 if (string.Equals(existing, path, comparison))
                     return;
             results.Add(path);
+        }
+    }
+
+    /// <summary>Resolves a Windows directory's canonical long path (expanding 8.3 short names
+    /// such as <c>RUNNER~1</c>) via <c>GetFinalPathNameByHandleW</c>, stripping the Win32
+    /// extended-length prefix so it matches Deno's permission request spellings.</summary>
+    internal static string? TryResolveWindowsCanonicalPath(string path)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            using var handle = WorkspaceFileIdentityReader.OpenDirectoryHandle(path, followReparse: true);
+            if (handle.IsInvalid) return null;
+            var finalPath = WorkspaceFileIdentityReader.TryGetFinalPath(handle);
+            if (string.IsNullOrEmpty(finalPath)) return null;
+            if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                return @"\\" + finalPath[@"\\?\UNC\".Length..];
+            if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+                return finalPath[@"\\?\".Length..];
+            return finalPath;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
         }
     }
 

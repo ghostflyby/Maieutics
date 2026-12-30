@@ -401,7 +401,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             NetworkAllowed: networkAllowed,
             WriteDeniedPaths: write.Deny,
             HostRead: hostRead,
-            OptionalProtectedPaths: hostRead ? optionalProtectedPaths : null);
+            OptionalProtectedPaths: optionalProtectedPaths);
     }
 
     /// <summary>The read-only basics every spawned tool needs on its platform: the system

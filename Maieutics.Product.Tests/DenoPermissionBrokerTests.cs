@@ -269,6 +269,32 @@ public sealed class DenoPermissionBrokerTests
         Assert.False(DenoPermissionResolver.Resolve(policy, "read", "secret.txt", subDir).IsAllowed);
         Assert.True(DenoPermissionResolver.Resolve(policy, "read", "file.txt", subDir).IsAllowed);
         Assert.False(DenoPermissionResolver.Resolve(policy, "read", "file.txt", Path.GetDirectoryName(root)).IsAllowed);
+
+        // Root working directory ("/") must not slice off the first character of a child path.
+        if (!OperatingSystem.IsWindows())
+        {
+            var rootCwdPolicy = Build(
+                (PermissionKind.Read, new PermissionKindRules { Allow = ["/tmp"] }))
+                with
+            { WorkingDirectory = "/" };
+            Assert.True(DenoPermissionResolver.Resolve(rootCwdPolicy, "read", "file.txt", "/tmp").IsAllowed);
+        }
+
+        // Deno's "<TMP>" sentinel maps to the platform system temp roots rather than a relative
+        // filename in the working directory, so denying system temp blocks makeTempFile even when
+        // the workspace root itself is writable.
+        Assert.False(DenoPermissionResolver.NeedsWorkingDirectory("write", "<TMP>"));
+        var systemTemp = Maieutics.Execution.WorkspacePermissionSurface.SystemTempPaths();
+        var allowTemp = Build(
+            (PermissionKind.Write, new PermissionKindRules { Allow = [root, .. systemTemp] }))
+            with
+        { WorkingDirectory = root };
+        var denyTemp = Build(
+            (PermissionKind.Write, new PermissionKindRules { Allow = [root, .. systemTemp], Deny = [.. systemTemp] }))
+            with
+        { WorkingDirectory = root };
+        Assert.True(DenoPermissionResolver.Resolve(allowTemp, "write", "<TMP>").IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(denyTemp, "write", "<TMP>").IsAllowed);
     }
 
     [Fact(Timeout = 10_000)]

@@ -100,42 +100,43 @@ internal static class DenoPermissionResolver
             : StringComparison.Ordinal;
         var candidates = new List<string>(4);
 
-        if (string.Equals(value, DenoTempSentinel, StringComparison.Ordinal))
+        var normalizedValue = NormalizeWindowsExtendedPrefix(value);
+        if (string.Equals(normalizedValue, DenoTempSentinel, StringComparison.Ordinal))
         {
             foreach (var tempPath in WorkspacePermissionSurface.SystemTempPaths())
                 AddWithMacTempAlias(candidates, tempPath, comparison);
             return candidates;
         }
 
-        if (!IsRelativePath(value))
+        if (!IsRelativePath(normalizedValue))
         {
-            AddWithMacTempAlias(candidates, value, comparison);
+            AddWithMacTempAlias(candidates, normalizedValue, comparison);
             return candidates;
         }
 
         if (!string.IsNullOrWhiteSpace(liveWorkingDirectory))
         {
-            var normalizedLive = Path.TrimEndingDirectorySeparator(liveWorkingDirectory);
-            AddWithMacTempAlias(candidates, CombineAnchored(normalizedLive, value), comparison);
+            var normalizedLive = Path.TrimEndingDirectorySeparator(NormalizeWindowsExtendedPrefix(liveWorkingDirectory));
+            AddWithMacTempAlias(candidates, CombineAnchored(normalizedLive, normalizedValue), comparison);
 
             // When the child has not chdir'd outside the registered working directory, also check
             // the logical working-directory spelling so policies authored against a symlinked
             // ancestor (for example macOS /var -> /private/var) match the live vnode cwd.
             if (!string.IsNullOrWhiteSpace(registeredWorkingDirectory))
             {
-                var normalizedRegistered = Path.TrimEndingDirectorySeparator(registeredWorkingDirectory);
+                var normalizedRegistered = Path.TrimEndingDirectorySeparator(NormalizeWindowsExtendedPrefix(registeredWorkingDirectory));
                 var physicalRegistered = PolicyProcessSandboxPolicy.ResolveRealPath(normalizedRegistered)
                                          ?? normalizedRegistered;
                 if (string.Equals(normalizedLive, physicalRegistered, comparison) ||
                     string.Equals(normalizedLive, normalizedRegistered, comparison))
                 {
-                    AddWithMacTempAlias(candidates, CombineAnchored(normalizedRegistered, value), comparison);
+                    AddWithMacTempAlias(candidates, CombineAnchored(normalizedRegistered, normalizedValue), comparison);
                 }
                 else if (IsStrictlyInside(physicalRegistered, normalizedLive, comparison))
                 {
                     var relative = Path.GetRelativePath(physicalRegistered, normalizedLive);
                     var logicalLive = Path.Combine(normalizedRegistered, relative);
-                    AddWithMacTempAlias(candidates, CombineAnchored(logicalLive, value), comparison);
+                    AddWithMacTempAlias(candidates, CombineAnchored(logicalLive, normalizedValue), comparison);
                 }
             }
 
@@ -144,12 +145,12 @@ internal static class DenoPermissionResolver
 
         if (!string.IsNullOrWhiteSpace(registeredWorkingDirectory))
         {
-            var normalizedRegistered = Path.TrimEndingDirectorySeparator(registeredWorkingDirectory);
-            AddWithMacTempAlias(candidates, CombineAnchored(normalizedRegistered, value), comparison);
+            var normalizedRegistered = Path.TrimEndingDirectorySeparator(NormalizeWindowsExtendedPrefix(registeredWorkingDirectory));
+            AddWithMacTempAlias(candidates, CombineAnchored(normalizedRegistered, normalizedValue), comparison);
             return candidates;
         }
 
-        AddWithMacTempAlias(candidates, value, comparison);
+        AddWithMacTempAlias(candidates, normalizedValue, comparison);
         return candidates;
     }
 
@@ -333,6 +334,16 @@ internal static class DenoPermissionResolver
             while (missing.Count > 0) combined = Path.Combine(combined, missing.Pop());
             return combined;
         }
+    }
+
+    private static string NormalizeWindowsExtendedPrefix(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return path;
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + path[@"\\?\UNC\".Length..];
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path[@"\\?\".Length..];
+        return path;
     }
 
     private static string? TryResolveCanonicalPath(string path) =>

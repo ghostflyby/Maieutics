@@ -1,8 +1,12 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.DenoExecution;
+using Maieutics.DenoRepl;
+using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Processes;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Product.Tests;
@@ -284,7 +288,7 @@ public sealed class DenoPermissionBrokerTests
         // filename in the working directory, so denying system temp blocks makeTempFile even when
         // the workspace root itself is writable.
         Assert.False(DenoPermissionResolver.NeedsWorkingDirectory("write", "<TMP>"));
-        var systemTemp = Maieutics.Execution.WorkspacePermissionSurface.SystemTempPaths();
+        var systemTemp = WorkspacePermissionSurface.SystemTempPaths();
         var allowTemp = Build(
             (PermissionKind.Write, new PermissionKindRules { Allow = [root, .. systemTemp] }))
             with
@@ -403,8 +407,8 @@ public sealed class DenoPermissionBrokerTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
         using var workspace = TemporaryWorkspace.Create();
-        var home = Maieutics.Execution.WorkspaceHome.Ensure(workspace.Path, workspace.Path);
-        var context = Maieutics.Execution.Workspace.Create(home);
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
         var snapshot = context.Capture();
         var scriptPath = Path.Combine(context.RootPath, "temp_probe.ts");
         await File.WriteAllTextAsync(
@@ -425,7 +429,7 @@ public sealed class DenoPermissionBrokerTests
             """,
             deadline.Token);
 
-        var policy = Maieutics.DenoRepl.DenoReplPolicyBuilder.Build(
+        var policy = DenoReplPolicyBuilder.Build(
             Path.Combine(workspace.Path, "modules"),
             context.RootPath,
             Path.Combine(workspace.Path, "deno.json"),
@@ -433,7 +437,7 @@ public sealed class DenoPermissionBrokerTests
             OperatingSystem.IsWindows() ? "127.0.0.1:45123" : Path.Combine(workspace.Path, "ctrl.sock"),
             Path.Combine(workspace.Path, "esbuild.wasm"),
             OperatingSystem.IsWindows() ? "mc-pipe" : null,
-            TestPermissionPolicies.Unconfigured(PermissionPreset.WorkspaceWrite),
+            TestPermissionPolicies.Unconfigured(),
             ownerSessionId: null,
             workspaceSnapshot: snapshot,
             preset: PermissionPreset.WorkspaceWrite);
@@ -443,9 +447,9 @@ public sealed class DenoPermissionBrokerTests
             new CollectingLogger<DenoPermissionBroker>());
         var output = await RunChildAsync(broker, policy, scriptPath, deadline.Token, workingDirectory: context.RootPath);
 
-        Assert.Contains("makeTempFile: ok", output);
+        Assert.True(output.Contains("makeTempFile: ok", StringComparison.Ordinal), output);
         if (!OperatingSystem.IsWindows())
-            Assert.Contains("statTmp: true", output);
+            Assert.True(output.Contains("statTmp: true", StringComparison.Ordinal), output);
     }
 
     [Fact(Timeout = 10_000)]
@@ -471,7 +475,7 @@ public sealed class DenoPermissionBrokerTests
         {
             var outsideSecret = Path.Combine(outside, "secret.txt");
             File.WriteAllText(outsideSecret, "secret");
-            var physicalOutsideSecret = Maieutics.Processes.PolicyProcessSandboxPolicy.ResolveRealPath(outsideSecret)
+            var physicalOutsideSecret = PolicyProcessSandboxPolicy.ResolveRealPath(outsideSecret)
                                         ?? outsideSecret;
             var policy = Build(
                 (PermissionKind.Read, new PermissionKindRules
@@ -484,7 +488,7 @@ public sealed class DenoPermissionBrokerTests
             Assert.False(DenoPermissionResolver.Resolve(policy, "read", physicalOutsideSecret).IsAllowed);
 
             // An ancestor symlink (non-leaf) does expand so physical live cwd paths match.
-            var physicalNested = Maieutics.Processes.PolicyProcessSandboxPolicy.ResolveRealPath(nestedReal) ?? nestedReal;
+            var physicalNested = PolicyProcessSandboxPolicy.ResolveRealPath(nestedReal) ?? nestedReal;
             Assert.True(DenoPermissionResolver.Resolve(policy, "read", Path.Combine(physicalNested, "a.ts")).IsAllowed);
         }
         finally
@@ -568,8 +572,8 @@ public sealed class DenoPermissionBrokerTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
         using var workspace = TemporaryWorkspace.Create();
-        var home = Maieutics.Execution.WorkspaceHome.Ensure(workspace.Path, workspace.Path);
-        var context = Maieutics.Execution.Workspace.Create(home);
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
         var snapshot = context.Capture();
 
         var deniedTempFile = Path.Combine(
@@ -600,7 +604,7 @@ public sealed class DenoPermissionBrokerTests
                 """,
                 deadline.Token);
 
-            var readOnlyPolicy = Maieutics.DenoRepl.DenoReplPolicyBuilder.Build(
+            var readOnlyPolicy = DenoReplPolicyBuilder.Build(
                 Path.Combine(workspace.Path, "modules"),
                 context.RootPath,
                 Path.Combine(workspace.Path, "deno.json"),
@@ -646,7 +650,7 @@ public sealed class DenoPermissionBrokerTests
                     }
                 }),
                 new FakeVariableSource());
-            var denyPolicy = Maieutics.DenoRepl.DenoReplPolicyBuilder.Build(
+            var denyPolicy = DenoReplPolicyBuilder.Build(
                 Path.Combine(workspace.Path, "modules"),
                 context.RootPath,
                 Path.Combine(workspace.Path, "deno.json"),
@@ -662,9 +666,9 @@ public sealed class DenoPermissionBrokerTests
             var denyOutput = await RunChildAsync(
                 broker, denyPolicy, explicitDenyScript, deadline.Token, workingDirectory: context.RootPath);
 
-            Assert.Contains("readDenied: DENY NotCapable", denyOutput);
-            Assert.Contains("writeDenied: DENY NotCapable", denyOutput);
-            Assert.Contains("otherTemp: OK", denyOutput);
+            Assert.True(denyOutput.Contains("readDenied: DENY NotCapable", StringComparison.Ordinal), denyOutput);
+            Assert.True(denyOutput.Contains("writeDenied: DENY NotCapable", StringComparison.Ordinal), denyOutput);
+            Assert.True(denyOutput.Contains("otherTemp: OK", StringComparison.Ordinal), denyOutput);
         }
         finally
         {
@@ -678,7 +682,7 @@ public sealed class DenoPermissionBrokerTests
 
         public PermissionLayer? WorkspaceProfile => null;
 
-        public PermissionLayer? GetSessionOverride(Maieutics.Agent.AgentSessionId sessionId) => null;
+        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => null;
     }
 
     [Theory(Timeout = 10_000)]
@@ -848,7 +852,7 @@ public sealed class DenoPermissionBrokerTests
         }
     }
 
-    private sealed class FakeVariableSource : Execution.IPermissionVariableSource
+    private sealed class FakeVariableSource : IPermissionVariableSource
     {
         public string? GetVariable(string name)
         {

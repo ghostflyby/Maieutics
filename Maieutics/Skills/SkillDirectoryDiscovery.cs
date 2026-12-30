@@ -3,6 +3,14 @@ using Maieutics.Execution;
 
 namespace Maieutics.Skills;
 
+/// <summary>The discovery-time authorization pin for one declared skill root: the resolved
+/// physical directory and its filesystem identity captured when the root is initialized.
+/// Passed through initial scans and watcher rescans so a root replaced or relinked later
+/// cannot re-authorize itself with a new identity.</summary>
+internal sealed record PinnedSkillRoot(
+    string AuthorizedRootDirectory,
+    WorkspaceFileIdentity? Identity);
+
 /// <summary>Walks one declared skill root (ADR 0039 discovery primitive). The walk is
 /// recursive over the root, but the shallowest <c>SKILL.md</c> in any directory subtree
 /// fixes that subtree's skill boundary: deeper <c>SKILL.md</c> files inside an accepted
@@ -56,11 +64,19 @@ internal static class SkillDirectoryDiscovery
     /// full walk would yield for that subtree. The caller is responsible for never passing
     /// a region inside an already-claimed skill directory: a full walk never enters one,
     /// and neither does this.</summary>
+    internal static PinnedSkillRoot CaptureRootPin(string declaredRoot)
+    {
+        var rootFullName = Path.GetFullPath(declaredRoot);
+        var authorizedRoot = ResolveAuthorizedRoot(rootFullName);
+        return new PinnedSkillRoot(authorizedRoot, WorkspaceFileIdentityReader.TryRead(authorizedRoot));
+    }
+
     internal static IEnumerable<SkillDescriptor> EnumerateSubtree(
         string regionRoot,
         string declaredRoot,
         SkillSource source,
-        SkillDirectoryVisitCounter? visits = null)
+        SkillDirectoryVisitCounter? visits = null,
+        PinnedSkillRoot? rootPin = null)
     {
         ArgumentNullException.ThrowIfNull(regionRoot);
         ArgumentNullException.ThrowIfNull(declaredRoot);
@@ -68,10 +84,12 @@ internal static class SkillDirectoryDiscovery
         var regionFullName = Path.GetFullPath(regionRoot);
         if (!Directory.Exists(regionFullName)) yield break;
 
+        var effectivePin = rootPin ?? CaptureRootPin(declaredFullName);
         if (FindSkillFile(regionFullName, visits) is { } rootSkillFile)
         {
             yield return CreateDescriptor(
                 declaredFullName,
+                effectivePin,
                 rootSkillFile,
                 source,
                 fallbackName: Path.GetFileName(regionFullName.TrimEnd(Path.DirectorySeparatorChar)));
@@ -125,7 +143,7 @@ internal static class SkillDirectoryDiscovery
 
                 found++;
                 yield return CreateDescriptor(
-                    declaredFullName, skillFile, source, fallbackName: Path.GetFileName(child));
+                    declaredFullName, effectivePin, skillFile, source, fallbackName: Path.GetFileName(child));
             }
         }
     }
@@ -139,15 +157,18 @@ internal static class SkillDirectoryDiscovery
         string skillDirectory,
         string declaredRoot,
         SkillSource source,
-        SkillDirectoryVisitCounter? visits = null)
+        SkillDirectoryVisitCounter? visits = null,
+        PinnedSkillRoot? rootPin = null)
     {
         ArgumentNullException.ThrowIfNull(skillDirectory);
         ArgumentNullException.ThrowIfNull(declaredRoot);
         var directoryFullName = Path.GetFullPath(skillDirectory);
         if (!Directory.Exists(directoryFullName)) return null;
         if (FindSkillFile(directoryFullName, visits) is not { } skillFile) return null;
+        var declaredFullName = Path.GetFullPath(declaredRoot);
         return CreateDescriptor(
-            Path.GetFullPath(declaredRoot),
+            declaredFullName,
+            rootPin ?? CaptureRootPin(declaredFullName),
             skillFile,
             source,
             fallbackName: Path.GetFileName(directoryFullName.TrimEnd(Path.DirectorySeparatorChar)));
@@ -191,6 +212,7 @@ internal static class SkillDirectoryDiscovery
     /// its diagnostic. Pure — the caller decides whether to yield, store, or diff it.</summary>
     private static SkillDescriptor CreateDescriptor(
         string rootFullName,
+        PinnedSkillRoot rootPin,
         string skillFilePath,
         SkillSource source,
         string fallbackName)
@@ -246,10 +268,10 @@ internal static class SkillDirectoryDiscovery
                 $"The skill path '{skillFilePath}' resolves outside its root.");
         }
 
-        // Pin the authorized root directory and its filesystem identity at discovery time so
-        // read-time opens reject a declared root that was later swapped or relinked.
-        var authorizedRoot = ResolveAuthorizedRoot(rootFullName);
-        var rootIdentity = WorkspaceFileIdentityReader.TryRead(authorizedRoot);
+        // Reuse the pinned authorization root and identity captured when the root initialized
+        // so rescans never re-authorize a root that was later swapped or relinked.
+        var authorizedRoot = rootPin.AuthorizedRootDirectory;
+        var rootIdentity = rootPin.Identity;
 
         // A symlinked (or junctioned) skill file that finally resolves outside its root is
         // rejected: its skill:// body would read outside the declared discovery scope.
@@ -268,6 +290,29 @@ internal static class SkillDirectoryDiscovery
         {
             return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
                 $"The skill path '{skillFilePath}' cannot be resolved: {exception.Message}");
+        }
+
+        // Verify through the exact same confined-open path used at read time so discovery
+        // and serving enforce identical root-pinning, regular-file, and symlink rules.
+        var relative = Path.GetRelativePath(rootFullName, fullPath);
+        var bodySegments = relative.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        try
+        {
+            using var verified = WorkspaceSnapshot.OpenConfinedRegularFile(
+                authorizedRoot,
+                bodySegments,
+                rootIdentity,
+                boundaryDepth: 0,
+                allowInBoundaryFinalSymlink: true,
+                declaredRootAlias: rootFullName);
+        }
+        catch (Exception exception) when (
+            exception is WorkspaceException or IOException or UnauthorizedAccessException)
+        {
+            return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
+                $"The skill path '{skillFilePath}' cannot be opened within its root: {exception.Message}");
         }
 
         return new SkillDescriptor(

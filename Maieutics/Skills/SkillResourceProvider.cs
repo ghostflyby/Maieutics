@@ -93,6 +93,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
             skillName);
         return await ReadConfinedFileBoundedAsync(
             descriptor.AuthorizedRootDirectory ?? descriptor.RootDirectory,
+            descriptor.RootDirectory,
             bodySegments,
             descriptor.RootIdentity,
             boundaryDepth: 0,
@@ -130,6 +131,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
         var (fullSegments, skillDirectoryDepth) = ResolveRootRelativeSegments(descriptor, segments, skillName);
         return await ReadConfinedFileBoundedAsync(
             descriptor.AuthorizedRootDirectory ?? descriptor.RootDirectory,
+            descriptor.RootDirectory,
             fullSegments,
             descriptor.RootIdentity,
             boundaryDepth: skillDirectoryDepth,
@@ -202,6 +204,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
 
     private static async ValueTask<ResourceReadResult> ReadConfinedFileBoundedAsync(
         string rootDirectory,
+        string declaredRootDirectory,
         IReadOnlyList<string> segments,
         WorkspaceFileIdentity? expectedRootIdentity,
         int boundaryDepth,
@@ -218,7 +221,8 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
                 segments,
                 expectedRootIdentity,
                 boundaryDepth,
-                allowInBoundaryFinalSymlink: true);
+                allowInBoundaryFinalSymlink: true,
+                declaredRootAlias: declaredRootDirectory);
         }
         catch (Exception exception) when (
             exception is WorkspaceException or IOException or UnauthorizedAccessException)

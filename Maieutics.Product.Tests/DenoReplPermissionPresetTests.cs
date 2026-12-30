@@ -56,6 +56,13 @@ public sealed class DenoReplPermissionPresetTests
         Assert.Contains(esbuildWasm, read);
 
         var write = policy.For(PermissionKind.Write).Allow;
+        foreach (var tempPath in WorkspacePermissionSurface.SystemTempPaths())
+        {
+            Assert.Equal(writesAllowed, read.Contains(tempPath));
+            Assert.Equal(writesAllowed, write.Contains(tempPath));
+        }
+
+        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(context.RootPath)), policy.WorkingDirectory);
         if (writesAllowed)
         {
             Assert.Contains(context.RootPath, write);
@@ -426,6 +433,51 @@ public sealed class DenoReplPermissionPresetTests
             workspaceSnapshot: snapshot);
         foreach (var kind in Enum.GetValues<PermissionKind>())
             AssertEquivalentRules(kind, direct, prepared);
+    }
+
+    [Theory]
+    [InlineData("/tmp", "/private/tmp")]
+    [InlineData("/private/tmp", "/tmp")]
+    public void MacOsReplTempDenialsBlockBothSpellings(string deniedRoot, string requestedRoot)
+    {
+        if (!OperatingSystem.IsMacOS())
+            Assert.Skip("The /tmp <-> /private/tmp alias is macOS-specific.");
+
+        using var workspace = TemporaryWorkspace.Create();
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
+        var snapshot = context.Capture();
+        var deniedTarget = Path.Combine(deniedRoot, "maieutics-denied");
+        var requestedTarget = Path.Combine(requestedRoot, "maieutics-denied", "file.txt");
+        var allowedTarget = Path.Combine(requestedRoot, "maieutics-allowed", "file.txt");
+        var acquirer = new PermissionPolicyAcquirer(
+            () => new FixedLayerSource(new PermissionLayer
+            {
+                Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+                {
+                    [PermissionKind.Read] = new() { Deny = [deniedTarget] },
+                    [PermissionKind.Write] = new() { Deny = [deniedTarget] }
+                }
+            }),
+            new NullVariableSource());
+
+        var policy = DenoReplPolicyBuilder.Build(
+            Path.Combine(workspace.Path, "modules"),
+            context.RootPath,
+            Path.Combine(workspace.Path, "deno.json"),
+            Path.Combine(workspace.Path, "deno.lock"),
+            ControlAddressForTests(),
+            Path.Combine(workspace.Path, "esbuild.wasm"),
+            WindowsPipeNameForTests(),
+            acquirer,
+            ownerSessionId: null,
+            workspaceSnapshot: snapshot,
+            preset: PermissionPreset.WorkspaceWrite);
+
+        Assert.True(DenoPermissionResolver.Resolve(policy, "read", allowedTarget).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(policy, "write", allowedTarget).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "read", requestedTarget).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", requestedTarget).IsAllowed);
     }
 
     private static IEnumerable<string?> JsonStrings(System.Text.Json.JsonElement element)

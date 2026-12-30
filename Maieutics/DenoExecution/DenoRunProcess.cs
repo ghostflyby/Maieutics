@@ -144,7 +144,14 @@ internal sealed class DenoRunProcess : IAsyncDisposable
         if (broker is not null)
         {
             ArgumentNullException.ThrowIfNull(policy);
-            broker.RegisterPolicy(process.Id, policy);
+            var effectivePolicy = policy.WorkingDirectory is null &&
+                                  !string.IsNullOrWhiteSpace(startInfo.WorkingDirectory)
+                ? policy with
+                {
+                    WorkingDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(startInfo.WorkingDirectory))
+                }
+                : policy;
+            broker.RegisterPolicy(process.Id, effectivePolicy);
         }
 
         return new DenoRunProcess(

@@ -248,6 +248,180 @@ public sealed class DenoPermissionBrokerTests
         Assert.True(DenoPermissionResolver.Resolve(policy, "read", "/granted/secret/../key").IsAllowed);
     }
 
+    [Fact(Timeout = 10_000)]
+    public void RelativePathsAnchorAgainstWorkingDirectoryAndRespectDeniesAndTraversal()
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), $"mc-anchor-{Guid.NewGuid():N}"));
+        var secret = Path.Combine(root, "sub", "secret.txt");
+        var policy = Build(
+            (PermissionKind.Read, new PermissionKindRules { Allow = [root], Deny = [secret] }))
+            with
+        { WorkingDirectory = root };
+
+        Assert.True(DenoPermissionResolver.Resolve(policy, "read", ".").IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(policy, "read", "sub/file.txt").IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "read", "sub/secret.txt").IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "read", "../outside.txt").IsAllowed);
+
+        // Live cwd takes precedence over the startup directory after Deno.chdir.
+        var subDir = Path.Combine(root, "sub");
+        Assert.False(DenoPermissionResolver.Resolve(policy, "read", "secret.txt", subDir).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(policy, "read", "file.txt", subDir).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "read", "file.txt", Path.GetDirectoryName(root)).IsAllowed);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public void MacOsTempAliasAppliesBidirectionallyForAllowsAndDenies()
+    {
+        if (!OperatingSystem.IsMacOS())
+            Assert.Skip("The /tmp <-> /private/tmp alias is macOS-specific.");
+
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        var denyByTmp = Build(
+            (PermissionKind.Read, new PermissionKindRules { Allow = ["/tmp"], Deny = ["/tmp/secret"] }),
+            (PermissionKind.Write, new PermissionKindRules { Allow = ["/tmp"], Deny = ["/private/tmp/blocked"] }));
+
+        Assert.True(DenoPermissionResolver.Resolve(denyByTmp, "read", "/tmp").IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(denyByTmp, "read", "/private/tmp").IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(denyByTmp, "read", "/private/tmp/ok.txt").IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(denyByTmp, "read", "/private/tmp-evil").IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(denyByTmp, "read", "/private/tmp/secret/a.txt").IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(denyByTmp, "write", "/tmp/blocked/a.txt").IsAllowed);
+
+        var denyPrivate = Build(
+            (PermissionKind.Read, new PermissionKindRules { Allow = ["/tmp"], Deny = ["/private"] }));
+        Assert.False(DenoPermissionResolver.Resolve(denyPrivate, "read", "/tmp/any.txt").IsAllowed);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RealDenoChildResolvesRelativeAndSymlinkPathsAndLiveChdirThroughBroker()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Directory symbolic links require elevated privileges or Developer Mode on Windows.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(25));
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"mc-broker-rel-{Guid.NewGuid():N}");
+        var workspace = Path.Combine(tempRoot, "ws");
+        var repo = Path.Combine(tempRoot, "repo");
+        var outside = Path.Combine(tempRoot, "outside.txt");
+        Directory.CreateDirectory(Path.Combine(workspace, "projects"));
+        Directory.CreateDirectory(repo);
+        Directory.CreateSymbolicLink(Path.Combine(workspace, "projects", "linked"), repo);
+        try
+        {
+            var packagePath = Path.Combine(repo, "Package.swift");
+            var secretPath = Path.Combine(repo, "secret.txt");
+            var agentsPath = Path.Combine(repo, "AGENTS.md");
+            await File.WriteAllTextAsync(packagePath, "// swift-tools-version:6.0\n", deadline.Token);
+            await File.WriteAllTextAsync(secretPath, "top-secret\n", deadline.Token);
+            await File.WriteAllTextAsync(agentsPath, "# Instructions\n", deadline.Token);
+            await File.WriteAllTextAsync(outside, "outside\n", deadline.Token);
+
+            var scriptPath = Path.Combine(workspace, "probe.ts");
+            await File.WriteAllTextAsync(
+                scriptPath,
+                """
+                async function check(label: string, fn: () => Promise<unknown>) {
+                  try {
+                    await fn();
+                    console.log(`${label}: OK`);
+                  } catch (e) {
+                    console.log(`${label}: DENY ${String(e).split("\n")[0]}`);
+                  }
+                }
+                await check("readDirDot", async () => { for await (const _ of Deno.readDir(".")) {} });
+                await check("statRel", () => Deno.stat("projects/linked/Package.swift"));
+                await check("readRel", () => Deno.readTextFile("projects/linked/Package.swift"));
+                await check("realPathRel", () => Deno.realPath("projects/linked/Package.swift"));
+                await check("statOutsideRel", () => Deno.stat("../outside.txt"));
+                await check("statDeniedPhysicalViaLink", () => Deno.stat("projects/linked/secret.txt"));
+                Deno.chdir("projects/linked");
+                await check("chdirStatAllowed", () => Deno.stat("Package.swift"));
+                await check("chdirStatDenied", () => Deno.stat("secret.txt"));
+                await check("chdirWriteDeniedAgents", () => Deno.writeTextFile("AGENTS.md", "tampered"));
+                """,
+                deadline.Token);
+
+            var policy = Build(
+                (PermissionKind.Read, new PermissionKindRules { Allow = [workspace, repo], Deny = [secretPath] }),
+                (PermissionKind.Write, new PermissionKindRules { Allow = [workspace, repo], Deny = [agentsPath] }))
+                with
+            { WorkingDirectory = workspace };
+
+            await using var broker = DenoPermissionBroker.Create(
+                TestApplicationPaths.Default,
+                new CollectingLogger<DenoPermissionBroker>());
+            var output = await RunChildAsync(broker, policy, scriptPath, deadline.Token, workingDirectory: workspace);
+
+            Assert.Contains("readDirDot: OK", output);
+            Assert.Contains("statRel: OK", output);
+            Assert.Contains("readRel: OK", output);
+            Assert.Contains("realPathRel: OK", output);
+            Assert.Contains("statOutsideRel: DENY NotCapable", output);
+            Assert.Contains("statDeniedPhysicalViaLink: DENY NotCapable", output);
+            Assert.Contains("chdirStatAllowed: OK", output);
+            Assert.Contains("chdirStatDenied: DENY NotCapable", output);
+            Assert.Contains("chdirWriteDeniedAgents: DENY NotCapable", output);
+        }
+        finally
+        {
+            await TempArea.DeleteAsync(tempRoot, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RealDenoChildCanUseSystemTempUnderReplWritablePreset()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(25));
+        using var workspace = TemporaryWorkspace.Create();
+        var home = Maieutics.Execution.WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Maieutics.Execution.Workspace.Create(home);
+        var snapshot = context.Capture();
+        var scriptPath = Path.Combine(context.RootPath, "temp_probe.ts");
+        await File.WriteAllTextAsync(
+            scriptPath,
+            """
+            const tempFile = await Deno.makeTempFile({ prefix: "mc-repl-temp-" });
+            try {
+              await Deno.writeTextFile(tempFile, "ok");
+              const readBack = await Deno.readTextFile(tempFile);
+              console.log("makeTempFile:", readBack);
+            } finally {
+              await Deno.remove(tempFile);
+            }
+            if (Deno.build.os !== "windows") {
+              const info = await Deno.stat("/tmp");
+              console.log("statTmp:", info.isDirectory);
+            }
+            """,
+            deadline.Token);
+
+        var policy = Maieutics.DenoRepl.DenoReplPolicyBuilder.Build(
+            Path.Combine(workspace.Path, "modules"),
+            context.RootPath,
+            Path.Combine(workspace.Path, "deno.json"),
+            Path.Combine(workspace.Path, "deno.lock"),
+            OperatingSystem.IsWindows() ? "127.0.0.1:45123" : Path.Combine(workspace.Path, "ctrl.sock"),
+            Path.Combine(workspace.Path, "esbuild.wasm"),
+            OperatingSystem.IsWindows() ? "mc-pipe" : null,
+            TestPermissionPolicies.Unconfigured(PermissionPreset.WorkspaceWrite),
+            ownerSessionId: null,
+            workspaceSnapshot: snapshot,
+            preset: PermissionPreset.WorkspaceWrite);
+
+        await using var broker = DenoPermissionBroker.Create(
+            TestApplicationPaths.Default,
+            new CollectingLogger<DenoPermissionBroker>());
+        var output = await RunChildAsync(broker, policy, scriptPath, deadline.Token, workingDirectory: context.RootPath);
+
+        Assert.Contains("makeTempFile: ok", output);
+        if (!OperatingSystem.IsWindows())
+            Assert.Contains("statTmp: true", output);
+    }
+
     [Theory(Timeout = 10_000)]
     [InlineData(true, null, "allow")]
     [InlineData(false, "permission denied", "deny")]
@@ -377,7 +551,8 @@ public sealed class DenoPermissionBrokerTests
         EffectivePolicy policy,
         string scriptPath,
         CancellationToken cancellationToken,
-        bool register = true)
+        bool register = true,
+        string? workingDirectory = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -387,6 +562,8 @@ public sealed class DenoPermissionBrokerTests
             RedirectStandardError = true,
             CreateNoWindow = true
         };
+        if (!string.IsNullOrWhiteSpace(workingDirectory))
+            startInfo.WorkingDirectory = workingDirectory;
         startInfo.ArgumentList.Add("run");
         startInfo.ArgumentList.Add("--no-prompt");
         startInfo.Environment["DENO_PERMISSION_BROKER_PATH"] = broker.Address;

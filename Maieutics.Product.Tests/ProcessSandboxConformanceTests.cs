@@ -18,7 +18,8 @@ namespace Maieutics.Product.Tests;
 [Trait("Category", "Sandbox")]
 public sealed class ProcessSandboxConformanceTests : IDisposable
 {
-    private readonly TemporaryWorkspace _workspace = TemporaryWorkspace.Create();
+    private readonly TemporaryWorkspace _workspace = TemporaryWorkspace.CreateUnder(
+        Path.Combine(AppContext.BaseDirectory, ".sandbox-conformance"));
 
     private string PhysicalParent => PolicyProcessSandboxPolicy.ResolveRealPath(_workspace.ParentPath) ?? _workspace.ParentPath;
     private string PhysicalWorkspace => Path.Combine(PhysicalParent, "workspace");
@@ -118,7 +119,10 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
 
         Assert.Contains(context.RootPath, profile.ReadOnlyPaths);
         Assert.Contains(project, profile.ReadOnlyPaths);
-        Assert.Equal(OperatingSystem.IsMacOS() && writesAllowed, profile.WritablePaths.Contains("/tmp"));
+        foreach (var tempPath in WorkspacePermissionSurface.SystemTempPaths())
+            Assert.Equal(writesAllowed, profile.WritablePaths.Contains(tempPath));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(writesAllowed, profile.WritablePaths.Contains("/tmp"));
         var direct = TestPermissionPolicies.Unconfigured(preset).Acquire(
             WorkspacePermissionSurface.ModelToolBaseline(snapshot, preset));
         Assert.DoesNotContain("/tmp", direct.For(PermissionKind.Write).Allow);
@@ -378,7 +382,6 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         using var budget = Budget(TestContext.Current.CancellationToken);
         var name = $"maieutics-ungranted-{Guid.NewGuid():N}";
         var paths = new List<string> { "/" + name, "/dev/" + name };
-        if (OperatingSystem.IsLinux()) paths.Add("/tmp/" + name);
         try
         {
             foreach (var path in paths)
@@ -393,6 +396,29 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         {
             foreach (var path in paths)
                 if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnixCommandsCanWriteToSystemTempUnderWritablePreset(bool hostRead)
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var path = $"/tmp/maieutics-{Guid.NewGuid():N}";
+        var functions = CreateFunctions(readMode: hostRead
+            ? MaieuticsProcessSandboxReadMode.HostRead : MaieuticsProcessSandboxReadMode.Allowlist);
+        try
+        {
+            var result = await ShellAsync(functions, "printf temp-ok >\"$1\" && cat \"$1\"", [path], null, budget.Token);
+            AssertSuccess(result);
+            Assert.Equal("temp-ok", result.GetProperty("stdout").GetString());
+            Assert.Equal("temp-ok", await File.ReadAllTextAsync(path, budget.Token));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
         }
     }
 

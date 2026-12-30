@@ -30,27 +30,76 @@ internal static class WorkspacePermissionSurface
     internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace, PermissionPreset preset) =>
         BuildBaseline(workspace, preset, forProcess: false);
 
-    /// <summary>Terminal and captured commands can also use the macOS system temporary directory
-    /// under writable presets. Direct workspace and REPL file operations keep their own grants.</summary>
+    /// <summary>Terminal, captured commands, and REPL execution also receive read and write
+    /// access to the platform's system temporary directories under writable presets.</summary>
     internal static PermissionLayer ProcessBaseline(WorkspaceSnapshot workspace, PermissionPreset preset) =>
         BuildBaseline(workspace, preset, forProcess: true);
+
+    /// <summary>Platform system temporary directories granted to process and REPL execution
+    /// under writable presets: <c>/tmp</c> (plus <c>/private/tmp</c> on macOS) and
+    /// <see cref="Path.GetTempPath"/> (plus its physical target when symlinked), excluding
+    /// entries whose spelling cannot travel in a Deno permission pattern.</summary>
+    internal static IReadOnlyList<string> SystemTempPaths()
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var results = new List<string>(4);
+
+        if (!OperatingSystem.IsWindows()) Add("/tmp");
+        if (OperatingSystem.IsMacOS()) Add("/private/tmp");
+
+        var systemTemp = Path.GetTempPath();
+        if (!string.IsNullOrWhiteSpace(systemTemp))
+        {
+            var fullTemp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(systemTemp));
+            Add(fullTemp);
+            if (!OperatingSystem.IsWindows() &&
+                Processes.PolicyProcessSandboxPolicy.ResolveRealPath(fullTemp) is { Length: > 0 } resolvedTemp)
+            {
+                Add(Path.TrimEndingDirectorySeparator(resolvedTemp));
+            }
+        }
+
+        return results;
+
+        void Add(string path)
+        {
+            if (path.Length == 0 ||
+                path.Contains(',') ||
+                path.Contains("${", StringComparison.Ordinal))
+                return;
+            foreach (var existing in results)
+                if (string.Equals(existing, path, comparison))
+                    return;
+            results.Add(path);
+        }
+    }
 
     private static PermissionLayer BuildBaseline(WorkspaceSnapshot workspace, PermissionPreset preset, bool forProcess)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         var roots = MountedProjectRoots(workspace);
-        var read = new List<string>(roots.Count + 1) { workspace.RootPath };
+        var tempPaths = forProcess && preset != PermissionPreset.ReadOnly
+            ? SystemTempPaths()
+            : [];
+        var read = new List<string>(roots.Count + tempPaths.Count + 1) { workspace.RootPath };
         read.AddRange(roots);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        foreach (var tempPath in tempPaths)
+        {
+            if (!read.Contains(tempPath, StringComparer.FromComparison(comparison)))
+                read.Add(tempPath);
+        }
 
         var kinds = new Dictionary<PermissionKind, PermissionKindRules>
         {
             [PermissionKind.Read] = new() { Allow = read }
         };
         if (preset != PermissionPreset.ReadOnly)
-            kinds[PermissionKind.Write] = new()
-            {
-                Allow = forProcess && OperatingSystem.IsMacOS() ? [.. read, "/tmp"] : [.. read]
-            };
+            kinds[PermissionKind.Write] = new() { Allow = [.. read] };
         if (PermissionPresets.NetGrant(preset) is { } net)
             kinds[PermissionKind.Net] = net;
 

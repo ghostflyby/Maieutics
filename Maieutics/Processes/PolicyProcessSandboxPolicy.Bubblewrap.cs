@@ -84,7 +84,8 @@ internal sealed partial class PolicyProcessSandboxPolicy
         }
 
         argv.AddRange(["--dev", "/dev", "--remount-ro", "/dev",
-            "--proc", "/proc", "--remount-ro", "/proc", "--dir", "/tmp"]);
+            "--proc", "/proc", "--remount-ro", "/proc"]);
+        if (!mounted.ContainsKey("/tmp")) argv.AddRange(["--dir", "/tmp"]);
         var exposedRoots = mounted.Keys.Concat(["/dev", "/proc", "/tmp"]).ToArray();
 
         foreach (var path in writeDenials)
@@ -132,7 +133,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
             if (!masked.Any(parent => SandboxContains(parent, resolvedSource))) MaskDirectory(resolvedSource);
         }
 
-        // Synthetic ancestors (including shared /tmp) are not additional write grants.
+        // Synthetic ancestors (such as / and unmounted /tmp) are not additional write grants.
         // Remounting this mount leaves the explicitly writable child bind mounts writable.
         argv.AddRange(["--remount-ro", "/", "--", executable]);
         argv.AddRange(arguments);

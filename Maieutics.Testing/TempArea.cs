@@ -19,10 +19,16 @@ public sealed class TempArea : IDisposable, IAsyncDisposable
     public string Path { get; }
 
     /// <summary>Creates a fresh temp directory for the given purpose.</summary>
-    public static TempArea Create(string purpose)
+    public static TempArea Create(string purpose) =>
+        CreateUnder(System.IO.Path.GetTempPath(), purpose);
+
+    /// <summary>Creates a fresh throwaway directory under an explicit parent directory (for
+    /// sandbox tests whose "outside" host fixtures must live outside the system temp root).</summary>
+    public static TempArea CreateUnder(string parentDirectory, string purpose)
     {
+        Directory.CreateDirectory(parentDirectory);
         var path = System.IO.Path.Combine(
-            System.IO.Path.GetTempPath(),
+            parentDirectory,
             $"maieutics-{purpose}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(path);
         return new TempArea(path);

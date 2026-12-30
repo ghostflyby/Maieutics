@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Maieutics.Control;
 using Maieutics.Permissions;
@@ -20,12 +21,16 @@ namespace Maieutics.DenoExecution;
 ///     <see cref="RegisterPolicy"/> — exact allow → allow, exact deny → deny with the policy
 ///     reason, otherwise deny by default. The broker never prompts.
 /// </summary>
-internal sealed class DenoPermissionBroker : IAsyncDisposable
+internal sealed partial class DenoPermissionBroker : IAsyncDisposable
 {
     private const int EnvelopeVersion = 1;
     private const int MaximumRequestLineBytes = 16 * 1024;
     private const int MaximumPendingConnections = 8;
     private const int ReadBufferBytes = 4 * 1024;
+    private const int ProcPidVnodePathInfo = 9;
+    private const int ProcVnodePathInfoSize = 2352;
+    private const int ProcVnodeCurrentDirectoryPathOffset = 152;
+    private const int ProcVnodePathLength = 1024;
     private static readonly TimeSpan PolicyRegistrationWait = TimeSpan.FromSeconds(10);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ILogger<DenoPermissionBroker> _logger;
@@ -300,7 +305,7 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
             }
 
             var policy = await GetPolicyAsync(processId, cancellationToken).ConfigureAwait(false);
-            await ServeConnectionAsync(new NetworkStream(connection, ownsSocket: false), policy, cancellationToken)
+            await ServeConnectionAsync(new NetworkStream(connection, ownsSocket: false), processId, policy, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception exception) when (
@@ -326,7 +331,7 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
             }
 
             var policy = await GetPolicyAsync(processId, cancellationToken).ConfigureAwait(false);
-            await ServeConnectionAsync(pipe, policy, cancellationToken).ConfigureAwait(false);
+            await ServeConnectionAsync(pipe, processId, policy, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (
             exception is IOException or ObjectDisposedException or OperationCanceledException)
@@ -351,6 +356,7 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
 
     private async Task ServeConnectionAsync(
         Stream stream,
+        int processId,
         EffectivePolicy policy,
         CancellationToken cancellationToken)
     {
@@ -379,7 +385,7 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
                 var line = pending.GetRange(start, newline - start);
                 start = newline + 1;
                 if (line.Count > 0)
-                    await HandleRequestAsync(stream, line.ToArray(), policy, cancellationToken).ConfigureAwait(false);
+                    await HandleRequestAsync(stream, line.ToArray(), processId, policy, cancellationToken).ConfigureAwait(false);
             }
 
             if (start > 0) pending.RemoveRange(0, start);
@@ -389,6 +395,7 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
     private async Task HandleRequestAsync(
         Stream stream,
         byte[] line,
+        int processId,
         EffectivePolicy policy,
         CancellationToken cancellationToken)
     {
@@ -411,7 +418,11 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
             string.IsNullOrWhiteSpace(request.Permission))
             return;
 
-        var decision = DenoPermissionResolver.Resolve(policy, request.Permission, request.Value ?? string.Empty);
+        var value = request.Value ?? string.Empty;
+        var liveWorkingDirectory = DenoPermissionResolver.NeedsWorkingDirectory(request.Permission, value)
+            ? TryReadProcessWorkingDirectory(processId)
+            : null;
+        var decision = DenoPermissionResolver.Resolve(policy, request.Permission, value, liveWorkingDirectory);
         var response = DenoBrokerResponse.ForDecision(request.Id.Value, decision);
         var payload = JsonSerializer.SerializeToUtf8Bytes(response, DenoBrokerJsonContext.Default.DenoBrokerResponse);
         await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
@@ -423,4 +434,46 @@ internal sealed class DenoPermissionBroker : IAsyncDisposable
             request.Permission,
             request.Value);
     }
+
+    /// <summary>Reads the peer process's live OS working directory when resolving a relative
+    /// path request, so <c>Deno.chdir</c> cannot make the broker judge a relative path against
+    /// a stale startup directory. Returns null on Windows or on lookup failure, where the
+    /// resolver falls back to the policy's registered working directory.</summary>
+    private static string? TryReadProcessWorkingDirectory(int processId)
+    {
+        if (processId <= 0) return null;
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                var target = File.ResolveLinkTarget($"/proc/{processId}/cwd", returnFinalTarget: true);
+                return target is null ? null : Path.TrimEndingDirectorySeparator(target.FullName);
+            }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                var buffer = new byte[ProcVnodePathInfoSize];
+                var result = ProcPidInfo(processId, ProcPidVnodePathInfo, 0, buffer, buffer.Length);
+                if (result != ProcVnodePathInfoSize) return null;
+                var pathSpan = buffer.AsSpan(ProcVnodeCurrentDirectoryPathOffset, ProcVnodePathLength);
+                var terminator = pathSpan.IndexOf((byte)0);
+                if (terminator <= 0) return null;
+                return Path.TrimEndingDirectorySeparator(Encoding.UTF8.GetString(pathSpan[..terminator]));
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+
+        return null;
+    }
+
+    [LibraryImport("libproc", EntryPoint = "proc_pidinfo", SetLastError = true)]
+    private static partial int ProcPidInfo(
+        int pid,
+        int flavor,
+        ulong arg,
+        [Out] byte[] buffer,
+        int bufferSize);
 }

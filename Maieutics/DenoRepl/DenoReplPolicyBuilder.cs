@@ -110,7 +110,10 @@ internal static class DenoReplPolicyBuilder
             effectivePreset);
         // The full acquisition path (ADR 0018 Phase 5): the launch-time baseline overlaid with
         // the configuration-owned layers; the override lookup scopes by the owning Agent session.
-        var composed = acquirer.Acquire(baseline, ownerSessionId);
+        var composed = acquirer.Acquire(baseline, ownerSessionId) with
+        {
+            WorkingDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory))
+        };
         // The instruction-surface overlay (ADR 0032): a cell writing an instruction file through
         // the direct Deno path must meet the same gate the kernel tools apply, and the broker
         // only understands path denies — so every instruction surface the composed policy does
@@ -190,7 +193,7 @@ internal static class DenoReplPolicyBuilder
             Allow = write.Allow,
             Deny = [.. write.Deny, .. denied]
         };
-        return new EffectivePolicy(kinds, composed.Variables);
+        return composed with { Kinds = kinds };
     }
 
     private readonly record struct InstructionSurfaceEntry(

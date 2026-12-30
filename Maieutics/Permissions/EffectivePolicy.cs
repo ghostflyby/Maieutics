@@ -7,7 +7,8 @@ namespace Maieutics.Permissions;
 /// mid-operation (AGENTS.md invariant 19/20).</summary>
 internal sealed record EffectivePolicy(
     IReadOnlyDictionary<PermissionKind, PermissionKindRules> Kinds,
-    VariableTable Variables)
+    VariableTable Variables,
+    string? WorkingDirectory = null)
 {
     /// <summary>Empty policy with no variables; renders no Deno flags and yields the default
     /// environment allowlist. The empty policy is the temporary stand-in until Phase 2/3 wire the

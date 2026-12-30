@@ -32,9 +32,9 @@ script-callable tool names and JSON input schemas, `api.tools.invoke(name, args)
 to call a tool, and `api.tools.start(name, args)` to observe progress.
 
 The REPL starts with `Deno.cwd()` set to the workspace root. Direct Deno
-filesystem operations follow the workspace and mounted-project permission grants
-rather than the terminal's `/tmp` write grant; use `api.terminal.run` when a
-command needs `/tmp`.
+filesystem operations follow the workspace, mounted-project, and system
+temporary directory grants consistently with terminal processes (subject to
+explicit denials).
 
 ## Tasks and processes
 

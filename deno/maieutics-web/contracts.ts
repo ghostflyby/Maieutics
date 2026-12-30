@@ -80,6 +80,7 @@ export interface SessionView {
   info: SessionInfo;
   view?: ConversationViewState;
   host: ConversationHost;
+  blockCommitSequence: number;
   connection: "connecting" | "connected" | "offline";
   run: RunSummary;
   requests: readonly RequestItem[];

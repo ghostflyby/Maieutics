@@ -11,10 +11,19 @@ import {
   ConversationPlan,
   type ConversationSubmission,
   ConversationToolbar,
+  type PromptChoice,
   StatusBadge,
   UiButton,
+  UiIcon,
 } from "../../maieutics-ui/mod.ts";
 import messages from "../../maieutics-ui/locales/en.json" with { type: "json" };
+import hostMessages from "../locales/en.json" with { type: "json" };
+import type {
+  PendingInputAnswer,
+  PendingInputItem,
+  QueuePopoverAction,
+  QueuePopoverState,
+} from "../actorProtocol.ts";
 import { contextUsageIndicator, usageDetails } from "../../maieutics-frontend/usageDetails.ts";
 import type {
   ConversationAppState,
@@ -29,9 +38,10 @@ const props = defineProps<{
   picker: ConversationPickerActions;
   onError: (error: unknown) => void;
   onCancel: (runId?: string) => void;
-  onQueue: () => void;
-  onReopenInput: () => void;
+  onQueue?: () => void;
+  onReopenInput?: () => void;
   onSearchHistory: () => void;
+  onFindCommand?: (kind: "open" | "next" | "previous" | "close") => void;
   onExportHistory: () => void;
   onFileChanges: () => void;
   onCheckpoints: () => void;
@@ -172,8 +182,7 @@ const onProfileClick = (event: MouseEvent) => {
   const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
   if (!anchor || !props.state.profileVisible || !props.state.view || props.state.readonly) return;
   if (localPicker.value?.kind === "profile") return;
-  if (localPicker.value) closePicker(false);
-  closeUsage(false);
+  closeAllPopovers(false);
   void openPicker("profile", anchor);
 };
 
@@ -185,8 +194,7 @@ const openContextPicker = (anchor?: HTMLElement): Promise<boolean | void> => {
   if (localPicker.value?.kind === "context") {
     return contextOpenPromise ?? Promise.resolve(false);
   }
-  if (localPicker.value) closePicker(false);
-  closeUsage(false);
+  closeAllPopovers(false);
   contextCloseResolve?.(false);
   const promise = new Promise<boolean>((resolve) => {
     contextCloseResolve = resolve;
@@ -201,6 +209,7 @@ const choosePickerEntry = (entry: AnchoredPickerEntry) => {
   const view = props.state.view;
   if (!current || current.loading || !current.operationId || !view || view.signal.aborted) return;
   const operationId = current.operationId;
+  const anchor = current.anchor;
   const signal = AbortSignal.any([view.signal, lifetime.signal]);
   if (current.kind === "profile") {
     closePicker(true);
@@ -209,9 +218,20 @@ const choosePickerEntry = (entry: AnchoredPickerEntry) => {
     });
   } else {
     closePicker(true, false);
-    void props.picker.selectContext(operationId, entry.token, signal).catch((error) => {
+    void props.picker.selectContext(operationId, entry.token, signal).then((prompt) => {
+      if (signal.aborted || props.state.view !== view) {
+        finishContextPicker(false);
+        return;
+      }
+      if (prompt) {
+        void openPromptArgsPopover(prompt, anchor).then((selected) => {
+          finishContextPicker(selected);
+        });
+        return;
+      }
+      finishContextPicker(true);
+    }).catch((error) => {
       if (!signal.aborted) props.onError(error);
-    }).finally(() => {
       finishContextPicker(true);
     });
   }
@@ -220,11 +240,61 @@ const choosePickerEntry = (entry: AnchoredPickerEntry) => {
 const composerActions = computed<ComposerActions | undefined>(() => {
   const base = props.state.composerActions;
   if (!base) return undefined;
-  return { ...base, pickContext: (anchor?: HTMLElement) => openContextPicker(anchor) };
+  return {
+    ...base,
+    pickContext: (anchor?: HTMLElement) => openContextPicker(anchor),
+    ...(props.picker.submitPromptContext
+      ? { selectPrompt: (prompt: PromptChoice) => openPromptArgsPopover(prompt) }
+      : {}),
+  };
 });
 
+interface QueuePopover {
+  anchor: HTMLElement;
+  loading: boolean;
+  busy: boolean;
+  data?: QueuePopoverState;
+  error?: string;
+}
+
+interface PendingInputPopover {
+  anchor: HTMLElement;
+  loading: boolean;
+  busyId?: string;
+  items: readonly PendingInputItem[];
+  values: Record<string, Record<string, string | boolean>>;
+  error?: string;
+}
+
+interface PromptArgsPopover {
+  anchor: HTMLElement;
+  prompt: PromptChoice;
+  values: Record<string, string>;
+  busy: boolean;
+  error?: string;
+}
+
+const queuePopover = shallowRef<QueuePopover>();
+const queueDialog = ref<HTMLElement>();
+const queueStyle = ref<Record<string, string>>({});
+let queueLoad: AbortController | undefined;
+
+const pendingInputPopover = shallowRef<PendingInputPopover>();
+const pendingInputDialog = ref<HTMLElement>();
+const pendingInputStyle = ref<Record<string, string>>({});
+let pendingInputLoad: AbortController | undefined;
+
+const promptArgsPopover = shallowRef<PromptArgsPopover>();
+const promptArgsDialog = ref<HTMLElement>();
+const promptArgsStyle = ref<Record<string, string>>({});
+let promptArgsSubmit: AbortController | undefined;
+let promptArgsResolve: ((selected: boolean) => void) | undefined;
+
 const usageOpen = ref(false);
-const findBlocked = computed(() => !!localPicker.value || usageOpen.value);
+const findBlocked = computed(() =>
+  !!localPicker.value || usageOpen.value || !!queuePopover.value ||
+  !!pendingInputPopover.value || !!promptArgsPopover.value
+);
 const usageAnchor = ref<HTMLElement>();
 const usageDialog = ref<HTMLElement>();
 const usageStyle = ref<Record<string, string>>({});
@@ -236,16 +306,13 @@ const usage = computed(() =>
     usage: props.state.usage,
   })
 );
-const toggleUsage = () => {
-  const next = !usageOpen.value;
-  if (next) closePicker(false);
-  usageOpen.value = next;
-};
 
-const positionUsagePopover = () => {
-  const anchor = usageAnchor.value;
-  const dialog = usageDialog.value;
-  if (!usageOpen.value || !anchor || !dialog) return;
+const computeAnchoredStyle = (
+  anchor: HTMLElement | undefined,
+  dialog: HTMLElement | undefined,
+  defaultWidth = 336,
+): Record<string, string> => {
+  if (!anchor || !dialog) return {};
   const anchorRect = anchor.getBoundingClientRect();
   const rect = dialog.getBoundingClientRect();
   const margin = 8;
@@ -254,7 +321,7 @@ const positionUsagePopover = () => {
   const viewportHeight = window.innerHeight;
   const preferredMaxHeight = Math.min(384, viewportHeight * 0.55);
   const width = Math.min(
-    rect.width || Math.min(336, viewportWidth - margin * 2),
+    rect.width || Math.min(defaultWidth, viewportWidth - margin * 2),
     Math.max(0, viewportWidth - margin * 2),
   );
   const left = Math.min(
@@ -278,11 +345,411 @@ const positionUsagePopover = () => {
   const top = above
     ? Math.max(margin, anchorRect.top - gap - height)
     : Math.min(viewportHeight - margin - height, anchorRect.bottom + gap);
-  usageStyle.value = {
+  return {
     left: `${Math.round(left)}px`,
     top: `${Math.round(Math.max(0, top))}px`,
     maxHeight: `${Math.floor(Math.max(0, maxHeight))}px`,
   };
+};
+
+const closeQueuePopover = (restoreFocus = false) => {
+  const current = queuePopover.value;
+  if (!current) return;
+  queuePopover.value = undefined;
+  queueStyle.value = {};
+  queueLoad?.abort();
+  queueLoad = undefined;
+  if (restoreFocus && current.anchor.isConnected) {
+    void nextTick(() => current.anchor.focus({ preventScroll: true }));
+  }
+};
+
+const closePendingInputPopover = (restoreFocus = false) => {
+  const current = pendingInputPopover.value;
+  if (!current) return;
+  pendingInputPopover.value = undefined;
+  pendingInputStyle.value = {};
+  pendingInputLoad?.abort();
+  pendingInputLoad = undefined;
+  if (restoreFocus && current.anchor.isConnected) {
+    void nextTick(() => current.anchor.focus({ preventScroll: true }));
+  }
+};
+
+const closePromptArgsPopover = (selected = false, restoreEditor = false) => {
+  const current = promptArgsPopover.value;
+  if (!current) return;
+  promptArgsPopover.value = undefined;
+  promptArgsStyle.value = {};
+  promptArgsSubmit?.abort();
+  promptArgsSubmit = undefined;
+  const resolve = promptArgsResolve;
+  promptArgsResolve = undefined;
+  resolve?.(selected);
+  if (restoreEditor) {
+    void nextTick(() => {
+      document.querySelector<HTMLTextAreaElement>(".mui-editor")?.focus({ preventScroll: true });
+    });
+  }
+};
+
+const closeAllPopovers = (restoreFocus = false) => {
+  closePicker(restoreFocus);
+  closeUsage(restoreFocus);
+  closeQueuePopover(restoreFocus);
+  closePendingInputPopover(restoreFocus);
+  closePromptArgsPopover(false, restoreFocus);
+};
+
+const positionActivePopovers = () => {
+  if (usageOpen.value) {
+    usageStyle.value = computeAnchoredStyle(usageAnchor.value, usageDialog.value);
+  }
+  if (queuePopover.value) {
+    queueStyle.value = computeAnchoredStyle(queuePopover.value.anchor, queueDialog.value, 360);
+  }
+  if (pendingInputPopover.value) {
+    pendingInputStyle.value = computeAnchoredStyle(
+      pendingInputPopover.value.anchor,
+      pendingInputDialog.value,
+      380,
+    );
+  }
+  if (promptArgsPopover.value) {
+    promptArgsStyle.value = computeAnchoredStyle(
+      promptArgsPopover.value.anchor,
+      promptArgsDialog.value,
+      360,
+    );
+  }
+};
+
+const loadQueuePopover = async (anchor: HTMLElement) => {
+  const view = props.state.view;
+  if (!view || view.signal.aborted || !props.picker.queueState) return;
+  queueLoad?.abort();
+  const controller = new AbortController();
+  queueLoad = controller;
+  const entry: QueuePopover = { anchor, loading: true, busy: false };
+  queuePopover.value = entry;
+  await nextTick();
+  positionActivePopovers();
+  try {
+    const data = await props.picker.queueState(
+      AbortSignal.any([controller.signal, view.signal, lifetime.signal]),
+    );
+    if (controller.signal.aborted || queuePopover.value !== entry || props.state.view !== view) {
+      return;
+    }
+    queuePopover.value = { anchor, loading: false, busy: false, data };
+    await nextTick();
+    positionActivePopovers();
+  } catch (error) {
+    if (controller.signal.aborted || queuePopover.value !== entry) return;
+    queuePopover.value = {
+      anchor,
+      loading: false,
+      busy: false,
+      error: error instanceof Error && error.message
+        ? error.message
+        : localize(hostMessages.operationFailed),
+    };
+    await nextTick();
+    positionActivePopovers();
+  }
+};
+
+const onQueueClick = (event: MouseEvent) => {
+  const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+  if (!anchor || !props.state.view || props.state.readonly) return;
+  if (!props.picker.queueState) {
+    props.onQueue?.();
+    return;
+  }
+  if (queuePopover.value) {
+    closeQueuePopover(true);
+    return;
+  }
+  closeAllPopovers(false);
+  void loadQueuePopover(anchor);
+};
+
+const runQueueAction = async (action: QueuePopoverAction) => {
+  const current = queuePopover.value;
+  const view = props.state.view;
+  if (!current || current.busy || !view || view.signal.aborted || !props.picker.queueAction) {
+    return;
+  }
+  const signal = AbortSignal.any([view.signal, lifetime.signal]);
+  queuePopover.value = { ...current, busy: true, error: undefined };
+  try {
+    const closeAfter = await props.picker.queueAction(action, signal);
+    if (signal.aborted || props.state.view !== view || !queuePopover.value) return;
+    if (closeAfter) {
+      closeQueuePopover(false);
+      void nextTick(() => {
+        document.querySelector<HTMLTextAreaElement>(".mui-editor")?.focus({ preventScroll: true });
+      });
+      return;
+    }
+    await loadQueuePopover(current.anchor);
+  } catch (error) {
+    if (signal.aborted || !queuePopover.value) return;
+    queuePopover.value = {
+      ...current,
+      busy: false,
+      error: error instanceof Error && error.message
+        ? error.message
+        : localize(hostMessages.operationFailed),
+    };
+    await nextTick();
+    positionActivePopovers();
+  }
+};
+
+const initialPendingValues = (
+  items: readonly PendingInputItem[],
+  previous?: Record<string, Record<string, string | boolean>>,
+): Record<string, Record<string, string | boolean>> => {
+  const next: Record<string, Record<string, string | boolean>> = {};
+  for (const item of items) {
+    const existing = previous?.[item.requestId];
+    const record: Record<string, string | boolean> = existing ? { ...existing } : {};
+    if (item.kind === "text" && record.input === undefined) record.input = "";
+    for (const field of item.fields ?? []) {
+      if (record[field.name] !== undefined) continue;
+      if (field.type === "boolean") {
+        record[field.name] = field.defaultValue === "true";
+      } else {
+        record[field.name] = field.defaultValue ?? "";
+      }
+    }
+    next[item.requestId] = record;
+  }
+  return next;
+};
+
+const loadPendingInputsPopover = async (anchor: HTMLElement) => {
+  const view = props.state.view;
+  if (!view || view.signal.aborted || !props.picker.pendingInputs) return;
+  pendingInputLoad?.abort();
+  const controller = new AbortController();
+  pendingInputLoad = controller;
+  const previousValues = pendingInputPopover.value?.values;
+  const entry: PendingInputPopover = {
+    anchor,
+    loading: true,
+    items: [],
+    values: previousValues ?? {},
+  };
+  pendingInputPopover.value = entry;
+  await nextTick();
+  positionActivePopovers();
+  try {
+    const items = await props.picker.pendingInputs(
+      AbortSignal.any([controller.signal, view.signal, lifetime.signal]),
+    );
+    if (
+      controller.signal.aborted || pendingInputPopover.value !== entry ||
+      props.state.view !== view
+    ) return;
+    pendingInputPopover.value = {
+      anchor,
+      loading: false,
+      items,
+      values: initialPendingValues(items, previousValues),
+    };
+    await nextTick();
+    positionActivePopovers();
+  } catch (error) {
+    if (controller.signal.aborted || pendingInputPopover.value !== entry) return;
+    pendingInputPopover.value = {
+      anchor,
+      loading: false,
+      items: [],
+      values: {},
+      error: error instanceof Error && error.message
+        ? error.message
+        : localize(hostMessages.operationFailed),
+    };
+    await nextTick();
+    positionActivePopovers();
+  }
+};
+
+const onPendingInputClick = (event: MouseEvent) => {
+  const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+  if (!anchor || !props.state.view || props.state.readonly) return;
+  if (!props.picker.pendingInputs) {
+    props.onReopenInput?.();
+    return;
+  }
+  if (pendingInputPopover.value) {
+    closePendingInputPopover(true);
+    return;
+  }
+  closeAllPopovers(false);
+  void loadPendingInputsPopover(anchor);
+};
+
+const setPendingField = (requestId: string, name: string, value: string | boolean) => {
+  const current = pendingInputPopover.value;
+  if (!current) return;
+  pendingInputPopover.value = {
+    ...current,
+    error: undefined,
+    values: {
+      ...current.values,
+      [requestId]: {
+        ...(current.values[requestId] ?? {}),
+        [name]: value,
+      },
+    },
+  };
+};
+
+const submitPendingInput = async (
+  item: PendingInputItem,
+  action?: PendingInputAnswer["action"],
+) => {
+  const current = pendingInputPopover.value;
+  const view = props.state.view;
+  if (
+    !current || current.busyId || !view || view.signal.aborted ||
+    !props.picker.answerPendingInput
+  ) return;
+  const signal = AbortSignal.any([view.signal, lifetime.signal]);
+  const stored = current.values[item.requestId] ?? {};
+  let answer: PendingInputAnswer;
+  if (item.kind === "approval" || item.kind === "process-approval") {
+    answer = { action: action ?? "decline", explicit: true };
+  } else if (item.kind === "text") {
+    answer = action === "cancel"
+      ? { action: "cancel", value: "" }
+      : { action: "accept", value: String(stored.input ?? "") };
+  } else if (action !== "accept") {
+    answer = { action: action ?? "cancel" };
+  } else {
+    const payload: Record<string, string | boolean> = {};
+    for (const field of item.fields ?? []) {
+      const value = stored[field.name];
+      if (field.required && field.type !== "boolean" && !String(value ?? "").length) {
+        pendingInputPopover.value = {
+          ...current,
+          error: localize(hostMessages.requiredField),
+        };
+        return;
+      }
+      if (value !== undefined) payload[field.name] = value;
+    }
+    answer = { action: "accept", value: payload };
+  }
+  pendingInputPopover.value = { ...current, busyId: item.requestId, error: undefined };
+  try {
+    await props.picker.answerPendingInput(item.requestId, answer, signal);
+    if (signal.aborted || props.state.view !== view || !pendingInputPopover.value) return;
+    await loadPendingInputsPopover(current.anchor);
+    if (pendingInputPopover.value && pendingInputPopover.value.items.length === 0) {
+      closePendingInputPopover(true);
+    }
+  } catch (error) {
+    if (signal.aborted || !pendingInputPopover.value) return;
+    pendingInputPopover.value = {
+      ...current,
+      busyId: undefined,
+      error: error instanceof Error && error.message
+        ? error.message
+        : localize(hostMessages.operationFailed),
+    };
+    await nextTick();
+    positionActivePopovers();
+  }
+};
+
+const openPromptArgsPopover = (
+  prompt: PromptChoice,
+  anchor?: HTMLElement,
+): Promise<boolean> => {
+  const target = anchor ??
+    document.querySelector<HTMLElement>(".mui-add-context") ??
+    document.querySelector<HTMLElement>("#composer .mui-composer");
+  if (!target || !props.state.view || props.state.readonly || !props.picker.submitPromptContext) {
+    return Promise.resolve(false);
+  }
+  closeAllPopovers(false);
+  const values: Record<string, string> = {};
+  for (const arg of prompt.arguments) values[arg.name] = "";
+  const promise = new Promise<boolean>((resolve) => {
+    promptArgsResolve = resolve;
+  });
+  promptArgsPopover.value = { anchor: target, prompt, values, busy: false };
+  void nextTick(() => {
+    positionActivePopovers();
+    promptArgsDialog.value?.querySelector<HTMLInputElement>("input")?.focus();
+  });
+  return promise;
+};
+
+const setPromptArg = (name: string, value: string) => {
+  const current = promptArgsPopover.value;
+  if (!current) return;
+  promptArgsPopover.value = {
+    ...current,
+    error: undefined,
+    values: { ...current.values, [name]: value },
+  };
+};
+
+const submitPromptArgs = async () => {
+  const current = promptArgsPopover.value;
+  const view = props.state.view;
+  if (
+    !current || current.busy || !view || view.signal.aborted ||
+    !props.picker.submitPromptContext
+  ) return;
+  for (const arg of current.prompt.arguments) {
+    if (arg.required && !(current.values[arg.name] ?? "").length) {
+      promptArgsPopover.value = {
+        ...current,
+        error: localize(hostMessages.promptArgumentRequired),
+      };
+      return;
+    }
+  }
+  promptArgsSubmit?.abort();
+  const controller = new AbortController();
+  promptArgsSubmit = controller;
+  promptArgsPopover.value = { ...current, busy: true, error: undefined };
+  try {
+    const selected = await props.picker.submitPromptContext(
+      current.prompt,
+      current.values,
+      AbortSignal.any([controller.signal, view.signal, lifetime.signal]),
+    );
+    if (controller.signal.aborted || props.state.view !== view) return;
+    closePromptArgsPopover(selected, true);
+  } catch (error) {
+    if (controller.signal.aborted || !promptArgsPopover.value) return;
+    promptArgsPopover.value = {
+      ...current,
+      busy: false,
+      error: error instanceof Error && error.message
+        ? error.message
+        : localize(hostMessages.operationFailed),
+    };
+    await nextTick();
+    positionActivePopovers();
+  }
+};
+
+const toggleUsage = () => {
+  const next = !usageOpen.value;
+  if (next) closeAllPopovers(false);
+  usageOpen.value = next;
+};
+
+const positionUsagePopover = () => {
+  positionActivePopovers();
 };
 
 watch(usageOpen, async (open) => {
@@ -300,15 +767,11 @@ watch(usage, async () => {
 });
 watch(
   () => [props.state.view, props.state.sessionId] as const,
-  () => closePicker(false),
+  () => closeAllPopovers(false),
 );
 watch(
   () => props.state.pickerDismissSequence,
-  () => {
-    const current = localPicker.value;
-    if (!current) return;
-    closePicker(false);
-  },
+  () => closeAllPopovers(false),
 );
 
 const closeUsage = (restoreFocus = false) => {
@@ -320,17 +783,97 @@ const closeUsage = (restoreFocus = false) => {
 };
 
 const onPointerDown = (event: PointerEvent) => {
-  if (!usageOpen.value) return;
   const target = event.target;
   if (!(target instanceof Node)) return;
-  if (usageAnchor.value?.contains(target) || usageDialog.value?.contains(target)) return;
-  closeUsage();
+  if (
+    usageOpen.value &&
+    !usageAnchor.value?.contains(target) &&
+    !usageDialog.value?.contains(target)
+  ) {
+    closeUsage();
+  }
+  if (
+    queuePopover.value &&
+    !queuePopover.value.anchor.contains(target) &&
+    !queueDialog.value?.contains(target)
+  ) {
+    closeQueuePopover();
+  }
+  if (
+    pendingInputPopover.value &&
+    !pendingInputPopover.value.anchor.contains(target) &&
+    !pendingInputDialog.value?.contains(target)
+  ) {
+    closePendingInputPopover();
+  }
+  if (
+    promptArgsPopover.value &&
+    !promptArgsPopover.value.anchor.contains(target) &&
+    !promptArgsDialog.value?.contains(target)
+  ) {
+    closePromptArgsPopover(false, false);
+  }
 };
 
 const onKeyDown = (event: KeyboardEvent) => {
-  if (event.key === "Escape" && usageOpen.value) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape") {
+    if (promptArgsPopover.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePromptArgsPopover(false, true);
+      return;
+    }
+    if (queuePopover.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeQueuePopover(true);
+      return;
+    }
+    if (pendingInputPopover.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePendingInputPopover(true);
+      return;
+    }
+    if (usageOpen.value) {
+      event.stopPropagation();
+      closeUsage(true);
+      return;
+    }
+  }
+  if (props.state.readonly || !props.state.historyEnabled || !props.state.view || !props.state.host?.find) {
+    return;
+  }
+  const key = event.key.toLowerCase();
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === "f") {
+    if (findBlocked.value) return;
+    event.preventDefault();
     event.stopPropagation();
-    closeUsage(true);
+    props.onSearchHistory();
+    return;
+  }
+  const findOpen = document.querySelector(".mui-history[data-find-open='true']") !== null;
+  if (!findOpen || findBlocked.value) return;
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && key === "g") {
+    event.preventDefault();
+    event.stopPropagation();
+    props.onFindCommand?.(event.shiftKey ? "previous" : "next");
+    return;
+  }
+  if (event.key === "F3" && !event.altKey && !event.metaKey && !event.ctrlKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    props.onFindCommand?.(event.shiftKey ? "previous" : "next");
+    return;
+  }
+  if (event.key === "Escape") {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".mui-find") || !target?.closest(".mui-composer")) {
+      event.preventDefault();
+      event.stopPropagation();
+      props.onFindCommand?.("close");
+    }
   }
 };
 
@@ -343,7 +886,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onPointerDown, true);
   document.removeEventListener("keydown", onKeyDown, true);
   window.removeEventListener("resize", positionUsagePopover);
-  closePicker(false);
+  closeAllPopovers(false);
   lifetime.abort();
 });
 </script>
@@ -479,12 +1022,18 @@ onBeforeUnmount(() => {
           id="queue"
           variant="composer"
           icon="layers"
-          @click="onQueue"
+          aria-haspopup="dialog"
+          :aria-expanded="queuePopover ? 'true' : 'false'"
+          aria-controls="queue-popover"
+          @click="onQueueClick"
         >{{ labels.queue }}</UiButton>
         <UiButton
           id="reopen-input"
           variant="composer"
-          @click="onReopenInput"
+          aria-haspopup="dialog"
+          :aria-expanded="pendingInputPopover ? 'true' : 'false'"
+          aria-controls="pending-input-popover"
+          @click="onPendingInputClick"
         >{{ labels.pendingInput }}</UiButton>
       </template>
       <template #trailing-actions>
@@ -516,4 +1065,334 @@ onBeforeUnmount(() => {
     :on-retry="retryPicker"
     :on-close="closePicker"
   />
+  <section
+    v-if="queuePopover"
+    id="queue-popover"
+    ref="queueDialog"
+    class="conversation-composer-popover"
+    role="dialog"
+    :aria-label="localize(hostMessages.queueTitle)"
+    tabindex="-1"
+    :style="queueStyle"
+  >
+    <header class="conversation-popover-header">
+      <h2>{{ localize(hostMessages.queueTitle) }}</h2>
+      <button
+        type="button"
+        class="mui-button mui-picker-close"
+        :aria-label="localize(hostMessages.close)"
+        @click="closeQueuePopover(true)"
+      ><UiIcon name="close" :size="14" /></button>
+    </header>
+    <p v-if="queuePopover.loading" class="conversation-popover-note" role="status">
+      {{ localize(messages.loading) }}
+    </p>
+    <template v-else-if="queuePopover.error && !queuePopover.data">
+      <p class="mui-error" role="alert">{{ queuePopover.error }}</p>
+      <button
+        type="button"
+        class="mui-button"
+        @click="loadQueuePopover(queuePopover.anchor)"
+      >{{ localize(hostMessages.retry) }}</button>
+    </template>
+    <template v-else-if="queuePopover.data">
+      <p v-if="queuePopover.error" class="mui-error" role="alert">{{ queuePopover.error }}</p>
+      <ul v-if="queuePopover.data.items.length" class="conversation-popover-list">
+        <li
+          v-for="item in queuePopover.data.items"
+          :key="item.id"
+          class="conversation-popover-row"
+        >
+          <span class="conversation-popover-text">{{ item.label }}</span>
+          <button
+            type="button"
+            class="mui-button mui-button-ghost"
+            :disabled="queuePopover.busy"
+            @click="runQueueAction({ kind: 'remove', itemId: item.id })"
+          >{{ localize(hostMessages.queueRemove) }}</button>
+        </li>
+      </ul>
+      <p v-else class="conversation-popover-note">{{ localize(hostMessages.queueEmpty) }}</p>
+      <p v-if="queuePopover.data.outcomesUnavailable" class="conversation-popover-note" role="status">
+        {{ localize(hostMessages.queueRecoveryUnavailable) }}
+      </p>
+      <ul v-if="queuePopover.data.failedOutcomes.length" class="conversation-popover-list">
+        <li
+          v-for="outcome in queuePopover.data.failedOutcomes"
+          :key="outcome.itemId"
+          class="conversation-popover-row"
+        >
+          <span class="conversation-popover-text">
+            {{ `${outcome.code}: ${outcome.message}` }}
+          </span>
+          <button
+            v-if="outcome.recoverable"
+            type="button"
+            class="mui-button"
+            :disabled="queuePopover.busy"
+            @click="runQueueAction({ kind: 'restoreFailed', itemId: outcome.itemId })"
+          >{{ localize(hostMessages.queueRestoreDraft) }}</button>
+          <span v-else class="conversation-popover-note">
+            {{ localize(hostMessages.queueDraftUnavailable) }}
+          </span>
+        </li>
+      </ul>
+      <div class="conversation-popover-actions">
+        <button
+          v-if="queuePopover.data.items.length"
+          type="button"
+          class="mui-button"
+          :disabled="queuePopover.busy"
+          @click="runQueueAction({ kind: 'clear' })"
+        >{{ localize(hostMessages.queueClear) }}</button>
+        <button
+          v-if="queuePopover.data.savedDraftsCount > 0"
+          type="button"
+          class="mui-button"
+          :disabled="queuePopover.busy"
+          @click="runQueueAction({ kind: 'restoreSaved' })"
+        >{{ localize(hostMessages.queueRestoreSaved) }}</button>
+        <button
+          v-if="queuePopover.data.admissionUnknown"
+          type="button"
+          class="mui-button mui-button-primary"
+          :disabled="queuePopover.busy"
+          @click="runQueueAction({ kind: 'releaseUnknown' })"
+        >{{ localize(hostMessages.queueAllowSubmission) }}</button>
+      </div>
+    </template>
+  </section>
+  <section
+    v-if="pendingInputPopover"
+    id="pending-input-popover"
+    ref="pendingInputDialog"
+    class="conversation-composer-popover"
+    role="dialog"
+    :aria-label="localize(hostMessages.pendingInputTitle)"
+    tabindex="-1"
+    :style="pendingInputStyle"
+  >
+    <header class="conversation-popover-header">
+      <h2>{{ localize(hostMessages.pendingInputTitle) }}</h2>
+      <button
+        type="button"
+        class="mui-button mui-picker-close"
+        :aria-label="localize(hostMessages.close)"
+        @click="closePendingInputPopover(true)"
+      ><UiIcon name="close" :size="14" /></button>
+    </header>
+    <p v-if="pendingInputPopover.loading" class="conversation-popover-note" role="status">
+      {{ localize(messages.loading) }}
+    </p>
+    <template v-else-if="pendingInputPopover.error && !pendingInputPopover.items.length">
+      <p class="mui-error" role="alert">{{ pendingInputPopover.error }}</p>
+      <button
+        type="button"
+        class="mui-button"
+        @click="loadPendingInputsPopover(pendingInputPopover.anchor)"
+      >{{ localize(hostMessages.retry) }}</button>
+    </template>
+    <template v-else>
+      <p v-if="pendingInputPopover.error" class="mui-error" role="alert">
+        {{ pendingInputPopover.error }}
+      </p>
+      <p v-if="!pendingInputPopover.items.length" class="conversation-popover-note" role="status">
+        {{ localize(hostMessages.pendingInputEmpty) }}
+      </p>
+      <form
+        v-for="item in pendingInputPopover.items"
+        :key="item.requestId"
+        class="conversation-pending-card"
+        @submit.prevent="submitPendingInput(item, 'accept')"
+      >
+        <h3>{{ item.title }}</h3>
+        <p v-if="item.prompt && item.prompt !== item.title" class="conversation-popover-note">
+          {{ item.prompt }}
+        </p>
+        <pre v-if="item.detail" class="conversation-popover-detail">{{ item.detail }}</pre>
+        <label v-if="item.kind === 'text'" class="conversation-popover-field">
+          <input
+            :type="item.password ? 'password' : 'text'"
+            autocomplete="off"
+            maxlength="64000"
+            :disabled="pendingInputPopover.busyId === item.requestId"
+            :value="String(pendingInputPopover.values[item.requestId]?.input ?? '')"
+            @input="
+              setPendingField(
+                item.requestId,
+                'input',
+                ($event.target as HTMLInputElement).value,
+              )
+            "
+          >
+        </label>
+        <template v-else-if="item.kind === 'elicitation' && !item.unusable">
+          <label
+            v-for="field in item.fields ?? []"
+            :key="field.name"
+            class="conversation-popover-field"
+          >
+            <span>{{ field.title }}{{ field.required ? " *" : "" }}</span>
+            <small v-if="field.description">{{ field.description }}</small>
+            <input
+              v-if="field.type === 'boolean'"
+              type="checkbox"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+              :checked="pendingInputPopover.values[item.requestId]?.[field.name] === true"
+              @change="
+                setPendingField(
+                  item.requestId,
+                  field.name,
+                  ($event.target as HTMLInputElement).checked,
+                )
+              "
+            >
+            <select
+              v-else-if="field.enumValues"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+              :value="String(pendingInputPopover.values[item.requestId]?.[field.name] ?? '')"
+              @change="
+                setPendingField(
+                  item.requestId,
+                  field.name,
+                  ($event.target as HTMLSelectElement).value,
+                )
+              "
+            >
+              <option value="" disabled>{{ localize(hostMessages.chooseOption) }}</option>
+              <option v-for="option in field.enumValues" :key="option" :value="option">
+                {{ option }}
+              </option>
+            </select>
+            <input
+              v-else
+              :type="field.type === 'number' || field.type === 'integer' ? 'number' : 'text'"
+              :step="field.type === 'integer' ? '1' : 'any'"
+              maxlength="64000"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+              :value="String(pendingInputPopover.values[item.requestId]?.[field.name] ?? '')"
+              @input="
+                setPendingField(
+                  item.requestId,
+                  field.name,
+                  ($event.target as HTMLInputElement).value,
+                )
+              "
+            >
+          </label>
+        </template>
+        <div class="conversation-popover-actions">
+          <template v-if="item.kind === 'approval' || item.kind === 'process-approval'">
+            <button
+              v-if="!item.unusable"
+              type="submit"
+              class="mui-button mui-button-primary"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+            >
+              {{
+                item.kind === "process-approval"
+                  ? localize(hostMessages.processApprovalAccept)
+                  : localize(hostMessages.allowOnce)
+              }}
+            </button>
+            <button
+              v-if="!item.unusable && item.allowAlways"
+              type="button"
+              class="mui-button"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+              @click="submitPendingInput(item, 'always')"
+            >{{ localize(hostMessages.allowForSession) }}</button>
+            <button
+              type="button"
+              class="mui-button mui-button-ghost"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+              @click="submitPendingInput(item, 'decline')"
+            >{{ localize(hostMessages.decline) }}</button>
+          </template>
+          <template v-else>
+            <button
+              v-if="!item.unusable"
+              type="submit"
+              class="mui-button mui-button-primary"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+            >{{ localize(hostMessages.submit) }}</button>
+            <button
+              type="button"
+              class="mui-button mui-button-ghost"
+              :disabled="pendingInputPopover.busyId === item.requestId"
+              @click="submitPendingInput(item, item.kind === 'elicitation' ? 'decline' : 'cancel')"
+            >{{
+              item.kind === "elicitation"
+                ? localize(hostMessages.decline)
+                : localize(hostMessages.cancel)
+            }}</button>
+          </template>
+        </div>
+      </form>
+    </template>
+  </section>
+  <section
+    v-if="promptArgsPopover"
+    id="prompt-args-popover"
+    ref="promptArgsDialog"
+    class="conversation-composer-popover"
+    role="dialog"
+    :aria-label="localize(hostMessages.promptArgumentsTitle)"
+    tabindex="-1"
+    :style="promptArgsStyle"
+  >
+    <header class="conversation-popover-header">
+      <h2>{{ promptArgsPopover.prompt.name }}</h2>
+      <button
+        type="button"
+        class="mui-button mui-picker-close"
+        :aria-label="localize(hostMessages.close)"
+        @click="closePromptArgsPopover(false, true)"
+      ><UiIcon name="close" :size="14" /></button>
+    </header>
+    <p v-if="promptArgsPopover.prompt.description" class="conversation-popover-note">
+      {{ promptArgsPopover.prompt.description }}
+    </p>
+    <p v-if="promptArgsPopover.error" class="mui-error" role="alert">
+      {{ promptArgsPopover.error }}
+    </p>
+    <form class="conversation-popover-form" @submit.prevent="submitPromptArgs">
+      <label
+        v-for="argument in promptArgsPopover.prompt.arguments"
+        :key="argument.name"
+        class="conversation-popover-field"
+      >
+        <span>{{ argument.name }}{{ argument.required ? " *" : "" }}</span>
+        <small v-if="argument.description">{{ argument.description }}</small>
+        <input
+          type="text"
+          maxlength="16000"
+          :required="argument.required"
+          :disabled="promptArgsPopover.busy"
+          :placeholder="
+            localize(
+              argument.required
+                ? hostMessages.promptArgumentRequiredPlaceholder
+                : hostMessages.promptArgumentOptionalPlaceholder,
+              argument.name,
+            )
+          "
+          :value="promptArgsPopover.values[argument.name] ?? ''"
+          @input="setPromptArg(argument.name, ($event.target as HTMLInputElement).value)"
+        >
+      </label>
+      <div class="conversation-popover-actions">
+        <button
+          type="submit"
+          class="mui-button mui-button-primary"
+          :disabled="promptArgsPopover.busy"
+        >{{ localize(hostMessages.addPrompt) }}</button>
+        <button
+          type="button"
+          class="mui-button mui-button-ghost"
+          @click="closePromptArgsPopover(false, true)"
+        >{{ localize(hostMessages.cancel) }}</button>
+      </div>
+    </form>
+  </section>
 </template>

@@ -9,7 +9,13 @@ import {
   mountConversationHistory,
 } from "../../../maieutics-ui/mod.ts";
 import { FixtureConversation } from "../../../maieutics-ui/fixtures/conversation.ts";
-import type { ComposerPickerChoices } from "../../actorProtocol.ts";
+import type {
+  ComposerPickerChoices,
+  PendingInputAnswer,
+  PendingInputItem,
+  QueuePopoverAction,
+  QueuePopoverState,
+} from "../../actorProtocol.ts";
 import ConversationApp from "../../webview/ConversationApp.vue";
 import type { ConversationAppState, ConversationPickerActions } from "../../webview/contracts.ts";
 import {
@@ -97,6 +103,15 @@ export async function mountConversationAppFixture(): Promise<void> {
         resolve(value);
       });
     });
+  let queueItems = [{ id: "q-1", label: "Queued follow-up" }];
+  let pendingItems: PendingInputItem[] = [{
+    requestId: "req-1",
+    kind: "approval",
+    title: "Allow tool run",
+    prompt: "Allow read_file?",
+    allowAlways: true,
+  }];
+  let findSequence = 0;
   const picker: ConversationPickerActions = {
     profileOptions: (signal) => {
       calls.push({ method: "profileOptions" });
@@ -120,6 +135,61 @@ export async function mountConversationAppFixture(): Promise<void> {
       calls.push({ method: "selectContext", args: [operationId, token] });
       signal.throwIfAborted();
       if (token === "new-skill") view.input.select({ kind: "skill", name: "new-skill" });
+      if (token === "prompt-with-args") {
+        return Promise.resolve({
+          serverId: "docs",
+          name: "summarize",
+          description: "Summarize a topic",
+          referencable: true,
+          arguments: [{ name: "topic", description: "Topic to summarize", required: true }],
+        });
+      }
+      return Promise.resolve(undefined);
+    },
+    submitPromptContext: (prompt, arguments_, signal) => {
+      calls.push({ method: "submitPromptContext", args: [prompt.name, arguments_.topic ?? ""] });
+      signal.throwIfAborted();
+      view.input.select({
+        kind: "prompt",
+        serverId: prompt.serverId,
+        name: prompt.name,
+        arguments: { ...arguments_ },
+      });
+      return Promise.resolve(true);
+    },
+    queueState: (signal): Promise<QueuePopoverState> => {
+      calls.push({ method: "queueState" });
+      signal.throwIfAborted();
+      return Promise.resolve({
+        items: [...queueItems],
+        failedOutcomes: [],
+        outcomesUnavailable: false,
+        savedDraftsCount: 0,
+        admissionUnknown: false,
+      });
+    },
+    queueAction: (action: QueuePopoverAction, signal) => {
+      calls.push({
+        method: "queueAction",
+        args: [action.kind, "itemId" in action ? action.itemId : ""],
+      });
+      signal.throwIfAborted();
+      if (action.kind === "remove") {
+        queueItems = queueItems.filter((item) => item.id !== action.itemId);
+      } else if (action.kind === "clear") {
+        queueItems = [];
+      }
+      return Promise.resolve(false);
+    },
+    pendingInputs: (signal) => {
+      calls.push({ method: "pendingInputs" });
+      signal.throwIfAborted();
+      return Promise.resolve([...pendingItems]);
+    },
+    answerPendingInput: (requestId: string, answer: PendingInputAnswer, signal) => {
+      calls.push({ method: "answerPendingInput", args: [requestId, answer.action ?? ""] });
+      signal.throwIfAborted();
+      pendingItems = pendingItems.filter((item) => item.requestId !== requestId);
       return Promise.resolve();
     },
   };
@@ -131,15 +201,25 @@ export async function mountConversationAppFixture(): Promise<void> {
     running: false,
     sending: false,
     admissionUnknown: false,
-    historyEnabled: false,
+    historyEnabled: true,
     managementEnabled: false,
     pickerDismissSequence: 0,
     profileVisible: true,
     profileText: "Model A",
     view: markRaw(view),
-    host: markRaw({ writeText: () => Promise.resolve() }),
+    host: markRaw({
+      writeText: () => Promise.resolve(),
+      find: {
+        hostShortcuts: true,
+        search: () => Promise.resolve({ coverage: "durable" as const, hits: [] }),
+        locate: () => Promise.resolve({ available: false }),
+      },
+    }),
     composerActions: markRaw({ pickContext: () => Promise.resolve() }),
   });
+  const requestFind = (kind: "open" | "next" | "previous" | "close") => {
+    state.findRequest = { sequence: ++findSequence, kind };
+  };
   const fixture: ConversationAppFixture = {
     state,
     calls,
@@ -166,9 +246,14 @@ export async function mountConversationAppFixture(): Promise<void> {
       state.notice = error instanceof Error ? error.message : String(error);
     },
     onCancel: () => {},
-    onQueue: () => {},
-    onReopenInput: () => {},
-    onSearchHistory: () => {},
+    onQueue: () => {
+      calls.push({ method: "legacyQuickPickQueue" });
+    },
+    onReopenInput: () => {
+      calls.push({ method: "legacyQuickPickReopenInput" });
+    },
+    onSearchHistory: () => requestFind("open"),
+    onFindCommand: (kind: "open" | "next" | "previous" | "close") => requestFind(kind),
     onExportHistory: () => {},
     onFileChanges: () => {},
     onCheckpoints: () => {},
@@ -629,9 +714,108 @@ async function checkConversationApp(): Promise<string[]> {
     assertEquals(fixture.calls.filter((call) => call.method === "selectContext").length, 1);
     assertEquals(fixture.draft(), "keep draft");
     assertEquals(fixture.contextLabels().join(","), "existing,notes.txt,new-skill");
+
+    // Prompt with arguments opens an in-webview popover rather than VS Code's top InputBox.
+    addContext.click();
+    await frame();
+    await frame();
+    fixture.resolveContexts({
+      status: "ready",
+      operationId: "prompt-op",
+      choices: [{ token: "prompt-with-args", kind: "prompt", label: "summarize" }],
+    });
+    await frame();
+    await frame();
+    requireElement<HTMLButtonElement>(doc, '.mui-option-picker [role="option"]').click();
+    await frame();
+    await frame();
+    const promptPopover = requireElement<HTMLElement>(doc, "#prompt-args-popover");
+    const argInput = requireElement<HTMLInputElement>(promptPopover, "input");
+    argInput.value = "architecture";
+    argInput.dispatchEvent(new Event("input", { bubbles: true }));
+    requireElement<HTMLFormElement>(promptPopover, "form").requestSubmit();
+    await frame();
+    await frame();
+    assert(!doc.querySelector("#prompt-args-popover"), "Prompt arguments popover did not close");
+    assertEquals(
+      fixture.calls.find((call) => call.method === "submitPromptContext")?.args?.join(","),
+      "summarize,architecture",
+    );
+
+    // Queue button opens an anchored in-webview popover instead of VS Code QuickPick.
+    const queueButton = requireElement<HTMLButtonElement>(doc, "#queue");
+    queueButton.click();
+    await frame();
+    await frame();
+    const queuePopover = requireElement<HTMLElement>(doc, "#queue-popover");
+    assert(
+      queuePopover.textContent?.includes("Queued follow-up"),
+      "Queue popover did not display waiting items",
+    );
+    requireElement<HTMLButtonElement>(queuePopover, ".conversation-popover-row button").click();
+    await frame();
+    await frame();
+    assert(
+      requireElement<HTMLElement>(doc, "#queue-popover").textContent?.includes("No queued items"),
+      "Queue popover did not refresh after removing an item",
+    );
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    assert(!doc.querySelector("#queue-popover"), "Escape did not dismiss the queue popover");
+
+    // Pending input button opens an anchored in-webview popover instead of VS Code QuickPick.
+    const pendingButton = requireElement<HTMLButtonElement>(doc, "#reopen-input");
+    pendingButton.click();
+    await frame();
+    await frame();
+    const pendingPopover = requireElement<HTMLElement>(doc, "#pending-input-popover");
+    assert(
+      pendingPopover.textContent?.includes("Allow tool run"),
+      "Pending input popover did not display active approval request",
+    );
+    requireElement<HTMLButtonElement>(pendingPopover, 'button[type="submit"]').click();
+    await frame();
+    await frame();
+    assert(
+      !doc.querySelector("#pending-input-popover"),
+      "Pending input popover did not close after answering the last request",
+    );
+    assertEquals(
+      fixture.calls.find((call) => call.method === "answerPendingInput")?.args?.join(","),
+      "req-1,accept",
+    );
+    assert(
+      !fixture.calls.some((call) => call.method.startsWith("legacyQuickPick")),
+      "Composer buttons fell back to VS Code top QuickPick",
+    );
+
+    // Top search-history button and Cmd+F (even from composer focus) open the unified find widget.
+    editor.focus();
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
+    );
+    await frame();
+    await frame();
+    const findInput = requireElement<HTMLInputElement>(doc, ".mui-find-input");
+    assertEquals(doc.activeElement, findInput, "Cmd+F from composer did not focus find input");
+    findInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await frame();
+    await frame();
+    assert(!doc.querySelector(".mui-find"), "Escape did not close the unified find widget");
+    requireElement<HTMLButtonElement>(doc, "#search-history").click();
+    await frame();
+    await frame();
+    assert(
+      doc.querySelector(".mui-find-input"),
+      "Top search-history button did not open the unified find widget",
+    );
     return [
       "composer buttons open one anchored picker, filter models and keep drafts and attachments across changes",
       "late picker discovery and duplicate context clicks cannot change another panel or attach twice",
+      "queue, pending input, and prompt arguments stay inside anchored in-webview popovers without VS Code QuickPick",
+      "top search-history button and Cmd+F from composer open the same unified find widget",
     ];
   } finally {
     owner.abort();

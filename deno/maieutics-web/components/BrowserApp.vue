@@ -136,14 +136,21 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
         <template #actions>
           <span id="plugin-toolbar"></span>
           <UiButton
-            v-if="model.onOpenHistory"
+            v-if="model.onOpenFind"
             variant="ghost"
             icon="search"
             :icon-size="14"
             class="mweb-ghost"
             :disabled="model.disabled"
+            @click="model.onOpenFind"
+          >{{ t("searchHistory") }}</UiButton>
+          <UiButton
+            v-if="model.onOpenHistory"
+            variant="ghost"
+            class="mweb-ghost"
+            :disabled="model.disabled"
             @click="model.onOpenHistory"
-          >{{ t("searchOrExportHistory") }}</UiButton>
+          >{{ t("exportHistory") }}</UiButton>
           <UiButton
             v-if="model.onOpenFileReview"
             variant="ghost"
@@ -273,6 +280,9 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
         :inert="model.inert"
         :view="model.conversationHistory.view"
         :host="model.conversationHistory.host"
+        :find-blocked="model.conversationHistory.findBlocked"
+        :find-request="model.conversationHistory.findRequest"
+        :block-commit-sequence="model.conversationHistory.blockCommitSequence"
         :localize="model.localizeShared"
         :title="t('conversationHistory')"
       />

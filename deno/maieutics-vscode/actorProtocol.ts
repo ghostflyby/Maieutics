@@ -56,7 +56,65 @@ export interface ReadyState {
   dimInactive?: boolean;
 }
 
-export type ContextChoice = InputContext | { kind: "file"; handle: string; name: string };
+export type ContextChoice =
+  | InputContext
+  | { kind: "file"; handle: string; name: string }
+  | { kind: "prompt-args"; prompt: PromptChoice };
+
+export interface QueuePopoverItem {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface QueuePopoverFailedOutcome {
+  readonly itemId: string;
+  readonly code: string;
+  readonly message: string;
+  readonly recoverable: boolean;
+}
+
+export interface QueuePopoverState {
+  readonly items: readonly QueuePopoverItem[];
+  readonly failedOutcomes: readonly QueuePopoverFailedOutcome[];
+  readonly outcomesUnavailable: boolean;
+  readonly savedDraftsCount: number;
+  readonly admissionUnknown: boolean;
+}
+
+export type QueuePopoverAction =
+  | { readonly kind: "remove"; readonly itemId: string }
+  | { readonly kind: "clear" }
+  | { readonly kind: "restoreFailed"; readonly itemId: string }
+  | { readonly kind: "restoreSaved" }
+  | { readonly kind: "releaseUnknown" };
+
+export interface PendingInputField {
+  readonly name: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly type: "string" | "number" | "integer" | "boolean";
+  readonly required: boolean;
+  readonly defaultValue?: string;
+  readonly enumValues?: readonly string[];
+}
+
+export interface PendingInputItem {
+  readonly requestId: string;
+  readonly kind: "approval" | "process-approval" | "elicitation" | "text";
+  readonly title: string;
+  readonly prompt: string;
+  readonly detail?: string;
+  readonly allowAlways?: boolean;
+  readonly password?: boolean;
+  readonly fields?: readonly PendingInputField[];
+  readonly unusable?: boolean;
+}
+
+export interface PendingInputAnswer {
+  readonly action?: "accept" | "always" | "decline" | "cancel";
+  readonly value?: string | Record<string, unknown>;
+  readonly explicit?: boolean;
+}
 
 export interface QueueRecovery {
   input?: StructuredInput;
@@ -174,6 +232,11 @@ export type SessionSurface = {
   pluginPage(plugin: string, signal?: AbortSignal): Rpc<void>;
   catalog(signal?: AbortSignal): Rpc<ComposerContextCatalog>;
   selectPrompt(prompt: PromptChoice, signal?: AbortSignal): Rpc<InputContext | undefined>;
+  validatePromptContext(
+    prompt: PromptChoice,
+    arguments_: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ): Rpc<InputContext>;
   upload(
     handle: string,
     itemId: string,
@@ -190,8 +253,19 @@ export type SessionSurface = {
   uploadUri(uri: string, signal?: AbortSignal): Rpc<InputContext>;
   complete(text: string, cursor: number, signal?: AbortSignal): Rpc<CommandCompletion>;
   queue(signal?: AbortSignal): Rpc<QueueRecovery | undefined>;
+  queueState(signal?: AbortSignal): Rpc<QueuePopoverState>;
+  queueAction(
+    action: QueuePopoverAction,
+    signal?: AbortSignal,
+  ): Rpc<QueueRecovery | undefined>;
   confirmAdmissionUnknown(): Rpc<void>;
   reopenInput(): Rpc<void>;
+  pendingInputs(signal?: AbortSignal): Rpc<readonly PendingInputItem[]>;
+  answerPendingInput(
+    requestId: string,
+    answer: PendingInputAnswer,
+    signal?: AbortSignal,
+  ): Rpc<void>;
   pickAttachment(
     items: readonly AttachmentChoice[],
     signal?: AbortSignal,

@@ -194,6 +194,8 @@
   "defaultProfile": "默认",
   "defaultProfileWithId": "默认 · {0}",
   "profileFallbackOption": "{0} → {1}",
+  "searchHistory": "搜索历史",
+  "exportHistory": "导出历史",
   "searchOrExportHistory": "搜索或导出历史",
   "reviewFileChanges": "审查文件变更",
   "closeFileReview": "关闭文件审查",

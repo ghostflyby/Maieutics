@@ -38,6 +38,7 @@ import OutputBlockHost from "./OutputBlockHost.vue";
 import UiIcon from "./UiIcon.vue";
 
 const estimatedHeight = 120;
+const estimatedToolHeight = 44;
 const liveEndTolerance = 1;
 const maximumFindHits = 500;
 const maximumFindPages = 64;
@@ -81,6 +82,7 @@ const rows = shallowRef(signal.aborted ? [] : runtime.projection.rows);
 const status = ref(signal.aborted ? messages.closed : "");
 const following = ref(true);
 const frozenLayout = shallowRef<FrozenScrollLayout>();
+let frozenMeasuredKeys: ReadonlySet<string> | undefined;
 let heldPointer: number | undefined;
 let heldMouse = false;
 const initialSelection = view.selection;
@@ -143,6 +145,14 @@ let findHighlightRequest = 0;
 let findHighlightGeneration = 0;
 let findDisposed = false;
 
+const estimateRowHeight = (row: ConversationRow | undefined): number => {
+  if (!row) return estimatedHeight;
+  if (row.type === "range") return row.count * estimatedHeight;
+  const entry = runtime.projection.get(row.ordinal);
+  if (entry?.kind === "tool" && !view.isExpanded(entry.id)) return estimatedToolHeight;
+  return estimatedHeight;
+};
+
 const close = () => {
   rows.value = [];
   status.value = messages.closed;
@@ -150,37 +160,80 @@ const close = () => {
   if (scanFrame !== undefined) cancelAnimationFrame(scanFrame);
   rangeRequest?.controller.abort();
   frozenLayout.value = undefined;
+  frozenMeasuredKeys = undefined;
   virtual.value.shouldAdjustScrollPositionOnItemSizeChange = () => false;
 };
 signal.addEventListener("abort", close, { once: true });
 
 const stop = signal.aborted ? () => {} : runtime.subscribe(() => {
   const offset = viewport.value?.scrollTop ?? 0;
-  const anchor = virtual.value.getVirtualItems().find((item) =>
-    item.start <= offset && item.end > offset && rows.value[item.index]?.type === "entry"
+  const anchorItem = virtual.value.getVirtualItems().find((item) =>
+    item.start <= offset && item.end > offset
   );
-  const key = anchor ? rows.value[anchor.index]?.key : undefined;
-  const inside = anchor ? offset - anchor.start : 0;
+  const anchorRow = anchorItem ? rows.value[anchorItem.index] : undefined;
+  const anchor = anchorItem && anchorRow
+    ? anchorRow.type === "entry"
+      ? {
+        type: "entry" as const,
+        key: anchorRow.key,
+        ordinal: anchorRow.ordinal,
+        inside: offset - anchorItem.start,
+      }
+      : (() => {
+        const perEntry = anchorItem.size / anchorRow.count;
+        const step = perEntry > 0
+          ? Math.min(
+            anchorRow.count - 1,
+            Math.max(0, Math.floor((offset - anchorItem.start) / perEntry)),
+          )
+          : 0;
+        return {
+          type: "range" as const,
+          ordinal: anchorRow.from + step,
+          inside: Math.max(0, offset - anchorItem.start - step * perEntry),
+        };
+      })()
+    : undefined;
   const generation = ++geometryGeneration;
   const currentNavigation = navigation;
   rows.value = runtime.projection.rows;
-  if (key && !following.value && !frozenLayout.value) {
+  if (anchor && !following.value && !frozenLayout.value) {
     nextTick().then(() => {
       if (
         signal.aborted || generation !== geometryGeneration ||
         currentNavigation !== navigation || following.value || frozenLayout.value
       ) return;
-      const index = rows.value.findIndex((row) => row.key === key);
+      const index = anchor.type === "entry"
+        ? rows.value.findIndex((row) => row.key === anchor.key)
+        : rows.value.findIndex((row) =>
+          row.type === "entry"
+            ? row.ordinal === anchor.ordinal
+            : row.from <= anchor.ordinal && anchor.ordinal < row.from + row.count
+        );
       const position = index >= 0 ? virtual.value.getOffsetForIndex(index, "start") : undefined;
       const target = rows.value[index];
-      if (position && target?.type === "entry") {
+      if (!position || !target) return;
+      if (target.type === "entry") {
+        const size = virtual.value.getMeasurements()[index]?.size;
+        const inside = anchor.type === "entry"
+          ? anchor.inside
+          : size !== undefined && size > 0
+          ? Math.min(anchor.inside, Math.max(0, size - 1))
+          : 0;
         virtual.value.scrollToOffset(position[0] + inside);
-        emit("anchorRestored", {
-          reason: "projection",
-          entryId: key,
-          ordinal: target.ordinal,
-          offset: inside,
-        });
+        if (anchor.type === "entry") {
+          emit("anchorRestored", {
+            reason: "projection",
+            entryId: anchor.key,
+            ordinal: target.ordinal,
+            offset: inside,
+          });
+        }
+      } else {
+        const size = virtual.value.getMeasurements()[index]?.size ?? target.count * estimatedHeight;
+        virtual.value.scrollToOffset(
+          position[0] + (anchor.ordinal - target.from) * size / target.count + anchor.inside,
+        );
       }
     }).catch((error) => {
       if (!signal.aborted) status.value = messages[historyErrorMessageKey(error)];
@@ -285,7 +338,9 @@ const rebuildFindHighlights = (): void => {
   for (const row of root.value.querySelectorAll<HTMLElement>("[data-entry-id]")) {
     const entryId = row.dataset.entryId;
     if (!entryId) continue;
-    const contentRoots = [...row.querySelectorAll<HTMLElement>(".mui-text, .mui-rendered")];
+    const contentRoots = [
+      ...row.querySelectorAll<HTMLElement>(".mui-text, .mui-rendered, .mui-presentation"),
+    ];
     const ranges = contentRoots.flatMap((content) =>
       findTextMatches(content, target.query ?? query)
     );
@@ -710,7 +765,7 @@ const virtual = useVirtualizer<HTMLElement, HTMLElement>(computed(() => {
     estimateSize: (index: number) => {
       const row = rows.value[index];
       if (row && frozenLayout.value) return frozenLayout.value.height(row);
-      return row?.type === "range" ? row.count * estimatedHeight : estimatedHeight;
+      return estimateRowHeight(row);
     },
     measureElement: (node, entry, instance) => {
       const row = rows.value[instance.indexFromElement(node)];
@@ -727,9 +782,20 @@ const virtual = useVirtualizer<HTMLElement, HTMLElement>(computed(() => {
             space.style.setProperty("--mui-virtual-extent", extent);
           }
         }
+        const scrollElement = instance.scrollElement;
+        const before = scrollElement?.scrollTop;
         elementScroll(offset, options, instance);
-        programmaticOffset = instance.scrollElement?.scrollTop;
-        if (programmaticOffset !== undefined) reportOffset?.(programmaticOffset, false);
+        const after = scrollElement?.scrollTop;
+        if (after !== undefined) {
+          if (before === undefined || Math.abs(after - before) >= 0.5) {
+            programmaticOffset = after;
+          }
+          if (scrollElement) {
+            const bottom = Math.max(0, scrollElement.scrollHeight - scrollElement.clientHeight);
+            lastScrollTop = Math.max(0, Math.min(after, bottom));
+          }
+          reportOffset?.(after, false);
+        }
       }
     },
     observeElementOffset: (instance, onChange) => {
@@ -753,12 +819,12 @@ const virtual = useVirtualizer<HTMLElement, HTMLElement>(computed(() => {
 
 const adjustItemSize = (
   item: { start: number; end: number },
-  _delta: number,
+  delta: number,
   instance: { scrollOffset: number | null },
 ): boolean => {
   if (frozenLayout.value || following.value || signal.aborted) return false;
   const offset = instance.scrollOffset ?? viewport.value?.scrollTop ?? 0;
-  return item.start < offset && item.end <= offset;
+  return item.start < offset && (item.end <= offset || (delta < 0 && item.end + delta <= offset));
 };
 virtual.value.shouldAdjustScrollPositionOnItemSizeChange = adjustItemSize;
 
@@ -850,6 +916,7 @@ watch(reveal, (pending, _prior, cleanup) => {
     following.value = false;
     if (frozenLayout.value) {
       frozenLayout.value = undefined;
+      frozenMeasuredKeys = undefined;
       virtual.value.shouldAdjustScrollPositionOnItemSizeChange = () => false;
       virtual.value.measure();
     }
@@ -890,8 +957,11 @@ const beginScrollGesture = () => {
   following.value = false;
   revealFocus.value = undefined;
   virtual.value.cancelScroll();
+  frozenMeasuredKeys = new Set(
+    virtual.value.takeSnapshot().map((item) => String(item.key)),
+  );
   const measured = new Map(
-    virtual.value.takeSnapshot().map((item) => [String(item.key), item.size]),
+    virtual.value.getMeasurements().map((item) => [String(item.key), item.size]),
   );
   frozenLayout.value = new FrozenScrollLayout(
     rows.value,
@@ -907,6 +977,7 @@ const finishScrollGesture = (): void => {
   heldPointer = undefined;
   heldMouse = false;
   const layout = frozenLayout.value;
+  const measuredKeys = frozenMeasuredKeys;
   const element = viewport.value;
   if (!layout || !element || signal.aborted) return;
   const atEnd = isAtLiveEnd(element.scrollTop, layout.extent - element.clientHeight);
@@ -919,16 +990,51 @@ const finishScrollGesture = (): void => {
   const liveSizes = new Map(
     [...element.querySelectorAll<HTMLElement>(
       ":scope > .mui-history-space > .mui-slot > .mui-row[data-entry-id]",
-    )].map((node) => [node.dataset.entryId, node.offsetHeight]),
+    )].map((node) => [node.dataset.entryId, Math.round(node.getBoundingClientRect().height)]),
   );
   frozenLayout.value = undefined;
+  frozenMeasuredKeys = undefined;
   virtual.value.measure();
-  // Seed the bounded current rows before Vue can commit an estimate-only extent.
+  // Seed mounted and previously measured rows before Vue commits the unfrozen extent.
   virtual.value.getTotalSize();
   rows.value.forEach((current, index) => {
-    virtual.value.resizeItem(index, liveSizes.get(current.key) ?? layout.height(current));
+    const live = liveSizes.get(current.key);
+    if (live !== undefined && live > 0) {
+      virtual.value.resizeItem(index, live);
+    } else if (measuredKeys?.has(current.key)) {
+      virtual.value.resizeItem(index, layout.height(current));
+    }
   });
   following.value = atEnd;
+  const computeAnchorTarget = () => {
+    if (!anchor) return undefined;
+    const index = rows.value.findIndex((candidate) =>
+      candidate.type === "entry"
+        ? candidate.ordinal === anchor.ordinal
+        : candidate.from <= anchor.ordinal && anchor.ordinal < candidate.from + candidate.count
+    );
+    const target = rows.value[index];
+    const position = index >= 0 ? virtual.value.getOffsetForIndex(index, "start") : undefined;
+    if (!target || !position) return undefined;
+    const rowSize = target.type === "entry"
+      ? (liveSizes.get(target.key) ?? virtual.value.getMeasurements()[index]?.size)
+      : undefined;
+    const inside = target.type === "entry" && rowSize !== undefined && rowSize > 0
+      ? Math.min(anchor.inside, Math.max(0, rowSize - 1))
+      : anchor.inside;
+    const offset = position[0] +
+      (target.type === "range"
+        ? (anchor.ordinal - target.from) * layout.height(target) / target.count
+        : 0) +
+      inside;
+    return { target, inside, offset };
+  };
+  if (atEnd) {
+    virtual.value.scrollToOffset(virtual.value.getTotalSize(), { align: "end" });
+  } else {
+    const immediate = computeAnchorTarget();
+    if (immediate) virtual.value.scrollToOffset(immediate.offset);
+  }
   virtual.value.shouldAdjustScrollPositionOnItemSizeChange = adjustItemSize;
   if (anchor && !atEnd) {
     nextTick().then(() => {
@@ -936,26 +1042,16 @@ const finishScrollGesture = (): void => {
         signal.aborted || frozenLayout.value || generation !== geometryGeneration ||
         currentNavigation !== navigation
       ) return;
-      const index = rows.value.findIndex((row) =>
-        row.type === "entry"
-          ? row.ordinal === anchor.ordinal
-          : row.from <= anchor.ordinal && anchor.ordinal < row.from + row.count
-      );
-      const target = rows.value[index];
-      const position = index >= 0 ? virtual.value.getOffsetForIndex(index, "start") : undefined;
-      if (target && position) {
-        virtual.value.scrollToOffset(
-          position[0] +
-            (target.type === "range"
-              ? (anchor.ordinal - target.from) * layout.height(target) / target.count
-              : 0) +
-            anchor.inside,
-        );
+      const settled = computeAnchorTarget();
+      if (settled) {
+        if (Math.abs((viewport.value?.scrollTop ?? 0) - settled.offset) >= 1) {
+          virtual.value.scrollToOffset(settled.offset);
+        }
         emit("anchorRestored", {
           reason: "gesture",
           ordinal: anchor.ordinal,
-          offset: anchor.inside,
-          ...(target.type === "entry" ? { entryId: target.key } : {}),
+          offset: settled.inside,
+          ...(settled.target.type === "entry" ? { entryId: settled.target.key } : {}),
         });
       }
     }).catch((error) => {

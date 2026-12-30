@@ -1,6 +1,7 @@
 import type {
   ApiManagementHost,
   ComposerActions as ComposerActionCallbacks,
+  ConversationFindRequest,
   ConversationHost,
   ConversationLocalizer,
   ConversationSubmission,
@@ -182,6 +183,7 @@ export interface BrowserConnectedShellModel {
   readonly headerShowStop: boolean;
   readonly onToggleNavigation: () => void;
   readonly onToggleSidebar: () => void;
+  readonly onOpenFind?: () => void;
   readonly onOpenHistory?: () => void;
   readonly onOpenFileReview?: () => void;
   readonly connectionNotice?: ConnectionModel;
@@ -222,6 +224,9 @@ export interface BrowserConnectedShellModel {
   readonly conversationHistory?: {
     readonly view: ConversationViewState;
     readonly host: ConversationHost;
+    readonly findBlocked?: boolean;
+    readonly findRequest?: ConversationFindRequest;
+    readonly blockCommitSequence?: number;
   };
   readonly pendingRequests?: RequestListModel;
   readonly composer?: BrowserComposerSectionModel;

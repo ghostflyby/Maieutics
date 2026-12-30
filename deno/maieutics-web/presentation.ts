@@ -63,6 +63,7 @@ export class BrowserPresentation {
     report: (message: BrowserMessage) => void,
     localize: Localizer = defaultLocalizer,
     localizeShared: ConversationLocalizer = formatConversationMessage,
+    onCommit?: () => void,
   ) {
     this.connection = connection;
     this.sessionId = sessionId;
@@ -162,6 +163,7 @@ export class BrowserPresentation {
         resources: this.resources,
         mountComponent: (mountRoot, component, signal) =>
           this.mountPresenterComponent(mountRoot, component, signal),
+        onCommit,
       },
     );
     this.host = {

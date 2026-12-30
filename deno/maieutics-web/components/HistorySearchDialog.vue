@@ -30,54 +30,15 @@ const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key,
 
 <template>
   <section class="mweb-dialog mweb-history-actions" role="dialog"
-    :aria-label="t('committedHistory')">
+    :aria-label="t('exportHistory')">
     <header class="mweb-dialog-header">
-      <h2>{{ t("committedHistory") }}</h2>
+      <h2>{{ t("exportHistory") }}</h2>
       <button
         type="button"
         class="mweb-ghost"
         @click="onClose"
       ><UiIcon name="close" :size="14" />{{ t("close") }}</button>
     </header>
-    <form class="mweb-dialog-form" @submit.prevent="onSearch()">
-      <label class="mweb-dialog-field">
-        <span>{{ t("searchCommittedHistory") }}</span>
-        <input
-          type="search"
-          required
-          maxlength="256"
-          :value="query"
-          @input="onQuery(($event.target as HTMLInputElement).value)"
-        >
-      </label>
-      <button type="submit" class="mweb-primary" :disabled="busy">{{ t("search") }}</button>
-    </form>
-    <p v-if="results" class="mweb-muted">
-      {{ t(results.coverage === "durable" ? "storedHistory" : "retainedHistory") }}
-    </p>
-    <p v-if="results?.incomplete" class="mweb-muted" role="status">
-      {{ t("searchProjectionIncomplete") }}
-    </p>
-    <ul v-if="results?.hits.length" class="mweb-history-hits">
-      <li
-        v-for="hit in results.hits"
-        :key="`${hit.runId}:${hit.messageIndex}:${hit.occurrence}`"
-      >
-        <button
-          type="button"
-          class="mweb-ghost"
-          :disabled="busy"
-          @click="onReveal(hit)"
-        >{{ `${hit.role} · ${hit.excerpt}` }}</button>
-      </li>
-    </ul>
-    <button
-      v-if="results?.cursor"
-      type="button"
-      class="mweb-ghost"
-      :disabled="busy"
-      @click="onSearch(results.cursor)"
-    >{{ t("moreResults") }}</button>
     <form class="mweb-dialog-form mweb-export-form" @submit.prevent="onDownload">
       <label class="mweb-dialog-field">
         <span>{{ t("firstTurnOptional") }}</span>

@@ -434,7 +434,26 @@ export async function runBrowserConformance(): Promise<string[]> {
       if (this.download) downloads++;
     };
     try {
-      button(root, "搜索或导出历史").click();
+      button(root, "搜索历史").click();
+      await waitFor(
+        () => !!root.querySelector(".mui-find-input"),
+        "top search-history button did not open unified conversation find",
+      );
+      root.querySelector<HTMLInputElement>(".mui-find-input")?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await waitFor(
+        () => !root.querySelector(".mui-find"),
+        "Escape did not close unified conversation find",
+      );
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await waitFor(
+        () => !!root.querySelector(".mui-find-input"),
+        "Cmd+F did not open unified conversation find",
+      );
+      button(root, "导出历史").click();
       await waitFor(
         () => !!root.querySelector(".mweb-history-actions"),
         "history dialog did not open",

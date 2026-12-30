@@ -467,3 +467,123 @@ export async function checkShortScroll(artifact: {
     root.remove();
   }
 }
+
+/** Dense tool call history keeps anchored reading steady across gestures and tool updates. */
+export async function checkToolHistoryScrollStability(artifact: {
+  mountConversationHistory: typeof mountConversationHistory;
+}): Promise<string[]> {
+  const entries = Array.from({ length: 48 }, (_, ordinal) => ({
+    id: `tool-entry-${ordinal}`,
+    ordinal,
+    interactionId: ordinal < 40 ? "turn-tools" : "turn-reply",
+    kind: ordinal < 40 ? "tool" as const : "message" as const,
+    contentRevision: "0",
+    preview: ordinal < 40 ? `tool call ${ordinal}` : `reply paragraph ${ordinal}\n`.repeat(6),
+    state: "sealed" as const,
+  }));
+  const overrides = new Map<string, { revision: string; text: string }>();
+  const runtime = new ConversationRuntime("tool-history-scroll", {
+    readPage: () =>
+      Promise.resolve({
+        sessionId: "tool-history-scroll",
+        epoch: "tool-epoch",
+        revision: "0",
+        total: entries.length,
+        entries,
+      }),
+    readContent: (id, revision) => {
+      const override = overrides.get(id);
+      if (override && override.revision === revision) {
+        return Promise.resolve({ entryId: id, revision, text: override.text });
+      }
+      const entry = entries.find((item) => item.id === id);
+      return Promise.resolve({
+        entryId: id,
+        revision,
+        text: entry?.preview ?? "",
+      });
+    },
+  });
+  await runtime.loadPage();
+  const view = runtime.attachView("tool-history-reader");
+  const root = document.createElement("div");
+  root.style.cssText = "height:420px;width:640px";
+  document.body.append(root);
+  let restored = Promise.withResolvers<void>();
+  const handle = artifact.mountConversationHistory(root, {
+    view,
+    host: { writeText: () => Promise.resolve() },
+    onAnchorRestored(anchor) {
+      if (anchor.reason === "gesture") restored.resolve();
+    },
+  });
+  try {
+    await waitFor(
+      () => !!root.querySelector('[data-entry-id="tool-entry-47"]') && geometryApplied(root),
+      "tool history fixture did not finish initial measurement",
+    );
+    const viewport = root.querySelector<HTMLElement>(".mui-viewport");
+    assert(viewport, "tool history viewport missing");
+    assert(
+      viewport.scrollHeight > viewport.clientHeight * 2,
+      "tool history fixture does not overflow",
+    );
+
+    // Scroll into the dense collapsed tool history region and release the gesture.
+    restored = Promise.withResolvers<void>();
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -240 }));
+    viewport.scrollTop = Math.floor((viewport.scrollHeight - viewport.clientHeight) * 0.25);
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    viewport.dispatchEvent(new Event("scrollend"));
+    await guarded(restored.promise, "tool history scroll did not settle its anchor");
+    await waitFor(() => geometryApplied(root), "tool history geometry did not settle");
+    await nextTick();
+
+    const bounds = viewport.getBoundingClientRect();
+    const visible = [...root.querySelectorAll<HTMLElement>(".mui-row[data-entry-id]")]
+      .filter((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > bounds.top + 1 && rect.top < bounds.bottom - 1;
+      })
+      .sort((a, b) => Number(a.dataset.ordinal) - Number(b.dataset.ordinal));
+    assert(visible.length >= 2, "tool history did not render multiple visible rows");
+    const anchor = visible[1];
+    const anchorId = anchor.dataset.entryId!;
+    const anchorTopBefore = anchor.getBoundingClientRect().top - bounds.top;
+
+    // Updating a visible tool entry must not collapse to loading or jump the anchor below it.
+    const earlier = visible[0];
+    const earlierId = earlier.dataset.entryId!;
+    const earlierEntry = runtime.projection.find(earlierId);
+    assert(earlierEntry, "missing earlier tool entry");
+    overrides.set(earlierId, { revision: "1", text: earlierEntry.preview });
+    runtime.apply({
+      epoch: "tool-epoch",
+      baseRevision: runtime.projection.revision,
+      revision: "1",
+      total: runtime.projection.total,
+      operations: [{
+        type: "upsert",
+        entry: { ...earlierEntry, contentRevision: "1" },
+      }],
+    });
+    await nextTick();
+    assert(!root.querySelector(".mui-loading"), "tool revision update collapsed back to loading");
+    await waitFor(() => geometryApplied(root), "tool revision update did not settle");
+    const anchorAfter = root.querySelector<HTMLElement>(`[data-entry-id="${anchorId}"]`);
+    assert(anchorAfter, "tool anchor disappeared after earlier tool revision update");
+    const anchorTopAfter = anchorAfter.getBoundingClientRect().top - bounds.top;
+    assert(
+      Math.abs(anchorTopAfter - anchorTopBefore) <= 2,
+      `tool revision update bounced anchor from ${anchorTopBefore} to ${anchorTopAfter}`,
+    );
+    return [
+      "dense tool call history settles scroll gestures without bouncing or collapsing on revision updates",
+    ];
+  } finally {
+    handle.unmount();
+    await runtime.dispose();
+    root.remove();
+  }
+}

@@ -393,7 +393,10 @@ internal sealed class LocalDenoReplSessionFactory : IDenoReplSessionFactory
                 workspaceRoot: workingDirectory,
                 processSandboxMode: _processSandboxMode),
             policy is null ? null : DenoPermissionRenderer.BuildHostReplPermissions(policy),
-            Report: true);
+            Report: true,
+            WorkingDirectory: workingDirectory,
+            ConfigFile: _modules.ConfigFile,
+            LockFile: _modules.LockFile);
     }
 
     private async Task StopFailedStartAsync(DenoReplProcess process, string sessionId)

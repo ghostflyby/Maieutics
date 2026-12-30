@@ -11,8 +11,10 @@ namespace Maieutics.Execution;
 /// </summary>
 internal sealed partial class SearchGlobs(IReadOnlyList<string>? include, IReadOnlyList<string>? exclude)
 {
-    private readonly (Regex Matcher, bool WholePath)[] _include = Prepare(include);
-    private readonly (Regex Matcher, bool WholePath)[] _exclude = Prepare(exclude);
+    private readonly PreparedGlob[] _include = Prepare(include);
+    private readonly PreparedGlob[] _exclude = Prepare(exclude);
+
+    private readonly record struct PreparedGlob(Regex Matcher, bool WholePath, Regex? SubtreeMatcher);
 
     internal bool Passes(string relativePath, string fileName)
     {
@@ -26,11 +28,35 @@ internal sealed partial class SearchGlobs(IReadOnlyList<string>? include, IReadO
         return false;
     }
 
-    private static (Regex Matcher, bool WholePath)[] Prepare(IReadOnlyList<string>? patterns) =>
-        patterns?.Select(static pattern => (GlobRegex(pattern), pattern.Contains('/'))).ToArray() ?? [];
+    /// <summary>Whether an exclude glob matches an entire directory subtree so local
+    /// traversal can skip descending into it without counting its children against the
+    /// workspace entry limit. Path-scoped patterns without a trailing <c>/**</c> (for example
+    /// <c>src/*</c>) only exclude direct matches and must not prune child directories whose
+    /// descendants can still pass file filtering.</summary>
+    internal bool IsDirectoryExcluded(string relativePath, string directoryName)
+    {
+        foreach (var glob in _exclude)
+        {
+            if (!glob.WholePath && Matches(glob, relativePath, directoryName)) return true;
+            if (glob.SubtreeMatcher is not null && glob.SubtreeMatcher.IsMatch(relativePath))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static PreparedGlob[] Prepare(IReadOnlyList<string>? patterns) =>
+        patterns?.Select(static pattern =>
+        {
+            var wholePath = pattern.Contains('/');
+            Regex? subtree = null;
+            if (wholePath && pattern.EndsWith("/**", StringComparison.Ordinal) && pattern.Length > 3)
+                subtree = GlobRegex(pattern[..^3]);
+            return new PreparedGlob(GlobRegex(pattern), wholePath, subtree);
+        }).ToArray() ?? [];
 
     private static bool Matches(
-        (Regex Matcher, bool WholePath) glob,
+        PreparedGlob glob,
         string relativePath,
         string fileName)
     {

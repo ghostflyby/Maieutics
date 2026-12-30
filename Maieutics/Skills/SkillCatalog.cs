@@ -128,6 +128,7 @@ internal sealed class SkillCatalog : IAsyncDisposable
     private readonly SkillDirectoryVisitCounter _directoryVisits = new();
     private readonly Dictionary<DeclaredRoot, Dictionary<string, SkillDescriptor>> _rootSkills = new();
     private readonly Dictionary<DeclaredRoot, RootWatchState> _rootStates = new();
+    private readonly Dictionary<DeclaredRoot, PinnedSkillRoot> _rootPins = new();
     private readonly Dictionary<string, IReadOnlyList<SkillDescriptor>> _pluginContributions = new(StringComparer.Ordinal);
     private readonly List<Task> _pumps = [];
     private readonly List<FileSystemWatcher> _watchers = [];
@@ -364,12 +365,17 @@ internal sealed class SkillCatalog : IAsyncDisposable
                 continue;
             }
 
+            // Capture the root's authorized directory and filesystem identity once at startup
+            // so watcher rescans never re-authorize a swapped or relinked root directory.
+            var rootPin = SkillDirectoryDiscovery.CaptureRootPin(root.RootDirectory);
+
             // Register the (empty) per-root map before scanning so every snapshot rebuild —
             // a pump of an earlier root, or the progressive commits below — observes one
             // consistent root set.
             lock (_gate)
             {
                 if (_disposed) return;
+                _rootPins[root] = rootPin;
                 _rootSkills[root] = NewSkillMap();
             }
 
@@ -378,7 +384,7 @@ internal sealed class SkillCatalog : IAsyncDisposable
             // The walk itself runs outside the gate (pumps of earlier roots are already
             // live); only the per-directory commit is serialized.
             foreach (var descriptor in SkillDirectoryDiscovery.EnumerateSubtree(
-                         root.RootDirectory, root.RootDirectory, root.Source, _directoryVisits))
+                         root.RootDirectory, root.RootDirectory, root.Source, _directoryVisits, rootPin))
             {
                 if (SkillDirectoryOf(descriptor) is not { } skillDirectory) continue;
                 SkillCatalogSnapshot committed;
@@ -617,10 +623,11 @@ internal sealed class SkillCatalog : IAsyncDisposable
         var containing = workingKnown.FirstOrDefault(candidate =>
             string.Equals(path, candidate, WatchedPathComparison) ||
             SkillDirectoryDiscovery.IsWithinRoot(candidate, path, WatchedPathComparison));
+        var rootPin = GetPinnedRoot(root);
         if (containing is { } skillDirectory)
         {
             if (SkillDirectoryDiscovery.RediscoverSkillDirectory(
-                    skillDirectory, root.RootDirectory, root.Source, _directoryVisits) is { } fresh)
+                    skillDirectory, root.RootDirectory, root.Source, _directoryVisits, rootPin) is { } fresh)
             {
                 plan.Add((skillDirectory, fresh));
                 return;
@@ -633,9 +640,13 @@ internal sealed class SkillCatalog : IAsyncDisposable
         // A deleted path is treated as its own region: walking a missing region yields an
         // empty set, which removes exactly the known skills under it and touches nothing
         // else — correct for a deleted directory, a no-op for a deleted uninteresting file.
-        var region = Directory.Exists(path)
+        var probePath = rootPin is null
             ? path
-            : File.Exists(path)
+            : SkillDirectoryDiscovery.TranslateToAuthorizedPath(
+                  root.RootDirectory, rootPin.AuthorizedRootDirectory, path) ?? path;
+        var region = Directory.Exists(probePath)
+            ? path
+            : File.Exists(probePath)
                 ? Path.GetDirectoryName(path)
                 : path;
         BuildRegionPlan(root, region ?? root.RootDirectory, workingKnown, plan);
@@ -653,9 +664,10 @@ internal sealed class SkillCatalog : IAsyncDisposable
         List<(string SkillDirectory, SkillDescriptor? Descriptor)> plan)
     {
         var regionFullName = Path.GetFullPath(regionRoot);
+        var rootPin = GetPinnedRoot(root);
         var fresh = new Dictionary<string, SkillDescriptor>(StringComparer.Ordinal);
         foreach (var descriptor in SkillDirectoryDiscovery.EnumerateSubtree(
-                     regionFullName, root.RootDirectory, root.Source, _directoryVisits))
+                     regionFullName, root.RootDirectory, root.Source, _directoryVisits, rootPin))
             if (SkillDirectoryOf(descriptor) is { } skillDirectory)
                 fresh[skillDirectory] = descriptor;
 
@@ -702,6 +714,14 @@ internal sealed class SkillCatalog : IAsyncDisposable
         }
 
         RebuildSnapshot();
+    }
+
+    private PinnedSkillRoot? GetPinnedRoot(DeclaredRoot root)
+    {
+        lock (_gate)
+        {
+            return _rootPins.TryGetValue(root, out var pin) ? pin : null;
+        }
     }
 
     /// <summary>The skill directory a filesystem descriptor was discovered in — the per-root

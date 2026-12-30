@@ -1,3 +1,5 @@
+using Maieutics.Execution;
+
 namespace Maieutics.Skills;
 
 /// <summary>Where one skill entered the catalog. Lower values win name conflicts when
@@ -45,7 +47,9 @@ internal sealed record SkillDescriptor(
     string? BodyPath = null,
     string? Diagnostic = null,
     string? BodyText = null,
-    BuiltInSkillSource? BuiltIn = null)
+    BuiltInSkillSource? BuiltIn = null,
+    WorkspaceFileIdentity? RootIdentity = null,
+    string? AuthorizedRootDirectory = null)
 {
     /// <summary>The longest catalog name accepted (<c>skill://</c> host stays short).</summary>
     internal const int MaximumNameLength = 64;

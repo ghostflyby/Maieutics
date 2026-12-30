@@ -100,6 +100,45 @@ internal static partial class WorkspaceFileIdentityReader
         }
     }
 
+    /// <summary>Checks directly on an already-open POSIX descriptor whether it refers to a
+    /// regular file (<c>S_ISREG</c>), avoiding TOCTOU races and rejecting directories, FIFOs,
+    /// sockets, and device nodes without blocking. Returns null on unsupported platforms or
+    /// syscall failure.</summary>
+    internal static bool? IsRegularFileDescriptor(int descriptor)
+    {
+        try
+        {
+            if (OperatingSystem.IsMacOS())
+            {
+                if (FStat(descriptor, out var stat) != 0) return null;
+                return (stat.Mode & UnixFileTypeMask) == UnixRegularFileMode;
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                if (StatX(
+                        descriptor,
+                        string.Empty,
+                        AtEmptyPath,
+                        StatXBasicStats,
+                        out var stat) != 0)
+                    return null;
+
+                return (stat.Mode & UnixFileTypeMask) == UnixRegularFileMode;
+            }
+
+            return null;
+        }
+        catch (Exception exception) when (
+            exception is IOException or
+                DllNotFoundException or
+                EntryPointNotFoundException or
+                ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Opens a directory on Windows for attribute inspection: with
     /// <c>FILE_FLAG_OPEN_REPARSE_POINT</c> the handle is the reparse point itself (tag
     /// checks), without it the handle follows one link traversal (identity pins). An
@@ -129,6 +168,34 @@ internal static partial class WorkspaceFileIdentityReader
                    out var info,
                    (uint)Marshal.SizeOf<FileAttributeTagInfo>()) &&
                (info.FileAttributes & 0x400) != 0; // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+
+    /// <summary>Verifies directly on an already-open Windows handle that it refers to a
+    /// regular disk file (not a directory, device, pipe, or reparse point).</summary>
+    internal static bool IsRegularDiskFileHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        if (handle.IsInvalid) return false;
+        if (GetFileType(handle) != FileTypeDisk) return false;
+        if (!GetFileInformationByHandle(handle, out var info)) return false;
+        return (info.Attributes & (FileAttributeDirectory | FileAttributeDevice | FileAttributeReparsePoint)) == 0;
+    }
+
+    /// <summary>Resolves the canonical final filesystem path of an already-open Windows
+    /// handle via <c>GetFinalPathNameByHandleW</c>. Used to prove containment on the live
+    /// kernel handle after opening, closing check-then-open symlink/junction races.</summary>
+    internal static string? TryGetFinalPath(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        if (handle.IsInvalid) return null;
+        var buffer = new char[512];
+        while (true)
+        {
+            var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, FileNameNormalized);
+            if (length == 0) return null;
+            if (length < buffer.Length)
+                return Path.TrimEndingDirectorySeparator(new string(buffer, 0, (int)length));
+            if (length > 32_768) return null;
+            buffer = new char[length + 1];
+        }
     }
 
     /// <summary>Reads the identity of an already-open Windows handle — the pin check for a
@@ -257,6 +324,8 @@ internal static partial class WorkspaceFileIdentityReader
     private const int AtSymlinkNoFollow = 0x100;
     private const uint StatXBasicStats = 0x7FF;
     private const uint StatXBirthTime = 0x800;
+    private const ushort UnixFileTypeMask = 0xF000;
+    private const ushort UnixRegularFileMode = 0x8000;
 
     private const int FileReadAttributes = 0x00000080;
     private const int FileShareReadWriteDelete = 0x00000007;
@@ -264,6 +333,11 @@ internal static partial class WorkspaceFileIdentityReader
     private const int FileFlagBackupSemantics = 0x02000000;
     private const int FileFlagOpenReparsePoint = 0x00200000;
     private const int FileAttributeTagInfoClass = 2;
+    private const uint FileTypeDisk = 0x0001;
+    private const uint FileAttributeDirectory = 0x00000010;
+    private const uint FileAttributeDevice = 0x00000040;
+    private const uint FileAttributeReparsePoint = 0x00000400;
+    private const uint FileNameNormalized = 0x0;
 
     /// <summary>The struct the macOS <c>fstat</c> writes: 144 bytes with 16-byte timespecs;
     /// only the identity fields are read.</summary>
@@ -274,6 +348,9 @@ internal static partial class WorkspaceFileIdentityReader
     {
         [FieldOffset(0)]
         public uint Device;
+
+        [FieldOffset(4)]
+        public ushort Mode;
 
         [FieldOffset(8)]
         public ulong Inode;
@@ -294,6 +371,9 @@ internal static partial class WorkspaceFileIdentityReader
     {
         [FieldOffset(0)]
         public uint Mask;
+
+        [FieldOffset(28)]
+        public ushort Mode;
 
         [FieldOffset(32)]
         public ulong Inode;
@@ -400,4 +480,19 @@ internal static partial class WorkspaceFileIdentityReader
     private static partial bool GetFileInformationByHandle(
         Microsoft.Win32.SafeHandles.SafeFileHandle handle,
         out ByHandleFileInformation information);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetFileType", SetLastError = true)]
+    private static partial uint GetFileType(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle);
+
+    [LibraryImport(
+        "kernel32.dll",
+        EntryPoint = "GetFinalPathNameByHandleW",
+        StringMarshalling = StringMarshalling.Utf16,
+        SetLastError = true)]
+    private static partial uint GetFinalPathNameByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        [Out] char[] filePath,
+        uint filePathLength,
+        uint flags);
 }

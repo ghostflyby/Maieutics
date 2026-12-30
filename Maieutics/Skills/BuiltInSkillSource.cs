@@ -31,6 +31,17 @@ internal sealed record BuiltInSkillSource(string Name, string Description, strin
 
     internal Stream OpenBody() => Open(Assets, Name + ".md");
 
+    internal Stream? TryOpenCompanion(IReadOnlyList<string> segments)
+    {
+        if (segments.Count != 1) return null;
+        var fileName = segments[0];
+        if (!fileName.EndsWith(".md", StringComparison.Ordinal)) return null;
+        var stem = fileName[..^3];
+        if (!SkillDescriptor.IsValidName(stem)) return null;
+        return Assets.OpenRead($"Skills/maieutics-{stem}.md")
+               ?? Assets.OpenRead($"Skills/{stem}.md");
+    }
+
     internal bool Matches(IReadOnlySet<string> tools, AgentModelCapabilities capabilities,
         AgentOutputTargetKind? target) =>
         Tools.All(tools.Contains) && Capabilities.All(required => (capabilities & required) == required)

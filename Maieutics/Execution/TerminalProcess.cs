@@ -1,3 +1,4 @@
+using System.Text;
 using Ghostflyby.Pty;
 
 namespace Maieutics.Execution;
@@ -81,6 +82,8 @@ internal interface ITerminalProcessFactory
 
 internal sealed class LocalTerminalProcessFactory : ITerminalProcessFactory
 {
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
     public ITerminalProcess Start(
         string shell,
         IReadOnlyList<string> arguments,
@@ -95,12 +98,17 @@ internal sealed class LocalTerminalProcessFactory : ITerminalProcessFactory
         ArgumentOutOfRangeException.ThrowIfLessThan(columns, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(rows, 1);
 
+        // Explicitly disable the UTF-8 BOM: Ghostflyby.Pty defaults to Encoding.UTF8,
+        // whose preamble (EF BB BF) gets written into the PTY master stream on startup
+        // and prepends U+FEFF to the shell's first interactive command.
         var info = new PtyStartInfo(shell)
         {
             Arguments = arguments,
             WorkingDirectory = workingDirectory,
             Column = columns,
             Row = rows,
+            InputEncoding = Utf8NoBom,
+            OutputEncoding = Utf8NoBom,
             Environment = environment,
             InheritParentEnvironment = false
         };

@@ -36,6 +36,9 @@ Deno.test("connect returns a complete client shape", () => {
   if (typeof client.tools.invoke !== "function") {
     throw new Error("client is missing tools.invoke");
   }
+  if (typeof client.tools.list !== "function") {
+    throw new Error("client is missing tools.list");
+  }
   if (!(client.events instanceof EventTarget)) {
     throw new Error("client.events is not an EventTarget");
   }
@@ -104,6 +107,49 @@ Deno.test("spawnSubagent forwards the optional profile", async () => {
     assertEquals(bodies[0].profile, "researcher");
     assertEquals(bodies[0].input, "Investigate");
     assertEquals(bodies[1].profile, undefined);
+  } finally {
+    await shutdown();
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+Deno.test("tools.list returns script tool schemas from /v1/tools", async () => {
+  const handler = (request: Request): Response => {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/v1/tools") {
+      return Response.json({
+        tools: [
+          {
+            name: "read_text",
+            description: "Reads UTF-8 text.",
+            inputSchema: { type: "object", properties: { uri: { type: "string" } } },
+          },
+        ],
+      });
+    }
+    return Response.json({ code: "not_found", message: "missing" }, { status: 404 });
+  };
+
+  const directory = await Deno.makeTempDir();
+  const socketPath = `${directory}/control.sock`;
+  let address: string;
+  let shutdown: () => Promise<void>;
+  if (Deno.build.os === "windows") {
+    const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, handler);
+    address = `127.0.0.1:${server.addr.port}`;
+    shutdown = () => server.shutdown();
+  } else {
+    const server = Deno.serve({ transport: "unix", path: socketPath, onListen() {} }, handler);
+    address = socketPath;
+    shutdown = () => server.shutdown();
+  }
+  try {
+    const client = connect({ address });
+    const listed = await client.tools.list();
+    assertEquals(listed.length, 1);
+    assertEquals(listed[0].name, "read_text");
+    assertEquals(listed[0].description, "Reads UTF-8 text.");
+    assertEquals((listed[0].inputSchema as { type: string }).type, "object");
   } finally {
     await shutdown();
     await Deno.remove(directory, { recursive: true });

@@ -43,7 +43,16 @@ export interface ReplClientOptions {
   address?: string;
 }
 
+/** Schema descriptor for one script-callable tool returned by `tools.list()`. */
+export interface ScriptToolDescriptor {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+}
+
 export interface ReplTools {
+  /** Lists script-callable tools with their descriptions and JSON input schemas. */
+  list(options?: { signal?: AbortSignal }): Promise<ScriptToolDescriptor[]>;
   /** Starts a tool call; progress arrives as "progress" events on the returned task. */
   start(
     name: string,
@@ -727,8 +736,25 @@ function startTool(
   return task;
 }
 
-function createTools(bus: ReplBus): ReplTools {
+function createTools(
+  bus: ReplBus,
+  request: <T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ) => Promise<T>,
+): ReplTools {
   return {
+    async list(options) {
+      const response = await request<{ tools: ScriptToolDescriptor[] }>(
+        "GET",
+        "/v1/tools",
+        undefined,
+        options?.signal,
+      );
+      return response.tools;
+    },
     start: (name, args, options) => startTool(bus, name, args, options),
     async invoke(name, args, options) {
       return await startTool(bus, name, args, options);
@@ -1121,9 +1147,9 @@ function createTerminal(tools: ReplTools): ReplTerminal {
 
 function createClient(address: string, events: EventTarget): ReplClient {
   const bus = new ReplBus(address, events);
-  const tools = createTools(bus);
   const resolveSession = () => Deno.env.get(SESSION_ENV) ?? "";
   const request = createControlTransport(address);
+  const tools = createTools(bus, request);
   const tasks = createTasks(request, resolveSession);
   return {
     address,
@@ -1175,6 +1201,7 @@ export function health(): Promise<string> {
 
 /** Script tool invocation against the default client. */
 export const tools: ReplTools = {
+  list: (options) => ensureDefaultClient().tools.list(options),
   start: (name, args, options) => ensureDefaultClient().tools.start(name, args, options),
   invoke: (name, args, options) => ensureDefaultClient().tools.invoke(name, args, options),
 };

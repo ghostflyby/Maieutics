@@ -565,6 +565,21 @@ public sealed class ReplControlHostTests
                     null,
                     timeout.Token);
                 Assert.Contains("tool_not_found", missing);
+
+                using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                await socket.ConnectAsync(new UnixDomainSocketEndPoint(host.SocketPath), timeout.Token);
+                await SendAllAsync(
+                    socket,
+                    "GET /v1/tools HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"u8.ToArray(),
+                    timeout.Token);
+                var rawResponse = await ReadUntilEndAsync(socket, timeout.Token);
+                var bodyStart = rawResponse.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                Assert.True(bodyStart > 0);
+                using var document = JsonDocument.Parse(rawResponse[(bodyStart + 4)..]);
+                var tools = document.RootElement.GetProperty("tools").EnumerateArray().ToArray();
+                Assert.Contains(tools, static tool =>
+                    tool.GetProperty("name").GetString() == "list_directory" &&
+                    tool.GetProperty("inputSchema").GetProperty("type").GetString() == "object");
             }
         }
         finally

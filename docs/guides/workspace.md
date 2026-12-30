@@ -20,9 +20,15 @@ a mount changes. Read the relevant file and the nearest applicable
   content digest. Reuse the exact address from the tool result.
 - A `task://` URI identifies a task. Use the returned reference to inspect
   status and results. A running task can still produce more output.
-- `skill://{name}` reads a guide selected by the active skill catalog.
+- `skill://{name}` reads a guide selected by the active skill catalog, and
+  `skill://{name}/{path}` reads a companion file confined inside that skill's
+  directory (or a linked built-in guide).
 - For editor-only resources, use `ide_fs_list` and pass the returned
   `idefs://` addresses directly to `ide_fs_read` or `ide_fs_search`.
+
+Restricted metadata directories (`.maieutics` and `.git`) are excluded from
+`list_directory` and `search_text`, and direct workspace tool access to them is
+denied with `workspace_path_denied`.
 
 Workspace instructions have write protection. Present the intended change to
 `AGENTS.md` for approval. Keep the original path and honor a denial, including

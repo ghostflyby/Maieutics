@@ -447,6 +447,364 @@ internal sealed partial record WorkspaceSnapshot(
         }
     }
 
+    private const int MaximumSymlinkHops = 40;
+
+    /// <summary>Opens a regular file strictly confined inside <paramref name="rootPath"/> by
+    /// pinning the root directory handle (no-follow + optional filesystem identity check) and
+    /// walking every directory segment with no-follow handles on Unix (and validating the live
+    /// opened handle's canonical target via <c>GetFinalPathNameByHandleW</c> on Windows). Opens
+    /// the final file non-blocking and verifies regular-file semantics on the open handle so
+    /// FIFOs, directories, devices, and swapped symlinks fail without blocking or escaping.
+    /// When <paramref name="allowInBoundaryFinalSymlink"/> is true, a symlink on the final file
+    /// component is followed step-by-step through no-follow directory handles only while every
+    /// component exists and stays strictly inside the boundary prefix
+    /// (<paramref name="segments"/>[..<paramref name="boundaryDepth"/>]).</summary>
+    internal static FileStream OpenConfinedRegularFile(
+        string rootPath,
+        IReadOnlyList<string> segments,
+        WorkspaceFileIdentity? expectedRootIdentity = null,
+        int boundaryDepth = 0,
+        bool allowInBoundaryFinalSymlink = false,
+        string? declaredRootAlias = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
+        ArgumentNullException.ThrowIfNull(segments);
+        if (segments.Count == 0)
+            throw InvalidUri("A relative file path is required.");
+        if (boundaryDepth < 0 || boundaryDepth >= segments.Count)
+            throw new ArgumentOutOfRangeException(nameof(boundaryDepth));
+
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
+        if (OperatingSystem.IsWindows())
+            return OpenConfinedRegularFileWindows(
+                fullRoot, segments, expectedRootIdentity, boundaryDepth, allowInBoundaryFinalSymlink);
+
+        using var rootHandle = OpenUnixHandle(fullRoot, UnixOpenFlags.Directory | UnixOpenFlags.NoFollow);
+        if (expectedRootIdentity is not null)
+        {
+            var actualRootIdentity = WorkspaceFileIdentityReader.TryReadFromDescriptor(
+                rootHandle.DangerousGetHandle().ToInt32());
+            if (actualRootIdentity is null || !expectedRootIdentity.Matches(actualRootIdentity))
+                throw new WorkspaceException(
+                    "workspace_path_denied",
+                    "The authorized root directory no longer matches its discovered identity.");
+        }
+
+        var boundaryPrefix = boundaryDepth > 0 ? segments.Take(boundaryDepth).ToArray() : [];
+        var rootPrefixes = allowInBoundaryFinalSymlink
+            ? CollectUnixRootPrefixes(fullRoot, declaredRootAlias)
+            : [];
+        var handleStack = new List<SafeFileHandle>(segments.Count);
+        var nameStack = new List<string>(segments.Count);
+        try
+        {
+            SafeFileHandle CurrentDirectory() => handleStack.Count == 0 ? rootHandle : handleStack[^1];
+
+            void PopToDepth(int targetDepth)
+            {
+                while (handleStack.Count > targetDepth)
+                {
+                    handleStack[^1].Dispose();
+                    handleStack.RemoveAt(handleStack.Count - 1);
+                    nameStack.RemoveAt(nameStack.Count - 1);
+                }
+            }
+
+            bool MatchesBoundaryPrefix()
+            {
+                if (nameStack.Count < boundaryPrefix.Length) return false;
+                for (var index = 0; index < boundaryPrefix.Length; index++)
+                    if (!string.Equals(nameStack[index], boundaryPrefix[index], StringComparison.Ordinal))
+                        return false;
+                return true;
+            }
+
+            for (var index = 0; index < segments.Count - 1; index++)
+            {
+                var nextDirectory = OpenUnixHandleAt(
+                    CurrentDirectory(),
+                    segments[index],
+                    UnixOpenFlags.Directory | UnixOpenFlags.NoFollow);
+                handleStack.Add(nextDirectory);
+                nameStack.Add(segments[index]);
+            }
+
+            var fileName = segments[^1];
+            for (var hop = 0; hop <= MaximumSymlinkHops; hop++)
+            {
+                if (!MatchesBoundaryPrefix())
+                    throw new WorkspaceException(
+                        "workspace_symbolic_link_not_allowed",
+                        "The file resolves outside its authorized boundary.");
+
+                SafeFileHandle fileHandle;
+                try
+                {
+                    fileHandle = OpenUnixHandleAt(
+                        CurrentDirectory(),
+                        fileName,
+                        UnixOpenFlags.NonBlocking | UnixOpenFlags.NoFollow);
+                }
+                catch (WorkspaceException exception) when (
+                    allowInBoundaryFinalSymlink &&
+                    hop < MaximumSymlinkHops &&
+                    exception.Code == "workspace_symbolic_link_not_allowed")
+                {
+                    var linkTarget = ReadUnixLinkAt(CurrentDirectory(), fileName);
+                    if (string.IsNullOrEmpty(linkTarget) ||
+                        linkTarget.IndexOf('\0') >= 0 ||
+                        linkTarget.IndexOf('\\') >= 0 ||
+                        linkTarget[^1] == '/')
+                        throw;
+
+                    string remainder;
+                    bool fromAbsolute;
+                    if (linkTarget[0] == '/')
+                    {
+                        if (!TryStripUnixRootPrefix(linkTarget, rootPrefixes, out remainder))
+                            throw;
+                        PopToDepth(0);
+                        fromAbsolute = true;
+                    }
+                    else
+                    {
+                        remainder = linkTarget;
+                        fromAbsolute = false;
+                    }
+
+                    var parts = remainder.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 0) throw;
+
+                    // Step through every directory component in order using no-follow handles
+                    // instead of collapsing `..` lexically, so `missing/../file` fails with
+                    // ENOENT just like the OS filesystem resolver.
+                    for (var index = 0; index < parts.Length - 1; index++)
+                    {
+                        var part = parts[index];
+                        if (part == ".") continue;
+                        if (part == "..")
+                        {
+                            var minDepth = fromAbsolute ? 0 : boundaryDepth;
+                            if (handleStack.Count <= minDepth)
+                                throw new WorkspaceException(
+                                    "workspace_symbolic_link_not_allowed",
+                                    "The symbolic link traverses outside its authorized boundary.");
+                            PopToDepth(handleStack.Count - 1);
+                            continue;
+                        }
+
+                        if (fromAbsolute &&
+                            handleStack.Count < boundaryPrefix.Length &&
+                            !string.Equals(part, boundaryPrefix[handleStack.Count], StringComparison.Ordinal))
+                            throw new WorkspaceException(
+                                "workspace_symbolic_link_not_allowed",
+                                "The symbolic link resolves outside its authorized boundary.");
+
+                        var nextDirectory = OpenUnixHandleAt(
+                            CurrentDirectory(),
+                            part,
+                            UnixOpenFlags.Directory | UnixOpenFlags.NoFollow);
+                        handleStack.Add(nextDirectory);
+                        nameStack.Add(part);
+                    }
+
+                    var finalPart = parts[^1];
+                    if (finalPart is "." or ".." || !MatchesBoundaryPrefix())
+                        throw new WorkspaceException(
+                            "workspace_symbolic_link_not_allowed",
+                            "The symbolic link resolves outside its authorized boundary.");
+
+                    fileName = finalPart;
+                    continue;
+                }
+
+                try
+                {
+                    if (WorkspaceFileIdentityReader.IsRegularFileDescriptor(
+                            fileHandle.DangerousGetHandle().ToInt32()) is false)
+                        throw NotRegular();
+
+                    var stream = new FileStream(fileHandle, FileAccess.Read, 4_096, false);
+                    if (!stream.CanSeek)
+                    {
+                        stream.Dispose();
+                        throw NotRegular();
+                    }
+
+                    return stream;
+                }
+                catch
+                {
+                    fileHandle.Dispose();
+                    throw;
+                }
+            }
+
+            throw new WorkspaceException(
+                "workspace_symbolic_link_not_allowed",
+                "The file exceeded the maximum symbolic link resolution depth.");
+        }
+        finally
+        {
+            foreach (var handle in handleStack) handle.Dispose();
+        }
+    }
+
+    private static string[] CollectUnixRootPrefixes(string fullRoot, string? declaredRootAlias)
+    {
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        Add(fullRoot);
+        Add(Processes.PolicyProcessSandboxPolicy.ResolveRealPath(fullRoot));
+        if (!string.IsNullOrWhiteSpace(declaredRootAlias))
+        {
+            var aliasFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(declaredRootAlias));
+            Add(aliasFull);
+            var parent = Path.GetDirectoryName(aliasFull);
+            var leaf = Path.GetFileName(aliasFull);
+            if (!string.IsNullOrEmpty(parent) && !string.IsNullOrEmpty(leaf) &&
+                Processes.PolicyProcessSandboxPolicy.ResolveRealPath(parent) is { Length: > 0 } resolvedParent)
+                Add(Path.Combine(resolvedParent, leaf));
+        }
+
+        return candidates.OrderByDescending(static value => value.Length).ToArray();
+
+        void Add(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            candidates.Add(Path.TrimEndingDirectorySeparator(value));
+        }
+    }
+
+    private static bool TryStripUnixRootPrefix(string linkTarget, string[] rootPrefixes, out string remainder)
+    {
+        foreach (var prefix in rootPrefixes)
+        {
+            if (linkTarget.Length > prefix.Length + 1 &&
+                linkTarget[prefix.Length] == '/' &&
+                linkTarget.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                remainder = linkTarget[(prefix.Length + 1)..];
+                return true;
+            }
+        }
+
+        remainder = string.Empty;
+        return false;
+    }
+
+    private static FileStream OpenConfinedRegularFileWindows(
+        string fullRoot,
+        IReadOnlyList<string> segments,
+        WorkspaceFileIdentity? expectedRootIdentity,
+        int boundaryDepth,
+        bool allowInBoundaryFinalSymlink)
+    {
+        using var rootHandle = WorkspaceFileIdentityReader.OpenDirectoryHandle(fullRoot, followReparse: false);
+        if (rootHandle.IsInvalid || WorkspaceFileIdentityReader.HasReparseTag(rootHandle))
+            throw new WorkspaceException(
+                "workspace_path_denied",
+                "The authorized root directory cannot be opened or is a reparse point.");
+
+        if (expectedRootIdentity is not null)
+        {
+            var actualRootIdentity = WorkspaceFileIdentityReader.TryRead(rootHandle);
+            if (actualRootIdentity is null || !expectedRootIdentity.Matches(actualRootIdentity))
+                throw new WorkspaceException(
+                    "workspace_path_denied",
+                    "The authorized root directory no longer matches its discovered identity.");
+        }
+
+        var rootFinalPath = WorkspaceFileIdentityReader.TryGetFinalPath(rootHandle);
+        if (string.IsNullOrEmpty(rootFinalPath))
+            throw new WorkspaceException(
+                "workspace_path_denied",
+                "The authorized root directory final path could not be resolved.");
+
+        var fullPath = Path.GetFullPath(Path.Combine([fullRoot, .. segments]));
+        var relative = Path.GetRelativePath(fullRoot, fullPath);
+        if (Path.IsPathRooted(relative) ||
+            relative is "." or ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            relative.StartsWith("../", StringComparison.Ordinal))
+            throw new WorkspaceException(
+                "workspace_path_denied",
+                "The path resolves outside the authorized root.");
+
+        var checkPath = allowInBoundaryFinalSymlink
+            ? Path.GetDirectoryName(fullPath) ?? fullRoot
+            : fullPath;
+        ValidateComponentsForWindows(checkPath, fullRoot);
+
+        var windowsStream = new FileStream(
+            fullPath,
+            new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.ReadWrite | FileShare.Delete,
+                Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+                BufferSize = 4_096
+            });
+        try
+        {
+            if (!windowsStream.CanSeek ||
+                !WorkspaceFileIdentityReader.IsRegularDiskFileHandle(windowsStream.SafeFileHandle))
+                throw NotRegular();
+
+            var fileFinalPath = WorkspaceFileIdentityReader.TryGetFinalPath(windowsStream.SafeFileHandle);
+            if (string.IsNullOrEmpty(fileFinalPath))
+                throw new WorkspaceException(
+                    "workspace_path_denied",
+                    "The opened file handle could not be verified against the authorized root.");
+
+            var expectedFinalPath = Path.Combine([rootFinalPath, .. segments]);
+            if (!allowInBoundaryFinalSymlink)
+            {
+                if (!string.Equals(fileFinalPath, expectedFinalPath, StringComparison.OrdinalIgnoreCase))
+                    throw new WorkspaceException(
+                        "workspace_symbolic_link_not_allowed",
+                        "The opened file does not resolve to the expected path inside the authorized root.");
+            }
+            else
+            {
+                var boundaryFinalPath = boundaryDepth == 0
+                    ? rootFinalPath
+                    : Path.Combine([rootFinalPath, .. segments.Take(boundaryDepth)]);
+                if (!IsStrictlyWithinWindowsFinalPath(rootFinalPath, fileFinalPath) ||
+                    !IsStrictlyWithinWindowsFinalPath(boundaryFinalPath, fileFinalPath))
+                    throw new WorkspaceException(
+                        "workspace_symbolic_link_not_allowed",
+                        "The opened file resolves outside its authorized boundary.");
+            }
+
+            return windowsStream;
+        }
+        catch
+        {
+            windowsStream.Dispose();
+            throw;
+        }
+    }
+
+    private static bool IsStrictlyWithinWindowsFinalPath(string boundaryFinalPath, string candidateFinalPath)
+    {
+        var prefix = boundaryFinalPath.EndsWith('\\') ? boundaryFinalPath : boundaryFinalPath + '\\';
+        return candidateFinalPath.Length > prefix.Length &&
+               candidateFinalPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ReadUnixLinkAt(SafeFileHandle directoryHandle, string name)
+    {
+        var buffer = new byte[4096];
+        var length = ReadLinkAt(
+            directoryHandle.DangerousGetHandle().ToInt32(),
+            name,
+            buffer,
+            (nuint)buffer.Length);
+        if (length <= 0 || length >= buffer.Length) return null;
+        return Encoding.UTF8.GetString(buffer, 0, (int)length);
+    }
+
     private FileStream OpenVerifiedRead(string path, IReadOnlyList<string> segments)
     {
         var stream = OpenRead(path, segments);
@@ -828,7 +1186,7 @@ internal sealed partial record WorkspaceSnapshot(
         ValidateComponentsForWindows(path, record?.Target ?? RootPath);
     }
 
-    private void ValidateComponentsForWindows(string physicalPath, string baseRoot)
+    private static void ValidateComponentsForWindows(string physicalPath, string baseRoot)
     {
         if (!physicalPath.StartsWith(baseRoot, StringComparison.OrdinalIgnoreCase)) return;
 
@@ -1125,6 +1483,13 @@ internal sealed partial record WorkspaceSnapshot(
         int directoryDescriptor,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
         int flags);
+
+    [LibraryImport("libc", EntryPoint = "readlinkat", SetLastError = true)]
+    private static partial nint ReadLinkAt(
+        int directoryDescriptor,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        [Out] byte[] buffer,
+        nuint bufferSize);
 
     [Flags]
     private enum UnixOpenFlags

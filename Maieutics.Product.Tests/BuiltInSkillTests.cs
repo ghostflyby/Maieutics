@@ -16,7 +16,7 @@ public sealed class BuiltInSkillTests
         await using var catalog = SkillCatalog.Create([], TimeProvider.System, NullLogger<SkillCatalog>.Instance,
             includeBuiltIns: true, assets: TestApplicationPaths.BundledAssets);
         var provider = new SkillResourceProvider(catalog);
-        Assert.Equal(["maieutics-commands", "maieutics-plugin-authoring", "maieutics-rendering",
+        Assert.Equal(["maieutics-commands", "maieutics-plugin-api", "maieutics-plugin-authoring", "maieutics-rendering",
             "maieutics-repl", "maieutics-terminal", "maieutics-workspace"], catalog.Current.Skills.Select(skill => skill.Name));
         foreach (var guide in catalog.Current.Skills)
         {
@@ -31,6 +31,13 @@ public sealed class BuiltInSkillTests
             var parts = await FrontendSkillExpansion.ExpandAsync(provider,
                 [new FrontendSkillMarkers.Marker(guide.Name, guide.Name)], token);
             Assert.Contains(body.Trim(), Assert.IsType<TextContent>(Assert.Single(parts)).Text);
+        }
+
+        var companion = await provider.ReadAsync("skill://maieutics-plugin-authoring/plugin-api.md",
+            new ResourceReadRequest(65536), token);
+        using (var reader = new StreamReader(companion.Content))
+        {
+            Assert.Contains("# Plugin API reference", await reader.ReadToEndAsync(token));
         }
 
         var error = await Assert.ThrowsAsync<ResourceException>(async () =>

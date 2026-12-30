@@ -173,6 +173,7 @@ internal sealed class WorkspaceFunctions
                             $"A directory cannot contain more than {_maximumDirectoryEntries} visible entries.");
 
                     entries = listing.Entries
+                        .Where(static entry => !IsDeniedDirectoryName(entry.Name))
                         .Select(entry => new WorkspaceDirectoryEntry(
                             entry.Name,
                             snapshot.ToWorkspaceUri([.. logicalRoot.Segments, entry.Name]),
@@ -287,6 +288,7 @@ internal sealed class WorkspaceFunctions
         foreach (var entry in new DirectoryInfo(directory.FullPath).EnumerateFileSystemInfos())
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (IsDeniedDirectoryName(entry.Name)) continue;
             entries.Add(CreateEntry(snapshot, entry, directory.Segments));
             if (entries.Count > _maximumDirectoryEntries)
                 throw new WorkspaceException(
@@ -491,7 +493,7 @@ internal sealed class WorkspaceFunctions
         string[]? include = null,
         [Description("Globs a file's relative path must not match. At most 16.")]
         string[]? exclude = null,
-        [Description("Whether the frontend's fast search respects VCS ignore files (skips dependencies and build output). Defaults to true; only the frontend's fast search implements this.")]
+        [Description("Whether to skip VCS ignore / common dependency and build-output directories (such as .build, node_modules, bin, obj, target, dist). Defaults to true; pass false to include them.")]
         bool? respectIgnore = null,
         CancellationToken cancellationToken = default)
     {
@@ -619,6 +621,7 @@ internal sealed class WorkspaceFunctions
                 requestedMaximumResults,
                 include,
                 exclude,
+                respectIgnore is not false,
                 readPolicy,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -773,6 +776,7 @@ internal sealed class WorkspaceFunctions
         int maximumResults,
         string[]? include,
         string[]? exclude,
+        bool respectIgnore,
         EffectivePolicy? readPolicy,
         CancellationToken cancellationToken)
     {
@@ -781,7 +785,7 @@ internal sealed class WorkspaceFunctions
         var truncated = false;
         var globs = new SearchGlobs(include, exclude);
 
-        foreach (var (file, fileSegments) in EnumerateFiles(snapshot, searchRoot, statistics, cancellationToken))
+        foreach (var (file, fileSegments) in EnumerateFiles(snapshot, searchRoot, globs, respectIgnore, statistics, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (statistics.VisitedFiles >= _maximumFiles)
@@ -913,6 +917,8 @@ internal sealed class WorkspaceFunctions
     private IEnumerable<(FileInfo File, IReadOnlyList<string> Segments)> EnumerateFiles(
         WorkspaceSnapshot snapshot,
         WorkspacePath searchRoot,
+        SearchGlobs globs,
+        bool respectIgnore,
         SearchStatistics statistics,
         CancellationToken cancellationToken)
     {
@@ -946,18 +952,37 @@ internal sealed class WorkspaceFunctions
                         continue;
                     }
 
+                    var hopRelativePath = WorkspaceSnapshot.ToDisplayPath(hopSegments);
+                    if (globs.IsDirectoryExcluded(hopRelativePath, entry.Name))
+                    {
+                        statistics.SkippedByFilter++;
+                        continue;
+                    }
+
                     childDirectories.Add((new DirectoryInfo(hopTarget), hopSegments));
                     continue;
                 }
 
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
-                    if (!IsDeniedDirectoryName(entry.Name))
+                    if (IsDeniedDirectoryName(entry.Name))
+                        continue;
+
+                    if (respectIgnore && IsDefaultIgnoredDirectoryName(entry.Name))
                     {
-                        var segments = AppendSegment(current.Segments, entry.Name);
-                        childDirectories.Add(((DirectoryInfo)entry, segments));
+                        statistics.SkippedByFilter++;
+                        continue;
                     }
 
+                    var segments = AppendSegment(current.Segments, entry.Name);
+                    var relativePath = WorkspaceSnapshot.ToDisplayPath(segments);
+                    if (globs.IsDirectoryExcluded(relativePath, entry.Name))
+                    {
+                        statistics.SkippedByFilter++;
+                        continue;
+                    }
+
+                    childDirectories.Add(((DirectoryInfo)entry, segments));
                     continue;
                 }
 
@@ -1012,6 +1037,35 @@ internal sealed class WorkspaceFunctions
                name.Equals(WorkspaceHome.StateDirectoryName, StringComparison.OrdinalIgnoreCase);
     }
 
+    private static readonly HashSet<string> DefaultIgnoredDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".build",
+        ".swiftpm",
+        "node_modules",
+        "bin",
+        "obj",
+        "target",
+        "dist",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".cache",
+        ".gradle",
+        ".dart_tool",
+        "DerivedData",
+        "Pods",
+        ".hg",
+        ".svn"
+    };
+
+    private static bool IsDefaultIgnoredDirectoryName(string name)
+    {
+        return DefaultIgnoredDirectoryNames.Contains(name);
+    }
+
     private FileSystemInfo[] GetSortedEntries(
         DirectoryInfo directory,
         SearchStatistics statistics,
@@ -1025,7 +1079,8 @@ internal sealed class WorkspaceFunctions
             if (statistics.VisitedEntries > _maximumDirectoryEntries)
                 throw new WorkspaceException(
                     "workspace_directory_too_large",
-                    $"A search cannot enumerate more than {_maximumDirectoryEntries} workspace entries.");
+                    $"A search cannot enumerate more than {_maximumDirectoryEntries} workspace entries. " +
+                    "Narrow the search with a subdirectory uri or pass exclude globs.");
 
             entries.Add(entry);
         }

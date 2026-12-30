@@ -325,6 +325,58 @@ public sealed class WorkspaceToolsTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task SearchTextPrunesBuildAndExcludedDirectoriesBeforeEntryLimit()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var workspace = TemporaryWorkspace.Create();
+        var sources = Directory.CreateDirectory(Path.Combine(workspace.Path, "Sources")).FullName;
+        var buildDir = Directory.CreateDirectory(Path.Combine(workspace.Path, ".build")).FullName;
+        var vendorDir = Directory.CreateDirectory(Path.Combine(workspace.Path, "vendor")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(sources, "app.swift"), "let target = 1\n", token);
+        for (var i = 0; i < 25; i++)
+        {
+            await File.WriteAllTextAsync(Path.Combine(buildDir, $"artifact-{i}.txt"), "target\n", token);
+            await File.WriteAllTextAsync(Path.Combine(vendorDir, $"dep-{i}.txt"), "target\n", token);
+        }
+
+        // Total files exceed the 20-entry limit, so descending into .build or vendor would fail.
+        var tool = Function(CreateFunctions(workspace.Path, 100, 20), "search_text");
+        var pruned = Result<SearchTextResult>(await InvokeAsync(
+                tool,
+                """{"query":"target","exclude":["vendor/**"]}"""),
+            WorkspaceJsonSerializerContext.Default.SearchTextResult);
+        Assert.Single(pruned.Matches);
+        Assert.Equal("workspace://local/Sources/app.swift", pruned.Matches[0].Uri);
+
+        // respectIgnore=false still allows searching inside .build when explicitly requested.
+        var explicitBuild = Result<SearchTextResult>(await InvokeAsync(
+                Function(CreateFunctions(workspace.Path, 100, 100), "search_text"),
+                """{"query":"target","uri":"workspace://local/.build"}"""),
+            WorkspaceJsonSerializerContext.Default.SearchTextResult);
+        Assert.Equal(25, explicitBuild.Matches.Length);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task SearchTextExcludeSingleLevelGlobDoesNotPruneNestedDirectories()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var workspace = TemporaryWorkspace.Create();
+        var srcDir = Directory.CreateDirectory(Path.Combine(workspace.Path, "src")).FullName;
+        var libDir = Directory.CreateDirectory(Path.Combine(srcDir, "lib")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(srcDir, "direct.cs"), "needle\n", token);
+        await File.WriteAllTextAsync(Path.Combine(libDir, "a.cs"), "needle\n", token);
+
+        var tool = Function(CreateFunctions(workspace.Path), "search_text");
+        var result = Result<SearchTextResult>(await InvokeAsync(
+                tool,
+                """{"query":"needle","exclude":["src/*"]}"""),
+            WorkspaceJsonSerializerContext.Default.SearchTextResult);
+
+        var match = Assert.Single(result.Matches);
+        Assert.Equal("workspace://local/src/lib/a.cs", match.Uri);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task SearchTextEnforcesFileDirectoryAndCancellationLimits()
     {
         using var workspace = TemporaryWorkspace.Create();
@@ -345,8 +397,9 @@ public sealed class WorkspaceToolsTests
         var directoryLimited = Function(
             CreateFunctions(workspace.Path, 10, 1),
             "search_text");
-        Assert.Equal("workspace_directory_too_large", ShouldFailure(await InvokeAsync(directoryLimited, """{"query":"target"}"""))
-            .Code);
+        var tooLarge = ShouldFailure(await InvokeAsync(directoryLimited, """{"query":"target"}"""));
+        Assert.Equal("workspace_directory_too_large", tooLarge.Code);
+        Assert.Contains("subdirectory uri", tooLarge.Message, StringComparison.OrdinalIgnoreCase);
 
         var invalidRegex = await InvokeAsync(
             Function(CreateFunctions(workspace.Path), "search_text"),
@@ -476,8 +529,14 @@ public sealed class WorkspaceToolsTests
                 tool,
                 """{"pageSize":1}"""),
             WorkspaceJsonSerializerContext.Default.ListDirectoryResult);
-        Assert.Equal(".maieutics", Assert.Single(startup.Entries).Name);
+        Assert.Equal("a.txt", Assert.Single(startup.Entries).Name);
         Assert.NotNull(startup.NextCursor);
+
+        var allRoot = Result<ListDirectoryResult>(await InvokeAsync(
+                tool,
+                "{}"),
+            WorkspaceJsonSerializerContext.Default.ListDirectoryResult);
+        Assert.DoesNotContain(allRoot.Entries, static entry => entry.Name == ".maieutics");
 
         var opened = context.OpenLink(other, null);
         Assert.Equal(workspace.Path, opened.RootPath);

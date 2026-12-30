@@ -105,7 +105,8 @@ model-visible text:
 Both extension kinds require explicit approval and are covered by the plugin
 declaration fingerprint. Configure bounds and explicit fence overrides under
 `Maieutics:Plugins:Rendering`; see the
-[Plugin API reference](plugin-api.md#4-extension-points-and-contribution-kinds).
+[Plugin API reference](plugin-api.md#4-extension-points-and-contribution-kinds)
+(`skill://maieutics-plugin-api`).
 
 ## Data-backed displays
 

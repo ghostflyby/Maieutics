@@ -1,6 +1,15 @@
 using System.Text;
+using Maieutics.Execution;
 
 namespace Maieutics.Skills;
+
+/// <summary>The discovery-time authorization pin for one declared skill root: the resolved
+/// physical directory and its filesystem identity captured when the root is initialized.
+/// Passed through initial scans and watcher rescans so a root replaced or relinked later
+/// cannot re-authorize itself with a new identity.</summary>
+internal sealed record PinnedSkillRoot(
+    string AuthorizedRootDirectory,
+    WorkspaceFileIdentity? Identity);
 
 /// <summary>Walks one declared skill root (ADR 0039 discovery primitive). The walk is
 /// recursive over the root, but the shallowest <c>SKILL.md</c> in any directory subtree
@@ -55,23 +64,56 @@ internal static class SkillDirectoryDiscovery
     /// full walk would yield for that subtree. The caller is responsible for never passing
     /// a region inside an already-claimed skill directory: a full walk never enters one,
     /// and neither does this.</summary>
+    internal static PinnedSkillRoot CaptureRootPin(string declaredRoot)
+    {
+        var rootFullName = Path.GetFullPath(declaredRoot);
+        var authorizedRoot = ResolveAuthorizedRoot(rootFullName);
+        return new PinnedSkillRoot(authorizedRoot, WorkspaceFileIdentityReader.TryRead(authorizedRoot));
+    }
+
+    internal static string? TranslateToAuthorizedPath(
+        string declaredRoot,
+        string authorizedRoot,
+        string logicalPath)
+    {
+        var declaredFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(declaredRoot));
+        var authorizedFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(authorizedRoot));
+        var logicalFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(logicalPath));
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (string.Equals(logicalFull, declaredFull, comparison))
+            return authorizedFull;
+        if (!IsWithinRoot(declaredFull, logicalFull, comparison))
+            return null;
+        return Path.Combine(authorizedFull, Path.GetRelativePath(declaredFull, logicalFull));
+    }
+
     internal static IEnumerable<SkillDescriptor> EnumerateSubtree(
         string regionRoot,
         string declaredRoot,
         SkillSource source,
-        SkillDirectoryVisitCounter? visits = null)
+        SkillDirectoryVisitCounter? visits = null,
+        PinnedSkillRoot? rootPin = null)
     {
         ArgumentNullException.ThrowIfNull(regionRoot);
         ArgumentNullException.ThrowIfNull(declaredRoot);
         var declaredFullName = Path.GetFullPath(declaredRoot);
         var regionFullName = Path.GetFullPath(regionRoot);
-        if (!Directory.Exists(regionFullName)) yield break;
+        var effectivePin = rootPin ?? CaptureRootPin(declaredFullName);
+        var authorizedRegion = TranslateToAuthorizedPath(
+            declaredFullName,
+            effectivePin.AuthorizedRootDirectory,
+            regionFullName);
+        if (authorizedRegion is null || !Directory.Exists(authorizedRegion)) yield break;
 
-        if (FindSkillFile(regionFullName, visits) is { } rootSkillFile)
+        if (FindSkillFile(authorizedRegion, visits) is { } rootSkillFile)
         {
+            var logicalSkillFile = Path.Combine(regionFullName, Path.GetFileName(rootSkillFile));
             yield return CreateDescriptor(
                 declaredFullName,
-                rootSkillFile,
+                effectivePin,
+                logicalSkillFile,
                 source,
                 fallbackName: Path.GetFileName(regionFullName.TrimEnd(Path.DirectorySeparatorChar)));
             yield break;
@@ -82,27 +124,27 @@ internal static class SkillDirectoryDiscovery
         // before any of its children. The visited bound keeps a wide skill-less tree from
         // turning the catalog build into a full-disk walk; the found bound counts inert
         // diagnostic entries too, so a broken tree floods the diagnostics, not the prompt.
-        var pending = new Queue<string>();
-        pending.Enqueue(regionFullName);
+        var pending = new Queue<(string AuthorizedDirectory, string LogicalDirectory)>();
+        pending.Enqueue((authorizedRegion, regionFullName));
         var visited = 0;
         var found = 0;
         while (pending.Count > 0 && found < MaximumSkillsPerRoot)
         {
-            var directory = pending.Dequeue();
+            var (authorizedDirectory, logicalDirectory) = pending.Dequeue();
             if (++visited > MaximumVisitedDirectories) break;
 
             string[] childDirectories;
             try
             {
                 visits?.Increment();
-                childDirectories = Directory.EnumerateDirectories(directory).ToArray();
+                childDirectories = Directory.EnumerateDirectories(authorizedDirectory).ToArray();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 continue;
             }
 
-            foreach (var child in childDirectories)
+            foreach (var authorizedChild in childDirectories)
             {
                 if (found >= MaximumSkillsPerRoot) break;
 
@@ -112,19 +154,23 @@ internal static class SkillDirectoryDiscovery
                 // WorkspaceHome canonicalization trap). Linked directories are not
                 // traversed at all; a skill set living behind a link is declared by
                 // configuring that location as its own root.
-                if (IsLinkedDirectory(child)) continue;
+                if (IsLinkedDirectory(authorizedChild)) continue;
+
+                var childName = Path.GetFileName(authorizedChild);
+                var logicalChild = Path.Combine(logicalDirectory, childName);
 
                 // The skill's subdirectories are resources; every other sibling continues
                 // the walk — one file probe per child decides both.
-                if (FindSkillFile(child, visits) is not { } skillFile)
+                if (FindSkillFile(authorizedChild, visits) is not { } authorizedSkillFile)
                 {
-                    pending.Enqueue(child);
+                    pending.Enqueue((authorizedChild, logicalChild));
                     continue;
                 }
 
                 found++;
+                var logicalSkillFile = Path.Combine(logicalChild, Path.GetFileName(authorizedSkillFile));
                 yield return CreateDescriptor(
-                    declaredFullName, skillFile, source, fallbackName: Path.GetFileName(child));
+                    declaredFullName, effectivePin, logicalSkillFile, source, fallbackName: childName);
             }
         }
     }
@@ -138,16 +184,25 @@ internal static class SkillDirectoryDiscovery
         string skillDirectory,
         string declaredRoot,
         SkillSource source,
-        SkillDirectoryVisitCounter? visits = null)
+        SkillDirectoryVisitCounter? visits = null,
+        PinnedSkillRoot? rootPin = null)
     {
         ArgumentNullException.ThrowIfNull(skillDirectory);
         ArgumentNullException.ThrowIfNull(declaredRoot);
         var directoryFullName = Path.GetFullPath(skillDirectory);
-        if (!Directory.Exists(directoryFullName)) return null;
-        if (FindSkillFile(directoryFullName, visits) is not { } skillFile) return null;
+        var declaredFullName = Path.GetFullPath(declaredRoot);
+        var effectivePin = rootPin ?? CaptureRootPin(declaredFullName);
+        var authorizedDirectory = TranslateToAuthorizedPath(
+            declaredFullName,
+            effectivePin.AuthorizedRootDirectory,
+            directoryFullName);
+        if (authorizedDirectory is null || !Directory.Exists(authorizedDirectory)) return null;
+        if (FindSkillFile(authorizedDirectory, visits) is not { } authorizedSkillFile) return null;
+        var logicalSkillFile = Path.Combine(directoryFullName, Path.GetFileName(authorizedSkillFile));
         return CreateDescriptor(
-            Path.GetFullPath(declaredRoot),
-            skillFile,
+            declaredFullName,
+            effectivePin,
+            logicalSkillFile,
             source,
             fallbackName: Path.GetFileName(directoryFullName.TrimEnd(Path.DirectorySeparatorChar)));
     }
@@ -190,34 +245,77 @@ internal static class SkillDirectoryDiscovery
     /// its diagnostic. Pure — the caller decides whether to yield, store, or diff it.</summary>
     private static SkillDescriptor CreateDescriptor(
         string rootFullName,
+        PinnedSkillRoot rootPin,
         string skillFilePath,
         SkillSource source,
         string fallbackName)
     {
+        var fullPath = Path.GetFullPath(skillFilePath);
+        if (!IsWithinRoot(rootFullName, fullPath))
+        {
+            return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                $"The skill path '{skillFilePath}' resolves outside its root.");
+        }
+
+        // Reuse the pinned authorization root and identity captured when the root initialized
+        // so rescans never re-authorize a root that was later swapped or relinked.
+        var authorizedRoot = rootPin.AuthorizedRootDirectory;
+        var rootIdentity = rootPin.Identity;
+
+        // A symlinked (or junctioned) skill file that finally resolves outside its root is
+        // rejected before opening: its skill:// body would read outside the declared scope.
+        var authorizedSkillFile = TranslateToAuthorizedPath(rootFullName, authorizedRoot, fullPath) ?? fullPath;
         try
         {
-            var info = new FileInfo(skillFilePath);
-            if (info.Length > MaximumBodyBytes)
+            var link = new FileInfo(authorizedSkillFile).ResolveLinkTarget(returnFinalTarget: true);
+            if (link is not null &&
+                !IsWithinRoot(rootFullName, link.FullName) &&
+                !IsWithinRoot(authorizedRoot, link.FullName))
+            {
+                return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                    $"The skill path '{skillFilePath}' links outside its root.");
+            }
+        }
+        catch (IOException exception)
+        {
+            return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                $"The skill path '{skillFilePath}' cannot be resolved: {exception.Message}");
+        }
+
+        // Open through the exact same confined-open path used at read time and parse
+        // frontmatter directly from that verified handle so metadata and body can never
+        // diverge across a swapped or repointed root alias.
+        var relative = Path.GetRelativePath(rootFullName, fullPath);
+        var bodySegments = relative.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        string body;
+        try
+        {
+            using var verified = WorkspaceSnapshot.OpenConfinedRegularFile(
+                authorizedRoot,
+                bodySegments,
+                rootIdentity,
+                boundaryDepth: 0,
+                allowInBoundaryFinalSymlink: true,
+                declaredRootAlias: rootFullName);
+            if (verified.CanSeek && verified.Length > MaximumBodyBytes)
+            {
+                return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
+                    $"The skill body '{skillFilePath}' exceeds {MaximumBodyBytes} bytes.");
+            }
+
+            if (!TryReadBoundedUtf8(verified, MaximumBodyBytes, out body))
             {
                 return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
                     $"The skill body '{skillFilePath}' exceeds {MaximumBodyBytes} bytes.");
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (
+            exception is WorkspaceException or IOException or UnauthorizedAccessException)
         {
             return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
-                $"The skill body '{skillFilePath}' cannot be inspected: {exception.Message}");
-        }
-
-        string body;
-        try
-        {
-            body = File.ReadAllText(skillFilePath, Encoding.UTF8);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return new SkillDescriptor(fallbackName, string.Empty, source, rootFullName, skillFilePath,
-                $"The skill body '{skillFilePath}' cannot be read: {exception.Message}");
+                $"The skill body '{skillFilePath}' cannot be read within its root: {exception.Message}");
         }
 
         if (!SkillFrontmatter.TryRead(body, out var frontmatterName, out var description, out var parseError))
@@ -236,33 +334,55 @@ internal static class SkillDirectoryDiscovery
                 "The skill has no description; a catalog entry requires one.");
         }
 
-        // Containment is checked last so the diagnostic for an escaping path is the one
-        // reported even when the file also parses.
-        var fullPath = Path.GetFullPath(skillFilePath);
-        if (!IsWithinRoot(rootFullName, fullPath))
+        return new SkillDescriptor(
+            name,
+            description,
+            source,
+            rootFullName,
+            fullPath,
+            RootIdentity: rootIdentity,
+            AuthorizedRootDirectory: authorizedRoot);
+    }
+
+    private static bool TryReadBoundedUtf8(Stream stream, long maximumBytes, out string text)
+    {
+        using var bounded = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        long copied = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
-            return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
-                $"The skill path '{skillFilePath}' resolves outside its root.");
+            copied += read;
+            if (copied > maximumBytes)
+            {
+                text = string.Empty;
+                return false;
+            }
+
+            bounded.Write(buffer, 0, read);
         }
 
-        // A symlinked (or junctioned) skill file that finally resolves outside its root is
-        // rejected: its skill:// body would read outside the declared discovery scope.
+        var decoded = Encoding.UTF8.GetString(bounded.GetBuffer(), 0, (int)bounded.Length);
+        text = decoded.Length > 0 && decoded[0] == '\uFEFF' ? decoded[1..] : decoded;
+        return true;
+    }
+
+    private static string ResolveAuthorizedRoot(string rootFullName)
+    {
         try
         {
-            var link = new FileInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
-            if (link is not null && !IsWithinRoot(rootFullName, link.FullName))
+            var info = new DirectoryInfo(rootFullName);
+            if (info.LinkTarget is not null &&
+                info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
             {
-                return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
-                    $"The skill path '{skillFilePath}' links outside its root.");
+                return Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.FullName));
             }
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return new SkillDescriptor(name, description, source, rootFullName, skillFilePath,
-                $"The skill path '{skillFilePath}' cannot be resolved: {exception.Message}");
         }
 
-        return new SkillDescriptor(name, description, source, rootFullName, fullPath);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootFullName));
     }
 
     /// <summary>Ordinal containment check over resolved paths, matching the plugin

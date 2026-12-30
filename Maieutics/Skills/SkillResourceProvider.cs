@@ -6,12 +6,14 @@ using Maieutics.Execution;
 namespace Maieutics.Skills;
 
 /// <summary>Serves the skill catalog as the read-only <c>skill://</c> resource plane
-/// (ADR 0026, ADR 0039): <c>skill://{name}</c> streams the named skill's current body.
-/// The whitelist is the catalog itself — the plane reads only files discovery accepted,
-/// which is what lets user-root skills (outside the workspace) be readable without opening
-/// any broader filesystem grant. Bodies are read fresh from disk on every request, and the
-/// descriptor's root containment is re-checked so a post-discovery swap (rename, relink)
-/// cannot serve a path outside the declared root. Inert skills never reach this plane.</summary>
+/// (ADR 0026, ADR 0039): <c>skill://{name}</c> streams the named skill's current body, and
+/// <c>skill://{name}/{path}</c> streams a companion file confined inside that skill's directory
+/// (or a bundled companion guide for built-in skills).
+/// The whitelist is the catalog itself — the plane reads only files inside directories discovery
+/// accepted, which is what lets user-root skills (outside the workspace) be readable without
+/// opening any broader filesystem grant. Bodies are read fresh from disk on every request, and
+/// containment is re-checked so a post-discovery swap (rename, relink) cannot serve a path
+/// outside the skill directory or declared root. Inert skills never reach this plane.</summary>
 internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> catalogs)
     : IResourceCatalogProvider
 {
@@ -47,27 +49,19 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
         ArgumentNullException.ThrowIfNull(uri);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // The URI parser case-folds hosts, so an uppercase spelling would silently address a
-        // different catalog entry; require the verbatim form `skill://{name}` (the objects
-        // plane's rule) and a syntactically valid catalog name.
-        if (!ResourceRegistry.TryParseUri(uri, out var parsed) ||
-            parsed.Scheme != Scheme ||
-            !SkillDescriptor.IsValidName(parsed.Host) ||
-            parsed.AbsolutePath.Length > 1 ||
-            !string.Equals(uri, $"{Scheme}://{parsed.Host}", StringComparison.Ordinal))
-        {
-            throw new ResourceException(
-                "resource_invalid_uri",
-                "The value must be a skill:// URI of the form skill://{name}.");
-        }
+        var (skillName, segments) = ParseSkillUri(uri);
 
-        var descriptor = FindCurrent(parsed.Host, request.SessionId);
+        var descriptor = FindCurrent(skillName, request.SessionId);
         if (descriptor is null || descriptor.Diagnostic is not null)
         {
             throw new ResourceException(
                 "resource_not_found",
-                $"No usable skill named '{parsed.Host}' is in the current catalog.");
+                $"No usable skill named '{skillName}' is in the current catalog.");
         }
+
+        if (segments.Count > 0)
+            return await ReadSubDocumentAsync(descriptor, skillName, segments, request, cancellationToken)
+                .ConfigureAwait(false);
 
         if (descriptor.BuiltIn is { } guide)
         {
@@ -75,7 +69,7 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
             if (stream.Length <= Math.Min(request.MaxBytes, MaximumSkillBytes))
                 return new ResourceReadResult(stream, MimeType);
             await stream.DisposeAsync().ConfigureAwait(false);
-            throw new ResourceException("resource_too_large", $"The skill '{parsed.Host}' exceeds the read limit.");
+            throw new ResourceException("resource_too_large", $"The skill '{skillName}' exceeds the read limit.");
         }
 
         // Computed sources (plugin generators) carry their body inline; filesystem
@@ -90,66 +84,270 @@ internal sealed class SkillResourceProvider(Func<AgentSessionId?, SkillCatalog> 
         {
             throw new ResourceException(
                 "resource_not_found",
-                $"No skill named '{parsed.Host}' is in the current catalog.");
+                $"No skill named '{skillName}' is in the current catalog.");
         }
 
-        // Read-time containment: lexical root check plus final link-target resolution, so a
-        // file swapped or relinked after discovery still cannot read outside its root.
-        if (!SkillDirectoryDiscovery.IsWithinRoot(descriptor.RootDirectory, bodyPath))
-        {
-            throw new ResourceException(
-                "resource_not_found",
-                $"The skill '{parsed.Host}' no longer resolves inside its root.");
-        }
+        var (bodySegments, _) = ResolveRootRelativeSegments(
+            descriptor,
+            [Path.GetFileName(bodyPath)],
+            skillName);
+        return await ReadConfinedFileBoundedAsync(
+            descriptor.AuthorizedRootDirectory ?? descriptor.RootDirectory,
+            descriptor.RootDirectory,
+            bodySegments,
+            descriptor.RootIdentity,
+            boundaryDepth: 0,
+            skillName,
+            MimeType,
+            request.MaxBytes,
+            cancellationToken).ConfigureAwait(false);
+    }
 
-        try
+    private static async ValueTask<ResourceReadResult> ReadSubDocumentAsync(
+        SkillDescriptor descriptor,
+        string skillName,
+        IReadOnlyList<string> segments,
+        ResourceReadRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (descriptor.BuiltIn is { } guide)
         {
-            var link = new FileInfo(bodyPath).ResolveLinkTarget(returnFinalTarget: true);
-            if (link is not null && !SkillDirectoryDiscovery.IsWithinRoot(descriptor.RootDirectory, link.FullName))
+            var companion = guide.TryOpenCompanion(segments);
+            if (companion is null)
             {
                 throw new ResourceException(
                     "resource_not_found",
-                    $"The skill '{parsed.Host}' no longer resolves inside its root.");
+                    $"The built-in skill '{skillName}' does not contain '{string.Join('/', segments)}'.");
             }
-        }
-        catch (IOException exception)
-        {
-            throw new ResourceException("resource_not_found", exception.Message, exception);
+
+            if (companion.Length <= Math.Min(request.MaxBytes, MaximumSkillBytes))
+                return new ResourceReadResult(companion, ResolveMimeType(segments[^1]));
+            await companion.DisposeAsync().ConfigureAwait(false);
+            throw new ResourceException(
+                "resource_too_large",
+                $"The skill resource '{skillName}/{string.Join('/', segments)}' exceeds the read limit.");
         }
 
-        Stream content;
-        try
-        {
-            content = File.OpenRead(bodyPath);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        var (fullSegments, skillDirectoryDepth) = ResolveRootRelativeSegments(descriptor, segments, skillName);
+        return await ReadConfinedFileBoundedAsync(
+            descriptor.AuthorizedRootDirectory ?? descriptor.RootDirectory,
+            descriptor.RootDirectory,
+            fullSegments,
+            descriptor.RootIdentity,
+            boundaryDepth: skillDirectoryDepth,
+            $"{skillName}/{string.Join('/', segments)}",
+            ResolveMimeType(segments[^1]),
+            request.MaxBytes,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Builds the segment chain from <see cref="SkillDescriptor.RootDirectory"/>
+    /// through the skill directory down to the requested file so every directory component —
+    /// including ancestors of the skill directory and the skill directory itself — is pinned
+    /// by <see cref="WorkspaceSnapshot.OpenConfinedRegularFile"/>.</summary>
+    private static (IReadOnlyList<string> Segments, int SkillDirectoryDepth) ResolveRootRelativeSegments(
+        SkillDescriptor descriptor,
+        IReadOnlyList<string> relativeToSkillDirectory,
+        string skillName)
+    {
+        if (descriptor.BodyPath is not { } bodyPath ||
+            Path.GetDirectoryName(bodyPath) is not { Length: > 0 } skillDirectory)
         {
             throw new ResourceException(
                 "resource_not_found",
-                $"The skill '{parsed.Host}' body can no longer be opened: {exception.Message}",
+                $"The skill '{skillName}' does not provide filesystem resources.");
+        }
+
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(descriptor.RootDirectory));
+        var fullSkillDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(skillDirectory));
+        var segments = new List<string>(relativeToSkillDirectory.Count + 4);
+        if (!string.Equals(fullSkillDirectory, fullRoot, StringComparison.Ordinal))
+        {
+            if (!SkillDirectoryDiscovery.IsWithinRoot(fullRoot, fullSkillDirectory))
+            {
+                throw new ResourceException(
+                    "resource_not_found",
+                    $"The skill '{skillName}' no longer resolves inside its root.");
+            }
+
+            var relative = Path.GetRelativePath(fullRoot, fullSkillDirectory);
+            foreach (var part in relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                         StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part is "." or "..")
+                {
+                    throw new ResourceException(
+                        "resource_not_found",
+                        $"The skill '{skillName}' no longer resolves inside its root.");
+                }
+
+                segments.Add(part);
+            }
+        }
+
+        var skillDirectoryDepth = segments.Count;
+        foreach (var part in relativeToSkillDirectory)
+        {
+            if (string.IsNullOrEmpty(part) || part is "." or ".." ||
+                part.IndexOf('\0') >= 0 ||
+                part.IndexOf('/') >= 0 ||
+                part.IndexOf('\\') >= 0)
+            {
+                throw InvalidUri();
+            }
+
+            segments.Add(part);
+        }
+
+        return (segments, skillDirectoryDepth);
+    }
+
+    private static async ValueTask<ResourceReadResult> ReadConfinedFileBoundedAsync(
+        string rootDirectory,
+        string declaredRootDirectory,
+        IReadOnlyList<string> segments,
+        WorkspaceFileIdentity? expectedRootIdentity,
+        int boundaryDepth,
+        string displayName,
+        string mimeType,
+        long requestMaxBytes,
+        CancellationToken cancellationToken)
+    {
+        Stream content;
+        try
+        {
+            content = WorkspaceSnapshot.OpenConfinedRegularFile(
+                rootDirectory,
+                segments,
+                expectedRootIdentity,
+                boundaryDepth,
+                allowInBoundaryFinalSymlink: true,
+                declaredRootAlias: declaredRootDirectory);
+        }
+        catch (Exception exception) when (
+            exception is WorkspaceException or IOException or UnauthorizedAccessException)
+        {
+            throw new ResourceException(
+                "resource_not_found",
+                $"The skill resource '{displayName}' cannot be opened: {exception.Message}",
                 exception);
         }
 
         var bounded = new MemoryStream();
         await using (content)
         {
+            var limit = Math.Min(requestMaxBytes, MaximumSkillBytes);
+            if (content.CanSeek && content.Length > limit)
+                throw new ResourceException(
+                    "resource_too_large",
+                    $"The skill '{displayName}' exceeds the read limit.");
+
             var buffer = new byte[64 * 1024];
             long copied = 0;
             int read;
             while ((read = await content.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
             {
                 copied += read;
-                if (copied > Math.Min(request.MaxBytes, MaximumSkillBytes))
+                if (copied > limit)
                     throw new ResourceException(
                         "resource_too_large",
-                        $"The skill '{parsed.Host}' exceeds the read limit.");
+                        $"The skill '{displayName}' exceeds the read limit.");
                 await bounded.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             }
         }
 
         bounded.Position = 0;
-        return new ResourceReadResult(bounded, MimeType);
+        return new ResourceReadResult(bounded, mimeType);
     }
+
+    /// <summary>Parses a verbatim <c>skill://{name}</c> or <c>skill://{name}/{relative/path}</c>
+    /// URI. Rejects uppercase hosts (which <see cref="Uri"/> would otherwise silently fold),
+    /// queries, fragments, userinfo, ports, empty segments, invalid percent-encoding, and
+    /// traversal segments.</summary>
+    private static (string Name, IReadOnlyList<string> Segments) ParseSkillUri(string uri)
+    {
+        if (uri.IndexOf('\0') >= 0 ||
+            uri.IndexOfAny(['?', '#']) >= 0 ||
+            !ResourceRegistry.TryParseUri(uri, out var parsed) ||
+            parsed.Scheme != Scheme ||
+            !string.IsNullOrEmpty(parsed.UserInfo) ||
+            !parsed.IsDefaultPort ||
+            !SkillDescriptor.IsValidName(parsed.Host))
+        {
+            throw InvalidUri();
+        }
+
+        var prefix = $"{Scheme}://{parsed.Host}";
+        if (!uri.StartsWith(prefix, StringComparison.Ordinal))
+            throw InvalidUri();
+
+        var suffix = uri[prefix.Length..];
+        if (suffix.Length == 0)
+            return (parsed.Host, []);
+
+        if (suffix.Length == 1 || suffix[0] != '/')
+            throw InvalidUri();
+
+        var rawSegments = suffix[1..].Split('/');
+        var segments = new List<string>(rawSegments.Length);
+        foreach (var rawSegment in rawSegments)
+        {
+            if (rawSegment.Length == 0 || !HasValidPercentEscaping(rawSegment))
+                throw InvalidUri();
+
+            string segment;
+            try
+            {
+                segment = Uri.UnescapeDataString(rawSegment);
+            }
+            catch (UriFormatException exception)
+            {
+                throw InvalidUri(exception);
+            }
+
+            if (segment.Length == 0 || segment is "." or ".." ||
+                segment.IndexOf('\0') >= 0 ||
+                segment.IndexOf('/') >= 0 ||
+                segment.IndexOf('\\') >= 0)
+            {
+                throw InvalidUri();
+            }
+
+            segments.Add(segment);
+        }
+
+        return (parsed.Host, segments);
+    }
+
+    private static bool HasValidPercentEscaping(string value)
+    {
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (value[index] != '%') continue;
+            if (index + 2 >= value.Length ||
+                !Uri.IsHexDigit(value[index + 1]) ||
+                !Uri.IsHexDigit(value[index + 2]))
+                return false;
+            index += 2;
+        }
+
+        return true;
+    }
+
+    private static string ResolveMimeType(string fileName) =>
+        Path.GetExtension(fileName).ToLowerInvariant() switch
+        {
+            ".md" or ".markdown" => MimeType,
+            ".json" => "application/json",
+            ".yaml" or ".yml" => "application/yaml",
+            _ => "text/plain"
+        };
+
+    private static ResourceException InvalidUri(Exception? inner = null) =>
+        new(
+            "resource_invalid_uri",
+            "The value must be a skill:// URI of the form skill://{name} or skill://{name}/{path}.",
+            inner);
 
     public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(CancellationToken cancellationToken) =>
         ListAsync(cancellationToken, sessionId: null);

@@ -504,17 +504,475 @@ public sealed class SkillResourceProviderTests : IAsyncDisposable
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task RejectsEveryUriShapeExceptTheVerbatimSkillForm()
+    public async Task RejectsEveryMalformedSkillUriShape()
     {
         await using var catalog = CreateCatalog();
         var provider = new SkillResourceProvider(catalog);
 
         foreach (var uri in new[]
-                     { "skill://Alpha", "skill://alpha/extra", "skill://alpha#frag", "not-a-uri", "skill://" })
+                     {
+                         "skill://Alpha",
+                         "skill://alpha/",
+                         "skill://alpha//extra",
+                         "skill://alpha/../secret",
+                         "skill://alpha/reference/%2e%2e/secret",
+                         "skill://alpha?q=1",
+                         "skill://alpha#frag",
+                         "not-a-uri",
+                         "skill://"
+                     })
         {
             var act = () => provider.ReadAsync(uri, new ResourceReadRequest(long.MaxValue), TestContext.Current.CancellationToken);
             Assert.Equal("resource_invalid_uri", (await Assert.ThrowsAnyAsync<ResourceException>(async () => { await act.Invoke(); })).Code);
         }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ServesCompanionSubDocumentsConfinedToSkillDirectory()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var catalog = CreateCatalog();
+        var refDir = Directory.CreateDirectory(Path.Combine(_root, "alpha", "reference", "tools")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(_root, "alpha", "reference", "tools.md"), "# Tools index\n", token);
+        await File.WriteAllTextAsync(Path.Combine(refDir, "step.md"), "Step detail.\n", token);
+        var provider = new SkillResourceProvider(catalog);
+
+        var indexResult = await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token);
+        using (var reader = new StreamReader(indexResult.Content))
+        {
+            Assert.Contains("# Tools index", await reader.ReadToEndAsync(token));
+            Assert.Equal("text/markdown", indexResult.MimeType);
+        }
+
+        var nestedResult = await provider.ReadAsync("skill://alpha/reference/tools/step.md", new ResourceReadRequest(long.MaxValue), token);
+        using (var reader = new StreamReader(nestedResult.Content))
+        {
+            Assert.Contains("Step detail.", await reader.ReadToEndAsync(token));
+        }
+
+        var missing = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+            await provider.ReadAsync("skill://alpha/reference/missing.md", new ResourceReadRequest(long.MaxValue), token));
+        Assert.Equal("resource_not_found", missing.Code);
+
+        var directory = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+            await provider.ReadAsync("skill://alpha/reference", new ResourceReadRequest(long.MaxValue), token));
+        Assert.Equal("resource_not_found", directory.Code);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var outsideDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-sub-out-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(outsideDir);
+            try
+            {
+                var secret = Path.Combine(outsideDir, "secret.md");
+                await File.WriteAllTextAsync(secret, "outside", token);
+                File.CreateSymbolicLink(Path.Combine(_root, "alpha", "escape.md"), secret);
+                Directory.CreateSymbolicLink(Path.Combine(_root, "alpha", "escape-dir"), outsideDir);
+
+                var escapedFile = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                    await provider.ReadAsync("skill://alpha/escape.md", new ResourceReadRequest(long.MaxValue), token));
+                Assert.Equal("resource_not_found", escapedFile.Code);
+
+                var escapedDir = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                    await provider.ReadAsync("skill://alpha/escape-dir/secret.md", new ResourceReadRequest(long.MaxValue), token));
+                Assert.Equal("resource_not_found", escapedDir.Code);
+            }
+            finally
+            {
+                Directory.Delete(outsideDir, recursive: true);
+            }
+        }
+    }
+
+    private static void CreateDirectoryLink(string linkPath, string targetPath)
+    {
+        if (OperatingSystem.IsWindows())
+            WindowsJunction.Create(linkPath, targetPath);
+        else
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+    }
+
+    private static void DeleteDirectoryLinkIfPresent(string path)
+    {
+        if (!Directory.Exists(path)) return;
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            Directory.Delete(path, recursive: false);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RejectsSkillDirectoryAndAncestorSwappedWithSymlinkAfterDiscovery()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var nestedRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-swap-root-{Guid.NewGuid():N}");
+        var outsideDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-swap-out-{Guid.NewGuid():N}");
+        var groupDir = Path.Combine(nestedRoot, "group");
+        var skillDir = Path.Combine(groupDir, "alpha");
+        Directory.CreateDirectory(Path.Combine(skillDir, "reference"));
+        Directory.CreateDirectory(Path.Combine(outsideDir, "alpha", "reference"));
+        Directory.CreateDirectory(Path.Combine(outsideDir, "reference"));
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(skillDir, "SKILL.md"),
+                "---\nname: alpha\ndescription: nested skill\n---\nInside body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(skillDir, "reference", "tools.md"),
+                "Inside ref.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "SKILL.md"),
+                "Stolen direct body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "reference", "tools.md"),
+                "Stolen direct ref.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "alpha", "SKILL.md"),
+                "Stolen ancestor body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(outsideDir, "alpha", "reference", "tools.md"),
+                "Stolen ancestor ref.\n",
+                token);
+
+            await using var catalog = SkillCatalog.Create(
+                [(SkillSource.Workspace, nestedRoot)],
+                new FakeTimeProvider(),
+                NullLogger<SkillCatalog>.Instance);
+            var provider = new SkillResourceProvider(catalog);
+
+            // Swap the skill directory itself with a symlink/junction outside the root.
+            Directory.Delete(skillDir, recursive: true);
+            CreateDirectoryLink(skillDir, outsideDir);
+
+            var swappedBody = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedBody.Code);
+
+            var swappedSub = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedSub.Code);
+
+            // Remove the junction separately before deleting the parent directory on Windows.
+            DeleteDirectoryLinkIfPresent(skillDir);
+            Directory.Delete(groupDir, recursive: true);
+            CreateDirectoryLink(groupDir, outsideDir);
+
+            var swappedAncestorBody = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedAncestorBody.Code);
+
+            var swappedAncestorSub = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedAncestorSub.Code);
+        }
+        finally
+        {
+            DeleteDirectoryLinkIfPresent(skillDir);
+            DeleteDirectoryLinkIfPresent(groupDir);
+            await TempArea.DeleteAsync(nestedRoot, CancellationToken.None);
+            await TempArea.DeleteAsync(outsideDir, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RejectsDeclaredRootReplacedOrRelinkedAfterDiscoveryAndRescan()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var rootDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-root-pin-{Guid.NewGuid():N}");
+        var replacementDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-root-rep-{Guid.NewGuid():N}");
+        var backupDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-root-bak-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(rootDir, "alpha", "reference"));
+        Directory.CreateDirectory(Path.Combine(replacementDir, "alpha", "reference"));
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(rootDir, "alpha", "SKILL.md"),
+                "---\nname: alpha\ndescription: pinned root skill\n---\nOriginal body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(rootDir, "alpha", "reference", "tools.md"),
+                "Original ref.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(replacementDir, "alpha", "SKILL.md"),
+                "---\nname: alpha\ndescription: pinned root skill\n---\nReplaced body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(replacementDir, "alpha", "reference", "tools.md"),
+                "Replaced ref.\n",
+                token);
+
+            var clock = new FakeTimeProvider();
+            await using var catalog = SkillCatalog.Create(
+                [(SkillSource.Workspace, rootDir)],
+                clock,
+                NullLogger<SkillCatalog>.Instance);
+            var provider = new SkillResourceProvider(catalog);
+
+            // Replace the declared root itself with a symlink/junction to another tree.
+            Directory.Move(rootDir, backupDir);
+            CreateDirectoryLink(rootDir, replacementDir);
+
+            var relinkedBody = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", relinkedBody.Code);
+
+            var relinkedSub = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", relinkedSub.Code);
+
+            // Replace the declared root with a brand-new real directory (different identity).
+            DeleteDirectoryLinkIfPresent(rootDir);
+            Directory.Move(replacementDir, rootDir);
+
+            var swappedRootBody = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedRootBody.Code);
+
+            var swappedRootSub = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/tools.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", swappedRootSub.Code);
+
+            // Trigger a watcher rescan on the replaced root: rescans must keep the original
+            // pinned root identity and never re-authorize the replacement directory.
+            var debounceArmed = catalog.WatcherDebounceRegistered;
+            var nextSnapshot = catalog.WaitForNextSnapshotAsync();
+            catalog.RecordWatchedChange(Path.Combine(rootDir, "alpha", "SKILL.md"));
+            await debounceArmed.WaitAsync(token);
+            clock.Advance(SkillCatalog.RescanDebounce + TimeSpan.FromMilliseconds(50));
+            await nextSnapshot.WaitAsync(token);
+
+            Assert.Empty(await provider.ListAsync(token));
+            var afterRescanBody = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", afterRescanBody.Code);
+        }
+        finally
+        {
+            DeleteDirectoryLinkIfPresent(rootDir);
+            await TempArea.DeleteAsync(rootDir, CancellationToken.None);
+            await TempArea.DeleteAsync(replacementDir, CancellationToken.None);
+            await TempArea.DeleteAsync(backupDir, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ServesInRootSymlinkedSkillBodyAndCompanionWhileRejectingEscapesAndBrokenLinks()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("File symbolic links require elevated privileges or Developer Mode on Windows.");
+
+        var token = TestContext.Current.CancellationToken;
+        var realRootDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-inroot-real-{Guid.NewGuid():N}");
+        var aliasRootDir = Path.Combine(Path.GetTempPath(), $"maieutics-skill-inroot-alias-{Guid.NewGuid():N}");
+        var alphaDir = Directory.CreateDirectory(Path.Combine(realRootDir, "alpha")).FullName;
+        var alphaRefDir = Directory.CreateDirectory(Path.Combine(alphaDir, "reference")).FullName;
+        var betaDir = Directory.CreateDirectory(Path.Combine(realRootDir, "beta")).FullName;
+        var chainDir = Directory.CreateDirectory(Path.Combine(realRootDir, "chain")).FullName;
+        var brokenDir = Directory.CreateDirectory(Path.Combine(realRootDir, "broken")).FullName;
+        Directory.CreateSymbolicLink(aliasRootDir, realRootDir);
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(alphaDir, "guide.md"),
+                "---\nname: alpha\ndescription: symlinked guide\n---\nGuide body.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(alphaRefDir, "guide.md"),
+                "Reference guide.\n",
+                token);
+            File.CreateSymbolicLink(Path.Combine(alphaDir, "SKILL.md"), "guide.md");
+            File.CreateSymbolicLink(Path.Combine(alphaRefDir, "link.md"), "../guide.md");
+            File.CreateSymbolicLink(Path.Combine(alphaRefDir, "broken-dotdot.md"), "missing/../guide.md");
+            File.CreateSymbolicLink(Path.Combine(alphaRefDir, "loop-a.md"), "loop-b.md");
+            File.CreateSymbolicLink(Path.Combine(alphaRefDir, "loop-b.md"), "loop-a.md");
+
+            // Absolute symlink spelled through the symlinked declared root alias.
+            await File.WriteAllTextAsync(
+                Path.Combine(betaDir, "guide.md"),
+                "---\nname: beta\ndescription: absolute alias link\n---\nBeta body.\n",
+                token);
+            File.CreateSymbolicLink(
+                Path.Combine(betaDir, "SKILL.md"),
+                Path.Combine(aliasRootDir, "beta", "guide.md"));
+            File.CreateSymbolicLink(Path.Combine(alphaRefDir, "escape-skill.md"), "../../beta/guide.md");
+
+            // Multi-hop symlink chain (> 8 hops, within OS/platform limit).
+            await File.WriteAllTextAsync(
+                Path.Combine(chainDir, "target.md"),
+                "---\nname: chain\ndescription: multi-hop link\n---\nChain body.\n",
+                token);
+            var previousTarget = "target.md";
+            for (var hop = 1; hop <= 12; hop++)
+            {
+                var hopName = $"hop-{hop}.md";
+                File.CreateSymbolicLink(Path.Combine(chainDir, hopName), previousTarget);
+                previousTarget = hopName;
+            }
+            File.CreateSymbolicLink(Path.Combine(chainDir, "SKILL.md"), previousTarget);
+
+            // Broken missing/../guide.md skill body must be rejected consistently.
+            await File.WriteAllTextAsync(
+                Path.Combine(brokenDir, "guide.md"),
+                "---\nname: broken\ndescription: broken path\n---\nShould never read.\n",
+                token);
+            File.CreateSymbolicLink(Path.Combine(brokenDir, "SKILL.md"), "missing/../guide.md");
+
+            await using var catalog = SkillCatalog.Create(
+                [(SkillSource.Workspace, aliasRootDir)],
+                new FakeTimeProvider(),
+                NullLogger<SkillCatalog>.Instance);
+            var provider = new SkillResourceProvider(catalog);
+
+            var listed = await provider.ListAsync(token);
+            Assert.Equal(
+                ["skill://alpha", "skill://beta", "skill://chain"],
+                listed.Select(static e => e.Uri).OrderBy(static u => u, StringComparer.Ordinal).ToArray());
+
+            var alphaBody = await provider.ReadAsync("skill://alpha", new ResourceReadRequest(long.MaxValue), token);
+            using (var reader = new StreamReader(alphaBody.Content))
+                Assert.Contains("Guide body.", await reader.ReadToEndAsync(token));
+
+            var betaBody = await provider.ReadAsync("skill://beta", new ResourceReadRequest(long.MaxValue), token);
+            using (var reader = new StreamReader(betaBody.Content))
+                Assert.Contains("Beta body.", await reader.ReadToEndAsync(token));
+
+            var chainBody = await provider.ReadAsync("skill://chain", new ResourceReadRequest(long.MaxValue), token);
+            using (var reader = new StreamReader(chainBody.Content))
+                Assert.Contains("Chain body.", await reader.ReadToEndAsync(token));
+
+            var companion = await provider.ReadAsync("skill://alpha/reference/link.md", new ResourceReadRequest(long.MaxValue), token);
+            using (var reader = new StreamReader(companion.Content))
+                Assert.Contains("Guide body.", await reader.ReadToEndAsync(token));
+
+            var brokenDotDot = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/broken-dotdot.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", brokenDotDot.Code);
+
+            var siblingEscape = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/escape-skill.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", siblingEscape.Code);
+
+            var loopError = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+                await provider.ReadAsync("skill://alpha/reference/loop-a.md", new ResourceReadRequest(long.MaxValue), token));
+            Assert.Equal("resource_not_found", loopError.Code);
+        }
+        finally
+        {
+            DeleteDirectoryLinkIfPresent(aliasRootDir);
+            await TempArea.DeleteAsync(realRootDir, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RepointingSymlinkedRootAliasDoesNotMixMetadataAndBodyOnRescan()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var firstRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-alias-first-{Guid.NewGuid():N}");
+        var secondRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-alias-second-{Guid.NewGuid():N}");
+        var aliasRoot = Path.Combine(Path.GetTempPath(), $"maieutics-skill-alias-link-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(firstRoot, "example"));
+        Directory.CreateDirectory(Path.Combine(firstRoot, "only-in-first"));
+        Directory.CreateDirectory(Path.Combine(secondRoot, "example"));
+        Directory.CreateDirectory(Path.Combine(secondRoot, "injected"));
+        CreateDirectoryLink(aliasRoot, firstRoot);
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(firstRoot, "example", "SKILL.md"),
+                "---\nname: example\ndescription: first\n---\nBody first.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(firstRoot, "only-in-first", "SKILL.md"),
+                "---\nname: only-in-first\ndescription: pinned original\n---\nStill present.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(secondRoot, "example", "SKILL.md"),
+                "---\nname: example\ndescription: second\n---\nBody second.\n",
+                token);
+            await File.WriteAllTextAsync(
+                Path.Combine(secondRoot, "injected", "SKILL.md"),
+                "---\nname: injected\ndescription: injected\n---\nInjected body.\n",
+                token);
+
+            var clock = new FakeTimeProvider();
+            await using var catalog = SkillCatalog.Create(
+                [(SkillSource.Workspace, aliasRoot)],
+                clock,
+                NullLogger<SkillCatalog>.Instance);
+            var provider = new SkillResourceProvider(catalog);
+
+            var before = (await provider.ListAsync(token))
+                .OrderBy(static entry => entry.Uri, StringComparer.Ordinal)
+                .ToArray();
+            Assert.Equal(["skill://example", "skill://only-in-first"], before.Select(static e => e.Uri));
+            Assert.Equal("first", before[0].Description);
+
+            // Repoint the configured alias to a different directory (missing `only-in-first`
+            // and adding `injected`) and trigger a rescan.
+            DeleteDirectoryLinkIfPresent(aliasRoot);
+            CreateDirectoryLink(aliasRoot, secondRoot);
+
+            var debounceArmed = catalog.WatcherDebounceRegistered;
+            var nextSnapshot = catalog.WaitForNextSnapshotAsync();
+            catalog.RecordWatchedChange(Path.Combine(aliasRoot, "example", "SKILL.md"));
+            catalog.RecordWatchedChange(Path.Combine(aliasRoot, "only-in-first", "SKILL.md"));
+            catalog.RecordWatchedChange(Path.Combine(aliasRoot, "injected", "SKILL.md"));
+            await debounceArmed.WaitAsync(token);
+            clock.Advance(SkillCatalog.RescanDebounce + TimeSpan.FromMilliseconds(50));
+            await nextSnapshot.WaitAsync(token);
+
+            var after = (await provider.ListAsync(token))
+                .OrderBy(static entry => entry.Uri, StringComparer.Ordinal)
+                .ToArray();
+            Assert.Equal(["skill://example", "skill://only-in-first"], after.Select(static e => e.Uri));
+            Assert.Equal("first", after[0].Description);
+            Assert.Equal("pinned original", after[1].Description);
+
+            var read = await provider.ReadAsync("skill://example", new ResourceReadRequest(long.MaxValue), token);
+            using (var reader = new StreamReader(read.Content))
+                Assert.Contains("Body first.", await reader.ReadToEndAsync(token));
+
+            var original = await provider.ReadAsync("skill://only-in-first", new ResourceReadRequest(long.MaxValue), token);
+            using (var reader = new StreamReader(original.Content))
+                Assert.Contains("Still present.", await reader.ReadToEndAsync(token));
+        }
+        finally
+        {
+            DeleteDirectoryLinkIfPresent(aliasRoot);
+            await TempArea.DeleteAsync(firstRoot, CancellationToken.None);
+            await TempArea.DeleteAsync(secondRoot, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RejectsUnixFifoCompanionWithoutBlocking()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Named FIFOs are POSIX-only.");
+
+        var token = TestContext.Current.CancellationToken;
+        await using var catalog = CreateCatalog();
+        var fifoPath = Path.Combine(_root, "alpha", "pipe.md");
+        using (var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "mkfifo",
+            ArgumentList = { fifoPath },
+            UseShellExecute = false
+        }))
+        {
+            Assert.NotNull(process);
+            await process.WaitForExitAsync(token);
+            Assert.Equal(0, process.ExitCode);
+        }
+
+        var provider = new SkillResourceProvider(catalog);
+        var error = await Assert.ThrowsAnyAsync<ResourceException>(async () =>
+            await provider.ReadAsync("skill://alpha/pipe.md", new ResourceReadRequest(1024), token));
+        Assert.Equal("resource_not_found", error.Code);
     }
 
     [Fact(Timeout = 30_000)]

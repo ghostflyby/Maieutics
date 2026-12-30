@@ -292,6 +292,31 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         Assert.Equal("idle", session.GetSnapshot().State);
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task InteractiveShellFirstBuiltinCommandSucceedsWithoutBomPrefix()
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var options = new TerminalOptions { Columns = 240, GracefulExitTimeout = TimeSpan.FromSeconds(2) };
+        var policy = TestPermissionPolicies.Unconfigured().Acquire(
+            WorkspacePermissionSurface.ProcessBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
+        await using var session = new TerminalSession("first-builtin", false, PhysicalWorkspace,
+            TerminalSessionKind.Persistent, "/bin/sh", [],
+            policy, options, new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
+            new ProcessExecution(new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+                tempRoot: TestApplicationPaths.Default)));
+        var snapshot = new TerminalSnapshotRequest(Full: true);
+
+        await session.StartAsync(budget.Token);
+        await session.WaitForSnapshotAsync(snapshot, 0, budget.Token);
+        await session.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), snapshot, budget.Token);
+        await WaitForLineAsync(session, PhysicalWorkspace, budget.Token);
+
+        var screen = string.Join(Environment.NewLine,
+            session.Snapshot(snapshot).Frame.Lines.Select(static line => line.Text));
+        Assert.DoesNotContain("command not found", screen, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static async Task WaitForLineAsync(TerminalSession session, string expected, CancellationToken token)
     {
         while (true)

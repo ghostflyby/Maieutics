@@ -125,6 +125,12 @@ export interface HostReplDerivePayload {
    * this channel (the kernel observes the child's control-channel hello
    * itself). */
   report?: boolean;
+  /** Initial working directory for the derived REPL child (workspace root). */
+  workingDirectory?: string;
+  /** Optional Deno config file path (--config=...) so a workspace deno.json cannot shadow the REPL graph. */
+  configFile?: string;
+  /** Optional Deno lockfile path (--lock=...) paired with configFile. */
+  lockFile?: string;
 }
 
 /**

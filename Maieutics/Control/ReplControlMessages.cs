@@ -50,6 +50,8 @@ internal sealed record SubagentUsagePayload(int? Input, int? Output, int? Total)
 [JsonSerializable(typeof(TaskCancelRequest))]
 [JsonSerializable(typeof(ToolInvokeRequest))]
 [JsonSerializable(typeof(ToolInvokePayload))]
+[JsonSerializable(typeof(ScriptToolSchemaPayload))]
+[JsonSerializable(typeof(ScriptToolListPayload))]
 [JsonSerializable(typeof(PluginUiFramePayload))]
 [JsonSerializable(typeof(PluginHttpGatewayPayload))]
 [JsonSerializable(typeof(PluginHttpMountPayload))]
@@ -132,6 +134,16 @@ internal sealed record ToolInvokeRequest(
 
 /// <summary>Script tool invocation carried inside a control WebSocket envelope.</summary>
 internal sealed record ToolInvokePayload(string Tool, JsonElement Arguments);
+
+/// <summary>Schema descriptor for one script-callable tool exposed to the REPL control channel.</summary>
+internal sealed record ScriptToolSchemaPayload(
+    string Name,
+    string Description,
+    JsonElement InputSchema);
+
+/// <summary>Catalog of script-callable tools returned by <c>GET /v1/tools</c>.</summary>
+internal sealed record ScriptToolListPayload(
+    IReadOnlyList<ScriptToolSchemaPayload> Tools);
 
 /// <summary>
 ///     One declarative form comm frame pushed by a plugin worker through the
@@ -484,7 +496,13 @@ internal sealed record HostReplDerivePayload(
     string EntryUrl,
     Dictionary<string, string> Env,
     HostReplPermissions? Permissions = null,
-    bool Report = true);
+    bool Report = true,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? WorkingDirectory = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ConfigFile = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? LockFile = null);
 
 /// <summary>
 ///     Host-to-kernel report that a <c>host.repl.derive</c> instruction could not be executed

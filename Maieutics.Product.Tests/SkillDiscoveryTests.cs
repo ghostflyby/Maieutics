@@ -401,6 +401,108 @@ public sealed class SkillFrontmatterTests
     }
 
     [Fact]
+    public void ParsesYamlBlockScalarsAndMultiLineDescriptions()
+    {
+        var folded = SkillFrontmatter.TryRead(
+            """
+            ---
+            name: dottrace-analyze
+            description: >
+              Analyze .NET performance traces captured by dotTrace.
+
+              Use when investigating CPU hotspots or call trees.
+            allowed-tools: Bash
+            ---
+
+            # Body
+            """,
+            out var name,
+            out var description,
+            out var error);
+
+        Assert.True(folded);
+        Assert.Null(error);
+        Assert.Equal("dottrace-analyze", name);
+        Assert.Equal(
+            "Analyze .NET performance traces captured by dotTrace. Use when investigating CPU hotspots or call trees.",
+            description);
+
+        var literalStrip = SkillFrontmatter.TryRead(
+            """
+            ---
+            name: literal-skill
+            description: |-
+              First line.
+              Second line.
+            metadata:
+              description: Nested description should be ignored.
+            ---
+            """,
+            out var literalName,
+            out var literalDescription,
+            out var literalError);
+
+        Assert.True(literalStrip);
+        Assert.Null(literalError);
+        Assert.Equal("literal-skill", literalName);
+        Assert.Equal("First line. Second line.", literalDescription);
+
+        var plainMultiline = SkillFrontmatter.TryRead(
+            """
+            ---
+            name: "quoted-skill"
+            description: Starts here
+              and continues on the next line.
+            ---
+            """,
+            out var plainName,
+            out var plainDescription,
+            out var plainError);
+
+        Assert.True(plainMultiline);
+        Assert.Null(plainError);
+        Assert.Equal("quoted-skill", plainName);
+        Assert.Equal("Starts here and continues on the next line.", plainDescription);
+    }
+
+    [Fact]
+    public void PlainScalarSkipsStandaloneIndentedCommentsAndScansBlankRunsLinearly()
+    {
+        var withComment = SkillFrontmatter.TryRead(
+            """
+            ---
+            name: alpha
+              # optional note
+            description: Example
+            ---
+
+            # Body
+            """,
+            out var name,
+            out var description,
+            out var error);
+
+        Assert.True(withComment);
+        Assert.Null(error);
+        Assert.Equal("alpha", name);
+        Assert.Equal("Example", description);
+
+        var manyBlanks = "---\nname: blank-test\ndescription: Start\n" +
+                         new string('\n', 50_000) +
+                         "  continued\n---\n";
+        var parsedBlanks = SkillFrontmatter.TryRead(
+            manyBlanks,
+            out var blankName,
+            out var blankDescription,
+            out var blankError);
+
+        Assert.True(parsedBlanks);
+        Assert.Null(blankError);
+        Assert.Equal("blank-test", blankName);
+        Assert.Equal("Start continued", blankDescription);
+    }
+
+    [Fact]
     public void IsValidNameAcceptsLowercaseAlphanumericAndHyphensOnly()
     {
         Assert.True(SkillDescriptor.IsValidName("a"));

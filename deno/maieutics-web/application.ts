@@ -11,6 +11,7 @@ import {
   type ApiManagementHost,
   type CommandCompletion,
   type ComposerContextCatalog,
+  type ConversationFindRequest,
   ConversationRuntime,
   type ConversationViewState,
   type PromptChoice,
@@ -254,9 +255,33 @@ export class BrowserApplication {
     fileUrl: string;
   } | undefined;
   private snapshotSequence = 0;
+  private findSequence = 0;
+  private findRequest: ConversationFindRequest | undefined;
+  private findOpen = false;
   private lastFocus: HTMLElement | undefined;
   private disposed: Promise<void> | undefined;
   private readonly popstate = () => this.act(() => this.route());
+  private readonly keydown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (
+      this.page !== "conversation" || this.capabilities?.history?.version !== 1 ||
+      !this.current()?.state.view
+    ) return;
+    if (
+      (this.narrow.matches && (this.navigation || this.inspector)) ||
+      this.branchAction || this.fileReview || this.contextPicker || this.historyPanel
+    ) return;
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === "f") {
+      event.preventDefault();
+      this.requestFind("open");
+    } else if (
+      this.findOpen && (event.metaKey || event.ctrlKey) && !event.altKey && key === "g"
+    ) {
+      event.preventDefault();
+      this.requestFind(event.shiftKey ? "previous" : "next");
+    }
+  };
   private readonly narrow = matchMedia("(max-width:1279px)");
   private readonly mobile = matchMedia("(max-width:767px)");
   constructor(private readonly root: HTMLElement) {}
@@ -276,8 +301,13 @@ export class BrowserApplication {
     });
     this.app.mount(this.root);
     addEventListener("popstate", this.popstate);
+    document.addEventListener("keydown", this.keydown, true);
     this.narrow.addEventListener("change", this.changed);
     this.mobile.addEventListener("change", this.changed);
+  }
+  private requestFind(kind: ConversationFindRequest["kind"]): void {
+    this.findRequest = { sequence: ++this.findSequence, kind };
+    this.changed();
   }
   act(work: () => Promise<unknown>) {
     const task = Promise.resolve().then(work).catch((error) => {
@@ -341,6 +371,8 @@ export class BrowserApplication {
     this.branchAction = undefined;
     this.closeHistory();
     this.fileReview = undefined;
+    this.findRequest = undefined;
+    this.findOpen = false;
     this.owner.signal.throwIfAborted();
     const generation = ++this.navGeneration;
     if (location.pathname.startsWith("/ui/snapshots/")) {
@@ -1436,6 +1468,13 @@ export class BrowserApplication {
         this.sidebarCollapsed = !this.sidebarCollapsed;
         this.changed();
       },
+      onOpenFind: this.page === "conversation" && current &&
+          this.capabilities?.history?.version === 1
+        ? () => {
+          this.closeHistory();
+          this.requestFind("open");
+        }
+        : undefined,
       onOpenHistory: this.page === "conversation" && current &&
           this.capabilities?.history?.version === 1
         ? () => {
@@ -1583,8 +1622,46 @@ export class BrowserApplication {
       conversationHistory: state?.view
         ? {
           view: state.view,
+          findBlocked: Boolean(
+            inert || this.branchAction || this.fileReview || this.contextPicker ||
+              this.historyPanel,
+          ),
+          findRequest: this.findRequest,
+          blockCommitSequence: state.blockCommitSequence,
           host: {
             ...state.host,
+            find: this.capabilities?.history?.version === 1 && current && this.connection
+              ? {
+                search: (query, cursor, signal) => {
+                  const connection = this.connection;
+                  if (!connection) return Promise.reject(new Error("disconnected"));
+                  return readSearch(
+                    (path, caller) => connection.request(path, caller),
+                    current.state.info.id,
+                    query,
+                    signal,
+                    cursor,
+                  );
+                },
+                locate: (hit, signal) => {
+                  const connection = this.connection;
+                  if (!connection) return Promise.reject(new Error("disconnected"));
+                  return locateHit(
+                    (path, caller) => connection.request(path, caller),
+                    current.state.info.id,
+                    hit,
+                    signal,
+                  );
+                },
+                hostShortcuts: false,
+                highlightStylesheetUrl: document.querySelector<HTMLLinkElement>(
+                  'link[rel="stylesheet"]',
+                )?.href,
+                state: ({ open }) => {
+                  this.findOpen = open;
+                },
+              }
+              : undefined,
             openBranchActions: (target: BranchTarget) => {
               if (current && state.view && !disabled) {
                 this.branchAction = { session: current, view: state.view, target };
@@ -2026,6 +2103,7 @@ export class BrowserApplication {
     this.contextPicker?.finish();
     this.owner.abort();
     removeEventListener("popstate", this.popstate);
+    document.removeEventListener("keydown", this.keydown, true);
     this.narrow.removeEventListener("change", this.changed);
     this.mobile.removeEventListener("change", this.changed);
     this.clearPreview();

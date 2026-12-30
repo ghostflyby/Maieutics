@@ -23,6 +23,10 @@ import {
   type ComposerPickerChoices,
   type ContextChoice,
   type ConversationViewCommand,
+  type PendingInputAnswer,
+  type PendingInputDraft,
+  type QueuePopoverAction,
+  type QueuePopoverState,
   readActorEnvelope,
   readCancellationRunId,
 } from "./actorProtocol.ts";
@@ -276,7 +280,7 @@ export class ConversationPanels implements vscode.Disposable {
     this.setContext("maieutics.conversationFindBlocked", live && state?.findBlocked === true);
     this.setContext(
       "maieutics.conversationFindAvailable",
-      live && state?.history === true && state?.composer.focused !== true &&
+      live && state?.history === true &&
         state?.composer.composing !== true && state?.findBlocked !== true &&
         this.quickInputs.activeCount === 0,
     );
@@ -724,6 +728,8 @@ export class ConversationPanel {
       pluginPage: (plugin, signal) => this.run("pluginPage", { plugin }, signal),
       catalog: (signal) => this.run("catalog", {}, signal),
       selectPrompt: (prompt, signal) => this.run("selectPrompt", { prompt }, signal),
+      validatePromptContext: (prompt, arguments_, signal) =>
+        this.run("validatePromptContext", { prompt, arguments: arguments_ }, signal),
       upload: (handle, itemId, attempt, signal) =>
         this.run("upload", { handle, itemId, attempt }, signal),
       revokeUpload: (attempt) => this.run("revokeUpload", { attempt }),
@@ -732,8 +738,15 @@ export class ConversationPanel {
       uploadUri: (uri, signal) => this.run("uploadUri", { uri }, signal),
       complete: (text, cursor, signal) => this.run("complete", { text, cursor }, signal),
       queue: (signal) => this.run("queue", {}, signal),
+      queueState: (signal) => this.run("queueState", {}, signal),
+      queueAction: (action, signal) => this.run("queueAction", { action }, signal),
       confirmAdmissionUnknown: () => this.run("confirmAdmissionUnknown", {}),
       reopenInput: () => this.run("reopenInput", {}),
+      pendingInputs: (signal) => this.run("pendingInputs", {}, signal),
+      savePendingInputDraft: (requestId, draft, signal) =>
+        this.run("savePendingInputDraft", { requestId, draft }, signal),
+      answerPendingInput: (requestId, answer, signal) =>
+        this.run("answerPendingInput", { requestId, answer }, signal),
       pickAttachment: (items, signal) => this.run("pickAttachment", { items }, signal),
       composerState: (value) => this.run("composerState", { value }),
       branch: (runId, signal) => this.run("branch", { runId }, signal),
@@ -1040,6 +1053,26 @@ export class ConversationPanel {
       this.native?.quickInputs.reopen(this.sessionId);
       return null;
     }
+    if (request.method === "pendingInputs") {
+      return this.native?.pendingRequests() ?? [];
+    }
+    if (request.method === "savePendingInputDraft") {
+      this.native?.updateRequestDraft(
+        text(params.requestId, 128),
+        readPendingInputDraft(params.draft),
+      );
+      return null;
+    }
+    if (request.method === "answerPendingInput") {
+      if (!this.native) return null;
+      await this.native.answerRequest(
+        client,
+        text(params.requestId, 128),
+        readPendingInputAnswer(params.answer),
+        signal,
+      );
+      return null;
+    }
     if (request.method === "confirmAdmissionUnknown") {
       this.admissionUnknown = false;
       return null;
@@ -1054,6 +1087,7 @@ export class ConversationPanel {
         text(params.operationId, 64),
         text(params.token, 64),
         signal,
+        true,
       );
     }
     if (request.method === "contextQuickPick") {
@@ -1085,6 +1119,47 @@ export class ConversationPanel {
         this.native.quickInputs,
         prompt,
         this.selectionSignal(signal),
+      );
+    }
+    if (request.method === "validatePromptContext") {
+      if (!this.structured || !this.native) {
+        throw new FrontendError(
+          "structured_input_unavailable",
+          400,
+          vscode.l10n.t(messages.contextPickerUnavailable),
+        );
+      }
+      const prompt = readPromptChoice(params.prompt);
+      if (!prompt) throw new FrontendError("invalid_request", 400, "Invalid prompt selection.");
+      const refreshed = await refreshContextPrompt(
+        client,
+        prompt,
+        signal,
+        this.localizePicker,
+        { sessionId: this.sessionId },
+      );
+      if (signal.aborted) return undefined;
+      const provided = readPromptArguments(params.arguments);
+      const arguments_: Record<string, string> = Object.create(null);
+      for (const argument of refreshed.arguments) {
+        const value = provided[argument.name] ?? "";
+        if (argument.required && !value) {
+          throw new FrontendError(
+            "invalid_request",
+            400,
+            vscode.l10n.t(messages.promptArgumentRequired),
+          );
+        }
+        if (value || argument.required) arguments_[argument.name] = value;
+      }
+      return validateContextChoice(
+        {
+          kind: "prompt",
+          name: refreshed.name,
+          serverId: refreshed.serverId,
+          arguments: arguments_,
+        },
+        this.localizePicker,
       );
     }
     if (request.method === "upload") {
@@ -1157,6 +1232,10 @@ export class ConversationPanel {
       return await uploadAttachment(client, this.sessionId, vscode.Uri.file(realFile), signal);
     }
     if (request.method === "queue") return await this.showQueue(client, signal);
+    if (request.method === "queueState") return await this.readQueueState(client, signal);
+    if (request.method === "queueAction") {
+      return await this.applyQueueAction(client, readQueuePopoverAction(params.action), signal);
+    }
     if (request.method === "pickAttachment") {
       if (!this.native) return undefined;
       const ui = this.native.quickInputs;
@@ -1890,6 +1969,7 @@ export class ConversationPanel {
     client: FrontendClient,
     record: ContextChoiceRecord,
     signal: AbortSignal,
+    inlinePromptArgs = false,
   ): Promise<ContextChoice | undefined> {
     if (record.kind === "file") {
       const files = await vscode.window.showOpenDialog({
@@ -1935,13 +2015,25 @@ export class ConversationPanel {
         { sessionId: this.sessionId },
       );
       if (signal.aborted) return undefined;
-      const selected = await this.collectPromptArguments(
-        this.native.quickInputs,
-        prompt,
-        signal,
-      );
-      if (!selected || signal.aborted) return undefined;
-      chosen = selected;
+      if (inlinePromptArgs) {
+        if (prompt.arguments.length > 0) {
+          return { kind: "prompt-args", prompt };
+        }
+        chosen = {
+          kind: "prompt",
+          name: prompt.name,
+          serverId: prompt.serverId,
+          arguments: Object.create(null),
+        };
+      } else {
+        const selected = await this.collectPromptArguments(
+          this.native.quickInputs,
+          prompt,
+          signal,
+        );
+        if (!selected || signal.aborted) return undefined;
+        chosen = selected;
+      }
     }
     if (signal.aborted) return undefined;
     if (!this.structured) {
@@ -1959,6 +2051,7 @@ export class ConversationPanel {
     operationId: string,
     token: string,
     signal: AbortSignal,
+    inlinePromptArgs = false,
   ): Promise<ContextChoice | undefined> {
     if (!this.structured || !this.native) {
       throw new FrontendError(
@@ -1972,7 +2065,7 @@ export class ConversationPanel {
     if (!record || record.kind === "profile") return undefined;
     const interaction = this.selectionSignal(signal);
     try {
-      return await this.applyContextChoice(client, record, interaction);
+      return await this.applyContextChoice(client, record, interaction, inlinePromptArgs);
     } catch (error) {
       if (interaction.aborted) return undefined;
       throw error;
@@ -2080,6 +2173,69 @@ export class ConversationPanel {
       serverId: prompt.serverId,
       arguments: arguments_,
     };
+  }
+
+  private async readQueueState(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<QueuePopoverState> {
+    const queue = await client.queue(this.sessionId, signal);
+    return {
+      items: queue.items.map((item) => ({
+        id: item.id,
+        label: item.input?.text ||
+          item.input?.context?.map((selection) => selection.name).join(", ") ||
+          item.text ||
+          item.id,
+      })),
+      failedOutcomes: (queue.outcomes ?? [])
+        .filter((item) => item.state === "failed" && !item.runId)
+        .map((item) => ({
+          itemId: item.itemId,
+          code: item.error?.code ?? "failed",
+          message: item.error?.message ?? item.itemId,
+          recoverable: Boolean(this.native?.recovery.get(this.sessionId, item.itemId)),
+        })),
+      outcomesUnavailable: queue.outcomes === undefined,
+      savedDraftsCount: this.savedDrafts.length,
+      admissionUnknown: this.admissionUnknown,
+    };
+  }
+
+  private async applyQueueAction(
+    client: FrontendClient,
+    action: QueuePopoverAction,
+    signal: AbortSignal,
+  ): Promise<
+    {
+      input?: import("../maieutics-frontend/frontendInput.ts").StructuredInput;
+      draft?: DraftSnapshot;
+      itemId?: string;
+      releaseUnknown?: boolean;
+      savedDraftId?: string;
+    } | undefined
+  > {
+    if (action.kind === "clear") {
+      await client.removeQueued(this.sessionId, undefined, signal);
+      return;
+    }
+    if (action.kind === "remove") {
+      await client.removeQueued(this.sessionId, action.itemId, signal);
+      return;
+    }
+    if (action.kind === "releaseUnknown") {
+      return { releaseUnknown: true };
+    }
+    if (action.kind === "restoreSaved") {
+      const saved = this.savedDrafts.at(-1);
+      if (saved) return { draft: saved.snapshot, savedDraftId: saved.id };
+      return;
+    }
+    if (action.kind === "restoreFailed") {
+      const input = this.native?.recovery.get(this.sessionId, action.itemId);
+      if (!input) throw new Error("queue_item_expired: the originating draft is unavailable.");
+      return { input, itemId: action.itemId };
+    }
   }
 
   private async showQueue(
@@ -2481,4 +2637,108 @@ function readPromptChoice(value: unknown): PromptChoice | undefined {
     referencable: true,
     arguments: args,
   };
+}
+
+function readPromptArguments(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return Object.create(null);
+  const record = value as Record<string, unknown>;
+  const entries = Object.entries(record);
+  if (entries.length > 64) throw new Error("invalid_prompt_arguments");
+  const result: Record<string, string> = Object.create(null);
+  for (const [key, item] of entries) {
+    if (key.length === 0 || key.length > 128 || typeof item !== "string" || item.length > 16_000) {
+      throw new Error("invalid_prompt_arguments");
+    }
+    result[key] = item;
+  }
+  return result;
+}
+
+function readQueuePopoverAction(value: unknown): QueuePopoverAction {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid_queue_action");
+  }
+  const record = value as Record<string, unknown>;
+  const kind = record.kind;
+  if (kind === "clear" || kind === "restoreSaved" || kind === "releaseUnknown") {
+    return { kind };
+  }
+  if (kind === "remove" || kind === "restoreFailed") {
+    return { kind, itemId: text(record.itemId, 128) };
+  }
+  throw new Error("invalid_queue_action");
+}
+
+function readPendingInputAnswer(value: unknown): PendingInputAnswer {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid_pending_input_answer");
+  }
+  const record = value as Record<string, unknown>;
+  const action = record.action;
+  if (
+    action !== undefined && action !== "accept" && action !== "always" &&
+    action !== "decline" && action !== "cancel"
+  ) {
+    throw new Error("invalid_pending_input_answer");
+  }
+  let parsedValue: string | Record<string, unknown> | undefined;
+  if (typeof record.value === "string") {
+    parsedValue = text(record.value, 64_000);
+  } else if (record.value && typeof record.value === "object" && !Array.isArray(record.value)) {
+    const entries = Object.entries(record.value as Record<string, unknown>);
+    if (entries.length > 64) throw new Error("invalid_pending_input_answer");
+    const objectValue: Record<string, unknown> = Object.create(null);
+    for (const [key, item] of entries) {
+      if (key.length === 0 || key.length > 128) throw new Error("invalid_pending_input_answer");
+      if (
+        typeof item === "string" && item.length <= 64_000 ||
+        typeof item === "boolean" ||
+        typeof item === "number" && Number.isFinite(item)
+      ) {
+        objectValue[key] = item;
+      } else if (item !== undefined) {
+        throw new Error("invalid_pending_input_answer");
+      }
+    }
+    parsedValue = objectValue;
+  } else if (record.value !== undefined) {
+    throw new Error("invalid_pending_input_answer");
+  }
+  return {
+    ...(action !== undefined ? { action } : {}),
+    ...(parsedValue !== undefined ? { value: parsedValue } : {}),
+    ...(typeof record.explicit === "boolean" ? { explicit: record.explicit } : {}),
+  };
+}
+
+function readPendingInputDraft(value: unknown): PendingInputDraft {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid_pending_input_draft");
+  }
+  const record = value as Record<string, unknown>;
+  if (record.kind === "text") {
+    if (typeof record.value !== "string" || record.value.length > 64_000) {
+      throw new Error("invalid_pending_input_draft");
+    }
+    return { kind: "text", value: record.value };
+  }
+  if (record.kind === "elicitation") {
+    const rawFields = record.fields;
+    if (!rawFields || typeof rawFields !== "object" || Array.isArray(rawFields)) {
+      throw new Error("invalid_pending_input_draft");
+    }
+    const entries = Object.entries(rawFields as Record<string, unknown>);
+    if (entries.length > 64) throw new Error("invalid_pending_input_draft");
+    const fields: Record<string, string | boolean> = Object.create(null);
+    for (const [key, item] of entries) {
+      if (key.length === 0 || key.length > 128) throw new Error("invalid_pending_input_draft");
+      if (typeof item === "string" && item.length <= 64_000 || typeof item === "boolean") {
+        fields[key] = item;
+      } else if (item !== undefined) {
+        throw new Error("invalid_pending_input_draft");
+      }
+    }
+    return { kind: "elicitation", fields };
+  }
+  throw new Error("invalid_pending_input_draft");
 }

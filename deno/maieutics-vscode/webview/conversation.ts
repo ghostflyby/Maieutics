@@ -27,6 +27,7 @@ import {
   type ContextChoice,
   type ConversationActors,
   type ConversationViewCommand,
+  type QueueRecovery,
   readActorEnvelope,
 } from "../actorProtocol.ts";
 import type { ConversationPickerActions } from "./contracts.ts";
@@ -551,60 +552,50 @@ async function submit(submission: ConversationSubmission): Promise<void> {
   }
 }
 
-const onQueue = () => {
-  const localView = view;
-  if (!localView) return;
-  void session.queue(localView.signal).then((answer) => {
-    if (
-      !answer || view !== localView || localView.signal.aborted ||
-      appRoot.dataset.conversationActive !== "true"
-    ) return;
-    if (answer.releaseUnknown) {
-      void session.confirmAdmissionUnknown().then(() => {
-        if (view === localView && !localView.signal.aborted) {
-          state.admissionUnknown = false;
-          state.notice = "";
-        }
-      }).catch(fail);
+async function applyQueueRecovery(
+  localView: ConversationViewState,
+  answer: QueueRecovery | undefined,
+): Promise<boolean> {
+  if (
+    !answer || view !== localView || localView.signal.aborted ||
+    appRoot.dataset.conversationActive !== "true"
+  ) return false;
+  let restoredDraft = false;
+  if (answer.releaseUnknown) {
+    await session.confirmAdmissionUnknown();
+    if (view === localView && !localView.signal.aborted) {
+      state.admissionUnknown = false;
+      state.notice = "";
+      restoredDraft = true;
     }
-    const recovered = answer.draft ??
-      (answer.input
-        ? {
-          text: answer.input.text,
-          items: (answer.input.context ?? []).map((context) => ({
-            id: crypto.randomUUID(),
-            label: context.name,
-            state: "ready" as const,
-            context,
-          })),
-        }
-        : undefined);
-    if (!recovered) return;
-    const saved = !localView.input.empty ? localView.input.snapshot() : undefined;
-    localView.input.restore(recovered);
-    void session.draft({
-      snapshot: localView.input.snapshot(),
-      saved,
-      recoveredItemId: answer.itemId,
-      savedDraftId: answer.savedDraftId,
-    }).catch(fail);
-  }).catch(fail);
-};
+  }
+  const recovered = answer.draft ??
+    (answer.input
+      ? {
+        text: answer.input.text,
+        items: (answer.input.context ?? []).map((context) => ({
+          id: crypto.randomUUID(),
+          label: context.name,
+          state: "ready" as const,
+          context,
+        })),
+      }
+      : undefined);
+  if (!recovered) return restoredDraft;
+  const saved = !localView.input.empty ? localView.input.snapshot() : undefined;
+  localView.input.restore(recovered);
+  await session.draft({
+    snapshot: localView.input.snapshot(),
+    saved,
+    recoveredItemId: answer.itemId,
+    savedDraftId: answer.savedDraftId,
+  });
+  return true;
+}
 
 const onSearchHistory = () => {
-  const current = view;
-  if (!current) return;
-  void management.search(current.signal).then((target) => {
-    if (
-      !target?.available || view !== current || current.signal.aborted ||
-      appRoot.dataset.conversationActive !== "true"
-    ) return;
-    if (target.epoch !== current.runtime.projection.epoch) {
-      state.notice = "This message is outside the current view.";
-      return;
-    }
-    current.reveal(target);
-  }).catch(fail);
+  if (!view || view.signal.aborted || !state.historyEnabled) return;
+  requestFind("open");
 };
 
 function clickVisible(selector: string): void {
@@ -749,17 +740,19 @@ function dismissLocalPicker(): void {
 async function applyContext(
   localView: ConversationViewState,
   selected: ContextChoice,
-): Promise<void> {
+): Promise<PromptChoice | undefined> {
   if (
     localView.signal.aborted || view !== localView ||
     appRoot.dataset.conversationActive !== "true"
-  ) return;
+  ) return undefined;
+  if (selected.kind === "prompt-args") return selected.prompt;
   if (selected.kind === "file") {
     await localView.input.upload(
       selected.name,
       (signal, itemId, attempt) => session.upload(selected.handle, itemId, attempt, signal),
     );
   } else localView.input.select(selected);
+  return undefined;
 }
 
 const pickerActions: ConversationPickerActions = {
@@ -769,14 +762,37 @@ const pickerActions: ConversationPickerActions = {
   contextOptions: (signal) => session.contextOptions(signal),
   selectContext: async (operationId, token, signal) => {
     const localView = view;
-    if (!localView || localView.signal.aborted) return;
+    if (!localView || localView.signal.aborted) return undefined;
     const selected = await session.selectContext(operationId, token, signal);
     if (
       !selected || signal.aborted || localView.signal.aborted || view !== localView ||
       appRoot.dataset.conversationActive !== "true"
-    ) return;
-    await applyContext(localView, selected);
+    ) return undefined;
+    return await applyContext(localView, selected);
   },
+  submitPromptContext: async (prompt, arguments_, signal) => {
+    const localView = view;
+    if (!localView || localView.signal.aborted) return false;
+    const validated = await session.validatePromptContext(prompt, arguments_, signal);
+    if (
+      !validated || signal.aborted || localView.signal.aborted || view !== localView ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return false;
+    localView.input.select(validated);
+    return true;
+  },
+  queueState: (signal) => session.queueState(signal),
+  queueAction: async (action, signal) => {
+    const localView = view;
+    if (!localView || localView.signal.aborted) return false;
+    const answer = await session.queueAction(action, signal);
+    return await applyQueueRecovery(localView, answer);
+  },
+  pendingInputs: (signal) => session.pendingInputs(signal),
+  savePendingInputDraft: (requestId, draft, signal) =>
+    session.savePendingInputDraft(requestId, draft, signal),
+  answerPendingInput: (requestId, answer, signal) =>
+    session.answerPendingInput(requestId, answer, signal),
 };
 
 const app = createApp({
@@ -788,9 +804,8 @@ const app = createApp({
       picker: pickerActions,
       onError: fail,
       onCancel: (runId?: string) => void session.cancel(runId).catch(fail),
-      onQueue,
-      onReopenInput: () => void session.reopenInput().catch(fail),
       onSearchHistory,
+      onFindCommand: (kind: "open" | "next" | "previous" | "close") => requestFind(kind),
       onExportHistory: () => void management.exportHistory().catch(fail),
       onFileChanges: () => void management.fileChanges().catch(fail),
       onCheckpoints: () => void management.checkpoints().catch(fail),

@@ -36,6 +36,7 @@ import {
   testInputResolvedAndQuickPickEmptyEnter,
   testNativeImageSubmission,
   testPendingFormCancellation,
+  testPendingFormProgressSharedAcrossPauseAndResume,
 } from "./interactionRegressions.ts";
 import { testHiddenConversationIdeAsync } from "./conversationIde.ts";
 
@@ -505,6 +506,10 @@ const tests: HostTest[] = [
   {
     name: "input.resolved retires unscoped approvals and empty QuickPick Enter does not cancel",
     run: testInputResolvedAndQuickPickEmptyEnter,
+  },
+  {
+    name: "paused multi-field native form preserves entered values in pending input popover",
+    run: testPendingFormProgressSharedAcrossPauseAndResume,
   },
   { name: "extension is installed and activates", run: testActivationAsync },
   {

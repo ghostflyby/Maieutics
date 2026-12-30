@@ -435,6 +435,126 @@ body.vscode-high-contrast-light #providers-app {
   color: var(--mui-muted);
   font-style: italic;
 }
+.conversation-composer-popover {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  inline-size: min(23rem, calc(100vw - 16px));
+  max-block-size: min(24rem, 55vh);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--mui-border);
+  border-radius: var(--mui-control-radius);
+  background: var(--mui-surface-elevated);
+  color: var(--mui-text);
+  box-shadow: var(--mui-shadow-lg);
+  font-size: 12px;
+}
+.conversation-composer-popover:focus-visible {
+  outline: 1px solid var(--mui-focus);
+  outline-offset: -1px;
+}
+.conversation-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.conversation-popover-header h2 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.conversation-popover-note {
+  margin: 0;
+  color: var(--mui-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.conversation-popover-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.conversation-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-block-end: 1px solid var(--mui-border-subtle);
+}
+.conversation-popover-row:last-child {
+  border-block-end: 0;
+}
+.conversation-popover-text {
+  min-inline-size: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.conversation-popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.conversation-popover-form,
+.conversation-pending-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.conversation-pending-card + .conversation-pending-card {
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--mui-border-subtle);
+}
+.conversation-pending-card h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.conversation-popover-detail {
+  margin: 0;
+  padding: 6px 8px;
+  max-block-size: 140px;
+  overflow: auto;
+  border: 1px solid var(--mui-border-subtle);
+  border-radius: var(--mui-control-radius);
+  background: var(--mui-code-surface);
+  font-family: var(--mui-font-family-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.conversation-popover-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.conversation-popover-field small {
+  color: var(--mui-muted);
+  font-size: 11px;
+}
+.conversation-popover-field :where(input:not([type="checkbox"]), select) {
+  inline-size: 100%;
+  box-sizing: border-box;
+  min-block-size: var(--mui-control-height);
+  padding: 4px 8px;
+  border: 1px solid var(--mui-editor-border);
+  border-radius: var(--mui-control-radius);
+  background: var(--mui-editor-surface);
+  color: var(--mui-text);
+  font: inherit;
+}
+.conversation-popover-field input[type="checkbox"] {
+  align-self: flex-start;
+}
 .conversation-actions {
   display: flex;
   align-items: center;

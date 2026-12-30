@@ -3,8 +3,16 @@ import type {
   ConversationFindRequest,
   ConversationHost,
   ConversationViewState,
+  PromptChoice,
 } from "../../maieutics-ui/mod.ts";
-import type { ComposerPickerChoices } from "../actorProtocol.ts";
+import type {
+  ComposerPickerChoices,
+  PendingInputAnswer,
+  PendingInputDraft,
+  PendingInputItem,
+  QueuePopoverAction,
+  QueuePopoverState,
+} from "../actorProtocol.ts";
 
 export interface ConversationLabels {
   actions: string;
@@ -43,5 +51,27 @@ export interface ConversationPickerActions {
   profileOptions(signal: AbortSignal): Promise<ComposerPickerChoices>;
   selectProfile(operationId: string, token: string, signal: AbortSignal): Promise<void>;
   contextOptions(signal: AbortSignal): Promise<ComposerPickerChoices>;
-  selectContext(operationId: string, token: string, signal: AbortSignal): Promise<void>;
+  selectContext(
+    operationId: string,
+    token: string,
+    signal: AbortSignal,
+  ): Promise<PromptChoice | undefined | void>;
+  submitPromptContext?(
+    prompt: PromptChoice,
+    arguments_: Readonly<Record<string, string>>,
+    signal: AbortSignal,
+  ): Promise<boolean>;
+  queueState?(signal: AbortSignal): Promise<QueuePopoverState>;
+  queueAction?(action: QueuePopoverAction, signal: AbortSignal): Promise<boolean>;
+  pendingInputs?(signal: AbortSignal): Promise<readonly PendingInputItem[]>;
+  savePendingInputDraft?(
+    requestId: string,
+    draft: PendingInputDraft,
+    signal: AbortSignal,
+  ): Promise<void>;
+  answerPendingInput?(
+    requestId: string,
+    answer: PendingInputAnswer,
+    signal: AbortSignal,
+  ): Promise<void>;
 }

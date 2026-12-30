@@ -21,6 +21,7 @@ import {
   checkAnchoredReading,
   checkBottomFollowing,
   checkShortScroll,
+  checkToolHistoryScrollStability,
 } from "./scroll_recovery_conformance.ts";
 
 async function checkOptionPicker(): Promise<string[]> {
@@ -264,6 +265,7 @@ export async function runBrowserConformance(): Promise<string[]> {
   passed.push(...await checkShortScroll(artifact));
   passed.push(...await checkBottomFollowing(artifact));
   passed.push(...await checkAnchoredReading(artifact));
+  passed.push(...await checkToolHistoryScrollStability(artifact));
   passed.push(...await checkOptionPicker());
   passed.push(...await runFindConformance(artifact));
   const fixture = new FixtureConversation("browser", 10_000);

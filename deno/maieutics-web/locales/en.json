@@ -194,6 +194,8 @@
   "defaultProfile": "Default",
   "defaultProfileWithId": "Default · {0}",
   "profileFallbackOption": "{0} → {1}",
+  "searchHistory": "Search history",
+  "exportHistory": "Export history",
   "searchOrExportHistory": "Search or export history",
   "reviewFileChanges": "Review file changes",
   "closeFileReview": "Close file review",

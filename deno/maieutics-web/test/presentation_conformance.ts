@@ -647,60 +647,107 @@ export async function runBrowserConformance(): Promise<string[]> {
     passed.push(
       "live forms restore and submit over the addressed comm plane and release on MIME replacement",
     );
-    await show(
-      `<script setup>import {ref} from 'vue';const ready=ref(true)</script>\n\n<p class="boundary-probe">Boundary probe</p>`,
-      "assistant",
+    const previousWidth = root.style.width;
+    root.style.width = "300px";
+    try {
+      await show(
+        `<script setup>import {ref} from 'vue';const lines=ref(Array.from({length: 60}, (_, i) => \`Line \${i + 1}\`))</script>\n\n<div class="boundary-probe"><div class="wide-probe" style="width:900px;height:24px">Wide probe</div><p v-for="line in lines" :key="line">{{ line }}</p></div>`,
+        "assistant",
+      );
+      await waitFor(
+        () =>
+          !!find(root, ".boundary-probe")?.closest('[data-vue-state="mounted"]') &&
+          !!find(root, '[data-render-engine="vue"]'),
+        "boundary probe component did not mount",
+      );
+      const componentBoundary = find(root, '[data-render-engine="vue"]');
+      assert(
+        componentBoundary instanceof HTMLElement,
+        "component boundary was not identified",
+      );
+      const mountedContainer = find(root, '[data-vue-state="mounted"]');
+      assert(
+        mountedContainer instanceof HTMLElement,
+        "mounted component container was not identified",
+      );
+      equal(
+        componentBoundary.style.getPropertyValue("max-height"),
+        "",
+        "protected component unexpectedly capped host max-height",
+      );
+      equal(
+        componentBoundary.style.getPropertyValue("overflow-x"),
+        "auto",
+        "protected component did not enable horizontal scrolling on host boundary",
+      );
+      equal(
+        mountedContainer.style.getPropertyValue("max-height"),
+        "",
+        "protected component unexpectedly capped container max-height",
+      );
+      equal(
+        mountedContainer.style.getPropertyValue("overflow-x"),
+        "auto",
+        "protected component did not enable horizontal scrolling on mounted container",
+      );
+      equal(
+        componentBoundary.style.getPropertyPriority("contain"),
+        "important",
+        "protected component did not contain its host boundary",
+      );
+      equal(
+        mountedContainer.style.getPropertyPriority("isolation"),
+        "important",
+        "protected component did not isolate its mounted container",
+      );
+      assert(
+        componentBoundary.getBoundingClientRect().height > 1000,
+        `protected component should expand inline to its full natural height (got ${componentBoundary.getBoundingClientRect().height}px)`,
+      );
+      const horizontalOverflow = mountedContainer.scrollWidth - mountedContainer.clientWidth;
+      assert(
+        horizontalOverflow >= 500,
+        `wide protected component content was clipped instead of scrolling horizontally (overflow=${horizontalOverflow}px)`,
+      );
+      mountedContainer.scrollLeft = 200;
+      assert(
+        mountedContainer.scrollLeft >= 150,
+        `wide protected component did not scroll horizontally (scrollLeft=${mountedContainer.scrollLeft}px)`,
+      );
+      await show("Plain boundary probe", "markdown");
+      await waitFor(
+        () =>
+          !!find(root, '[data-render-engine="ssr"]') &&
+          find(root, ".maieutics-output")?.textContent?.includes("Plain boundary probe") === true &&
+          !find(root, ".boundary-probe"),
+        "plain Markdown did not replace the protected component",
+      );
+      equal(
+        componentBoundary.style.getPropertyValue("max-height"),
+        "",
+        "component host max-height leaked into Markdown",
+      );
+      equal(
+        componentBoundary.style.getPropertyPriority("contain"),
+        "",
+        "component host containment leaked into Markdown",
+      );
+      equal(
+        componentBoundary.style.getPropertyPriority("overflow-x"),
+        "",
+        "component host horizontal overflow leaked into Markdown",
+      );
+      equal(
+        componentBoundary.style.getPropertyValue("transform"),
+        "",
+        "component host transform leaked into Markdown",
+      );
+    } finally {
+      root.style.width = previousWidth;
+    }
+    passed.push(
+      "protected components render fully inline, scroll wide content horizontally, and restore host styles on leave",
     );
-    await waitFor(
-      () =>
-        !!find(root, ".boundary-probe")?.closest('[data-vue-state="mounted"]') &&
-        !!find(root, '[data-render-engine="vue"]'),
-      "boundary probe component did not mount",
-    );
-    const componentBoundary = find(root, '[data-render-engine="vue"]');
-    assert(
-      componentBoundary instanceof HTMLElement,
-      "component boundary was not identified",
-    );
-    equal(
-      componentBoundary.style.getPropertyPriority("max-height"),
-      "important",
-      "protected component did not constrain its host boundary",
-    );
-    equal(
-      componentBoundary.style.getPropertyPriority("contain"),
-      "important",
-      "protected component did not contain its host boundary",
-    );
-    await show("Plain boundary probe", "markdown");
-    await waitFor(
-      () =>
-        !!find(root, '[data-render-engine="ssr"]') &&
-        find(root, ".maieutics-output")?.textContent?.includes("Plain boundary probe") === true &&
-        !find(root, ".boundary-probe"),
-      "plain Markdown did not replace the protected component",
-    );
-    equal(
-      componentBoundary.style.getPropertyValue("max-height"),
-      "",
-      "component host max-height leaked into Markdown",
-    );
-    equal(
-      componentBoundary.style.getPropertyPriority("contain"),
-      "",
-      "component host containment leaked into Markdown",
-    );
-    equal(
-      componentBoundary.style.getPropertyPriority("overflow"),
-      "",
-      "component host overflow leaked into Markdown",
-    );
-    equal(
-      componentBoundary.style.getPropertyValue("transform"),
-      "",
-      "component host transform leaked into Markdown",
-    );
-    passed.push("leaving a protected component restores its shadow host boundary styles");
     const streamingIntro = "Intro paragraph\n\nHeader | Value\n| ---";
     await show(streamingIntro, "markdown", undefined, true);
     await waitFor(

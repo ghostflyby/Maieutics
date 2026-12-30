@@ -241,3 +241,128 @@ export async function testInputResolvedAndQuickPickEmptyEnter(): Promise<void> {
     probe.dispose();
   }
 }
+
+export async function testPendingFormProgressSharedAcrossPauseAndResume(): Promise<void> {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(40_000)]);
+  const probe = await openWorkbenchProbe(signal);
+  const submitted: { id: string; value: unknown; action?: string }[] = [];
+  const client = {
+    async *events(_id: string, { signal: streamSignal }: { signal: AbortSignal }) {
+      yield { type: "hello" };
+      yield {
+        type: "input.request",
+        requestId: "multi-field-progress",
+        kind: "request",
+        scoped: true,
+        prompt: "Shared progress form",
+        schema: {
+          type: "object",
+          properties: {
+            first: { type: "string", title: "First" },
+            input: { type: "string", title: "Input" },
+          },
+          required: ["first", "input"],
+        },
+      };
+      await waitForStartup(new Promise<void>(() => {}), streamSignal);
+    },
+    submitInput(id: string, value: unknown, options: { action?: string }) {
+      submitted.push({ id, value, action: options.action });
+      return Promise.resolve();
+    },
+  } as unknown as FrontendClient;
+  const interactions = new ConversationInteractions(
+    "e".repeat(32),
+    console.log,
+    () => {},
+    () => {},
+    () => {},
+  );
+  interactions.attach({ visible: () => true, title: () => {} });
+  try {
+    await interactions.ready(client, signal);
+    await waitForQuickPick(probe, "Shared progress form");
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    await waitForQuickPick(probe, "Shared progress form — First");
+    await probe.inspect(
+      `(() => {
+        if (location.protocol !== "vscode-file:") return null;
+        const input = document.querySelector(".quick-input-widget input");
+        if (!input) throw new Error("Missing First field input");
+        input.value = "alpha-value";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      })()`,
+      (value): value is true => value === true,
+    );
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    await waitForQuickPick(probe, "Shared progress form — Input");
+    await probe.inspect(
+      `(() => {
+        if (location.protocol !== "vscode-file:") return null;
+        const input = document.querySelector(".quick-input-widget input");
+        if (!input) throw new Error("Missing Input field input");
+        input.value = "partial-beta";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      })()`,
+      (value): value is true => value === true,
+    );
+    await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+    const pending = interactions.pendingRequests();
+    if (pending.length !== 1) {
+      throw new Error(`Expected one pending request after pause, got ${pending.length}`);
+    }
+    const firstField = pending[0].fields?.find((field) => field.name === "first");
+    const inputField = pending[0].fields?.find((field) => field.name === "input");
+    if (firstField?.initialValue !== "alpha-value") {
+      throw new Error(
+        `Paused QuickInput lost first field value: ${JSON.stringify(firstField)}`,
+      );
+    }
+    if (inputField?.initialValue !== "partial-beta") {
+      throw new Error(
+        `Paused QuickInput lost input field draft: ${JSON.stringify(inputField)}`,
+      );
+    }
+    interactions.updateRequestDraft("multi-field-progress", {
+      kind: "elicitation",
+      fields: { input: "edited-in-popover" },
+    });
+    const updatedInputField = interactions.pendingRequests()[0]?.fields?.find((field) =>
+      field.name === "input"
+    );
+    if (updatedInputField?.initialValue !== "edited-in-popover") {
+      throw new Error(
+        `Updating structured field named input did not persist draft: ${
+          JSON.stringify(updatedInputField)
+        }`,
+      );
+    }
+    await interactions.answerRequest(
+      client,
+      "multi-field-progress",
+      {
+        action: "accept",
+        value: { first: firstField.initialValue, input: "final-beta" },
+      },
+      signal,
+    );
+    if (
+      submitted.length !== 1 ||
+      submitted[0].action !== "accept" ||
+      JSON.stringify(submitted[0].value) !==
+        JSON.stringify({ first: "alpha-value", input: "final-beta" })
+    ) {
+      throw new Error(`Unexpected submitted answer: ${JSON.stringify(submitted)}`);
+    }
+    if (interactions.pendingRequests().length !== 0 || interactions.quickInputs.pending !== 0) {
+      throw new Error("Answering via webview popover did not retire the paused QuickInput");
+    }
+  } finally {
+    lifetime.abort();
+    await interactions.stop();
+    probe.dispose();
+  }
+}

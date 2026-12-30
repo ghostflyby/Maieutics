@@ -218,8 +218,7 @@ export class ProtectedComponents {
     const containerStyles = captureStyle(container, [
       "contain",
       "isolation",
-      "overflow",
-      "max-height",
+      "overflow-x",
     ]);
     const boundaryStyles = captureStyle(boundary, [
       "position",
@@ -228,9 +227,8 @@ export class ProtectedComponents {
       "transform",
       "z-index",
       "max-width",
-      "overflow",
+      "overflow-x",
       "contain",
-      "max-height",
     ]);
     let worker: ComponentChannel | undefined,
       generation = 0,
@@ -261,22 +259,10 @@ export class ProtectedComponents {
       nodes.clear();
       listeners.clear();
     };
-    const constrain = () => {
-      const configured = parseFloat(
-        getComputedStyle(container).getPropertyValue("--mui-output-max-height"),
-      );
-      container.style.setProperty("contain", "layout style paint", "important");
-      container.style.setProperty("isolation", "isolate", "important");
-      container.style.setProperty("overflow", "auto", "important");
-      container.style.setProperty(
-        "max-height",
-        `${
-          Math.min(innerHeight * .7, Number.isFinite(configured) ? Math.max(160, configured) : 960)
-        }px`,
-        "important",
-      );
-    };
-    constrain();
+    // Keep layout/stacking containment and horizontal scrolling without capping inline height.
+    container.style.setProperty("contain", "layout style paint", "important");
+    container.style.setProperty("isolation", "isolate", "important");
+    container.style.setProperty("overflow-x", "auto", "important");
     for (
       const [key, value] of Object.entries({
         position: "relative",
@@ -285,14 +271,12 @@ export class ProtectedComponents {
         transform: "none",
         "z-index": "0",
         "max-width": "100%",
-        overflow: "auto",
+        "overflow-x": "auto",
         contain: "layout style paint",
       })
     ) {
       boundary.style.setProperty(key, value, "important");
     }
-    boundary.style.setProperty("max-height", `${Math.min(innerHeight * .7, 960)}px`, "important");
-    addEventListener("resize", constrain, { signal: joined });
     const fail = () => {
       if (joined.aborted || failed) return;
       failed = true;

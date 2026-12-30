@@ -9,7 +9,14 @@ import {
   mountConversationHistory,
 } from "../../../maieutics-ui/mod.ts";
 import { FixtureConversation } from "../../../maieutics-ui/fixtures/conversation.ts";
-import type { ComposerPickerChoices } from "../../actorProtocol.ts";
+import type {
+  ComposerPickerChoices,
+  PendingInputAnswer,
+  PendingInputDraft,
+  PendingInputItem,
+  QueuePopoverAction,
+  QueuePopoverState,
+} from "../../actorProtocol.ts";
 import ConversationApp from "../../webview/ConversationApp.vue";
 import type { ConversationAppState, ConversationPickerActions } from "../../webview/contracts.ts";
 import {
@@ -61,6 +68,26 @@ export interface ConversationAppFixture {
   readonly errors: string[];
   resolveProfiles(choices: ComposerPickerChoices): void;
   resolveContexts(choices: ComposerPickerChoices): void;
+  deferNextQueueAction(closeAfter: boolean): {
+    resolve(): void;
+    aborted(): boolean;
+  };
+  deferNextPendingAnswer(): {
+    resolve(): void;
+    reject(error: Error): void;
+    answer(): PendingInputAnswer | undefined;
+    aborted(): boolean;
+  };
+  readonly draftSaves: { requestId: string; draft: PendingInputDraft }[];
+  maxConcurrentDraftSaves(): number;
+  waitForDraftSave(count: number): Promise<void>;
+  deferNextDraftSave(): {
+    readonly started: Promise<void>;
+    resolve(): void;
+    reject(error: Error): void;
+  };
+  setPendingItems(items: PendingInputItem[]): void;
+  setQueueItems(items: { id: string; label: string }[]): void;
   readonly draft: () => string;
   readonly contextLabels: () => string[];
 }
@@ -97,6 +124,43 @@ export async function mountConversationAppFixture(): Promise<void> {
         resolve(value);
       });
     });
+  let queueItems = [{ id: "q-1", label: "Queued follow-up" }];
+  let pendingItems: PendingInputItem[] = [{
+    requestId: "req-1",
+    kind: "approval",
+    title: "Allow tool run",
+    prompt: "Allow read_file?",
+    allowAlways: true,
+  }];
+  let deferredQueueAction: {
+    closeAfter: boolean;
+    resolve: (value: boolean) => void;
+    promise: Promise<boolean>;
+    aborted: boolean;
+  } | undefined;
+  let deferredPendingAnswer: {
+    resolve: () => void;
+    answer?: PendingInputAnswer;
+    promise: Promise<void>;
+    aborted: boolean;
+  } | undefined;
+  const draftSaves: { requestId: string; draft: PendingInputDraft }[] = [];
+  const draftSaveWaiters: { count: number; resolve: () => void }[] = [];
+  let inFlightDraftSaves = 0;
+  let maxConcurrentDraftSaves = 0;
+  let deferredDraftSave: {
+    started: PromiseWithResolvers<void>;
+    gate: PromiseWithResolvers<void>;
+  } | undefined;
+  const notifyDraftWaiters = () => {
+    for (let i = draftSaveWaiters.length - 1; i >= 0; i--) {
+      if (draftSaves.length >= draftSaveWaiters[i].count) {
+        draftSaveWaiters[i].resolve();
+        draftSaveWaiters.splice(i, 1);
+      }
+    }
+  };
+  let findSequence = 0;
   const picker: ConversationPickerActions = {
     profileOptions: (signal) => {
       calls.push({ method: "profileOptions" });
@@ -120,6 +184,101 @@ export async function mountConversationAppFixture(): Promise<void> {
       calls.push({ method: "selectContext", args: [operationId, token] });
       signal.throwIfAborted();
       if (token === "new-skill") view.input.select({ kind: "skill", name: "new-skill" });
+      if (token === "prompt-with-args") {
+        return Promise.resolve({
+          serverId: "docs",
+          name: "summarize",
+          description: "Summarize a topic",
+          referencable: true,
+          arguments: [{ name: "topic", description: "Topic to summarize", required: true }],
+        });
+      }
+      return Promise.resolve(undefined);
+    },
+    submitPromptContext: (prompt, arguments_, signal) => {
+      calls.push({ method: "submitPromptContext", args: [prompt.name, arguments_.topic ?? ""] });
+      signal.throwIfAborted();
+      view.input.select({
+        kind: "prompt",
+        serverId: prompt.serverId,
+        name: prompt.name,
+        arguments: { ...arguments_ },
+      });
+      return Promise.resolve(true);
+    },
+    queueState: (signal): Promise<QueuePopoverState> => {
+      calls.push({ method: "queueState" });
+      signal.throwIfAborted();
+      return Promise.resolve({
+        items: [...queueItems],
+        failedOutcomes: [],
+        outcomesUnavailable: false,
+        savedDraftsCount: 0,
+        admissionUnknown: false,
+      });
+    },
+    queueAction: (action: QueuePopoverAction, signal) => {
+      calls.push({
+        method: "queueAction",
+        args: [action.kind, "itemId" in action ? action.itemId : ""],
+      });
+      if (deferredQueueAction) {
+        const active = deferredQueueAction;
+        deferredQueueAction = undefined;
+        signal.addEventListener("abort", () => {
+          active.aborted = true;
+        }, { once: true });
+        return active.promise;
+      }
+      signal.throwIfAborted();
+      if (action.kind === "remove") {
+        queueItems = queueItems.filter((item) => item.id !== action.itemId);
+      } else if (action.kind === "clear") {
+        queueItems = [];
+      }
+      return Promise.resolve(false);
+    },
+    pendingInputs: (signal) => {
+      calls.push({ method: "pendingInputs" });
+      signal.throwIfAborted();
+      return Promise.resolve([...pendingItems]);
+    },
+    savePendingInputDraft: async (requestId, draft, signal) => {
+      signal.throwIfAborted();
+      calls.push({
+        method: "savePendingInputDraft",
+        args: [requestId, JSON.stringify(draft)],
+      });
+      draftSaves.push({ requestId, draft });
+      inFlightDraftSaves++;
+      maxConcurrentDraftSaves = Math.max(maxConcurrentDraftSaves, inFlightDraftSaves);
+      notifyDraftWaiters();
+      try {
+        if (deferredDraftSave) {
+          const active = deferredDraftSave;
+          deferredDraftSave = undefined;
+          active.started.resolve();
+          await active.gate.promise;
+        }
+      } finally {
+        inFlightDraftSaves--;
+      }
+    },
+    answerPendingInput: (requestId: string, answer: PendingInputAnswer, signal) => {
+      calls.push({ method: "answerPendingInput", args: [requestId, answer.action ?? ""] });
+      if (deferredPendingAnswer) {
+        const active = deferredPendingAnswer;
+        active.answer = answer;
+        deferredPendingAnswer = undefined;
+        signal.addEventListener("abort", () => {
+          active.aborted = true;
+        }, { once: true });
+        return active.promise.then(() => {
+          pendingItems = pendingItems.filter((item) => item.requestId !== requestId);
+        });
+      }
+      signal.throwIfAborted();
+      pendingItems = pendingItems.filter((item) => item.requestId !== requestId);
       return Promise.resolve();
     },
   };
@@ -131,15 +290,25 @@ export async function mountConversationAppFixture(): Promise<void> {
     running: false,
     sending: false,
     admissionUnknown: false,
-    historyEnabled: false,
+    historyEnabled: true,
     managementEnabled: false,
     pickerDismissSequence: 0,
     profileVisible: true,
     profileText: "Model A",
     view: markRaw(view),
-    host: markRaw({ writeText: () => Promise.resolve() }),
+    host: markRaw({
+      writeText: () => Promise.resolve(),
+      find: {
+        hostShortcuts: true,
+        search: () => Promise.resolve({ coverage: "durable" as const, hits: [] }),
+        locate: () => Promise.resolve({ available: false }),
+      },
+    }),
     composerActions: markRaw({ pickContext: () => Promise.resolve() }),
   });
+  const requestFind = (kind: "open" | "next" | "previous" | "close") => {
+    state.findRequest = { sequence: ++findSequence, kind };
+  };
   const fixture: ConversationAppFixture = {
     state,
     calls,
@@ -154,6 +323,59 @@ export async function mountConversationAppFixture(): Promise<void> {
       resolveContexts = undefined;
       resolve?.(choices);
     },
+    deferNextQueueAction(closeAfter: boolean) {
+      const gate = Promise.withResolvers<boolean>();
+      const state = {
+        closeAfter,
+        resolve: gate.resolve,
+        promise: gate.promise,
+        aborted: false,
+      };
+      deferredQueueAction = state;
+      return {
+        resolve: () => state.resolve(closeAfter),
+        aborted: () => state.aborted,
+      };
+    },
+    deferNextPendingAnswer() {
+      const gate = Promise.withResolvers<void>();
+      const state: NonNullable<typeof deferredPendingAnswer> = {
+        resolve: gate.resolve,
+        promise: gate.promise,
+        aborted: false,
+      };
+      deferredPendingAnswer = state;
+      return {
+        resolve: () => state.resolve(),
+        reject: gate.reject,
+        answer: () => state.answer,
+        aborted: () => state.aborted,
+      };
+    },
+    draftSaves,
+    maxConcurrentDraftSaves: () => maxConcurrentDraftSaves,
+    waitForDraftSave(count: number) {
+      if (draftSaves.length >= count) return Promise.resolve();
+      const waiter = Promise.withResolvers<void>();
+      draftSaveWaiters.push({ count, resolve: waiter.resolve });
+      return waiter.promise;
+    },
+    deferNextDraftSave() {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      deferredDraftSave = { started, gate };
+      return {
+        started: started.promise,
+        resolve: () => gate.resolve(),
+        reject: (error: Error) => gate.reject(error),
+      };
+    },
+    setPendingItems(items: PendingInputItem[]) {
+      pendingItems = [...items];
+    },
+    setQueueItems(items: { id: string; label: string }[]) {
+      queueItems = [...items];
+    },
     draft: () => view.draft,
     contextLabels: () => view.input.items.map((item) => item.label),
   };
@@ -166,9 +388,14 @@ export async function mountConversationAppFixture(): Promise<void> {
       state.notice = error instanceof Error ? error.message : String(error);
     },
     onCancel: () => {},
-    onQueue: () => {},
-    onReopenInput: () => {},
-    onSearchHistory: () => {},
+    onQueue: () => {
+      calls.push({ method: "legacyQuickPickQueue" });
+    },
+    onReopenInput: () => {
+      calls.push({ method: "legacyQuickPickReopenInput" });
+    },
+    onSearchHistory: () => requestFind("open"),
+    onFindCommand: (kind: "open" | "next" | "previous" | "close") => requestFind(kind),
     onExportHistory: () => {},
     onFileChanges: () => {},
     onCheckpoints: () => {},
@@ -629,9 +856,307 @@ async function checkConversationApp(): Promise<string[]> {
     assertEquals(fixture.calls.filter((call) => call.method === "selectContext").length, 1);
     assertEquals(fixture.draft(), "keep draft");
     assertEquals(fixture.contextLabels().join(","), "existing,notes.txt,new-skill");
+
+    // Prompt with arguments opens an in-webview popover rather than VS Code's top InputBox.
+    addContext.click();
+    await frame();
+    await frame();
+    fixture.resolveContexts({
+      status: "ready",
+      operationId: "prompt-op",
+      choices: [{ token: "prompt-with-args", kind: "prompt", label: "summarize" }],
+    });
+    await frame();
+    await frame();
+    requireElement<HTMLButtonElement>(doc, '.mui-option-picker [role="option"]').click();
+    await frame();
+    await frame();
+    const promptPopover = requireElement<HTMLElement>(doc, "#prompt-args-popover");
+    const argInput = requireElement<HTMLInputElement>(promptPopover, "input");
+    argInput.value = "architecture";
+    argInput.dispatchEvent(new Event("input", { bubbles: true }));
+    requireElement<HTMLFormElement>(promptPopover, "form").requestSubmit();
+    await frame();
+    await frame();
+    assert(!doc.querySelector("#prompt-args-popover"), "Prompt arguments popover did not close");
+    assertEquals(
+      fixture.calls.find((call) => call.method === "submitPromptContext")?.args?.join(","),
+      "summarize,architecture",
+    );
+
+    // Queue button opens an anchored in-webview popover instead of VS Code QuickPick.
+    const queueButton = requireElement<HTMLButtonElement>(doc, "#queue");
+    queueButton.click();
+    await frame();
+    await frame();
+    const queuePopover = requireElement<HTMLElement>(doc, "#queue-popover");
+    assert(
+      queuePopover.textContent?.includes("Queued follow-up"),
+      "Queue popover did not display waiting items",
+    );
+    requireElement<HTMLButtonElement>(queuePopover, ".conversation-popover-row button").click();
+    await frame();
+    await frame();
+    assert(
+      requireElement<HTMLElement>(doc, "#queue-popover").textContent?.includes("No queued items"),
+      "Queue popover did not refresh after removing an item",
+    );
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    assert(!doc.querySelector("#queue-popover"), "Escape did not dismiss the queue popover");
+
+    // Pending input button opens an anchored in-webview popover instead of VS Code QuickPick.
+    const pendingButton = requireElement<HTMLButtonElement>(doc, "#reopen-input");
+    pendingButton.click();
+    await frame();
+    await frame();
+    const pendingPopover = requireElement<HTMLElement>(doc, "#pending-input-popover");
+    assert(
+      pendingPopover.textContent?.includes("Allow tool run"),
+      "Pending input popover did not display active approval request",
+    );
+    requireElement<HTMLButtonElement>(pendingPopover, 'button[type="submit"]').click();
+    await frame();
+    await frame();
+    assert(
+      !doc.querySelector("#pending-input-popover"),
+      "Pending input popover did not close after answering the last request",
+    );
+    assertEquals(
+      fixture.calls.find((call) => call.method === "answerPendingInput")?.args?.join(","),
+      "req-1,accept",
+    );
+    assert(
+      !fixture.calls.some((call) => call.method.startsWith("legacyQuickPick")),
+      "Composer buttons fell back to VS Code top QuickPick",
+    );
+
+    // Stale queue action cannot close or overwrite a reopened queue popover.
+    fixture.setQueueItems([{ id: "q-stale", label: "Stale item" }]);
+    const staleQueueGate = fixture.deferNextQueueAction(true);
+    queueButton.click();
+    await frame();
+    await frame();
+    requireElement<HTMLButtonElement>(
+      doc,
+      "#queue-popover .conversation-popover-row button",
+    ).click();
+    await frame();
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    assert(staleQueueGate.aborted(), "Closing queue popover did not abort its in-flight action");
+    fixture.setQueueItems([{ id: "q-fresh", label: "Fresh item" }]);
+    queueButton.click();
+    await frame();
+    await frame();
+    staleQueueGate.resolve();
+    await frame();
+    await frame();
+    const reopenedQueue = requireElement<HTMLElement>(doc, "#queue-popover");
+    assert(
+      reopenedQueue.textContent?.includes("Fresh item"),
+      "Stale queue action closed or overwrote the reopened queue popover",
+    );
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+
+    // Pending input popover preserves shared initialValue and ignores stale submit from prior open.
+    fixture.setPendingItems([{
+      requestId: "req-form",
+      kind: "elicitation",
+      title: "Multi-field form",
+      prompt: "Multi-field form",
+      fields: [
+        {
+          name: "first",
+          title: "First",
+          type: "string",
+          required: true,
+          initialValue: "from-quick-input",
+        },
+        {
+          name: "input",
+          title: "Input",
+          type: "string",
+          required: true,
+        },
+      ],
+    }]);
+    pendingButton.click();
+    await frame();
+    await frame();
+    const formInputs = [...doc.querySelectorAll<HTMLInputElement>("#pending-input-popover input")];
+    assertEquals(
+      formInputs[0]?.value,
+      "from-quick-input",
+      "Pending input popover did not preserve pre-filled field from paused QuickInput",
+    );
+    // Rapid edits coalesce into a single delta-only elicitation draft (preserving fields named "input").
+    const baseDraftCount = fixture.draftSaves.length;
+    const firstSaveWait = fixture.waitForDraftSave(baseDraftCount + 1);
+    for (const nextValue of ["a", "ab", "abc"]) {
+      formInputs[1].value = nextValue;
+      formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await firstSaveWait;
+    assertEquals(
+      fixture.draftSaves.length,
+      baseDraftCount + 1,
+      "Rapid keystrokes were not coalesced into a single draft save",
+    );
+    assertEquals(
+      JSON.stringify(fixture.draftSaves.at(-1)),
+      JSON.stringify({
+        requestId: "req-form",
+        draft: { kind: "elicitation", fields: { input: "abc" } },
+      }),
+      "Draft save did not send a delta-only elicitation update for the field named input",
+    );
+
+    // Concurrent edits while one save is in flight wait for single-flight completion and coalesce.
+    const inflightDraft = fixture.deferNextDraftSave();
+    const secondSaveWait = fixture.waitForDraftSave(baseDraftCount + 2);
+    formInputs[1].value = "step-1";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    await inflightDraft.started;
+    await secondSaveWait;
+    formInputs[1].value = "step-2";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    formInputs[1].value = "step-3";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    await frame();
+    assertEquals(
+      fixture.maxConcurrentDraftSaves(),
+      1,
+      "Draft saving exceeded single-flight concurrency",
+    );
+    assertEquals(
+      fixture.draftSaves.length,
+      baseDraftCount + 2,
+      "Second draft RPC started before the first in-flight save finished",
+    );
+    const thirdSaveWait = fixture.waitForDraftSave(baseDraftCount + 3);
+    inflightDraft.resolve();
+    await thirdSaveWait;
+    assertEquals(
+      JSON.stringify(fixture.draftSaves.at(-1)),
+      JSON.stringify({
+        requestId: "req-form",
+        draft: { kind: "elicitation", fields: { input: "step-3" } },
+      }),
+      "Edits during an in-flight save were not coalesced into the follow-up delta",
+    );
+
+    // Draft save failures are surfaced visibly and preserve the unsaved delta for retry.
+    const failedDraft = fixture.deferNextDraftSave();
+    const failedSaveWait = fixture.waitForDraftSave(baseDraftCount + 4);
+    formInputs[1].value = "unsaved-value";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    await failedDraft.started;
+    await failedSaveWait;
+    failedDraft.reject(new Error("Too many pending view requests"));
+    await frame();
+    await frame();
+    const draftAlert = requireElement<HTMLElement>(doc, '[data-draft-save-error="true"]');
+    assert(
+      draftAlert.textContent?.includes("Too many pending view requests"),
+      `Draft save failure was not surfaced in the popover: ${draftAlert.textContent}`,
+    );
+    const retrySaveWait = fixture.waitForDraftSave(baseDraftCount + 5);
+    requireElement<HTMLButtonElement>(draftAlert, "button").click();
+    await retrySaveWait;
+    await frame();
+    await frame();
+    assertEquals(
+      JSON.stringify(fixture.draftSaves.at(-1)),
+      JSON.stringify({
+        requestId: "req-form",
+        draft: { kind: "elicitation", fields: { input: "unsaved-value" } },
+      }),
+      "Retrying a failed draft save did not resend the preserved delta",
+    );
+    assertEquals(
+      doc.querySelector('[data-draft-save-error="true"]'),
+      null,
+      "Draft save error alert did not clear after retry succeeded",
+    );
+
+    const rejectedAnswer = fixture.deferNextPendingAnswer();
+    const failedCloseSave = fixture.deferNextDraftSave();
+    formInputs[1].value = "edited-before-submit";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    requireElement<HTMLButtonElement>(doc, '#pending-input-popover button[type="submit"]').click();
+    rejectedAnswer.reject(new Error("Answer rejected"));
+    await frame();
+    assert(doc.querySelector('#pending-input-popover [role="alert"]')?.textContent);
+    assert(!formInputs[1].disabled, "The failed answer did not remain editable");
+    pendingButton.click();
+    assertEquals(fixture.draftSaves.length, baseDraftCount + 6, "Rejected answer lost its draft");
+    pendingButton.click();
+    failedCloseSave.reject(new Error("Draft unavailable"));
+    await frame();
+    const reopenedFields = doc.querySelectorAll<HTMLInputElement>("#pending-input-popover input");
+    assertEquals(reopenedFields[0]?.value, "from-quick-input");
+    assertEquals(reopenedFields[1]?.value, "edited-before-submit");
+    const retryAfterReopen = fixture.waitForDraftSave(baseDraftCount + 7);
+    requireElement<HTMLButtonElement>(doc, '[data-draft-save-error="true"] button').click();
+    await retryAfterReopen;
+    await frame();
+    assertEquals(doc.querySelector('[data-draft-save-error="true"]'), null);
+    assertEquals(reopenedFields[1]?.value, "edited-before-submit");
+
+    const stalePendingGate = fixture.deferNextPendingAnswer();
+    requireElement<HTMLButtonElement>(doc, '#pending-input-popover button[type="submit"]').click();
+    const submitted = stalePendingGate.answer()?.value;
+    assertEquals(typeof submitted === "object" && submitted.input, "edited-before-submit");
+    await frame();
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    assert(
+      stalePendingGate.aborted(),
+      "Closing pending input popover did not abort its in-flight answer",
+    );
+    pendingButton.click();
+    await frame();
+    await frame();
+    stalePendingGate.resolve();
+    await frame();
+    await frame();
+    assert(
+      doc.querySelector("#pending-input-popover"),
+      "Stale pending input answer closed the reopened popover",
+    );
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+
+    // Top search-history button and Cmd+F (even from composer focus) open the unified find widget.
+    editor.focus();
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
+    );
+    await frame();
+    await frame();
+    const findInput = requireElement<HTMLInputElement>(doc, ".mui-find-input");
+    assertEquals(doc.activeElement, findInput, "Cmd+F from composer did not focus find input");
+    findInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await frame();
+    await frame();
+    assert(!doc.querySelector(".mui-find"), "Escape did not close the unified find widget");
+    requireElement<HTMLButtonElement>(doc, "#search-history").click();
+    await frame();
+    await frame();
+    assert(
+      doc.querySelector(".mui-find-input"),
+      "Top search-history button did not open the unified find widget",
+    );
     return [
       "composer buttons open one anchored picker, filter models and keep drafts and attachments across changes",
       "late picker discovery and duplicate context clicks cannot change another panel or attach twice",
+      "queue, pending input, and prompt arguments stay inside anchored in-webview popovers without VS Code QuickPick",
+      "rejected answers retain pending edits across reopening, failed draft saves and retry",
+      "top search-history button and Cmd+F from composer open the same unified find widget",
     ];
   } finally {
     owner.abort();

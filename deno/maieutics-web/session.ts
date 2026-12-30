@@ -74,10 +74,15 @@ export class BrowserSession {
       },
       localize,
       localizeShared,
+      () => {
+        this.state.blockCommitSequence++;
+        this.changed();
+      },
     );
     this.state = {
       info,
       host: this.presentation.host,
+      blockCommitSequence: 0,
       connection: "connecting",
       run: { state: "idle", tools: [] },
       requests: [],

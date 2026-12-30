@@ -3,10 +3,19 @@ import * as vscode from "vscode";
 import messages from "./locales/en.json" with { type: "json" };
 import { executeIdeMethod } from "./ideExecution.ts";
 import { extractIdeRequest } from "./ide.ts";
-import { presentFrontendInput } from "./inputPresentation.ts";
+import { type PendingInputProgress, presentFrontendInput } from "./inputPresentation.ts";
 import { type EventFrame, FrontendError } from "./protocol.ts";
 import { waitForStartup } from "./startupWait.ts";
 import { QuickInputCoordinator } from "./quickInput.ts";
+import {
+  approvalAnswer,
+  approvalTitle,
+  formatProcessApprovalContext,
+  isApprovalRequest,
+  planApproval,
+} from "./approval.ts";
+import { applyPendingInputDraft, coerceField, planElicitation } from "./elicitation.ts";
+import type { PendingInputAnswer, PendingInputDraft, PendingInputItem } from "./actorProtocol.ts";
 import {
   isCommandInput,
   pluginCommandInput,
@@ -34,7 +43,13 @@ export class ConversationInteractions {
   private readonly pending = new Set<Promise<void>>();
   private readonly requestControllers = new Map<
     string,
-    { controller: AbortController; scoped: boolean }
+    {
+      controller: AbortController;
+      scoped: boolean;
+      frame: EventFrame;
+      progress: PendingInputProgress;
+      task?: Promise<void>;
+    }
   >();
   private inputLifetime = new AbortController();
   private inputs = 0;
@@ -262,6 +277,190 @@ export class ConversationInteractions {
     }
   }
 
+  pendingRequests(): PendingInputItem[] {
+    const items: PendingInputItem[] = [];
+    for (const [requestId, { frame, progress }] of this.requestControllers) {
+      if (isApprovalRequest(frame.kind)) {
+        const plan = planApproval(
+          frame.prompt ?? "Allow this tool to run?",
+          frame.tool,
+          frame.reason,
+          frame.schema,
+          frame.allowAlways === false,
+        );
+        if (plan.process) {
+          const command = formatProcessApprovalContext(plan.argumentContext);
+          const unusable = !plan.usable || command === undefined;
+          items.push({
+            requestId,
+            kind: "process-approval",
+            title: unusable
+              ? vscode.l10n.t(messages.processApprovalDetailsUnavailable)
+              : vscode.l10n.t(messages.processApprovalPrompt),
+            prompt: plan.prompt,
+            detail: unusable ? undefined : [plan.reason, command].filter(Boolean).join("\n"),
+            allowAlways: !plan.singleUse,
+            unusable,
+          });
+        } else {
+          items.push({
+            requestId,
+            kind: "approval",
+            title: plan.usable ? approvalTitle(plan) : vscode.l10n.t(messages.approvalUnavailable),
+            prompt: plan.prompt,
+            detail: [plan.reason, plan.argumentContext].filter(Boolean).join("\n") || undefined,
+            allowAlways: !plan.singleUse,
+            unusable: !plan.usable,
+          });
+        }
+        continue;
+      }
+      const generic = frame.kind === "request";
+      const plan = planElicitation(
+        frame.prompt ?? "Input requested",
+        frame.schema,
+        frame.serverId,
+        generic,
+      );
+      if (!plan) {
+        if (generic) {
+          items.push({
+            requestId,
+            kind: "elicitation",
+            title: frame.prompt ?? "Input requested",
+            prompt: vscode.l10n.t(messages.requestSchemaUnavailable),
+            unusable: true,
+          });
+        } else {
+          items.push({
+            requestId,
+            kind: "text",
+            title: frame.prompt ?? "REPL input",
+            prompt: frame.prompt ?? "REPL input",
+            password: frame.password === true,
+            ...(progress.text !== undefined ? { initialValue: progress.text } : {}),
+          });
+        }
+        continue;
+      }
+      items.push({
+        requestId,
+        kind: "elicitation",
+        title: `${plan.prompt}${plan.serverId === undefined ? "" : ` (${plan.serverId})`}`,
+        prompt: plan.prompt,
+        fields: plan.fields.map((field) => ({
+          ...field,
+          ...(Object.hasOwn(progress.fields, field.name)
+            ? { initialValue: progress.fields[field.name] }
+            : {}),
+        })),
+      });
+    }
+    return items;
+  }
+
+  updateRequestDraft(
+    requestId: string,
+    draft: PendingInputDraft,
+  ): void {
+    const entry = this.requestControllers.get(requestId);
+    if (!entry || isApprovalRequest(entry.frame.kind)) return;
+    applyPendingInputDraft(entry.frame, entry.progress, draft);
+  }
+
+  async answerRequest(
+    client: FrontendClient,
+    requestId: string,
+    answer: PendingInputAnswer,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const entry = this.requestControllers.get(requestId);
+    if (!entry) return;
+    const { frame, scoped, controller } = entry;
+    const sessionId = scoped ? this.sessionId : undefined;
+    const retire = async () => {
+      if (this.requestControllers.get(requestId)?.controller === controller) {
+        this.requestControllers.delete(requestId);
+      }
+      controller.abort();
+      await entry.task;
+    };
+    if (isApprovalRequest(frame.kind)) {
+      const plan = planApproval(
+        frame.prompt ?? "Allow this tool to run?",
+        frame.tool,
+        frame.reason,
+        frame.schema,
+        frame.allowAlways === false,
+      );
+      const command = plan.process ? formatProcessApprovalContext(plan.argumentContext) : undefined;
+      const usable = plan.usable && (!plan.process || command !== undefined);
+      const decision = usable
+        ? approvalAnswer(
+          answer.action === "always" && plan.singleUse ? "accept" : answer.action,
+        ).action
+        : "decline";
+      await client.submitInput(requestId, "", {
+        action: decision,
+        alwaysSendAction: true,
+        signal,
+        sessionId,
+      });
+      await retire();
+      return;
+    }
+    const generic = frame.kind === "request";
+    const plan = planElicitation(
+      frame.prompt ?? "Input requested",
+      frame.schema,
+      frame.serverId,
+      generic,
+    );
+    if (!plan) {
+      if (generic) {
+        await client.submitInput(requestId, "", { action: "decline", signal, sessionId });
+      } else {
+        const value = typeof answer.value === "string" ? answer.value : "";
+        await client.submitInput(requestId, value, { signal, sessionId });
+      }
+      await retire();
+      return;
+    }
+    if (answer.action !== "accept") {
+      await client.submitInput(requestId, "", {
+        action: answer.action ?? "cancel",
+        signal,
+        sessionId,
+      });
+      await retire();
+      return;
+    }
+    const rawValues = answer.value && typeof answer.value === "object" &&
+        !Array.isArray(answer.value)
+      ? answer.value as Record<string, unknown>
+      : {};
+    const coerced: Record<string, unknown> = Object.create(null);
+    for (const field of plan.fields) {
+      const raw = rawValues[field.name];
+      const result = coerceField(
+        field,
+        typeof raw === "boolean"
+          ? String(raw)
+          : typeof raw === "string"
+          ? raw
+          : typeof raw === "number"
+          ? String(raw)
+          : undefined,
+      );
+      if (!result.ok) {
+        throw new FrontendError("invalid_request", 400, result.error);
+      }
+      if (result.value !== undefined) coerced[field.name] = result.value;
+    }
+    await client.submitInput(requestId, coerced, { action: "accept", signal, sessionId });
+    await retire();
+  }
+
   private presentRequest(
     frame: EventFrame,
     client: FrontendClient,
@@ -279,7 +478,14 @@ export class ConversationInteractions {
       throw new FrontendError("input_capacity", 503, "Too many pending native requests.");
     }
     const controller = new AbortController();
-    const entry = { controller, scoped };
+    const progress: PendingInputProgress = { fields: Object.create(null) };
+    const entry: {
+      controller: AbortController;
+      scoped: boolean;
+      frame: EventFrame;
+      progress: PendingInputProgress;
+      task?: Promise<void>;
+    } = { controller, scoped, frame, progress };
     this.requestControllers.set(id, entry);
     this.inputs++;
     const signal = scoped
@@ -292,6 +498,7 @@ export class ConversationInteractions {
       scoped ? this.sessionId : undefined,
       this.quickInputs,
       this.sessionId,
+      progress,
     )
       .catch((error) => {
         if (!signal.aborted && !(error instanceof FrontendError && error.status === 404)) {
@@ -305,6 +512,7 @@ export class ConversationInteractions {
         this.inputs--;
         this.releaseWhenIdle();
       });
+    entry.task = task;
     this.pending.add(task);
   }
 

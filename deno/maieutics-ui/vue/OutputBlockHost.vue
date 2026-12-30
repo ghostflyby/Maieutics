@@ -94,16 +94,17 @@ const load = async () => {
       request = new AbortController();
       const signal = AbortSignal.any([request.signal, props.view.signal]);
       const current = entry.value;
-      // Keep the rendered extent while an open message loads its next revision.
-      if (!surface && (current?.kind !== "message" || current.state !== "open")) {
-        content.value = undefined;
-      }
       failure.value = "";
       if (
         !current || current.kind === "unavailable" ||
         (!props.host.mountBlock && isActivity(current) && !expanded.value)
       ) {
+        content.value = undefined;
         return;
+      }
+      // Retain the previous rendered body across revision updates to prevent height collapse.
+      if (content.value && content.value.entryId !== current.id) {
+        content.value = undefined;
       }
       try {
         const value = await props.runtime.readContent(current.id, current.contentRevision, signal);

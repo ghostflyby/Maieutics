@@ -14,8 +14,8 @@ import {
   isApprovalRequest,
   planApproval,
 } from "./approval.ts";
-import { coerceField, planElicitation } from "./elicitation.ts";
-import type { PendingInputAnswer, PendingInputItem } from "./actorProtocol.ts";
+import { applyPendingInputDraft, coerceField, planElicitation } from "./elicitation.ts";
+import type { PendingInputAnswer, PendingInputDraft, PendingInputItem } from "./actorProtocol.ts";
 import {
   isCommandInput,
   pluginCommandInput,
@@ -360,17 +360,11 @@ export class ConversationInteractions {
 
   updateRequestDraft(
     requestId: string,
-    values: Readonly<Record<string, string | boolean>>,
+    draft: PendingInputDraft,
   ): void {
     const entry = this.requestControllers.get(requestId);
-    if (!entry) return;
-    if (typeof values.input === "string") {
-      entry.progress.text = values.input;
-    }
-    for (const [name, value] of Object.entries(values)) {
-      if (name === "input") continue;
-      entry.progress.fields[name] = typeof value === "boolean" ? String(value) : value;
-    }
+    if (!entry || isApprovalRequest(entry.frame.kind)) return;
+    applyPendingInputDraft(entry.frame, entry.progress, draft);
   }
 
   async answerRequest(

@@ -218,6 +218,7 @@ export class ProtectedComponents {
     const containerStyles = captureStyle(container, [
       "contain",
       "isolation",
+      "overflow-x",
     ]);
     const boundaryStyles = captureStyle(boundary, [
       "position",
@@ -226,6 +227,7 @@ export class ProtectedComponents {
       "transform",
       "z-index",
       "max-width",
+      "overflow-x",
       "contain",
     ]);
     let worker: ComponentChannel | undefined,
@@ -257,9 +259,10 @@ export class ProtectedComponents {
       nodes.clear();
       listeners.clear();
     };
-    // Keep layout/stacking containment without capping inline height or adding nested scrollbars.
+    // Keep layout/stacking containment and horizontal scrolling without capping inline height.
     container.style.setProperty("contain", "layout style paint", "important");
     container.style.setProperty("isolation", "isolate", "important");
+    container.style.setProperty("overflow-x", "auto", "important");
     for (
       const [key, value] of Object.entries({
         position: "relative",
@@ -268,6 +271,7 @@ export class ProtectedComponents {
         transform: "none",
         "z-index": "0",
         "max-width": "100%",
+        "overflow-x": "auto",
         contain: "layout style paint",
       })
     ) {

@@ -260,9 +260,9 @@ export async function testPendingFormProgressSharedAcrossPauseAndResume(): Promi
           type: "object",
           properties: {
             first: { type: "string", title: "First" },
-            second: { type: "string", title: "Second" },
+            input: { type: "string", title: "Input" },
           },
-          required: ["first", "second"],
+          required: ["first", "input"],
         },
       };
       await waitForStartup(new Promise<void>(() => {}), streamSignal);
@@ -297,12 +297,12 @@ export async function testPendingFormProgressSharedAcrossPauseAndResume(): Promi
       (value): value is true => value === true,
     );
     await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-    await waitForQuickPick(probe, "Shared progress form — Second");
+    await waitForQuickPick(probe, "Shared progress form — Input");
     await probe.inspect(
       `(() => {
         if (location.protocol !== "vscode-file:") return null;
         const input = document.querySelector(".quick-input-widget input");
-        if (!input) throw new Error("Missing Second field input");
+        if (!input) throw new Error("Missing Input field input");
         input.value = "partial-beta";
         input.dispatchEvent(new Event("input", { bubbles: true }));
         return true;
@@ -315,15 +315,29 @@ export async function testPendingFormProgressSharedAcrossPauseAndResume(): Promi
       throw new Error(`Expected one pending request after pause, got ${pending.length}`);
     }
     const firstField = pending[0].fields?.find((field) => field.name === "first");
-    const secondField = pending[0].fields?.find((field) => field.name === "second");
+    const inputField = pending[0].fields?.find((field) => field.name === "input");
     if (firstField?.initialValue !== "alpha-value") {
       throw new Error(
         `Paused QuickInput lost first field value: ${JSON.stringify(firstField)}`,
       );
     }
-    if (secondField?.initialValue !== "partial-beta") {
+    if (inputField?.initialValue !== "partial-beta") {
       throw new Error(
-        `Paused QuickInput lost second field draft: ${JSON.stringify(secondField)}`,
+        `Paused QuickInput lost input field draft: ${JSON.stringify(inputField)}`,
+      );
+    }
+    interactions.updateRequestDraft("multi-field-progress", {
+      kind: "elicitation",
+      fields: { input: "edited-in-popover" },
+    });
+    const updatedInputField = interactions.pendingRequests()[0]?.fields?.find((field) =>
+      field.name === "input"
+    );
+    if (updatedInputField?.initialValue !== "edited-in-popover") {
+      throw new Error(
+        `Updating structured field named input did not persist draft: ${
+          JSON.stringify(updatedInputField)
+        }`,
       );
     }
     await interactions.answerRequest(
@@ -331,7 +345,7 @@ export async function testPendingFormProgressSharedAcrossPauseAndResume(): Promi
       "multi-field-progress",
       {
         action: "accept",
-        value: { first: firstField.initialValue, second: "final-beta" },
+        value: { first: firstField.initialValue, input: "final-beta" },
       },
       signal,
     );
@@ -339,7 +353,7 @@ export async function testPendingFormProgressSharedAcrossPauseAndResume(): Promi
       submitted.length !== 1 ||
       submitted[0].action !== "accept" ||
       JSON.stringify(submitted[0].value) !==
-        JSON.stringify({ first: "alpha-value", second: "final-beta" })
+        JSON.stringify({ first: "alpha-value", input: "final-beta" })
     ) {
       throw new Error(`Unexpected submitted answer: ${JSON.stringify(submitted)}`);
     }

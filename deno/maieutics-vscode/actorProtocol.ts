@@ -118,6 +118,13 @@ export interface PendingInputAnswer {
   readonly explicit?: boolean;
 }
 
+export type PendingInputDraft =
+  | { readonly kind: "text"; readonly value: string }
+  | {
+    readonly kind: "elicitation";
+    readonly fields: Readonly<Record<string, string | boolean>>;
+  };
+
 export interface QueueRecovery {
   input?: StructuredInput;
   draft?: DraftSnapshot;
@@ -265,7 +272,8 @@ export type SessionSurface = {
   pendingInputs(signal?: AbortSignal): Rpc<readonly PendingInputItem[]>;
   savePendingInputDraft(
     requestId: string,
-    values: Readonly<Record<string, string | boolean>>,
+    draft: PendingInputDraft,
+    signal?: AbortSignal,
   ): Rpc<void>;
   answerPendingInput(
     requestId: string,

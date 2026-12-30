@@ -8,6 +8,7 @@ import type {
 import type {
   ComposerPickerChoices,
   PendingInputAnswer,
+  PendingInputDraft,
   PendingInputItem,
   QueuePopoverAction,
   QueuePopoverState,
@@ -65,8 +66,9 @@ export interface ConversationPickerActions {
   pendingInputs?(signal: AbortSignal): Promise<readonly PendingInputItem[]>;
   savePendingInputDraft?(
     requestId: string,
-    values: Readonly<Record<string, string | boolean>>,
-  ): void;
+    draft: PendingInputDraft,
+    signal: AbortSignal,
+  ): Promise<void>;
   answerPendingInput?(
     requestId: string,
     answer: PendingInputAnswer,

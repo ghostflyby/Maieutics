@@ -24,6 +24,7 @@ import {
   type ContextChoice,
   type ConversationViewCommand,
   type PendingInputAnswer,
+  type PendingInputDraft,
   type QueuePopoverAction,
   type QueuePopoverState,
   readActorEnvelope,
@@ -742,8 +743,8 @@ export class ConversationPanel {
       confirmAdmissionUnknown: () => this.run("confirmAdmissionUnknown", {}),
       reopenInput: () => this.run("reopenInput", {}),
       pendingInputs: (signal) => this.run("pendingInputs", {}, signal),
-      savePendingInputDraft: (requestId, values) =>
-        this.run("savePendingInputDraft", { requestId, values }),
+      savePendingInputDraft: (requestId, draft, signal) =>
+        this.run("savePendingInputDraft", { requestId, draft }, signal),
       answerPendingInput: (requestId, answer, signal) =>
         this.run("answerPendingInput", { requestId, answer }, signal),
       pickAttachment: (items, signal) => this.run("pickAttachment", { items }, signal),
@@ -1058,7 +1059,7 @@ export class ConversationPanel {
     if (request.method === "savePendingInputDraft") {
       this.native?.updateRequestDraft(
         text(params.requestId, 128),
-        readPendingInputDraft(params.values),
+        readPendingInputDraft(params.draft),
       );
       return null;
     }
@@ -2710,20 +2711,34 @@ function readPendingInputAnswer(value: unknown): PendingInputAnswer {
   };
 }
 
-function readPendingInputDraft(value: unknown): Record<string, string | boolean> {
+function readPendingInputDraft(value: unknown): PendingInputDraft {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("invalid_pending_input_draft");
   }
-  const entries = Object.entries(value as Record<string, unknown>);
-  if (entries.length > 64) throw new Error("invalid_pending_input_draft");
-  const result: Record<string, string | boolean> = Object.create(null);
-  for (const [key, item] of entries) {
-    if (key.length === 0 || key.length > 128) throw new Error("invalid_pending_input_draft");
-    if (typeof item === "string" && item.length <= 64_000 || typeof item === "boolean") {
-      result[key] = item;
-    } else if (item !== undefined) {
+  const record = value as Record<string, unknown>;
+  if (record.kind === "text") {
+    if (typeof record.value !== "string" || record.value.length > 64_000) {
       throw new Error("invalid_pending_input_draft");
     }
+    return { kind: "text", value: record.value };
   }
-  return result;
+  if (record.kind === "elicitation") {
+    const rawFields = record.fields;
+    if (!rawFields || typeof rawFields !== "object" || Array.isArray(rawFields)) {
+      throw new Error("invalid_pending_input_draft");
+    }
+    const entries = Object.entries(rawFields as Record<string, unknown>);
+    if (entries.length > 64) throw new Error("invalid_pending_input_draft");
+    const fields: Record<string, string | boolean> = Object.create(null);
+    for (const [key, item] of entries) {
+      if (key.length === 0 || key.length > 128) throw new Error("invalid_pending_input_draft");
+      if (typeof item === "string" && item.length <= 64_000 || typeof item === "boolean") {
+        fields[key] = item;
+      } else if (item !== undefined) {
+        throw new Error("invalid_pending_input_draft");
+      }
+    }
+    return { kind: "elicitation", fields };
+  }
+  throw new Error("invalid_pending_input_draft");
 }

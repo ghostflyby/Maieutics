@@ -20,10 +20,12 @@ import messages from "../../maieutics-ui/locales/en.json" with { type: "json" };
 import hostMessages from "../locales/en.json" with { type: "json" };
 import type {
   PendingInputAnswer,
+  PendingInputDraft,
   PendingInputItem,
   QueuePopoverAction,
   QueuePopoverState,
 } from "../actorProtocol.ts";
+import type { ConversationViewState } from "../../maieutics-ui/mod.ts";
 import { contextUsageIndicator, usageDetails } from "../../maieutics-frontend/usageDetails.ts";
 import type {
   ConversationAppState,
@@ -266,8 +268,10 @@ interface PendingInputPopover {
   loading: boolean;
   busyId?: string;
   items: readonly PendingInputItem[];
-  values: Record<string, Record<string, string | boolean>>;
+  textValues: Record<string, string>;
+  fieldValues: Record<string, Record<string, string | boolean>>;
   error?: string;
+  draftError?: string;
 }
 
 interface PromptArgsPopover {
@@ -372,7 +376,165 @@ const closeQueuePopover = (restoreFocus = false) => {
   }
 };
 
-const closePendingInputPopover = (restoreFocus = false) => {
+const PENDING_DRAFT_COALESCE_MS = 120;
+const pendingDraftQueue = new Map<string, PendingInputDraft>();
+let draftFlushTimer: ReturnType<typeof setTimeout> | undefined;
+let draftFlushPromise: Promise<void> | undefined;
+let draftFlushView: ConversationViewState | undefined;
+let draftFlushToken = 0;
+
+const mergePendingDraft = (
+  existing: PendingInputDraft | undefined,
+  incoming: PendingInputDraft,
+): PendingInputDraft => {
+  if (existing?.kind === "elicitation" && incoming.kind === "elicitation") {
+    return { kind: "elicitation", fields: { ...existing.fields, ...incoming.fields } };
+  }
+  return incoming;
+};
+
+const restoreFailedDraft = (requestId: string, failed: PendingInputDraft) => {
+  const newer = pendingDraftQueue.get(requestId);
+  if (!newer) {
+    pendingDraftQueue.set(requestId, failed);
+    return;
+  }
+  if (failed.kind === "elicitation" && newer.kind === "elicitation") {
+    pendingDraftQueue.set(requestId, {
+      kind: "elicitation",
+      fields: { ...failed.fields, ...newer.fields },
+    });
+  }
+};
+
+const clearPendingDraftSaves = () => {
+  if (draftFlushTimer !== undefined) {
+    clearTimeout(draftFlushTimer);
+    draftFlushTimer = undefined;
+  }
+  draftFlushToken++;
+  draftFlushPromise = undefined;
+  draftFlushView = undefined;
+  pendingDraftQueue.clear();
+};
+
+const reportDraftSaveError = (
+  view: ConversationViewState,
+  popoverId: number | undefined,
+  error: unknown,
+) => {
+  const errorMessage = typeof error === "object" && error !== null && "message" in error &&
+      typeof (error as { message?: unknown }).message === "string" &&
+      (error as { message: string }).message.length > 0
+    ? (error as { message: string }).message
+    : undefined;
+  const reason = errorMessage ?? localize(hostMessages.operationFailed);
+  const message = localize(hostMessages.pendingDraftSaveFailed, reason);
+  const current = pendingInputPopover.value;
+  if (
+    props.state.view === view && current &&
+    (popoverId === undefined || current.id === popoverId)
+  ) {
+    pendingInputPopover.value = {
+      ...current,
+      draftError: message,
+    };
+    void nextTick().then(positionActivePopovers);
+    return;
+  }
+  if (props.state.view === view && !view.signal.aborted) {
+    props.onError(new Error(message));
+  }
+};
+
+const flushPendingDrafts = (
+  view = props.state.view,
+  popoverId = pendingInputPopover.value?.id,
+): Promise<void> => {
+  if (draftFlushTimer !== undefined) {
+    clearTimeout(draftFlushTimer);
+    draftFlushTimer = undefined;
+  }
+  if (!view || view.signal.aborted || !props.picker.savePendingInputDraft) {
+    pendingDraftQueue.clear();
+    return Promise.resolve();
+  }
+  if (draftFlushPromise && draftFlushView === view) {
+    return draftFlushPromise;
+  }
+  if (pendingDraftQueue.size === 0) {
+    return Promise.resolve();
+  }
+  const saveDraft = props.picker.savePendingInputDraft;
+  const signal = AbortSignal.any([view.signal, lifetime.signal]);
+  const token = ++draftFlushToken;
+  draftFlushView = view;
+  const run = (async () => {
+    try {
+      while (pendingDraftQueue.size > 0) {
+        if (signal.aborted || props.state.view !== view) {
+          pendingDraftQueue.clear();
+          return;
+        }
+        const nextEntry = pendingDraftQueue.entries().next().value as
+          | [string, PendingInputDraft]
+          | undefined;
+        if (!nextEntry) return;
+        const [requestId, draft] = nextEntry;
+        pendingDraftQueue.delete(requestId);
+        try {
+          await saveDraft(requestId, draft, signal);
+        } catch (error) {
+          if (signal.aborted || props.state.view !== view) {
+            pendingDraftQueue.clear();
+            return;
+          }
+          restoreFailedDraft(requestId, draft);
+          reportDraftSaveError(view, popoverId, error);
+          return;
+        }
+      }
+      const current = pendingInputPopover.value;
+      if (
+        !signal.aborted && props.state.view === view && current?.draftError &&
+        (popoverId === undefined || current.id === popoverId)
+      ) {
+        pendingInputPopover.value = { ...current, draftError: undefined };
+      }
+    } finally {
+      if (draftFlushToken === token) {
+        draftFlushPromise = undefined;
+        draftFlushView = undefined;
+      }
+    }
+  })();
+  if (draftFlushToken === token) {
+    draftFlushPromise = run;
+  }
+  return run;
+};
+
+const enqueuePendingDraft = (requestId: string, delta: PendingInputDraft) => {
+  const view = props.state.view;
+  if (!props.picker.savePendingInputDraft || !view || view.signal.aborted) return;
+  pendingDraftQueue.set(requestId, mergePendingDraft(pendingDraftQueue.get(requestId), delta));
+  if (draftFlushPromise && draftFlushView === view) return;
+  if (draftFlushTimer !== undefined) clearTimeout(draftFlushTimer);
+  const popoverId = pendingInputPopover.value?.id;
+  draftFlushTimer = setTimeout(() => {
+    draftFlushTimer = undefined;
+    void flushPendingDrafts(view, popoverId);
+  }, PENDING_DRAFT_COALESCE_MS);
+};
+
+const retryPendingDraftSave = () => {
+  const current = pendingInputPopover.value;
+  if (!current) return;
+  pendingInputPopover.value = { ...current, draftError: undefined };
+  void flushPendingDrafts(props.state.view, current.id);
+};
+
+const closePendingInputPopover = (restoreFocus = false, flushDrafts = true) => {
   const current = pendingInputPopover.value;
   if (!current) return;
   pendingInputPopover.value = undefined;
@@ -380,6 +542,11 @@ const closePendingInputPopover = (restoreFocus = false) => {
   pendingInputLoad?.abort();
   pendingInputLoad = undefined;
   current.owner.abort();
+  if (flushDrafts) {
+    void flushPendingDrafts(props.state.view, undefined);
+  } else {
+    clearPendingDraftSaves();
+  }
   if (restoreFocus && current.anchor.isConnected) {
     void nextTick(() => current.anchor.focus({ preventScroll: true }));
   }
@@ -401,11 +568,11 @@ const closePromptArgsPopover = (selected = false, restoreEditor = false) => {
   }
 };
 
-const closeAllPopovers = (restoreFocus = false) => {
+const closeAllPopovers = (restoreFocus = false, flushDrafts = true) => {
   closePicker(restoreFocus);
   closeUsage(restoreFocus);
   closeQueuePopover(restoreFocus);
-  closePendingInputPopover(restoreFocus);
+  closePendingInputPopover(restoreFocus, flushDrafts);
   closePromptArgsPopover(false, restoreFocus);
 };
 
@@ -526,17 +693,23 @@ const runQueueAction = async (action: QueuePopoverAction) => {
   }
 };
 
-const initialPendingValues = (
+const initialPendingState = (
   items: readonly PendingInputItem[],
-  previous?: Record<string, Record<string, string | boolean>>,
-): Record<string, Record<string, string | boolean>> => {
-  const next: Record<string, Record<string, string | boolean>> = {};
+  previousText?: Record<string, string>,
+  previousFields?: Record<string, Record<string, string | boolean>>,
+): {
+  textValues: Record<string, string>;
+  fieldValues: Record<string, Record<string, string | boolean>>;
+} => {
+  const textValues: Record<string, string> = {};
+  const fieldValues: Record<string, Record<string, string | boolean>> = {};
   for (const item of items) {
-    const existing = previous?.[item.requestId];
-    const record: Record<string, string | boolean> = existing ? { ...existing } : {};
-    if (item.kind === "text" && record.input === undefined) {
-      record.input = item.initialValue ?? "";
+    if (item.kind === "text") {
+      textValues[item.requestId] = previousText?.[item.requestId] ?? item.initialValue ?? "";
+      continue;
     }
+    const existing = previousFields?.[item.requestId];
+    const record: Record<string, string | boolean> = existing ? { ...existing } : {};
     for (const field of item.fields ?? []) {
       if (record[field.name] !== undefined) continue;
       const seed = field.initialValue !== undefined ? field.initialValue : field.defaultValue;
@@ -546,9 +719,9 @@ const initialPendingValues = (
         record[field.name] = seed ?? "";
       }
     }
-    next[item.requestId] = record;
+    fieldValues[item.requestId] = record;
   }
-  return next;
+  return { textValues, fieldValues };
 };
 
 const loadPendingInputsPopover = async (
@@ -565,32 +738,46 @@ const loadPendingInputsPopover = async (
   pendingInputLoad = controller;
   const id = existing?.id ?? ++popoverSessionId;
   const owner = existing?.owner ?? new AbortController();
-  const previousValues = existing ? pendingInputPopover.value?.values : undefined;
+  const previousText = existing ? pendingInputPopover.value?.textValues : undefined;
+  const previousFields = existing ? pendingInputPopover.value?.fieldValues : undefined;
   const entry: PendingInputPopover = {
     id,
     owner,
     anchor,
     loading: true,
     items: [],
-    values: previousValues ?? {},
+    textValues: previousText ?? {},
+    fieldValues: previousFields ?? {},
   };
   pendingInputPopover.value = entry;
   await nextTick();
   positionActivePopovers();
   const signal = AbortSignal.any([controller.signal, owner.signal, view.signal, lifetime.signal]);
   try {
+    if (
+      (draftFlushPromise && draftFlushView === view) ||
+      pendingDraftQueue.size > 0
+    ) {
+      await flushPendingDrafts(view, id);
+      if (signal.aborted || pendingInputPopover.value?.id !== id || props.state.view !== view) {
+        return;
+      }
+    }
     const items = await props.picker.pendingInputs(signal);
     if (
       signal.aborted || pendingInputPopover.value?.id !== id ||
       props.state.view !== view
     ) return;
+    const initialized = initialPendingState(items, previousText, previousFields);
     pendingInputPopover.value = {
       id,
       owner,
       anchor,
       loading: false,
       items,
-      values: initialPendingValues(items, previousValues),
+      textValues: initialized.textValues,
+      fieldValues: initialized.fieldValues,
+      draftError: pendingInputPopover.value?.draftError,
     };
     await nextTick();
     positionActivePopovers();
@@ -604,7 +791,8 @@ const loadPendingInputsPopover = async (
       anchor,
       loading: false,
       items: [],
-      values: {},
+      textValues: {},
+      fieldValues: {},
       error: error instanceof Error && error.message
         ? error.message
         : localize(hostMessages.operationFailed),
@@ -629,22 +817,38 @@ const onPendingInputClick = (event: MouseEvent) => {
   void loadPendingInputsPopover(anchor);
 };
 
+const setPendingText = (requestId: string, value: string) => {
+  const current = pendingInputPopover.value;
+  if (!current) return;
+  pendingInputPopover.value = {
+    ...current,
+    error: undefined,
+    draftError: undefined,
+    textValues: {
+      ...current.textValues,
+      [requestId]: value,
+    },
+  };
+  enqueuePendingDraft(requestId, { kind: "text", value });
+};
+
 const setPendingField = (requestId: string, name: string, value: string | boolean) => {
   const current = pendingInputPopover.value;
   if (!current) return;
   const nextRequestValues = {
-    ...(current.values[requestId] ?? {}),
+    ...(current.fieldValues[requestId] ?? {}),
     [name]: value,
   };
   pendingInputPopover.value = {
     ...current,
     error: undefined,
-    values: {
-      ...current.values,
+    draftError: undefined,
+    fieldValues: {
+      ...current.fieldValues,
       [requestId]: nextRequestValues,
     },
   };
-  props.picker.savePendingInputDraft?.(requestId, nextRequestValues);
+  enqueuePendingDraft(requestId, { kind: "elicitation", fields: { [name]: value } });
 };
 
 const submitPendingInput = async (
@@ -659,17 +863,17 @@ const submitPendingInput = async (
   ) return;
   const { id, owner, anchor } = current;
   const signal = AbortSignal.any([owner.signal, view.signal, lifetime.signal]);
-  const stored = current.values[item.requestId] ?? {};
   let answer: PendingInputAnswer;
   if (item.kind === "approval" || item.kind === "process-approval") {
     answer = { action: action ?? "decline", explicit: true };
   } else if (item.kind === "text") {
     answer = action === "cancel"
       ? { action: "cancel", value: "" }
-      : { action: "accept", value: String(stored.input ?? "") };
+      : { action: "accept", value: current.textValues[item.requestId] ?? "" };
   } else if (action !== "accept") {
     answer = { action: action ?? "cancel" };
   } else {
+    const stored = current.fieldValues[item.requestId] ?? {};
     const payload: Record<string, string | boolean> = {};
     for (const field of item.fields ?? []) {
       const value = stored[field.name];
@@ -684,6 +888,11 @@ const submitPendingInput = async (
     }
     answer = { action: "accept", value: payload };
   }
+  pendingDraftQueue.delete(item.requestId);
+  if (pendingDraftQueue.size === 0 && draftFlushTimer !== undefined) {
+    clearTimeout(draftFlushTimer);
+    draftFlushTimer = undefined;
+  }
   pendingInputPopover.value = { ...current, busyId: item.requestId, error: undefined };
   try {
     await props.picker.answerPendingInput(item.requestId, answer, signal);
@@ -692,7 +901,7 @@ const submitPendingInput = async (
     }
     await loadPendingInputsPopover(anchor, { id, owner });
     if (pendingInputPopover.value?.id === id && pendingInputPopover.value.items.length === 0) {
-      closePendingInputPopover(true);
+      closePendingInputPopover(true, false);
     }
   } catch (error) {
     const latest = pendingInputPopover.value;
@@ -817,7 +1026,10 @@ watch(usage, async () => {
 });
 watch(
   () => [props.state.view, props.state.sessionId] as const,
-  () => closeAllPopovers(false),
+  () => {
+    clearPendingDraftSaves();
+    closeAllPopovers(false, false);
+  },
 );
 watch(
   () => props.state.pickerDismissSequence,
@@ -936,7 +1148,8 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onPointerDown, true);
   document.removeEventListener("keydown", onKeyDown, true);
   window.removeEventListener("resize", positionUsagePopover);
-  closeAllPopovers(false);
+  clearPendingDraftSaves();
+  closeAllPopovers(false, false);
   lifetime.abort();
 });
 </script>
@@ -1246,6 +1459,19 @@ onBeforeUnmount(() => {
       <p v-if="pendingInputPopover.error" class="mui-error" role="alert">
         {{ pendingInputPopover.error }}
       </p>
+      <div
+        v-if="pendingInputPopover.draftError"
+        class="conversation-popover-row"
+        data-draft-save-error="true"
+        role="alert"
+      >
+        <p class="mui-error">{{ pendingInputPopover.draftError }}</p>
+        <button
+          type="button"
+          class="mui-button"
+          @click="retryPendingDraftSave"
+        >{{ localize(hostMessages.retry) }}</button>
+      </div>
       <p v-if="!pendingInputPopover.items.length" class="conversation-popover-note" role="status">
         {{ localize(hostMessages.pendingInputEmpty) }}
       </p>
@@ -1266,11 +1492,10 @@ onBeforeUnmount(() => {
             autocomplete="off"
             maxlength="64000"
             :disabled="pendingInputPopover.busyId === item.requestId"
-            :value="String(pendingInputPopover.values[item.requestId]?.input ?? '')"
+            :value="pendingInputPopover.textValues[item.requestId] ?? ''"
             @input="
-              setPendingField(
+              setPendingText(
                 item.requestId,
-                'input',
                 ($event.target as HTMLInputElement).value,
               )
             "
@@ -1288,7 +1513,7 @@ onBeforeUnmount(() => {
               v-if="field.type === 'boolean'"
               type="checkbox"
               :disabled="pendingInputPopover.busyId === item.requestId"
-              :checked="pendingInputPopover.values[item.requestId]?.[field.name] === true"
+              :checked="pendingInputPopover.fieldValues[item.requestId]?.[field.name] === true"
               @change="
                 setPendingField(
                   item.requestId,
@@ -1300,7 +1525,7 @@ onBeforeUnmount(() => {
             <select
               v-else-if="field.enumValues"
               :disabled="pendingInputPopover.busyId === item.requestId"
-              :value="String(pendingInputPopover.values[item.requestId]?.[field.name] ?? '')"
+              :value="String(pendingInputPopover.fieldValues[item.requestId]?.[field.name] ?? '')"
               @change="
                 setPendingField(
                   item.requestId,
@@ -1320,7 +1545,7 @@ onBeforeUnmount(() => {
               :step="field.type === 'integer' ? '1' : 'any'"
               maxlength="64000"
               :disabled="pendingInputPopover.busyId === item.requestId"
-              :value="String(pendingInputPopover.values[item.requestId]?.[field.name] ?? '')"
+              :value="String(pendingInputPopover.fieldValues[item.requestId]?.[field.name] ?? '')"
               @input="
                 setPendingField(
                   item.requestId,

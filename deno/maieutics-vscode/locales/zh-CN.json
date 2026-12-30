@@ -142,5 +142,6 @@
   "addPrompt": "添加提示词",
   "close": "关闭",
   "chooseOption": "请选择",
-  "requiredField": "此字段为必填项。"
+  "requiredField": "此字段为必填项。",
+  "pendingDraftSaveFailed": "草稿未能保存：{0}"
 }

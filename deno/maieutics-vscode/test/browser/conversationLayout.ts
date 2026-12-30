@@ -12,6 +12,7 @@ import { FixtureConversation } from "../../../maieutics-ui/fixtures/conversation
 import type {
   ComposerPickerChoices,
   PendingInputAnswer,
+  PendingInputDraft,
   PendingInputItem,
   QueuePopoverAction,
   QueuePopoverState,
@@ -75,6 +76,14 @@ export interface ConversationAppFixture {
     resolve(): void;
     aborted(): boolean;
   };
+  readonly draftSaves: { requestId: string; draft: PendingInputDraft }[];
+  maxConcurrentDraftSaves(): number;
+  waitForDraftSave(count: number): Promise<void>;
+  deferNextDraftSave(): {
+    readonly started: Promise<void>;
+    resolve(): void;
+    reject(error: Error): void;
+  };
   setPendingItems(items: PendingInputItem[]): void;
   setQueueItems(items: { id: string; label: string }[]): void;
   readonly draft: () => string;
@@ -132,6 +141,22 @@ export async function mountConversationAppFixture(): Promise<void> {
     promise: Promise<void>;
     aborted: boolean;
   } | undefined;
+  const draftSaves: { requestId: string; draft: PendingInputDraft }[] = [];
+  const draftSaveWaiters: { count: number; resolve: () => void }[] = [];
+  let inFlightDraftSaves = 0;
+  let maxConcurrentDraftSaves = 0;
+  let deferredDraftSave: {
+    started: PromiseWithResolvers<void>;
+    gate: PromiseWithResolvers<void>;
+  } | undefined;
+  const notifyDraftWaiters = () => {
+    for (let i = draftSaveWaiters.length - 1; i >= 0; i--) {
+      if (draftSaves.length >= draftSaveWaiters[i].count) {
+        draftSaveWaiters[i].resolve();
+        draftSaveWaiters.splice(i, 1);
+      }
+    }
+  };
   let findSequence = 0;
   const picker: ConversationPickerActions = {
     profileOptions: (signal) => {
@@ -215,11 +240,26 @@ export async function mountConversationAppFixture(): Promise<void> {
       signal.throwIfAborted();
       return Promise.resolve([...pendingItems]);
     },
-    savePendingInputDraft: (requestId, values) => {
+    savePendingInputDraft: async (requestId, draft, signal) => {
+      signal.throwIfAborted();
       calls.push({
         method: "savePendingInputDraft",
-        args: [requestId, JSON.stringify(values)],
+        args: [requestId, JSON.stringify(draft)],
       });
+      draftSaves.push({ requestId, draft });
+      inFlightDraftSaves++;
+      maxConcurrentDraftSaves = Math.max(maxConcurrentDraftSaves, inFlightDraftSaves);
+      notifyDraftWaiters();
+      try {
+        if (deferredDraftSave) {
+          const active = deferredDraftSave;
+          deferredDraftSave = undefined;
+          active.started.resolve();
+          await active.gate.promise;
+        }
+      } finally {
+        inFlightDraftSaves--;
+      }
     },
     answerPendingInput: (requestId: string, answer: PendingInputAnswer, signal) => {
       calls.push({ method: "answerPendingInput", args: [requestId, answer.action ?? ""] });
@@ -304,6 +344,24 @@ export async function mountConversationAppFixture(): Promise<void> {
       return {
         resolve: () => state.resolve(),
         aborted: () => state.aborted,
+      };
+    },
+    draftSaves,
+    maxConcurrentDraftSaves: () => maxConcurrentDraftSaves,
+    waitForDraftSave(count: number) {
+      if (draftSaves.length >= count) return Promise.resolve();
+      const waiter = Promise.withResolvers<void>();
+      draftSaveWaiters.push({ count, resolve: waiter.resolve });
+      return waiter.promise;
+    },
+    deferNextDraftSave() {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      deferredDraftSave = { started, gate };
+      return {
+        started: started.promise,
+        resolve: () => gate.resolve(),
+        reject: (error: Error) => gate.reject(error),
       };
     },
     setPendingItems(items: PendingInputItem[]) {
@@ -911,14 +969,13 @@ async function checkConversationApp(): Promise<string[]> {
           initialValue: "from-quick-input",
         },
         {
-          name: "second",
-          title: "Second",
+          name: "input",
+          title: "Input",
           type: "string",
           required: true,
         },
       ],
     }]);
-    const stalePendingGate = fixture.deferNextPendingAnswer();
     pendingButton.click();
     await frame();
     await frame();
@@ -928,17 +985,97 @@ async function checkConversationApp(): Promise<string[]> {
       "from-quick-input",
       "Pending input popover did not preserve pre-filled field from paused QuickInput",
     );
-    formInputs[1].value = "typed-in-popover";
+    // Rapid edits coalesce into a single delta-only elicitation draft (preserving fields named "input").
+    const baseDraftCount = fixture.draftSaves.length;
+    const firstSaveWait = fixture.waitForDraftSave(baseDraftCount + 1);
+    for (const nextValue of ["a", "ab", "abc"]) {
+      formInputs[1].value = nextValue;
+      formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await firstSaveWait;
+    assertEquals(
+      fixture.draftSaves.length,
+      baseDraftCount + 1,
+      "Rapid keystrokes were not coalesced into a single draft save",
+    );
+    assertEquals(
+      JSON.stringify(fixture.draftSaves.at(-1)),
+      JSON.stringify({
+        requestId: "req-form",
+        draft: { kind: "elicitation", fields: { input: "abc" } },
+      }),
+      "Draft save did not send a delta-only elicitation update for the field named input",
+    );
+
+    // Concurrent edits while one save is in flight wait for single-flight completion and coalesce.
+    const inflightDraft = fixture.deferNextDraftSave();
+    const secondSaveWait = fixture.waitForDraftSave(baseDraftCount + 2);
+    formInputs[1].value = "step-1";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    await inflightDraft.started;
+    await secondSaveWait;
+    formInputs[1].value = "step-2";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    formInputs[1].value = "step-3";
     formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
     await frame();
-    assert(
-      fixture.calls.some((call) =>
-        call.method === "savePendingInputDraft" &&
-        call.args?.[0] === "req-form" &&
-        call.args?.[1]?.includes("typed-in-popover")
-      ),
-      "Editing pending input field did not sync draft back to shared state",
+    assertEquals(
+      fixture.maxConcurrentDraftSaves(),
+      1,
+      "Draft saving exceeded single-flight concurrency",
     );
+    assertEquals(
+      fixture.draftSaves.length,
+      baseDraftCount + 2,
+      "Second draft RPC started before the first in-flight save finished",
+    );
+    const thirdSaveWait = fixture.waitForDraftSave(baseDraftCount + 3);
+    inflightDraft.resolve();
+    await thirdSaveWait;
+    assertEquals(
+      JSON.stringify(fixture.draftSaves.at(-1)),
+      JSON.stringify({
+        requestId: "req-form",
+        draft: { kind: "elicitation", fields: { input: "step-3" } },
+      }),
+      "Edits during an in-flight save were not coalesced into the follow-up delta",
+    );
+
+    // Draft save failures are surfaced visibly and preserve the unsaved delta for retry.
+    const failedDraft = fixture.deferNextDraftSave();
+    const failedSaveWait = fixture.waitForDraftSave(baseDraftCount + 4);
+    formInputs[1].value = "unsaved-value";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    await failedDraft.started;
+    await failedSaveWait;
+    failedDraft.reject(new Error("Too many pending view requests"));
+    await frame();
+    await frame();
+    const draftAlert = requireElement<HTMLElement>(doc, '[data-draft-save-error="true"]');
+    assert(
+      draftAlert.textContent?.includes("Too many pending view requests"),
+      `Draft save failure was not surfaced in the popover: ${draftAlert.textContent}`,
+    );
+    const retrySaveWait = fixture.waitForDraftSave(baseDraftCount + 5);
+    requireElement<HTMLButtonElement>(draftAlert, "button").click();
+    await retrySaveWait;
+    await frame();
+    await frame();
+    assertEquals(
+      JSON.stringify(fixture.draftSaves.at(-1)),
+      JSON.stringify({
+        requestId: "req-form",
+        draft: { kind: "elicitation", fields: { input: "unsaved-value" } },
+      }),
+      "Retrying a failed draft save did not resend the preserved delta",
+    );
+    assertEquals(
+      doc.querySelector('[data-draft-save-error="true"]'),
+      null,
+      "Draft save error alert did not clear after retry succeeded",
+    );
+
+    const stalePendingGate = fixture.deferNextPendingAnswer();
     requireElement<HTMLButtonElement>(doc, '#pending-input-popover button[type="submit"]').click();
     await frame();
     doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

@@ -789,9 +789,8 @@ const pickerActions: ConversationPickerActions = {
     return await applyQueueRecovery(localView, answer);
   },
   pendingInputs: (signal) => session.pendingInputs(signal),
-  savePendingInputDraft: (requestId, values) => {
-    void session.savePendingInputDraft(requestId, values).catch(() => {});
-  },
+  savePendingInputDraft: (requestId, draft, signal) =>
+    session.savePendingInputDraft(requestId, draft, signal),
   answerPendingInput: (requestId, answer, signal) =>
     session.answerPendingInput(requestId, answer, signal),
 };

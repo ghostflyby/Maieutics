@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assert, assertEquals } from "@std/assert";
-import { coerceField, planElicitation } from "./elicitation.ts";
+import { applyPendingInputDraft, coerceField, planElicitation } from "./elicitation.ts";
 
 const Schema = {
   type: "object",
@@ -69,4 +69,46 @@ Deno.test("coerceField handles empty optional and required fields", () => {
   // An optional field WITH a default falls back to the default when skipped.
   const withDefault = fields[1];
   assertEquals(coerceField(withDefault, ""), { ok: true, value: "3" });
+});
+
+Deno.test("applyPendingInputDraft preserves structured fields named input without colliding with plain text", () => {
+  const structuredFrame = {
+    kind: "request",
+    prompt: "Provide input",
+    schema: {
+      type: "object",
+      properties: {
+        input: { type: "string", title: "Input" },
+        flag: { type: "boolean", title: "Flag" },
+      },
+      required: ["input"],
+    },
+  };
+  const structuredProgress: { fields: Record<string, string>; text?: string } = { fields: {} };
+  applyPendingInputDraft(structuredFrame, structuredProgress, {
+    kind: "elicitation",
+    fields: { input: "custom-field-value", flag: true, unknown: "ignored" },
+  });
+  assertEquals(structuredProgress.fields, { input: "custom-field-value", flag: "true" });
+  assertEquals(structuredProgress.text, undefined);
+
+  // Mismatched text draft does not overwrite structured fields or progress.text.
+  applyPendingInputDraft(structuredFrame, structuredProgress, {
+    kind: "text",
+    value: "should-not-apply",
+  });
+  assertEquals(structuredProgress.fields, { input: "custom-field-value", flag: "true" });
+  assertEquals(structuredProgress.text, undefined);
+
+  // Plain text request accepts text drafts and ignores elicitation drafts.
+  const textFrame = { kind: "stdin", prompt: "REPL input" };
+  const textProgress: { fields: Record<string, string>; text?: string } = { fields: {} };
+  applyPendingInputDraft(textFrame, textProgress, {
+    kind: "elicitation",
+    fields: { input: "wrong-kind" },
+  });
+  assertEquals(textProgress.text, undefined);
+  applyPendingInputDraft(textFrame, textProgress, { kind: "text", value: "repl-draft" });
+  assertEquals(textProgress.text, "repl-draft");
+  assertEquals(textProgress.fields, {});
 });

@@ -77,6 +77,51 @@ export function planElicitation(
   return { prompt, serverId, fields };
 }
 
+export interface RequestDraftProgress {
+  readonly fields: Record<string, string>;
+  text?: string;
+}
+
+export type RequestDraftUpdate =
+  | { readonly kind: "text"; readonly value: string }
+  | {
+    readonly kind: "elicitation";
+    readonly fields: Readonly<Record<string, string | boolean>>;
+  };
+
+/** Applies a typed draft update against the request's actual form plan so structured fields
+ * named "input" stay scoped to `progress.fields` and never collide with plain text requests. */
+export function applyPendingInputDraft(
+  frame: {
+    readonly kind?: string;
+    readonly prompt?: string;
+    readonly schema?: unknown;
+    readonly serverId?: string;
+  },
+  progress: RequestDraftProgress,
+  draft: RequestDraftUpdate,
+): void {
+  const generic = frame.kind === "request";
+  const plan = planElicitation(
+    frame.prompt ?? "Input requested",
+    frame.schema,
+    frame.serverId,
+    generic,
+  );
+  if (plan) {
+    if (draft.kind !== "elicitation") return;
+    const allowed = new Set(plan.fields.map((field) => field.name));
+    for (const [name, value] of Object.entries(draft.fields)) {
+      if (!allowed.has(name)) continue;
+      progress.fields[name] = typeof value === "boolean" ? String(value) : value;
+    }
+    return;
+  }
+  if (!generic && draft.kind === "text") {
+    progress.text = draft.value;
+  }
+}
+
 export type CoerceResult =
   | { readonly ok: true; readonly value: string | number | boolean }
   | { readonly ok: false; readonly error: string };

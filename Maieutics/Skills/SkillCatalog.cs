@@ -640,9 +640,13 @@ internal sealed class SkillCatalog : IAsyncDisposable
         // A deleted path is treated as its own region: walking a missing region yields an
         // empty set, which removes exactly the known skills under it and touches nothing
         // else — correct for a deleted directory, a no-op for a deleted uninteresting file.
-        var region = Directory.Exists(path)
+        var probePath = rootPin is null
             ? path
-            : File.Exists(path)
+            : SkillDirectoryDiscovery.TranslateToAuthorizedPath(
+                  root.RootDirectory, rootPin.AuthorizedRootDirectory, path) ?? path;
+        var region = Directory.Exists(probePath)
+            ? path
+            : File.Exists(probePath)
                 ? Path.GetDirectoryName(path)
                 : path;
         BuildRegionPlan(root, region ?? root.RootDirectory, workingKnown, plan);

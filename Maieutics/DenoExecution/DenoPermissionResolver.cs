@@ -110,14 +110,14 @@ internal static class DenoPermissionResolver
 
         if (!IsRelativePath(normalizedValue))
         {
-            AddWithMacTempAlias(candidates, normalizedValue, comparison);
+            AddPathCandidate(candidates, normalizedValue, comparison);
             return candidates;
         }
 
         if (!string.IsNullOrWhiteSpace(liveWorkingDirectory))
         {
             var normalizedLive = Path.TrimEndingDirectorySeparator(NormalizeWindowsExtendedPrefix(liveWorkingDirectory));
-            AddWithMacTempAlias(candidates, CombineAnchored(normalizedLive, normalizedValue), comparison);
+            AddPathCandidate(candidates, CombineAnchored(normalizedLive, normalizedValue), comparison);
 
             // When the child has not chdir'd outside the registered working directory, also check
             // the logical working-directory spelling so policies authored against a symlinked
@@ -130,13 +130,13 @@ internal static class DenoPermissionResolver
                 if (string.Equals(normalizedLive, physicalRegistered, comparison) ||
                     string.Equals(normalizedLive, normalizedRegistered, comparison))
                 {
-                    AddWithMacTempAlias(candidates, CombineAnchored(normalizedRegistered, normalizedValue), comparison);
+                    AddPathCandidate(candidates, CombineAnchored(normalizedRegistered, normalizedValue), comparison);
                 }
                 else if (IsStrictlyInside(physicalRegistered, normalizedLive, comparison))
                 {
                     var relative = Path.GetRelativePath(physicalRegistered, normalizedLive);
                     var logicalLive = Path.Combine(normalizedRegistered, relative);
-                    AddWithMacTempAlias(candidates, CombineAnchored(logicalLive, normalizedValue), comparison);
+                    AddPathCandidate(candidates, CombineAnchored(logicalLive, normalizedValue), comparison);
                 }
             }
 
@@ -146,11 +146,11 @@ internal static class DenoPermissionResolver
         if (!string.IsNullOrWhiteSpace(registeredWorkingDirectory))
         {
             var normalizedRegistered = Path.TrimEndingDirectorySeparator(NormalizeWindowsExtendedPrefix(registeredWorkingDirectory));
-            AddWithMacTempAlias(candidates, CombineAnchored(normalizedRegistered, normalizedValue), comparison);
+            AddPathCandidate(candidates, CombineAnchored(normalizedRegistered, normalizedValue), comparison);
             return candidates;
         }
 
-        AddWithMacTempAlias(candidates, normalizedValue, comparison);
+        AddPathCandidate(candidates, normalizedValue, comparison);
         return candidates;
     }
 
@@ -249,6 +249,51 @@ internal static class DenoPermissionResolver
             ? parent
             : parent + Path.DirectorySeparatorChar;
         return candidate.Length > prefix.Length && candidate.StartsWith(prefix, comparison);
+    }
+
+    private static void AddPathCandidate(List<string> target, string candidate, StringComparison comparison)
+    {
+        AddWithMacTempAlias(target, candidate, comparison);
+        if (OperatingSystem.IsWindows() &&
+            !IsRelativePath(candidate) &&
+            TryExpandWindowsShortPathOrAncestor(candidate) is { Length: > 0 } longPath)
+        {
+            AddDistinct(target, longPath, comparison);
+        }
+    }
+
+    private static string? TryExpandWindowsShortPathOrAncestor(string rootedPath)
+    {
+        string normalized;
+        try
+        {
+            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootedPath));
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        if (WorkspaceFileIdentityReader.TryGetLongPath(normalized) is { } direct)
+            return direct;
+
+        var missing = new Stack<string>();
+        var cursor = normalized;
+        while (true)
+        {
+            var parent = Path.GetDirectoryName(cursor);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, cursor, StringComparison.OrdinalIgnoreCase))
+                return null;
+            var name = Path.GetFileName(cursor);
+            if (!string.IsNullOrEmpty(name)) missing.Push(name);
+            cursor = parent;
+            if (WorkspaceFileIdentityReader.TryGetLongPath(cursor) is not { } expandedAncestor)
+                continue;
+
+            var combined = expandedAncestor;
+            while (missing.Count > 0) combined = Path.Combine(combined, missing.Pop());
+            return combined;
+        }
     }
 
     private static void AddWithMacTempAlias(List<string> target, string candidate, StringComparison comparison)

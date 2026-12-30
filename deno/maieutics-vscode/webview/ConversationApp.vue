@@ -250,6 +250,8 @@ const composerActions = computed<ComposerActions | undefined>(() => {
 });
 
 interface QueuePopover {
+  readonly id: number;
+  readonly owner: AbortController;
   anchor: HTMLElement;
   loading: boolean;
   busy: boolean;
@@ -258,6 +260,8 @@ interface QueuePopover {
 }
 
 interface PendingInputPopover {
+  readonly id: number;
+  readonly owner: AbortController;
   anchor: HTMLElement;
   loading: boolean;
   busyId?: string;
@@ -267,12 +271,16 @@ interface PendingInputPopover {
 }
 
 interface PromptArgsPopover {
+  readonly id: number;
+  readonly owner: AbortController;
   anchor: HTMLElement;
   prompt: PromptChoice;
   values: Record<string, string>;
   busy: boolean;
   error?: string;
 }
+
+let popoverSessionId = 0;
 
 const queuePopover = shallowRef<QueuePopover>();
 const queueDialog = ref<HTMLElement>();
@@ -287,7 +295,6 @@ let pendingInputLoad: AbortController | undefined;
 const promptArgsPopover = shallowRef<PromptArgsPopover>();
 const promptArgsDialog = ref<HTMLElement>();
 const promptArgsStyle = ref<Record<string, string>>({});
-let promptArgsSubmit: AbortController | undefined;
 let promptArgsResolve: ((selected: boolean) => void) | undefined;
 
 const usageOpen = ref(false);
@@ -359,6 +366,7 @@ const closeQueuePopover = (restoreFocus = false) => {
   queueStyle.value = {};
   queueLoad?.abort();
   queueLoad = undefined;
+  current.owner.abort();
   if (restoreFocus && current.anchor.isConnected) {
     void nextTick(() => current.anchor.focus({ preventScroll: true }));
   }
@@ -371,6 +379,7 @@ const closePendingInputPopover = (restoreFocus = false) => {
   pendingInputStyle.value = {};
   pendingInputLoad?.abort();
   pendingInputLoad = undefined;
+  current.owner.abort();
   if (restoreFocus && current.anchor.isConnected) {
     void nextTick(() => current.anchor.focus({ preventScroll: true }));
   }
@@ -381,8 +390,7 @@ const closePromptArgsPopover = (selected = false, restoreEditor = false) => {
   if (!current) return;
   promptArgsPopover.value = undefined;
   promptArgsStyle.value = {};
-  promptArgsSubmit?.abort();
-  promptArgsSubmit = undefined;
+  current.owner.abort();
   const resolve = promptArgsResolve;
   promptArgsResolve = undefined;
   resolve?.(selected);
@@ -424,29 +432,38 @@ const positionActivePopovers = () => {
   }
 };
 
-const loadQueuePopover = async (anchor: HTMLElement) => {
+const loadQueuePopover = async (
+  anchor: HTMLElement,
+  existing?: { readonly id: number; readonly owner: AbortController },
+) => {
   const view = props.state.view;
   if (!view || view.signal.aborted || !props.picker.queueState) return;
+  if (existing && (existing.owner.signal.aborted || queuePopover.value?.id !== existing.id)) {
+    return;
+  }
   queueLoad?.abort();
   const controller = new AbortController();
   queueLoad = controller;
-  const entry: QueuePopover = { anchor, loading: true, busy: false };
+  const id = existing?.id ?? ++popoverSessionId;
+  const owner = existing?.owner ?? new AbortController();
+  const entry: QueuePopover = { id, owner, anchor, loading: true, busy: false };
   queuePopover.value = entry;
   await nextTick();
   positionActivePopovers();
+  const signal = AbortSignal.any([controller.signal, owner.signal, view.signal, lifetime.signal]);
   try {
-    const data = await props.picker.queueState(
-      AbortSignal.any([controller.signal, view.signal, lifetime.signal]),
-    );
-    if (controller.signal.aborted || queuePopover.value !== entry || props.state.view !== view) {
+    const data = await props.picker.queueState(signal);
+    if (signal.aborted || queuePopover.value?.id !== id || props.state.view !== view) {
       return;
     }
-    queuePopover.value = { anchor, loading: false, busy: false, data };
+    queuePopover.value = { id, owner, anchor, loading: false, busy: false, data };
     await nextTick();
     positionActivePopovers();
   } catch (error) {
-    if (controller.signal.aborted || queuePopover.value !== entry) return;
+    if (signal.aborted || queuePopover.value?.id !== id || props.state.view !== view) return;
     queuePopover.value = {
+      id,
+      owner,
       anchor,
       loading: false,
       busy: false,
@@ -480,11 +497,12 @@ const runQueueAction = async (action: QueuePopoverAction) => {
   if (!current || current.busy || !view || view.signal.aborted || !props.picker.queueAction) {
     return;
   }
-  const signal = AbortSignal.any([view.signal, lifetime.signal]);
+  const { id, owner, anchor } = current;
+  const signal = AbortSignal.any([owner.signal, view.signal, lifetime.signal]);
   queuePopover.value = { ...current, busy: true, error: undefined };
   try {
     const closeAfter = await props.picker.queueAction(action, signal);
-    if (signal.aborted || props.state.view !== view || !queuePopover.value) return;
+    if (signal.aborted || props.state.view !== view || queuePopover.value?.id !== id) return;
     if (closeAfter) {
       closeQueuePopover(false);
       void nextTick(() => {
@@ -492,11 +510,12 @@ const runQueueAction = async (action: QueuePopoverAction) => {
       });
       return;
     }
-    await loadQueuePopover(current.anchor);
+    await loadQueuePopover(anchor, { id, owner });
   } catch (error) {
-    if (signal.aborted || !queuePopover.value) return;
+    const latest = queuePopover.value;
+    if (signal.aborted || props.state.view !== view || latest?.id !== id) return;
     queuePopover.value = {
-      ...current,
+      ...latest,
       busy: false,
       error: error instanceof Error && error.message
         ? error.message
@@ -515,13 +534,16 @@ const initialPendingValues = (
   for (const item of items) {
     const existing = previous?.[item.requestId];
     const record: Record<string, string | boolean> = existing ? { ...existing } : {};
-    if (item.kind === "text" && record.input === undefined) record.input = "";
+    if (item.kind === "text" && record.input === undefined) {
+      record.input = item.initialValue ?? "";
+    }
     for (const field of item.fields ?? []) {
       if (record[field.name] !== undefined) continue;
+      const seed = field.initialValue !== undefined ? field.initialValue : field.defaultValue;
       if (field.type === "boolean") {
-        record[field.name] = field.defaultValue === "true";
+        record[field.name] = seed === "true";
       } else {
-        record[field.name] = field.defaultValue ?? "";
+        record[field.name] = seed ?? "";
       }
     }
     next[item.requestId] = record;
@@ -529,14 +551,24 @@ const initialPendingValues = (
   return next;
 };
 
-const loadPendingInputsPopover = async (anchor: HTMLElement) => {
+const loadPendingInputsPopover = async (
+  anchor: HTMLElement,
+  existing?: { readonly id: number; readonly owner: AbortController },
+) => {
   const view = props.state.view;
   if (!view || view.signal.aborted || !props.picker.pendingInputs) return;
+  if (
+    existing && (existing.owner.signal.aborted || pendingInputPopover.value?.id !== existing.id)
+  ) return;
   pendingInputLoad?.abort();
   const controller = new AbortController();
   pendingInputLoad = controller;
-  const previousValues = pendingInputPopover.value?.values;
+  const id = existing?.id ?? ++popoverSessionId;
+  const owner = existing?.owner ?? new AbortController();
+  const previousValues = existing ? pendingInputPopover.value?.values : undefined;
   const entry: PendingInputPopover = {
+    id,
+    owner,
     anchor,
     loading: true,
     items: [],
@@ -545,15 +577,16 @@ const loadPendingInputsPopover = async (anchor: HTMLElement) => {
   pendingInputPopover.value = entry;
   await nextTick();
   positionActivePopovers();
+  const signal = AbortSignal.any([controller.signal, owner.signal, view.signal, lifetime.signal]);
   try {
-    const items = await props.picker.pendingInputs(
-      AbortSignal.any([controller.signal, view.signal, lifetime.signal]),
-    );
+    const items = await props.picker.pendingInputs(signal);
     if (
-      controller.signal.aborted || pendingInputPopover.value !== entry ||
+      signal.aborted || pendingInputPopover.value?.id !== id ||
       props.state.view !== view
     ) return;
     pendingInputPopover.value = {
+      id,
+      owner,
       anchor,
       loading: false,
       items,
@@ -562,8 +595,12 @@ const loadPendingInputsPopover = async (anchor: HTMLElement) => {
     await nextTick();
     positionActivePopovers();
   } catch (error) {
-    if (controller.signal.aborted || pendingInputPopover.value !== entry) return;
+    if (signal.aborted || pendingInputPopover.value?.id !== id || props.state.view !== view) {
+      return;
+    }
     pendingInputPopover.value = {
+      id,
+      owner,
       anchor,
       loading: false,
       items: [],
@@ -595,17 +632,19 @@ const onPendingInputClick = (event: MouseEvent) => {
 const setPendingField = (requestId: string, name: string, value: string | boolean) => {
   const current = pendingInputPopover.value;
   if (!current) return;
+  const nextRequestValues = {
+    ...(current.values[requestId] ?? {}),
+    [name]: value,
+  };
   pendingInputPopover.value = {
     ...current,
     error: undefined,
     values: {
       ...current.values,
-      [requestId]: {
-        ...(current.values[requestId] ?? {}),
-        [name]: value,
-      },
+      [requestId]: nextRequestValues,
     },
   };
+  props.picker.savePendingInputDraft?.(requestId, nextRequestValues);
 };
 
 const submitPendingInput = async (
@@ -618,7 +657,8 @@ const submitPendingInput = async (
     !current || current.busyId || !view || view.signal.aborted ||
     !props.picker.answerPendingInput
   ) return;
-  const signal = AbortSignal.any([view.signal, lifetime.signal]);
+  const { id, owner, anchor } = current;
+  const signal = AbortSignal.any([owner.signal, view.signal, lifetime.signal]);
   const stored = current.values[item.requestId] ?? {};
   let answer: PendingInputAnswer;
   if (item.kind === "approval" || item.kind === "process-approval") {
@@ -647,15 +687,18 @@ const submitPendingInput = async (
   pendingInputPopover.value = { ...current, busyId: item.requestId, error: undefined };
   try {
     await props.picker.answerPendingInput(item.requestId, answer, signal);
-    if (signal.aborted || props.state.view !== view || !pendingInputPopover.value) return;
-    await loadPendingInputsPopover(current.anchor);
-    if (pendingInputPopover.value && pendingInputPopover.value.items.length === 0) {
+    if (signal.aborted || props.state.view !== view || pendingInputPopover.value?.id !== id) {
+      return;
+    }
+    await loadPendingInputsPopover(anchor, { id, owner });
+    if (pendingInputPopover.value?.id === id && pendingInputPopover.value.items.length === 0) {
       closePendingInputPopover(true);
     }
   } catch (error) {
-    if (signal.aborted || !pendingInputPopover.value) return;
+    const latest = pendingInputPopover.value;
+    if (signal.aborted || props.state.view !== view || latest?.id !== id) return;
     pendingInputPopover.value = {
-      ...current,
+      ...latest,
       busyId: undefined,
       error: error instanceof Error && error.message
         ? error.message
@@ -682,7 +725,14 @@ const openPromptArgsPopover = (
   const promise = new Promise<boolean>((resolve) => {
     promptArgsResolve = resolve;
   });
-  promptArgsPopover.value = { anchor: target, prompt, values, busy: false };
+  promptArgsPopover.value = {
+    id: ++popoverSessionId,
+    owner: new AbortController(),
+    anchor: target,
+    prompt,
+    values,
+    busy: false,
+  };
   void nextTick(() => {
     positionActivePopovers();
     promptArgsDialog.value?.querySelector<HTMLInputElement>("input")?.focus();
@@ -716,22 +766,22 @@ const submitPromptArgs = async () => {
       return;
     }
   }
-  promptArgsSubmit?.abort();
-  const controller = new AbortController();
-  promptArgsSubmit = controller;
+  const { id, owner } = current;
+  const signal = AbortSignal.any([owner.signal, view.signal, lifetime.signal]);
   promptArgsPopover.value = { ...current, busy: true, error: undefined };
   try {
     const selected = await props.picker.submitPromptContext(
       current.prompt,
       current.values,
-      AbortSignal.any([controller.signal, view.signal, lifetime.signal]),
+      signal,
     );
-    if (controller.signal.aborted || props.state.view !== view) return;
+    if (signal.aborted || props.state.view !== view || promptArgsPopover.value?.id !== id) return;
     closePromptArgsPopover(selected, true);
   } catch (error) {
-    if (controller.signal.aborted || !promptArgsPopover.value) return;
+    const latest = promptArgsPopover.value;
+    if (signal.aborted || props.state.view !== view || latest?.id !== id) return;
     promptArgsPopover.value = {
-      ...current,
+      ...latest,
       busy: false,
       error: error instanceof Error && error.message
         ? error.message
@@ -1092,7 +1142,7 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="mui-button"
-        @click="loadQueuePopover(queuePopover.anchor)"
+        @click="loadQueuePopover(queuePopover.anchor, queuePopover)"
       >{{ localize(hostMessages.retry) }}</button>
     </template>
     <template v-else-if="queuePopover.data">
@@ -1189,7 +1239,7 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="mui-button"
-        @click="loadPendingInputsPopover(pendingInputPopover.anchor)"
+        @click="loadPendingInputsPopover(pendingInputPopover.anchor, pendingInputPopover)"
       >{{ localize(hostMessages.retry) }}</button>
     </template>
     <template v-else>

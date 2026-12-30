@@ -13,6 +13,12 @@ import {
 } from "./approval.ts";
 import { coerceField, type ElicitField, planElicitation } from "./elicitation.ts";
 
+/** Shared mutable progress so paused QuickInputs and in-webview popovers preserve entered values. */
+export interface PendingInputProgress {
+  readonly fields: Record<string, string>;
+  text?: string;
+}
+
 // Reconnects can replay a request. One native dialog owns it.
 const pending = new Map<string, Promise<void>>();
 const answered = new Set<string>();
@@ -25,6 +31,7 @@ export function presentFrontendInput(
   sessionId?: string,
   coordinator?: QuickInputCoordinator,
   ownerSessionId?: string,
+  progress?: PendingInputProgress,
 ): Promise<void> {
   const id = frame.requestId;
   if (!id || answered.has(id) || signal?.aborted) return Promise.resolve();
@@ -39,21 +46,23 @@ export function presentFrontendInput(
           sessionId,
           coordinator,
           ownerSessionId,
+          progress,
         );
       }
       throw error;
     });
   }
   if (pending.size >= 64) return Promise.reject(new Error("Too many pending input dialogs"));
-  const task = present(frame, id, client, signal, sessionId, coordinator, ownerSessionId).catch(
-    (error) => {
-      if (!(error instanceof FrontendError && error.status === 404)) throw error;
-    },
-  ).then(() => {
-    if (signal?.aborted) return;
-    answered.add(id);
-    if (answered.size > 2048) answered.delete(answered.values().next().value!);
-  }).finally(() => pending.delete(id));
+  const task = present(frame, id, client, signal, sessionId, coordinator, ownerSessionId, progress)
+    .catch(
+      (error) => {
+        if (!(error instanceof FrontendError && error.status === 404)) throw error;
+      },
+    ).then(() => {
+      if (signal?.aborted) return;
+      answered.add(id);
+      if (answered.size > 2048) answered.delete(answered.values().next().value!);
+    }).finally(() => pending.delete(id));
   pending.set(id, task);
   return task;
 }
@@ -66,6 +75,7 @@ async function present(
   sessionId?: string,
   coordinator?: QuickInputCoordinator,
   ownerSessionId?: string,
+  progress?: PendingInputProgress,
 ): Promise<void> {
   const ui = coordinator ?? new QuickInputCoordinator();
   const priority = {
@@ -172,12 +182,21 @@ async function present(
       const value = await ui.input(
         {
           prompt: frame.prompt ?? "REPL input",
+          value: progress?.text ?? "",
           password: frame.password === true,
           ignoreFocusOut: true,
         },
         owner.token,
-        priority,
+        {
+          ...priority,
+          onChange: progress
+            ? (nextValue) => {
+              progress.text = nextValue;
+            }
+            : undefined,
+        },
       );
+      if (progress && value !== undefined) progress.text = value;
       await answer(value ?? "");
       return;
     }
@@ -217,11 +236,13 @@ async function present(
         owner.token,
         ui,
         ownerSessionId,
+        progress,
       );
       if (raw === undefined) {
         await answer("", "cancel");
         return;
       }
+      if (progress) progress.fields[field.name] = raw;
       const value = coerceField(field, raw);
       if (!value.ok) {
         await answer("", "cancel");
@@ -247,13 +268,18 @@ async function promptField(
   token: vscode.CancellationToken,
   ui: QuickInputCoordinator,
   ownerSessionId?: string,
+  progress?: PendingInputProgress,
 ): Promise<string | undefined> {
   const title = `${prompt} — ${field.title}${field.required ? "" : " (optional)"}`;
+  const saved = progress && Object.hasOwn(progress.fields, field.name)
+    ? progress.fields[field.name]
+    : undefined;
+  const initialValue = saved ?? field.defaultValue;
   if (field.enumValues) {
     return (await ui.pick(
       field.enumValues.map((value) => ({
         label: value,
-        description: value === field.defaultValue ? "default" : undefined,
+        description: value === initialValue ? "default" : undefined,
       })),
       {
         title,
@@ -277,7 +303,7 @@ async function promptField(
     {
       title,
       prompt: field.description,
-      value: field.defaultValue,
+      value: initialValue,
       validateInput: (value) => {
         const result = coerceField(field, value);
         return result.ok ? undefined : result.error;
@@ -285,6 +311,16 @@ async function promptField(
       ignoreFocusOut: true,
     },
     token,
-    { priority: true, pendingOnHide: true, cancelButton: true, scope: ownerSessionId },
+    {
+      priority: true,
+      pendingOnHide: true,
+      cancelButton: true,
+      scope: ownerSessionId,
+      onChange: progress
+        ? (nextValue) => {
+          progress.fields[field.name] = nextValue;
+        }
+        : undefined,
+    },
   );
 }

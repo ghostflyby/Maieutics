@@ -67,6 +67,16 @@ export interface ConversationAppFixture {
   readonly errors: string[];
   resolveProfiles(choices: ComposerPickerChoices): void;
   resolveContexts(choices: ComposerPickerChoices): void;
+  deferNextQueueAction(closeAfter: boolean): {
+    resolve(): void;
+    aborted(): boolean;
+  };
+  deferNextPendingAnswer(): {
+    resolve(): void;
+    aborted(): boolean;
+  };
+  setPendingItems(items: PendingInputItem[]): void;
+  setQueueItems(items: { id: string; label: string }[]): void;
   readonly draft: () => string;
   readonly contextLabels: () => string[];
 }
@@ -111,6 +121,17 @@ export async function mountConversationAppFixture(): Promise<void> {
     prompt: "Allow read_file?",
     allowAlways: true,
   }];
+  let deferredQueueAction: {
+    closeAfter: boolean;
+    resolve: (value: boolean) => void;
+    promise: Promise<boolean>;
+    aborted: boolean;
+  } | undefined;
+  let deferredPendingAnswer: {
+    resolve: () => void;
+    promise: Promise<void>;
+    aborted: boolean;
+  } | undefined;
   let findSequence = 0;
   const picker: ConversationPickerActions = {
     profileOptions: (signal) => {
@@ -173,6 +194,14 @@ export async function mountConversationAppFixture(): Promise<void> {
         method: "queueAction",
         args: [action.kind, "itemId" in action ? action.itemId : ""],
       });
+      if (deferredQueueAction) {
+        const active = deferredQueueAction;
+        deferredQueueAction = undefined;
+        signal.addEventListener("abort", () => {
+          active.aborted = true;
+        }, { once: true });
+        return active.promise;
+      }
       signal.throwIfAborted();
       if (action.kind === "remove") {
         queueItems = queueItems.filter((item) => item.id !== action.itemId);
@@ -186,8 +215,24 @@ export async function mountConversationAppFixture(): Promise<void> {
       signal.throwIfAborted();
       return Promise.resolve([...pendingItems]);
     },
+    savePendingInputDraft: (requestId, values) => {
+      calls.push({
+        method: "savePendingInputDraft",
+        args: [requestId, JSON.stringify(values)],
+      });
+    },
     answerPendingInput: (requestId: string, answer: PendingInputAnswer, signal) => {
       calls.push({ method: "answerPendingInput", args: [requestId, answer.action ?? ""] });
+      if (deferredPendingAnswer) {
+        const active = deferredPendingAnswer;
+        deferredPendingAnswer = undefined;
+        signal.addEventListener("abort", () => {
+          active.aborted = true;
+        }, { once: true });
+        return active.promise.then(() => {
+          pendingItems = pendingItems.filter((item) => item.requestId !== requestId);
+        });
+      }
       signal.throwIfAborted();
       pendingItems = pendingItems.filter((item) => item.requestId !== requestId);
       return Promise.resolve();
@@ -233,6 +278,39 @@ export async function mountConversationAppFixture(): Promise<void> {
       const resolve = resolveContexts;
       resolveContexts = undefined;
       resolve?.(choices);
+    },
+    deferNextQueueAction(closeAfter: boolean) {
+      const gate = Promise.withResolvers<boolean>();
+      const state = {
+        closeAfter,
+        resolve: gate.resolve,
+        promise: gate.promise,
+        aborted: false,
+      };
+      deferredQueueAction = state;
+      return {
+        resolve: () => state.resolve(closeAfter),
+        aborted: () => state.aborted,
+      };
+    },
+    deferNextPendingAnswer() {
+      const gate = Promise.withResolvers<void>();
+      const state = {
+        resolve: gate.resolve,
+        promise: gate.promise,
+        aborted: false,
+      };
+      deferredPendingAnswer = state;
+      return {
+        resolve: () => state.resolve(),
+        aborted: () => state.aborted,
+      };
+    },
+    setPendingItems(items: PendingInputItem[]) {
+      pendingItems = [...items];
+    },
+    setQueueItems(items: { id: string; label: string }[]) {
+      queueItems = [...items];
     },
     draft: () => view.draft,
     contextLabels: () => view.input.items.map((item) => item.label),
@@ -788,6 +866,99 @@ async function checkConversationApp(): Promise<string[]> {
       !fixture.calls.some((call) => call.method.startsWith("legacyQuickPick")),
       "Composer buttons fell back to VS Code top QuickPick",
     );
+
+    // Stale queue action cannot close or overwrite a reopened queue popover.
+    fixture.setQueueItems([{ id: "q-stale", label: "Stale item" }]);
+    const staleQueueGate = fixture.deferNextQueueAction(true);
+    queueButton.click();
+    await frame();
+    await frame();
+    requireElement<HTMLButtonElement>(
+      doc,
+      "#queue-popover .conversation-popover-row button",
+    ).click();
+    await frame();
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    assert(staleQueueGate.aborted(), "Closing queue popover did not abort its in-flight action");
+    fixture.setQueueItems([{ id: "q-fresh", label: "Fresh item" }]);
+    queueButton.click();
+    await frame();
+    await frame();
+    staleQueueGate.resolve();
+    await frame();
+    await frame();
+    const reopenedQueue = requireElement<HTMLElement>(doc, "#queue-popover");
+    assert(
+      reopenedQueue.textContent?.includes("Fresh item"),
+      "Stale queue action closed or overwrote the reopened queue popover",
+    );
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+
+    // Pending input popover preserves shared initialValue and ignores stale submit from prior open.
+    fixture.setPendingItems([{
+      requestId: "req-form",
+      kind: "elicitation",
+      title: "Multi-field form",
+      prompt: "Multi-field form",
+      fields: [
+        {
+          name: "first",
+          title: "First",
+          type: "string",
+          required: true,
+          initialValue: "from-quick-input",
+        },
+        {
+          name: "second",
+          title: "Second",
+          type: "string",
+          required: true,
+        },
+      ],
+    }]);
+    const stalePendingGate = fixture.deferNextPendingAnswer();
+    pendingButton.click();
+    await frame();
+    await frame();
+    const formInputs = [...doc.querySelectorAll<HTMLInputElement>("#pending-input-popover input")];
+    assertEquals(
+      formInputs[0]?.value,
+      "from-quick-input",
+      "Pending input popover did not preserve pre-filled field from paused QuickInput",
+    );
+    formInputs[1].value = "typed-in-popover";
+    formInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    await frame();
+    assert(
+      fixture.calls.some((call) =>
+        call.method === "savePendingInputDraft" &&
+        call.args?.[0] === "req-form" &&
+        call.args?.[1]?.includes("typed-in-popover")
+      ),
+      "Editing pending input field did not sync draft back to shared state",
+    );
+    requireElement<HTMLButtonElement>(doc, '#pending-input-popover button[type="submit"]').click();
+    await frame();
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    assert(
+      stalePendingGate.aborted(),
+      "Closing pending input popover did not abort its in-flight answer",
+    );
+    pendingButton.click();
+    await frame();
+    await frame();
+    stalePendingGate.resolve();
+    await frame();
+    await frame();
+    assert(
+      doc.querySelector("#pending-input-popover"),
+      "Stale pending input answer closed the reopened popover",
+    );
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
 
     // Top search-history button and Cmd+F (even from composer focus) open the unified find widget.
     editor.focus();

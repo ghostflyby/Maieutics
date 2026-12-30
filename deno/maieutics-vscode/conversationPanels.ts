@@ -742,6 +742,8 @@ export class ConversationPanel {
       confirmAdmissionUnknown: () => this.run("confirmAdmissionUnknown", {}),
       reopenInput: () => this.run("reopenInput", {}),
       pendingInputs: (signal) => this.run("pendingInputs", {}, signal),
+      savePendingInputDraft: (requestId, values) =>
+        this.run("savePendingInputDraft", { requestId, values }),
       answerPendingInput: (requestId, answer, signal) =>
         this.run("answerPendingInput", { requestId, answer }, signal),
       pickAttachment: (items, signal) => this.run("pickAttachment", { items }, signal),
@@ -1052,6 +1054,13 @@ export class ConversationPanel {
     }
     if (request.method === "pendingInputs") {
       return this.native?.pendingRequests() ?? [];
+    }
+    if (request.method === "savePendingInputDraft") {
+      this.native?.updateRequestDraft(
+        text(params.requestId, 128),
+        readPendingInputDraft(params.values),
+      );
+      return null;
     }
     if (request.method === "answerPendingInput") {
       if (!this.native) return null;
@@ -2699,4 +2708,22 @@ function readPendingInputAnswer(value: unknown): PendingInputAnswer {
     ...(parsedValue !== undefined ? { value: parsedValue } : {}),
     ...(typeof record.explicit === "boolean" ? { explicit: record.explicit } : {}),
   };
+}
+
+function readPendingInputDraft(value: unknown): Record<string, string | boolean> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid_pending_input_draft");
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length > 64) throw new Error("invalid_pending_input_draft");
+  const result: Record<string, string | boolean> = Object.create(null);
+  for (const [key, item] of entries) {
+    if (key.length === 0 || key.length > 128) throw new Error("invalid_pending_input_draft");
+    if (typeof item === "string" && item.length <= 64_000 || typeof item === "boolean") {
+      result[key] = item;
+    } else if (item !== undefined) {
+      throw new Error("invalid_pending_input_draft");
+    }
+  }
+  return result;
 }

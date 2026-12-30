@@ -95,6 +95,7 @@ export interface PendingInputField {
   readonly type: "string" | "number" | "integer" | "boolean";
   readonly required: boolean;
   readonly defaultValue?: string;
+  readonly initialValue?: string;
   readonly enumValues?: readonly string[];
 }
 
@@ -106,6 +107,7 @@ export interface PendingInputItem {
   readonly detail?: string;
   readonly allowAlways?: boolean;
   readonly password?: boolean;
+  readonly initialValue?: string;
   readonly fields?: readonly PendingInputField[];
   readonly unusable?: boolean;
 }
@@ -261,6 +263,10 @@ export type SessionSurface = {
   confirmAdmissionUnknown(): Rpc<void>;
   reopenInput(): Rpc<void>;
   pendingInputs(signal?: AbortSignal): Rpc<readonly PendingInputItem[]>;
+  savePendingInputDraft(
+    requestId: string,
+    values: Readonly<Record<string, string | boolean>>,
+  ): Rpc<void>;
   answerPendingInput(
     requestId: string,
     answer: PendingInputAnswer,

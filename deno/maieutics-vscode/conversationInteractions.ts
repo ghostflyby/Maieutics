@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import messages from "./locales/en.json" with { type: "json" };
 import { executeIdeMethod } from "./ideExecution.ts";
 import { extractIdeRequest } from "./ide.ts";
-import { presentFrontendInput } from "./inputPresentation.ts";
+import { type PendingInputProgress, presentFrontendInput } from "./inputPresentation.ts";
 import { type EventFrame, FrontendError } from "./protocol.ts";
 import { waitForStartup } from "./startupWait.ts";
 import { QuickInputCoordinator } from "./quickInput.ts";
@@ -43,7 +43,12 @@ export class ConversationInteractions {
   private readonly pending = new Set<Promise<void>>();
   private readonly requestControllers = new Map<
     string,
-    { controller: AbortController; scoped: boolean; frame: EventFrame }
+    {
+      controller: AbortController;
+      scoped: boolean;
+      frame: EventFrame;
+      progress: PendingInputProgress;
+    }
   >();
   private inputLifetime = new AbortController();
   private inputs = 0;
@@ -273,7 +278,7 @@ export class ConversationInteractions {
 
   pendingRequests(): PendingInputItem[] {
     const items: PendingInputItem[] = [];
-    for (const [requestId, { frame }] of this.requestControllers) {
+    for (const [requestId, { frame, progress }] of this.requestControllers) {
       if (isApprovalRequest(frame.kind)) {
         const plan = planApproval(
           frame.prompt ?? "Allow this tool to run?",
@@ -332,6 +337,7 @@ export class ConversationInteractions {
             title: frame.prompt ?? "REPL input",
             prompt: frame.prompt ?? "REPL input",
             password: frame.password === true,
+            ...(progress.text !== undefined ? { initialValue: progress.text } : {}),
           });
         }
         continue;
@@ -341,10 +347,30 @@ export class ConversationInteractions {
         kind: "elicitation",
         title: `${plan.prompt}${plan.serverId === undefined ? "" : ` (${plan.serverId})`}`,
         prompt: plan.prompt,
-        fields: plan.fields.map((field) => ({ ...field })),
+        fields: plan.fields.map((field) => ({
+          ...field,
+          ...(Object.hasOwn(progress.fields, field.name)
+            ? { initialValue: progress.fields[field.name] }
+            : {}),
+        })),
       });
     }
     return items;
+  }
+
+  updateRequestDraft(
+    requestId: string,
+    values: Readonly<Record<string, string | boolean>>,
+  ): void {
+    const entry = this.requestControllers.get(requestId);
+    if (!entry) return;
+    if (typeof values.input === "string") {
+      entry.progress.text = values.input;
+    }
+    for (const [name, value] of Object.entries(values)) {
+      if (name === "input") continue;
+      entry.progress.fields[name] = typeof value === "boolean" ? String(value) : value;
+    }
   }
 
   async answerRequest(
@@ -450,7 +476,8 @@ export class ConversationInteractions {
       throw new FrontendError("input_capacity", 503, "Too many pending native requests.");
     }
     const controller = new AbortController();
-    const entry = { controller, scoped, frame };
+    const progress: PendingInputProgress = { fields: Object.create(null) };
+    const entry = { controller, scoped, frame, progress };
     this.requestControllers.set(id, entry);
     this.inputs++;
     const signal = scoped
@@ -463,6 +490,7 @@ export class ConversationInteractions {
       scoped ? this.sessionId : undefined,
       this.quickInputs,
       this.sessionId,
+      progress,
     )
       .catch((error) => {
         if (!signal.aborted && !(error instanceof FrontendError && error.status === 404)) {

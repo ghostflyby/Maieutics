@@ -15,6 +15,7 @@ export interface InputPriority {
   cancelButton?: boolean;
   signal?: AbortSignal;
   scope?: string;
+  onChange?: (value: string) => void;
 }
 
 /** One extension window owns all Quick Inputs. Hiding pending Agent input never submits an answer. */
@@ -140,9 +141,10 @@ export class QuickInputCoordinator implements vscode.Disposable {
         input,
         cancel: () => finish(undefined, new DOMException("Input owner disposed", "AbortError")),
       };
-      if (validate) {
-        listeners.push((input as vscode.InputBox).onDidChangeValue(() => {
-          (input as vscode.InputBox).validationMessage = undefined;
+      if (validate || priority.onChange) {
+        listeners.push((input as vscode.InputBox).onDidChangeValue((nextValue) => {
+          if (validate) (input as vscode.InputBox).validationMessage = undefined;
+          priority.onChange?.(nextValue);
         }));
       }
       listeners.push(accepted(async () => {

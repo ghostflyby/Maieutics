@@ -241,3 +241,114 @@ export async function testInputResolvedAndQuickPickEmptyEnter(): Promise<void> {
     probe.dispose();
   }
 }
+
+export async function testPendingFormProgressSharedAcrossPauseAndResume(): Promise<void> {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(40_000)]);
+  const probe = await openWorkbenchProbe(signal);
+  const submitted: { id: string; value: unknown; action?: string }[] = [];
+  const client = {
+    async *events(_id: string, { signal: streamSignal }: { signal: AbortSignal }) {
+      yield { type: "hello" };
+      yield {
+        type: "input.request",
+        requestId: "multi-field-progress",
+        kind: "request",
+        scoped: true,
+        prompt: "Shared progress form",
+        schema: {
+          type: "object",
+          properties: {
+            first: { type: "string", title: "First" },
+            second: { type: "string", title: "Second" },
+          },
+          required: ["first", "second"],
+        },
+      };
+      await waitForStartup(new Promise<void>(() => {}), streamSignal);
+    },
+    submitInput(id: string, value: unknown, options: { action?: string }) {
+      submitted.push({ id, value, action: options.action });
+      return Promise.resolve();
+    },
+  } as unknown as FrontendClient;
+  const interactions = new ConversationInteractions(
+    "e".repeat(32),
+    console.log,
+    () => {},
+    () => {},
+    () => {},
+  );
+  interactions.attach({ visible: () => true, title: () => {} });
+  try {
+    await interactions.ready(client, signal);
+    await waitForQuickPick(probe, "Shared progress form");
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    await waitForQuickPick(probe, "Shared progress form — First");
+    await probe.inspect(
+      `(() => {
+        if (location.protocol !== "vscode-file:") return null;
+        const input = document.querySelector(".quick-input-widget input");
+        if (!input) throw new Error("Missing First field input");
+        input.value = "alpha-value";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      })()`,
+      (value): value is true => value === true,
+    );
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    await waitForQuickPick(probe, "Shared progress form — Second");
+    await probe.inspect(
+      `(() => {
+        if (location.protocol !== "vscode-file:") return null;
+        const input = document.querySelector(".quick-input-widget input");
+        if (!input) throw new Error("Missing Second field input");
+        input.value = "partial-beta";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      })()`,
+      (value): value is true => value === true,
+    );
+    await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+    const pending = interactions.pendingRequests();
+    if (pending.length !== 1) {
+      throw new Error(`Expected one pending request after pause, got ${pending.length}`);
+    }
+    const firstField = pending[0].fields?.find((field) => field.name === "first");
+    const secondField = pending[0].fields?.find((field) => field.name === "second");
+    if (firstField?.initialValue !== "alpha-value") {
+      throw new Error(
+        `Paused QuickInput lost first field value: ${JSON.stringify(firstField)}`,
+      );
+    }
+    if (secondField?.initialValue !== "partial-beta") {
+      throw new Error(
+        `Paused QuickInput lost second field draft: ${JSON.stringify(secondField)}`,
+      );
+    }
+    await interactions.answerRequest(
+      client,
+      "multi-field-progress",
+      {
+        action: "accept",
+        value: { first: firstField.initialValue, second: "final-beta" },
+      },
+      signal,
+    );
+    if (
+      submitted.length !== 1 ||
+      submitted[0].action !== "accept" ||
+      JSON.stringify(submitted[0].value) !==
+        JSON.stringify({ first: "alpha-value", second: "final-beta" })
+    ) {
+      throw new Error(`Unexpected submitted answer: ${JSON.stringify(submitted)}`);
+    }
+    if (interactions.pendingRequests().length !== 0 || interactions.quickInputs.pending !== 0) {
+      throw new Error("Answering via webview popover did not retire the paused QuickInput");
+    }
+  } finally {
+    lifetime.abort();
+    await interactions.stop();
+    probe.dispose();
+  }
+}

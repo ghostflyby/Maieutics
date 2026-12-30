@@ -63,6 +63,10 @@ export interface ConversationPickerActions {
   queueState?(signal: AbortSignal): Promise<QueuePopoverState>;
   queueAction?(action: QueuePopoverAction, signal: AbortSignal): Promise<boolean>;
   pendingInputs?(signal: AbortSignal): Promise<readonly PendingInputItem[]>;
+  savePendingInputDraft?(
+    requestId: string,
+    values: Readonly<Record<string, string | boolean>>,
+  ): void;
   answerPendingInput?(
     requestId: string,
     answer: PendingInputAnswer,

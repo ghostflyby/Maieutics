@@ -214,7 +214,7 @@ const stop = signal.aborted ? () => {} : runtime.subscribe(() => {
       const target = rows.value[index];
       if (!position || !target) return;
       if (target.type === "entry") {
-        const size = virtual.value.getMeasurements()[index]?.size;
+        const size = virtual.value.measurementsCache[index]?.size;
         const inside = anchor.type === "entry"
           ? anchor.inside
           : size !== undefined && size > 0
@@ -230,7 +230,7 @@ const stop = signal.aborted ? () => {} : runtime.subscribe(() => {
           });
         }
       } else {
-        const size = virtual.value.getMeasurements()[index]?.size ?? target.count * estimatedHeight;
+        const size = virtual.value.measurementsCache[index]?.size ?? target.count * estimatedHeight;
         virtual.value.scrollToOffset(
           position[0] + (anchor.ordinal - target.from) * size / target.count + anchor.inside,
         );
@@ -957,12 +957,15 @@ const beginScrollGesture = () => {
   following.value = false;
   revealFocus.value = undefined;
   virtual.value.cancelScroll();
-  frozenMeasuredKeys = new Set(
-    virtual.value.takeSnapshot().map((item) => String(item.key)),
-  );
-  const measured = new Map(
-    virtual.value.getMeasurements().map((item) => [String(item.key), item.size]),
-  );
+  const snapshot = virtual.value.takeSnapshot();
+  frozenMeasuredKeys = new Set(snapshot.map((item) => String(item.key)));
+  const measured = new Map<string, number>();
+  for (const current of rows.value) {
+    const fallback = current.type === "range" ? current.count * estimatedHeight : estimatedHeight;
+    const estimate = estimateRowHeight(current);
+    if (estimate !== fallback) measured.set(current.key, estimate);
+  }
+  for (const item of snapshot) measured.set(String(item.key), item.size);
   frozenLayout.value = new FrozenScrollLayout(
     rows.value,
     measured,
@@ -1017,7 +1020,7 @@ const finishScrollGesture = (): void => {
     const position = index >= 0 ? virtual.value.getOffsetForIndex(index, "start") : undefined;
     if (!target || !position) return undefined;
     const rowSize = target.type === "entry"
-      ? (liveSizes.get(target.key) ?? virtual.value.getMeasurements()[index]?.size)
+      ? (liveSizes.get(target.key) ?? virtual.value.measurementsCache[index]?.size)
       : undefined;
     const inside = target.type === "entry" && rowSize !== undefined && rowSize > 0
       ? Math.min(anchor.inside, Math.max(0, rowSize - 1))

@@ -422,6 +422,61 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task UnixReadOnlyPresetCannotWriteToSystemTemp()
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var path = $"/tmp/maieutics-ro-{Guid.NewGuid():N}";
+        var functions = CreateFunctions(preset: PermissionPreset.ReadOnly);
+        try
+        {
+            var result = await ShellAsync(functions, "printf blocked >\"$1\"", [path], null, budget.Token);
+            Assert.True(result.GetProperty("sandboxed").GetBoolean());
+            Assert.NotEqual(0, result.GetProperty("exitCode").GetInt32());
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnixCommandsRespectExplicitSystemTempDenials(bool denyRead)
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var deniedPath = $"/tmp/maieutics-denied-{Guid.NewGuid():N}";
+        var siblingPath = $"/tmp/maieutics-sibling-{Guid.NewGuid():N}";
+        await File.WriteAllTextAsync(deniedPath, "original", budget.Token);
+        var kind = denyRead ? PermissionKind.Read : PermissionKind.Write;
+        var functions = CreateFunctions(new() { [kind] = new() { Deny = [deniedPath] } });
+        try
+        {
+            var denied = await ShellAsync(
+                functions,
+                denyRead ? "cat \"$1\"" : "printf overwritten >\"$1\"",
+                [deniedPath],
+                null,
+                budget.Token);
+            Assert.True(denied.GetProperty("sandboxed").GetBoolean());
+            Assert.NotEqual(0, denied.GetProperty("exitCode").GetInt32());
+            Assert.Equal("original", await File.ReadAllTextAsync(deniedPath, budget.Token));
+
+            var allowed = await ShellAsync(functions, "printf ok >\"$1\"", [siblingPath], null, budget.Token);
+            AssertSuccess(allowed);
+            Assert.Equal("ok", await File.ReadAllTextAsync(siblingPath, budget.Token));
+        }
+        finally
+        {
+            if (File.Exists(deniedPath)) File.Delete(deniedPath);
+            if (File.Exists(siblingPath)) File.Delete(siblingPath);
+        }
+    }
+
     [Theory(Timeout = 30_000)]
     [InlineData(false)]
     [InlineData(true)]
@@ -904,12 +959,15 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         Func<string>? createTemporaryDirectory = null,
         string? workspaceRoot = null,
         MaieuticsProcessSandboxReadMode readMode = MaieuticsProcessSandboxReadMode.Allowlist,
-        IReadOnlyList<string>? protectedPaths = null)
+        IReadOnlyList<string>? protectedPaths = null,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         var kinds = rules is null ? new Dictionary<PermissionKind, PermissionKindRules>() : new(rules);
         kinds[PermissionKind.Run] = new() { AllowAll = true };
         var acquirer = new PermissionPolicyAcquirer(
-            () => new LayerSource(new PermissionLayer { Kinds = kinds }), new VariableSource());
+            () => new LayerSource(new PermissionLayer { Kinds = kinds }),
+            new VariableSource(),
+            () => preset);
         var root = workspaceRoot ?? _workspace.Path;
         return new ProcessSpawnFunctions(
             new ProcessExecution(new PolicyProcessSandboxPolicy(

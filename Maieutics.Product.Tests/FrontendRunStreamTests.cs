@@ -14,6 +14,32 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendRunStreamTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task MetadataWaitersShareOnlyTheSameSessionAndRevision()
+    {
+        var changes = new FrontendMetadataUpdates();
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = TestContext.Current.CancellationToken;
+        Task<FrontendEventFrame> Wait(string id, long revision, CancellationToken cancellation) =>
+            changes.WaitAsync(id, false, revision, (_, _, ct) => signal.Task.WaitAsync(ct),
+                static _ => new FrontendEventFrame("session.updated"), cancellation);
+
+        var first = Wait("one", 2, token);
+        var second = Wait("one", 2, token);
+        var other = Wait("two", 2, token);
+        var next = Wait("one", 3, token);
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var abandoned = Wait("one", 2, cancelled.Token);
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+        signal.SetResult();
+        var snapshot = await first;
+        Assert.Same(snapshot, await second);
+        Assert.NotSame(snapshot, await other);
+        Assert.NotSame(snapshot, await next);
+        Assert.NotSame(snapshot, await Wait("one", 2, token));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task AnnouncementsWakeEveryWaitingConnection()
     {
         var streams = new FrontendRunStreams();

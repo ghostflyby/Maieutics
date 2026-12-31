@@ -16,7 +16,10 @@ import {
 import { type OutputMessage, renderMarkdownPreview } from "../../maieutics-output-client/mod.ts";
 import type { ViewAddress, ViewFrame, ViewPage } from "../conversationProtocol.ts";
 import { ProtectedComponents } from "../../maieutics-output-client/protectedComponent.ts";
-import { mountPresenterComponent as mountPresenter, type PresenterComponent } from "../../maieutics-output-client/presenter.ts";
+import {
+  mountPresenterComponent as mountPresenter,
+  type PresenterComponent,
+} from "../../maieutics-output-client/presenter.ts";
 import { createHostStateStream } from "../../maieutics-output-client/componentProtocol.ts";
 import { componentChannel } from "./componentChannel.ts";
 import { createConversationSurfaces } from "../../maieutics-output-client/conversation.ts";
@@ -119,7 +122,11 @@ function observeVscodeTheme(notify: () => void): () => void {
   return () => observer.disconnect();
 }
 
-function mountPresenterComponent(mountRoot: HTMLElement, component: PresenterComponent, signal: AbortSignal) {
+function mountPresenterComponent(
+  mountRoot: HTMLElement,
+  component: PresenterComponent,
+  signal: AbortSignal,
+) {
   return mountPresenter(mountRoot, component, signal, {
     sessionId: config.sessionId,
     components,

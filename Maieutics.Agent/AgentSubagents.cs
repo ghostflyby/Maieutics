@@ -349,7 +349,7 @@ internal sealed class AgentSubagentHost(
     AgentSessionId sessionId,
     IAgentRunProfileProvider profileProvider,
     IAgentObjectStore? objectStore,
-    Func<AgentSubagentOwner?>? rootOwner = null)
+    Func<AgentSubagentOwner?>? detachedRootOwner = null)
 {
     private readonly IAgentObjectStore? _objectStore = objectStore;
 
@@ -414,7 +414,7 @@ internal sealed class AgentSubagentHost(
         }
 
         var linkedCts = new CancellationTokenSource();
-        var owner = rootOwner?.Invoke() ?? new AgentSubagentOwner(sessionId, RunId: null);
+        var owner = detachedRootOwner?.Invoke() ?? new AgentSubagentOwner(sessionId, RunId: null);
         AgentSession childSession;
         IAgentRun childRun;
         try

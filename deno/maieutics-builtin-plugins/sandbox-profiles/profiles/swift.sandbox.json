@@ -1,0 +1,17 @@
+{
+  "name": "swift",
+  "platforms": ["macos", "linux"],
+  "detectFiles": ["Package.swift", "*.xcodeproj", "*.xcworkspace"],
+  "readOnlyRoots": [
+    "/Library/Developer/Toolchains",
+    "${var.xcodeDeveloper:-}"
+  ],
+  "cacheRoots": [
+    "${env.SWIFTPM_CACHE_PATH:-${var.cacheDir}/org.swift.swiftpm}",
+    "${var.home}/Library/org.swift.swiftpm",
+    "${env.CLANG_MODULE_CACHE_PATH:-${var.cacheDir}/clang/ModuleCache}"
+  ],
+  "env": {
+    "CLANG_MODULE_CACHE_PATH": "${var.tempDir}/clang-module-cache"
+  }
+}

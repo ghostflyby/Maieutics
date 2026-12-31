@@ -1,0 +1,8 @@
+{
+  "name": "deno",
+  "platforms": ["macos", "linux"],
+  "detectFiles": ["deno.json", "deno.jsonc"],
+  "cacheRoots": [
+    "${env.DENO_DIR:-${var.cacheDir}/deno}"
+  ]
+}

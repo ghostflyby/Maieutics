@@ -1,0 +1,9 @@
+{
+  "name": "go",
+  "platforms": ["macos", "linux"],
+  "detectFiles": ["go.mod"],
+  "cacheRoots": [
+    "${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}",
+    "${env.GOCACHE:-${var.cacheDir}/go-build}"
+  ]
+}

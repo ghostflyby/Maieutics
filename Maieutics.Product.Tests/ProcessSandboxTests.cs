@@ -3,6 +3,7 @@ using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Permissions;
+using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
 using Microsoft.Extensions.AI;
@@ -198,6 +199,91 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Contains(
             harness.Manager.ForWorkspace(emptyWorkspace).SnapshotSandboxProfiles(),
             static item => item.Name == "swift");
+    }
+
+    [Fact]
+    public void SandboxProfileSupportsRelativeJsonFilesInlineObjectsAndFingerprintChanges()
+    {
+        var pluginRoot = Directory.CreateDirectory(Path.Combine(_workspace.Path, "sandbox-file-plugin")).FullName;
+        var profilesDir = Directory.CreateDirectory(Path.Combine(pluginRoot, "profiles")).FullName;
+        var sdk = Directory.CreateDirectory(Path.Combine(_workspace.Path, "sdk-dir")).FullName;
+        var cache = Directory.CreateDirectory(Path.Combine(_workspace.Path, "cache-dir")).FullName;
+        File.WriteAllText(Path.Combine(pluginRoot, "deno.json"), """{"name":"@test/sandbox-files","version":"1.0.0"}""");
+
+        // 1. Mixed array: relative JSON file (object) + inline object.
+        var swiftFile = Path.Combine(profilesDir, "swift.sandbox.json");
+        File.WriteAllText(swiftFile, JsonSerializer.Serialize(new
+        {
+            name = "swift",
+            readOnlyRoots = new[] { sdk }
+        }));
+        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), JsonSerializer.Serialize(new
+        {
+            extensions = new
+            {
+                SandboxProfile = new object[]
+                {
+                    "./profiles/swift.sandbox.json",
+                    new { name = "inline", cacheRoots = new[] { cache } }
+                }
+            }
+        }));
+
+        Assert.True(PluginManifest.TryLoad(pluginRoot, out var mixedDescriptor, out var mixedError), mixedError);
+        Assert.NotNull(mixedDescriptor);
+        Assert.Equal(2, mixedDescriptor.Extensions.Count);
+        var fpBefore = PluginDeclarationFingerprint.Compute(mixedDescriptor);
+
+        // Modifying the referenced JSON file must change the approval fingerprint.
+        File.WriteAllText(swiftFile, JsonSerializer.Serialize(new
+        {
+            name = "swift",
+            readOnlyRoots = new[] { sdk },
+            cacheRoots = new[] { cache }
+        }));
+        Assert.True(PluginManifest.TryLoad(pluginRoot, out var updatedDescriptor, out var updatedError), updatedError);
+        Assert.NotNull(updatedDescriptor);
+        Assert.NotEqual(fpBefore, PluginDeclarationFingerprint.Compute(updatedDescriptor));
+
+        // 2. Section-level string pointing to a JSON array of profiles.
+        File.WriteAllText(Path.Combine(profilesDir, "all.json"), JsonSerializer.Serialize(new object[]
+        {
+            new { name = "a", readOnlyRoots = new[] { sdk } },
+            new { name = "b", cacheRoots = new[] { cache } }
+        }));
+        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"./profiles/all.json"}}""");
+        Assert.True(PluginManifest.TryLoad(pluginRoot, out var fileDescriptor, out var fileError), fileError);
+        Assert.NotNull(fileDescriptor);
+        Assert.Equal(2, fileDescriptor.Extensions.Count);
+
+        // 3. Section-level single inline profile object.
+        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), JsonSerializer.Serialize(new
+        {
+            extensions = new
+            {
+                SandboxProfile = new { name = "single", readOnlyRoots = new[] { sdk } }
+            }
+        }));
+        Assert.True(PluginManifest.TryLoad(pluginRoot, out var singleDescriptor, out var singleError), singleError);
+        Assert.NotNull(singleDescriptor);
+        Assert.Single(singleDescriptor.Extensions);
+
+        // 4. Escaping relative path is rejected.
+        var outsideFile = Path.Combine(_workspace.Path, "outside.json");
+        File.WriteAllText(outsideFile, JsonSerializer.Serialize(new { name = "escape", readOnlyRoots = new[] { sdk } }));
+        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"../outside.json"}}""");
+        Assert.False(PluginManifest.TryLoad(pluginRoot, out _, out var escapeError));
+        Assert.Contains("outside the plugin root", escapeError, StringComparison.Ordinal);
+
+        // 5. Symlink escaping plugin root is rejected.
+        if (!OperatingSystem.IsWindows())
+        {
+            var escapeLink = Path.Combine(profilesDir, "escape-link.json");
+            File.CreateSymbolicLink(escapeLink, outsideFile);
+            File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"./profiles/escape-link.json"}}""");
+            Assert.False(PluginManifest.TryLoad(pluginRoot, out _, out var linkError));
+            Assert.Contains("outside the plugin root", linkError, StringComparison.Ordinal);
+        }
     }
 
     // ---------- plan matrix ----------

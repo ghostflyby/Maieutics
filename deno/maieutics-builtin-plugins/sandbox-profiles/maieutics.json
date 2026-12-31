@@ -56,89 +56,13 @@
   },
   "extensions": {
     "SandboxProfile": [
-      {
-        "name": "swift",
-        "platforms": ["macos", "linux"],
-        "detectFiles": ["Package.swift", "*.xcodeproj", "*.xcworkspace"],
-        "readOnlyRoots": [
-          "/Library/Developer/Toolchains",
-          "${var.xcodeDeveloper:-}"
-        ],
-        "cacheRoots": [
-          "${env.SWIFTPM_CACHE_PATH:-${var.cacheDir}/org.swift.swiftpm}",
-          "${var.home}/Library/org.swift.swiftpm",
-          "${env.CLANG_MODULE_CACHE_PATH:-${var.cacheDir}/clang/ModuleCache}"
-        ],
-        "env": {
-          "CLANG_MODULE_CACHE_PATH": "${var.tempDir}/clang-module-cache"
-        }
-      },
-      {
-        "name": "dotnet",
-        "platforms": ["macos", "linux"],
-        "detectFiles": ["*.slnx", "*.sln", "*.csproj", "*.fsproj", "global.json"],
-        "readOnlyRoots": [
-          "/usr/local/share/dotnet",
-          "${env.DOTNET_ROOT:-${var.home}/.dotnet}"
-        ],
-        "cacheRoots": [
-          "${env.NUGET_PACKAGES:-${var.home}/.nuget/packages}",
-          "${env.NUGET_HTTP_CACHE_PATH:-${var.home}/.local/share/NuGet/v3-cache}",
-          "${var.home}/.dotnet"
-        ],
-        "env": {
-          "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-          "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"
-        }
-      },
-      {
-        "name": "deno",
-        "platforms": ["macos", "linux"],
-        "detectFiles": ["deno.json", "deno.jsonc"],
-        "cacheRoots": [
-          "${env.DENO_DIR:-${var.cacheDir}/deno}"
-        ]
-      },
-      {
-        "name": "node",
-        "platforms": ["macos", "linux"],
-        "detectFiles": ["package.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"],
-        "cacheRoots": [
-          "${env.npm_config_cache:-${var.home}/.npm}",
-          "${env.PNPM_HOME:-${var.cacheDir}/pnpm}",
-          "${env.YARN_CACHE_FOLDER:-${var.cacheDir}/Yarn}",
-          "${env.BUN_INSTALL:-${var.home}/.bun}"
-        ]
-      },
-      {
-        "name": "rust",
-        "platforms": ["macos", "linux"],
-        "detectFiles": ["Cargo.toml"],
-        "readOnlyRoots": [
-          "${env.RUSTUP_HOME:-${var.home}/.rustup}"
-        ],
-        "cacheRoots": [
-          "${env.CARGO_HOME:-${var.home}/.cargo}"
-        ]
-      },
-      {
-        "name": "go",
-        "platforms": ["macos", "linux"],
-        "detectFiles": ["go.mod"],
-        "cacheRoots": [
-          "${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}",
-          "${env.GOCACHE:-${var.cacheDir}/go-build}"
-        ]
-      },
-      {
-        "name": "python",
-        "platforms": ["macos", "linux"],
-        "detectFiles": ["pyproject.toml", "requirements.txt", "uv.lock"],
-        "cacheRoots": [
-          "${env.UV_CACHE_DIR:-${var.cacheDir}/uv}",
-          "${env.PIP_CACHE_DIR:-${var.cacheDir}/pip}"
-        ]
-      }
+      "./profiles/swift.sandbox.json",
+      "./profiles/dotnet.sandbox.json",
+      "./profiles/deno.sandbox.json",
+      "./profiles/node.sandbox.json",
+      "./profiles/rust.sandbox.json",
+      "./profiles/go.sandbox.json",
+      "./profiles/python.sandbox.json"
     ]
   }
 }

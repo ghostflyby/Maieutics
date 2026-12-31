@@ -88,9 +88,13 @@ mounted project roots.
 
 ### Plugin toolchain profiles
 
-An `extensions.SandboxProfile` entry declares a name and at least one of
-`readOnlyRoots`, `cacheRoots`, or `env`, with optional `platforms`
-(`macos`, `linux`, `windows`) and workspace marker `detectFiles` patterns.
+`extensions.SandboxProfile` accepts an inline profile object, a relative JSON
+file path (containing a profile object or array inside the plugin root), or an
+array mixing inline profile objects and relative JSON file paths (expanded at
+manifest load time so external file edits participate in the plugin approval
+fingerprint). Each profile declares a name and at least one of `readOnlyRoots`,
+`cacheRoots`, or `env`, with optional `platforms` (`macos`, `linux`, `windows`)
+and workspace marker `detectFiles` patterns.
 Roots and `env` values support global variable interpolation
 (`${env.*}`, `${var.*}`, and Bash-style `${...:-fallback}` defaults) using the
 shared `VariableTable`, which exposes platform roots (`home`, `cacheDir`,

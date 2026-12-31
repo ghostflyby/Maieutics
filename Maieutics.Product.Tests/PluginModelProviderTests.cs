@@ -18,16 +18,25 @@ public sealed class PluginModelProviderTests
     public void ProviderTransportRetirementWaitsForTheLastProfile()
     {
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
-        using var source = new ProviderHttp.SourceClient();
-        using var first = source.Acquire(static () => new HttpClient(ProviderHttp.Shared, disposeHandler: false));
-        using var second = source.Acquire(static () => throw new InvalidOperationException());
-        Assert.Same(first.Client, second.Client);
-        source.Dispose();
-        first.Dispose();
-        first.Dispose();
-        second.Client.CancelPendingRequests();
-        second.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => second.Client.CancelPendingRequests());
+        var source = new ProviderHttp.SourceClient();
+        var first = source.Acquire(static () => new HttpClient(ProviderHttp.Shared, disposeHandler: false));
+        var second = source.Acquire(static () => throw new InvalidOperationException());
+        try
+        {
+            Assert.Same(first.Client, second.Client);
+            source.Dispose();
+            first.Dispose();
+            first.Dispose();
+            second.Client.CancelPendingRequests();
+            second.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => second.Client.CancelPendingRequests());
+        }
+        finally
+        {
+            second.Dispose();
+            first.Dispose();
+            source.Dispose();
+        }
     }
 
     [Fact(Timeout = 10_000)]

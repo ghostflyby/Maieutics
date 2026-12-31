@@ -1468,7 +1468,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private void NotifyReleased(AgentSessionId id, bool deleted)
     {
         if (SessionReleased is not { } listeners) return;
-        foreach (Action<AgentSessionId, bool> listener in listeners.GetInvocationList())
+        foreach (var listener in Delegate.EnumerateInvocationList(listeners))
         {
             try { listener(id, deleted); }
             catch (Exception error)

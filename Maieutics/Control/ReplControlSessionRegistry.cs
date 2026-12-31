@@ -106,6 +106,24 @@ internal sealed class ReplControlSessionRegistry
         return false;
     }
 
+    /// <summary>Resolves the owning agent session id from a registered REPL instance id (used on
+    /// transports without OS peer-PID attestation, such as Windows loopback bearers).</summary>
+    public bool TryGetOwnerSessionByReplSession(string replSessionId, out string ownerSessionId)
+    {
+        foreach (var (processId, registered) in _sessions)
+        {
+            if (string.Equals(registered, replSessionId, StringComparison.Ordinal) &&
+                _ownerSessions.TryGetValue(processId, out var owner))
+            {
+                ownerSessionId = owner;
+                return true;
+            }
+        }
+
+        ownerSessionId = string.Empty;
+        return false;
+    }
+
     public bool IsOwnedBy(int processId, string sessionId)
     {
         return _sessions.TryGetValue(processId, out var owned) &&

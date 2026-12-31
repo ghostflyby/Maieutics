@@ -146,14 +146,20 @@ internal sealed class FrontendOutputRenderer(
         {
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
-                Task retirement;
+                Generation? idleGeneration = null;
                 lock (_stateGate)
                 {
-                    if (_closed || _queued != 0 || _generation is not { Stopping: false } generation ||
+                    if (_closed) return;
+                    if (_generation is null)
+                    {
+                        _idleMonitor = null;
+                        return;
+                    }
+                    if (_queued != 0 || _generation.Stopping ||
                         _clock.GetElapsedTime(_idleSince) < TimeSpan.FromMinutes(5)) continue;
-                    retirement = RetireAsync(generation);
+                    idleGeneration = _generation;
                 }
-                try { await retirement.ConfigureAwait(false); }
+                try { await RetireAsync(idleGeneration).ConfigureAwait(false); }
                 catch (Exception exception)
                 {
                     logger.LogWarning("Idle renderer retirement failed with {FailureType}.", exception.GetType().Name);

@@ -195,6 +195,12 @@ interface CommProxy {
       message: { commId: string; targetName?: string; data?: unknown; buffers: Uint8Array[] },
     ) => void,
   ): () => void;
+  off(
+    event: "open" | "msg" | "close",
+    handler: (
+      message: { commId: string; targetName?: string; data?: unknown; buffers: Uint8Array[] },
+    ) => void,
+  ): void;
 }
 
 const commHandlers: {
@@ -254,6 +260,11 @@ function createCommProxy(): CommProxy {
         const index = listeners.indexOf(handler);
         if (index >= 0) listeners.splice(index, 1);
       };
+    },
+    off(event, handler) {
+      const listeners = commHandlers[event];
+      const index = listeners.indexOf(handler);
+      if (index >= 0) listeners.splice(index, 1);
     },
   };
 }

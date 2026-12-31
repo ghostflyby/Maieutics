@@ -1,6 +1,6 @@
 ---
 title: Rendering replies
-description: Author Markdown, Mermaid, KaTeX, progressive Vue replies and rich displays.
+description: Author Markdown, Mermaid, LaTeX math, progressive Vue replies and rich displays.
 maieutics:
   skill: maieutics-rendering
   appliesTo:

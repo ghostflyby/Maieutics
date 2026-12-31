@@ -8,8 +8,8 @@ import { installMathSyntax } from "./vendor/markdown-it-mathjax3/syntax.ts";
 export function installMath(
   md: MarkdownIt,
   compile: (source: string, display: boolean) => string,
+  cache = new RenderCache(512),
 ): void {
-  const cache = new RenderCache(512);
   installMathSyntax(md);
   md.core.ruler.after("inline", "maieutics_math_locations", (state) => {
     for (const token of state.tokens) {

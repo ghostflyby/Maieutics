@@ -71,6 +71,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        IConfiguredChatClientSource[] sources;
         ProfileGeneration[] generations;
         Task[] retired;
         lock (_gate)
@@ -86,11 +87,13 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                 .ToArray();
             _automaticOverrides.Clear();
             _automaticOverrideOrder.Clear();
+            sources = _current?.Sources.Values.ToArray() ?? [];
             _current = null;
             _sessionOverride = null;
             retired = _retiredGenerations.ToArray();
         }
 
+        foreach (var source in sources) source.Dispose();
         var currentRetirements = generations.Select(static generation => generation.Retire());
         await Task.WhenAll(retired.Concat(currentRetirements)).ConfigureAwait(false);
     }
@@ -178,12 +181,16 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
 
     internal (string? RemovedOverride, List<string>? RemovedRegistered) CommitSnapshot(ModelSnapshot replacement)
     {
+        IConfiguredChatClientSource[] replacedSources;
         string? removedOverride = null;
         List<string>? removedRegistered = null;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             var previous = GetCurrent();
+            replacedSources = previous.Sources.Values
+                .Except<IConfiguredChatClientSource>(replacement.Sources.Values, ReferenceEqualityComparer.Instance)
+                .ToArray();
             _current = replacement;
             switch (_sessionOverride)
             {
@@ -222,15 +229,15 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
             _retiredGenerations.AddRange(retired.Select(static generation => generation.Retire()));
         }
 
+        foreach (var source in replacedSources) source.Dispose();
         ObserveCompletedRetirements();
         return (removedOverride, removedRegistered);
     }
 
     internal static Task RetireSnapshotAsync(ModelSnapshot snapshot)
     {
-        var modelRetirements = snapshot.Profiles.Values
-            .Select(static profile => profile.Generation)
-            .Distinct<ProfileGeneration>(ReferenceEqualityComparer.Instance)
+        foreach (var source in snapshot.Sources.Values) source.Dispose();
+        var modelRetirements = snapshot.CreatedGenerations
             .Select(static generation => generation.Retire());
         return Task.WhenAll(modelRetirements);
     }
@@ -364,9 +371,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
         lock (_gate)
         {
             var snapshot = GetCurrent();
-            foreach (var key in snapshot.Profiles.Keys)
-                if (string.Equals(key, profileId, StringComparison.OrdinalIgnoreCase))
-                    return snapshot.Profiles[key].ContextWindow;
+            if (snapshot.Profiles.TryGetValue(profileId, out var profile)) return profile.ContextWindow;
 
             if (_sessionOverride is AutomaticProfileOverride selected &&
                 string.Equals(selected.Selector, profileId, StringComparison.OrdinalIgnoreCase))
@@ -622,11 +627,13 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
         }
 
         var now = DateTime.UtcNow;
-        var results = new List<DiscoveredModelGroup>(targets.Count);
-        foreach (var (sid, provider, source, version) in targets)
-        {
-            if (source is not IModelDiscoverySource discovery) continue;
+        return await Task.WhenAll(targets.Where(static item => item.source is IModelDiscoverySource)
+            .Select(item => DiscoverAsync(item.sourceId, item.provider, item.source, item.version))).ConfigureAwait(false);
 
+        async Task<DiscoveredModelGroup> DiscoverAsync(string sid, string provider,
+            IConfiguredChatClientSource source, long version)
+        {
+            var discovery = (IModelDiscoverySource)source;
             var startRevision = GetSourceCredentialRevision(source);
             if (!refresh && _discoveryCache.TryGetValue(sid, out var cached) &&
                 now - cached.CachedAt < DiscoveryCacheTtl &&
@@ -634,8 +641,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                 Equals(cached.ClientGenerationKey, source.ClientGenerationKey) &&
                 string.Equals(cached.CredentialRevision, startRevision, StringComparison.Ordinal))
             {
-                results.Add(cached.Result);
-                continue;
+                return cached.Result;
             }
 
             try
@@ -661,7 +667,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                     }
                 }
 
-                results.Add(group);
+                return group;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -674,11 +680,10 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                     "Model discovery failed for source '{SourceId}' using provider '{Provider}'.",
                     sid,
                     provider);
-                results.Add(new DiscoveredModelGroup(sid, provider, ModelDiscoveryFailureKind.ProviderError, []));
+                return new DiscoveredModelGroup(sid, provider, ModelDiscoveryFailureKind.ProviderError, []);
             }
         }
 
-        return results;
     }
 
     public async ValueTask<EndpointProbeEntry> ProbeEndpointAsync(
@@ -1170,10 +1175,12 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                 candidate.DefaultProfileId,
                 entries,
                 sourceMap,
+                createdProfiles,
                 candidate.CapabilityRegistry);
         }
         catch
         {
+            foreach (var source in candidate.Sources) source.Source.Dispose();
             var retirements = createdProfiles.Select(static generation => generation.Retire());
             await Task.WhenAll(retirements).ConfigureAwait(false);
             throw;
@@ -1369,11 +1376,8 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
 
     private RuntimeProfileSelection? SelectNamedRuntimeProfileLocked(ModelSnapshot snapshot, string profileId)
     {
-        foreach (var key in snapshot.Profiles.Keys)
+        if (snapshot.Profiles.TryGetValue(profileId, out var entry))
         {
-            if (!string.Equals(key, profileId, StringComparison.OrdinalIgnoreCase)) continue;
-
-            var entry = snapshot.Profiles[key];
             return new RuntimeProfileSelection(
                 snapshot,
                 entry.Generation,
@@ -1732,6 +1736,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
         string DefaultProfileId,
         IReadOnlyDictionary<string, ProfileEntry> Profiles,
         IReadOnlyDictionary<string, IConfiguredChatClientSource> Sources,
+        IReadOnlyList<ProfileGeneration> CreatedGenerations,
         CapabilityRegistry CapabilityRegistry);
 
     internal sealed record CandidateProfile(

@@ -125,12 +125,9 @@ internal sealed class PluginModelProviderSource(
     public string ProviderName => $"Plugin:{PluginId}/{ProviderId}";
 
     private PluginModelProviderDefinition? _definition = definition;
-    private HttpClient? _requestClient;
+    private readonly ProviderHttp.SourceClient _transport = new();
 
-    /// <summary>One bounded request client per source, reused by discovery and probing so a
-    /// user-triggered request never allocates a fresh connection pool.</summary>
-    private HttpClient RequestClient =>
-        LazyInitializer.EnsureInitialized(ref _requestClient, CreateRequestClient);
+    public void Dispose() => _transport.Dispose();
 
     private HttpClient CreateRequestClient()
     {
@@ -205,20 +202,28 @@ internal sealed class PluginModelProviderSource(
             BaseAddress = endpoint,
             Timeout = Timeout.InfiniteTimeSpan
         };
-        IChatClient client = resolved.Protocol switch
+        try
         {
-            PluginModelProviderProtocol.OpenAiChat or PluginModelProviderProtocol.OpenAiResponses =>
-                CreateOpenAiClient(model, resolved, settings, resolvedCapabilities, endpoint, httpClient),
-            PluginModelProviderProtocol.AnthropicMessages =>
-                CreateAnthropicClient(model, settings, httpClient),
-            PluginModelProviderProtocol.Gemini =>
-                CreateGeminiClient(model, settings, httpClient),
-            _ => throw new InvalidOperationException(
-                $"Unsupported plugin model provider protocol '{resolved.Protocol}'.")
-        };
-        return new OwnedHttpClientChatClient(
-            new ProviderErrorChatClient(client),
-            httpClient);
+            IChatClient client = resolved.Protocol switch
+            {
+                PluginModelProviderProtocol.OpenAiChat or PluginModelProviderProtocol.OpenAiResponses =>
+                    CreateOpenAiClient(model, resolved, settings, resolvedCapabilities, endpoint, httpClient),
+                PluginModelProviderProtocol.AnthropicMessages =>
+                    CreateAnthropicClient(model, settings, httpClient),
+                PluginModelProviderProtocol.Gemini =>
+                    CreateGeminiClient(model, settings, httpClient),
+                _ => throw new InvalidOperationException(
+                    $"Unsupported plugin model provider protocol '{resolved.Protocol}'.")
+            };
+            return new OwnedHttpClientChatClient(
+                new ProviderErrorChatClient(client),
+                httpClient);
+        }
+        catch
+        {
+            httpClient.Dispose();
+            throw;
+        }
     }
 
     public Uri ProbeEndpointUri => EndpointUri;
@@ -240,7 +245,8 @@ internal sealed class PluginModelProviderSource(
         var uri = resolved.Protocol == PluginModelProviderProtocol.Gemini
             ? GeminiChatClient.BuildVersionedUri(endpoint, path)
             : new Uri(endpoint, path);
-        var client = RequestClient;
+        using var lease = _transport.Acquire(CreateRequestClient);
+        var client = lease.Client;
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
@@ -291,7 +297,8 @@ internal sealed class PluginModelProviderSource(
             resolved.Protocol);
         try
         {
-            var client = RequestClient;
+            using var lease = _transport.Acquire(CreateRequestClient);
+            var client = lease.Client;
             var (basePath, baseBody) = ProbeRequest(resolved.Protocol, model);
             var baseOutcome = await PostProbeAsync(client, basePath, baseBody, cancellationToken)
                 .ConfigureAwait(false);
@@ -659,7 +666,7 @@ internal sealed class PluginModelProviderSource(
 }
 
 /// <summary>Owns an HTTP client together with the provider adapter that reads from it.</summary>
-internal sealed class OwnedHttpClientChatClient(IChatClient inner, HttpClient httpClient) : IChatClient
+internal sealed class OwnedHttpClientChatClient(IChatClient inner, IDisposable transport) : IChatClient
 {
     public Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
@@ -684,8 +691,8 @@ internal sealed class OwnedHttpClientChatClient(IChatClient inner, HttpClient ht
 
     public void Dispose()
     {
-        inner.Dispose();
-        httpClient.Dispose();
+        try { inner.Dispose(); }
+        finally { transport.Dispose(); }
     }
 }
 

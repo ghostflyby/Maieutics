@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -26,12 +25,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
     /// <summary>The process-wide connection pool. One handler per client would exhaust sockets
     /// under repeated profile generations while pooling here keeps keep-alive reuse.</summary>
-    private static readonly SocketsHttpHandler SharedHandler = new()
-    {
-        AutomaticDecompression = DecompressionMethods.None,
-        ConnectTimeout = TimeSpan.FromSeconds(20),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-    };
+    private static SocketsHttpHandler SharedHandler => ProviderHttp.Shared;
 
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
@@ -145,7 +139,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         ArgumentNullException.ThrowIfNull(messages);
         var requestBody = CreateRequestBody(messages, options);
         using var request = new HttpRequestMessage(HttpMethod.Post, "v1/messages");
-        request.Content = new ByteArrayContent(requestBody);
+        request.Content = new ReadOnlyMemoryContent(requestBody);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var response = await _httpClient.SendAsync(
             request,
@@ -592,7 +586,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         };
     }
 
-    private byte[] CreateRequestBody(IEnumerable<ChatMessage> messages, ChatOptions? options)
+    private ReadOnlyMemory<byte> CreateRequestBody(IEnumerable<ChatMessage> messages, ChatOptions? options)
     {
         var materialized = messages as IReadOnlyList<ChatMessage> ?? messages.ToArray();
         var buffer = new ArrayBufferWriter<byte>();
@@ -637,7 +631,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         WriteTools(writer, options?.Tools, ReadMaxBuiltinToolCalls(options), promptCaching);
         writer.WriteEndObject();
         writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        return buffer.WrittenMemory;
     }
 
     /// <summary>Writes the configured extended-thinking request. A budget uses the explicit
@@ -800,40 +794,27 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         if (!message.Contents.Any(static content => content is TextContent)) return [.. message.Contents];
 
         var merged = new List<AIContent>(message.Contents.Count);
-        TextContent? pending = null;
-        foreach (var content in message.Contents)
+        for (var i = 0; i < message.Contents.Count; i++)
         {
-            if (content is not TextContent text)
+            if (message.Contents[i] is not TextContent first ||
+                i + 1 == message.Contents.Count || message.Contents[i + 1] is not TextContent)
             {
-                Flush(merged, ref pending);
-                merged.Add(content);
+                merged.Add(message.Contents[i]);
                 continue;
             }
-
-            if (pending is null)
+            var text = new StringBuilder(first.Text);
+            List<AIAnnotation> annotations = [.. first.Annotations ?? []];
+            var properties = first.AdditionalProperties;
+            while (i + 1 < message.Contents.Count && message.Contents[i + 1] is TextContent next)
             {
-                pending = text;
-                continue;
+                i++;
+                text.Append(next.Text);
+                if (next.Annotations is { } items) annotations.AddRange(items);
+                properties ??= next.AdditionalProperties;
             }
-
-            pending = new TextContent(pending.Text + text.Text)
-            {
-                Annotations = [.. pending.Annotations ?? [], .. text.Annotations ?? []],
-                AdditionalProperties = pending.AdditionalProperties ?? text.AdditionalProperties
-            };
+            merged.Add(new TextContent(text.ToString()) { Annotations = annotations, AdditionalProperties = properties });
         }
-
-        Flush(merged, ref pending);
         return merged;
-
-        static void Flush(List<AIContent> target, ref TextContent? pending)
-        {
-            if (pending is null) return;
-
-            // The wire block belongs on the merged item, whichever part of the run carried it.
-            target.Add(pending);
-            pending = null;
-        }
     }
 
     /// <summary>Writes the content's preserved wire block, when it has one. Returns false when

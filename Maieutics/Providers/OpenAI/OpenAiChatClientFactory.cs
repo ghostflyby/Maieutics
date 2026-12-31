@@ -97,7 +97,6 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
         HttpClient? transportClient)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource
     {
-        private static readonly HttpClient DiscoveryHttpClient = new();
 
         public string ProviderName => "OpenAI";
 
@@ -172,49 +171,59 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 options.Authentication == OpenAiAuthentication.EntraId ? "entra-id" : options.ApiKey);
             var clientOptions = new OpenAIClientOptions();
             if (options.ResolveEndpoint(model) is { } endpoint) clientOptions.Endpoint = endpoint;
+            HttpClient? owned = null;
             if (transportClient is not null)
                 clientOptions.Transport = new HttpClientPipelineTransport(transportClient);
             else if (options.UsesAzureTransport)
-                clientOptions.Transport = CreateAzureTransport();
-            var openAiClient = new OpenAIClient(credential, clientOptions);
+                clientOptions.Transport = new HttpClientPipelineTransport(owned = CreateAzureTransport());
+            try
+            {
+                var openAiClient = new OpenAIClient(credential, clientOptions);
 
 #pragma warning disable OPENAI001 // The OpenAI .NET Responses surface is currently marked experimental.
-            var client = CreateCore(openAiClient, model, flavor, applyPatch);
-            if (flavor == OpenAiApiFlavor.ChatCompletions)
-                client = new FunctionToolOnlyChatClient(client);
-            IChatClient? flavorFallback = null;
-            if (flavor == OpenAiApiFlavor.Responses)
-            {
-                var chatFallback = CreateCore(
-                    openAiClient, model, OpenAiApiFlavor.ChatCompletions, useApplyPatch: false);
-                flavorFallback = new ToolVisibilityChatClient(
-                    new FunctionToolOnlyChatClient(new ProviderErrorChatClient(chatFallback)),
-                    ApplyPatchFunctions.NonResponsesHiddenToolNames);
-            }
+                var client = CreateCore(openAiClient, model, flavor, applyPatch);
+                if (flavor == OpenAiApiFlavor.ChatCompletions)
+                    client = new FunctionToolOnlyChatClient(client);
+                IChatClient? flavorFallback = null;
+                if (flavor == OpenAiApiFlavor.Responses)
+                {
+                    var chatFallback = CreateCore(
+                        openAiClient, model, OpenAiApiFlavor.ChatCompletions, useApplyPatch: false);
+                    flavorFallback = new ToolVisibilityChatClient(
+                        new FunctionToolOnlyChatClient(new ProviderErrorChatClient(chatFallback)),
+                        ApplyPatchFunctions.NonResponsesHiddenToolNames);
+                }
 
-            var hidden = applyPatch
-                ? ApplyPatchFunctions.ResponsesHiddenToolNames
-                : ApplyPatchFunctions.NonResponsesHiddenToolNames;
-            var fallbackHidden = applyPatch
-                ? ApplyPatchFunctions.NonResponsesHiddenToolNames
-                : hidden;
+                var hidden = applyPatch
+                    ? ApplyPatchFunctions.ResponsesHiddenToolNames
+                    : ApplyPatchFunctions.NonResponsesHiddenToolNames;
+                var fallbackHidden = applyPatch
+                    ? ApplyPatchFunctions.NonResponsesHiddenToolNames
+                    : hidden;
 #pragma warning restore OPENAI001
 
-            return new CapabilityDegradationChatClient(
-                new ToolVisibilityChatClient(
-                    new ProviderErrorChatClient(client),
-                    hidden,
-                    fallbackHidden),
-                probes,
-                endpointKey,
-                model,
-                flavor == OpenAiApiFlavor.Responses ? "Responses" : "ChatCompletions",
-                applyPatch,
-                reasoningEffort is not null || requestSummary,
-                promptCachingEnabled: false,
-                fallbackOptions: null,
-                flavorFallback,
-                diagnostic);
+                var decorated = new CapabilityDegradationChatClient(
+                    new ToolVisibilityChatClient(
+                        new ProviderErrorChatClient(client),
+                        hidden,
+                        fallbackHidden),
+                    probes,
+                    endpointKey,
+                    model,
+                    flavor == OpenAiApiFlavor.Responses ? "Responses" : "ChatCompletions",
+                    applyPatch,
+                    reasoningEffort is not null || requestSummary,
+                    promptCachingEnabled: false,
+                    fallbackOptions: null,
+                    flavorFallback,
+                    diagnostic);
+                return owned is null ? decorated : new Plugins.OwnedHttpClientChatClient(decorated, owned);
+            }
+            catch
+            {
+                owned?.Dispose();
+                throw;
+            }
 
 #pragma warning disable OPENAI001
             IChatClient CreateCore(
@@ -291,7 +300,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
 
         /// <summary>Builds the transport Azure OpenAI needs: the SDK still constructs request
         /// paths, while the handler supplies the resource's header and API version.</summary>
-        private HttpClientPipelineTransport CreateAzureTransport()
+        private HttpClient CreateAzureTransport()
         {
             var client = new HttpClient(
                 new AzureOpenAiAuthHandler(options, azureTokens),
@@ -299,7 +308,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             {
                 Timeout = Timeout.InfiniteTimeSpan
             };
-            return new HttpClientPipelineTransport(client);
+            return client;
         }
 
         /// <summary>Validates the provider-neutral effort name and returns the wire spelling.
@@ -550,7 +559,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             request.Headers.Authorization = new AuthenticationHeaderValue(
                 "Bearer", options.ApiKey);
 
-            using var response = await DiscoveryHttpClient.SendAsync(request, cancellationToken)
+            using var response = await ProviderHttp.Discovery.SendAsync(request, cancellationToken)
                 .ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
 

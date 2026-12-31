@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -21,12 +20,7 @@ internal sealed class GeminiChatClient : IChatClient
 
     internal const string RawPartsProperty = "geminiRawParts";
 
-    private static readonly SocketsHttpHandler SharedHandler = new()
-    {
-        AutomaticDecompression = DecompressionMethods.None,
-        ConnectTimeout = TimeSpan.FromSeconds(20),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-    };
+    private static SocketsHttpHandler SharedHandler => ProviderHttp.Shared;
 
     private readonly Uri _baseEndpoint;
     private readonly HttpClient _httpClient;
@@ -102,7 +96,7 @@ internal sealed class GeminiChatClient : IChatClient
         var uri = BuildUri(
             $"models/{Uri.EscapeDataString(_model)}:streamGenerateContent?alt=sse");
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
-        request.Content = new ByteArrayContent(requestBody);
+        request.Content = new ReadOnlyMemoryContent(requestBody);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var response = await _httpClient.SendAsync(
             request,
@@ -294,7 +288,7 @@ internal sealed class GeminiChatClient : IChatClient
             new HttpRequestException("The provider rejected the request.", null, response.StatusCode));
     }
 
-    private byte[] CreateRequestBody(IEnumerable<ChatMessage> messages, ChatOptions? options)
+    private ReadOnlyMemory<byte> CreateRequestBody(IEnumerable<ChatMessage> messages, ChatOptions? options)
     {
         var materialized = messages as IReadOnlyList<ChatMessage> ?? messages.ToArray();
         var functionNames = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -313,7 +307,7 @@ internal sealed class GeminiChatClient : IChatClient
             writer.WriteString("cachedContent", cachedContent);
         writer.WriteEndObject();
         writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        return buffer.WrittenMemory;
     }
 
     private static void WriteSystemInstruction(

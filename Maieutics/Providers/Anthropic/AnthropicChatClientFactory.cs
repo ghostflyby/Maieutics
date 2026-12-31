@@ -113,9 +113,9 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
         Action<string>? diagnostic)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource
     {
-        private static readonly HttpClient DiscoveryHttpClient = new();
-        private readonly Lazy<HttpClient> _httpClient =
-            new(() => AnthropicMessagesChatClient.CreatePooledHttpClient(options.ApiKey, options.Endpoint));
+        private readonly ProviderHttp.SourceClient _transport = new();
+
+        public void Dispose() => _transport.Dispose();
 
         public string ProviderName => "Anthropic";
 
@@ -160,19 +160,29 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
             if (probes?.IsNegative(endpointKey, model, "PromptCaching") == true)
                 chatSettings = chatSettings with { PromptCaching = false };
 
-            var client = AnthropicChatClientFactory.Create(model, _httpClient.Value, chatSettings);
-            return new CapabilityDegradationChatClient(
-                client,
-                probes,
-                endpointKey,
-                model,
-                wireFlavor: null,
-                applyPatchEnabled: false,
-                reasoningEnabled: chatSettings.ThinkingBudgetTokens is not null || chatSettings.ThinkingEffort is not null,
-                promptCachingEnabled: chatSettings.PromptCaching,
-                fallbackOptions: null,
-                flavorFallback: null,
-                diagnostic);
+            var lease = _transport.Acquire(() => AnthropicMessagesChatClient.CreatePooledHttpClient(options.ApiKey, options.Endpoint));
+            try
+            {
+                var client = new Plugins.OwnedHttpClientChatClient(
+                    AnthropicChatClientFactory.Create(model, lease.Client, chatSettings), lease);
+                return new CapabilityDegradationChatClient(
+                    client,
+                    probes,
+                    endpointKey,
+                    model,
+                    wireFlavor: null,
+                    applyPatchEnabled: false,
+                    reasoningEnabled: chatSettings.ThinkingBudgetTokens is not null || chatSettings.ThinkingEffort is not null,
+                    promptCachingEnabled: chatSettings.PromptCaching,
+                    fallbackOptions: null,
+                    flavorFallback: null,
+                    diagnostic);
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
         }
 
         public Uri ProbeEndpointUri => options.Endpoint ?? new Uri("https://api.anthropic.com/");
@@ -293,7 +303,7 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
             request.Headers.Add("x-api-key", options.ApiKey);
             request.Headers.Add("anthropic-version", "2023-06-01");
 
-            using var response = await DiscoveryHttpClient.SendAsync(request, cancellationToken)
+            using var response = await ProviderHttp.Discovery.SendAsync(request, cancellationToken)
                 .ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
 

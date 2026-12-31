@@ -108,7 +108,14 @@ internal sealed class CapabilityDegradationChatClient(
     public object? GetService(Type serviceType, object? serviceKey = null) =>
         inner.GetService(serviceType, serviceKey);
 
-    public void Dispose() => inner.Dispose();
+    public void Dispose()
+    {
+        try { inner.Dispose(); }
+        finally
+        {
+            if (!ReferenceEquals(inner, flavorFallback)) flavorFallback?.Dispose();
+        }
+    }
 
     private async Task<ChatResponse> RetryAsync(
         IEnumerable<ChatMessage> messages,

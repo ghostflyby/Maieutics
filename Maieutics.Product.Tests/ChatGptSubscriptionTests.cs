@@ -1204,6 +1204,18 @@ public sealed class ChatGptSubscriptionTests
     }
 
     [Fact]
+    public void NormalizationPreservesNestedInputAndNonObjectBodies()
+    {
+        var payload = """{"input":[{"store":true,"text":"π","tools":[{"type":"apply_patch"}]}],"tool_choice":null}"""u8.ToArray();
+        using var original = JsonDocument.Parse(payload);
+        using var normalized = JsonDocument.Parse(ChatGptAuthTransportHandler.NormalizeResponsesPayload(payload));
+        Assert.True(JsonElement.DeepEquals(original.RootElement.GetProperty("input"), normalized.RootElement.GetProperty("input")));
+        Assert.Equal(JsonValueKind.Null, normalized.RootElement.GetProperty("tool_choice").ValueKind);
+        var invalid = "{"u8.ToArray();
+        Assert.True(ChatGptAuthTransportHandler.NormalizeResponsesPayload(invalid).Span.SequenceEqual(invalid));
+    }
+
+    [Fact]
     public void NormalizeResponsesPayloadStripsUnsupportedFieldsAndNormalizesCodexToolsAndReasoning()
     {
         var raw =

@@ -94,6 +94,10 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
         Func<HttpMessageHandler>? innerHandlerFactory)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource, IChatGptModelSource
     {
+        private readonly ProviderHttp.SourceClient _transport = new();
+        private HttpClient CreateRequestClient() => CreateTransportHttpClient(TimeSpan.FromSeconds(30));
+        public void Dispose() => _transport.Dispose();
+
         public string ProviderName => ChatGptProtocol.ProviderName;
 
         public string Account => options.NormalizedAccount;
@@ -140,75 +144,82 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             var requestSummary = options.RequestReasoningSummary && !reasoningRejected;
 
             var httpClient = CreateTransportHttpClient(Timeout.InfiniteTimeSpan);
-            var clientOptions = new OpenAIClientOptions
+            try
             {
-                Endpoint = endpoint,
-                Transport = new HttpClientPipelineTransport(httpClient)
-            };
-            var sdk = new OpenAIClient(new ApiKeyCredential("chatgpt-oauth"), clientOptions);
+                var clientOptions = new OpenAIClientOptions
+                {
+                    Endpoint = endpoint,
+                    Transport = new HttpClientPipelineTransport(httpClient)
+                };
+                var sdk = new OpenAIClient(new ApiKeyCredential("chatgpt-oauth"), clientOptions);
 
 #pragma warning disable OPENAI001
-            IChatClient core = sdk.GetResponsesClient().AsIChatClient(model);
-            core = new ResponsesReasoningSummaryChatClient(core);
+                IChatClient core = sdk.GetResponsesClient().AsIChatClient(model);
+                core = new ResponsesReasoningSummaryChatClient(core);
 
-            core = new ConfigureOptionsChatClient(core, chatOptions =>
-            {
-                var factory = chatOptions.RawRepresentationFactory;
-                chatOptions.RawRepresentationFactory = chatClient =>
+                core = new ConfigureOptionsChatClient(core, chatOptions =>
                 {
-                    var disableReasoning = chatOptions.AdditionalProperties?
-                        .ContainsKey(AgentChatOptionKeys.DisableReasoning) == true;
-                    var effectiveReasoning = disableReasoning ? null : reasoningEffort;
-                    var raw = factory?.Invoke(chatClient);
-                    var responses = raw as CreateResponseOptions ??
-                                    new CreateResponseOptions { StoredOutputEnabled = false };
-                    responses.StoredOutputEnabled = false;
-                    responses.MaxOutputTokenCount = null;
-                    responses.MaxToolCallCount = null;
-                    if (!disableReasoning && (effectiveReasoning is not null || requestSummary))
+                    var factory = chatOptions.RawRepresentationFactory;
+                    chatOptions.RawRepresentationFactory = chatClient =>
                     {
-                        var reasoningOptions = new ResponseReasoningOptions();
-                        if (effectiveReasoning is not null)
-                            reasoningOptions.ReasoningEffortLevel =
-                                new ResponseReasoningEffortLevel(effectiveReasoning);
-                        if (requestSummary)
-                            reasoningOptions.ReasoningSummaryVerbosity =
-                                ResponseReasoningSummaryVerbosity.Auto;
-                        responses.ReasoningOptions = reasoningOptions;
-                    }
+                        var disableReasoning = chatOptions.AdditionalProperties?
+                            .ContainsKey(AgentChatOptionKeys.DisableReasoning) == true;
+                        var effectiveReasoning = disableReasoning ? null : reasoningEffort;
+                        var raw = factory?.Invoke(chatClient);
+                        var responses = raw as CreateResponseOptions ??
+                                        new CreateResponseOptions { StoredOutputEnabled = false };
+                        responses.StoredOutputEnabled = false;
+                        responses.MaxOutputTokenCount = null;
+                        responses.MaxToolCallCount = null;
+                        if (!disableReasoning && (effectiveReasoning is not null || requestSummary))
+                        {
+                            var reasoningOptions = new ResponseReasoningOptions();
+                            if (effectiveReasoning is not null)
+                                reasoningOptions.ReasoningEffortLevel =
+                                    new ResponseReasoningEffortLevel(effectiveReasoning);
+                            if (requestSummary)
+                                reasoningOptions.ReasoningSummaryVerbosity =
+                                    ResponseReasoningSummaryVerbosity.Auto;
+                            responses.ReasoningOptions = reasoningOptions;
+                        }
 
-                    return responses;
-                };
-            });
+                        return responses;
+                    };
+                });
 #pragma warning restore OPENAI001
 
-            core = new ChatGptResponsesAdapterChatClient(core);
-            // The Codex subscription backend does not accept the OpenAI platform apply_patch
-            // hosted tool type, so always keep standard file-editing function tools visible.
-            var client = new CapabilityDegradationChatClient(
-                new ToolVisibilityChatClient(
-                    new ProviderErrorChatClient(core),
-                    ApplyPatchFunctions.NonResponsesHiddenToolNames,
-                    ApplyPatchFunctions.NonResponsesHiddenToolNames),
-                probes,
-                endpointKey,
-                model,
-                wireFlavor: "Responses",
-                applyPatchEnabled: false,
-                reasoningEnabled: reasoningEffort is not null || requestSummary,
-                promptCachingEnabled: false,
-                fallbackOptions: null,
-                flavorFallback: null,
-                diagnostic);
+                core = new ChatGptResponsesAdapterChatClient(core);
+                // The Codex subscription backend does not accept the OpenAI platform apply_patch
+                // hosted tool type, so always keep standard file-editing function tools visible.
+                var client = new CapabilityDegradationChatClient(
+                    new ToolVisibilityChatClient(
+                        new ProviderErrorChatClient(core),
+                        ApplyPatchFunctions.NonResponsesHiddenToolNames,
+                        ApplyPatchFunctions.NonResponsesHiddenToolNames),
+                    probes,
+                    endpointKey,
+                    model,
+                    wireFlavor: "Responses",
+                    applyPatchEnabled: false,
+                    reasoningEnabled: reasoningEffort is not null || requestSummary,
+                    promptCachingEnabled: false,
+                    fallbackOptions: null,
+                    flavorFallback: null,
+                    diagnostic);
 
-            return new OwnedHttpClientChatClient(client, httpClient);
+                return new OwnedHttpClientChatClient(client, httpClient);
+            }
+            catch
+            {
+                httpClient.Dispose();
+                throw;
+            }
         }
 
         public async ValueTask<IReadOnlyList<AgentModelDescriptor>> GetAvailableModelsAsync(
             CancellationToken cancellationToken = default)
         {
-            var handler = CreateTransportHandler();
-            using var invoker = new HttpMessageInvoker(handler, disposeHandler: true);
+            using var lease = _transport.Acquire(CreateRequestClient);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
             var uri = new Uri(
@@ -220,7 +231,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             HttpResponseMessage response;
             try
             {
-                response = await invoker.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+                response = await lease.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
             }
             catch (AgentProviderException)
             {
@@ -271,12 +282,12 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                 var parsed = ChatGptModelsParser.ParseDescriptors(body);
                 if (parsed.Count > 0)
                 {
-                    var resolvedToken = handler.LastResolvedToken;
+                    request.Options.TryGetValue(ChatGptAuthTransportHandler.DiscoveryRevision, out var revision);
                     var recorded = await auth.RecordDiscoveredModelsAsync(
                             options.NormalizedAccount,
                             ChatGptModelsParser.ToCachedModels(parsed),
-                            resolvedToken?.CredentialRevision,
-                            resolvedToken?.MetadataUpdatedAtUnixSeconds,
+                            revision.Revision,
+                            revision.UpdatedAt,
                             cancellationToken)
                         .ConfigureAwait(false);
                     if (recorded)
@@ -318,7 +329,8 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(model);
-            using var client = CreateTransportHttpClient(TimeSpan.FromSeconds(30));
+            using var lease = _transport.Acquire(CreateRequestClient);
+            var client = lease.Client;
             var uri = new Uri(ProbeEndpointUri, "responses");
 
             try

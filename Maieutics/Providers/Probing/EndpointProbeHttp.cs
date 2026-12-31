@@ -22,11 +22,7 @@ internal enum EndpointProbeOutcome
 /// requests, so one pooled client serves all of them.</summary>
 internal static class EndpointProbeHttp
 {
-    internal static readonly HttpClient Client = new(new SocketsHttpHandler
-    {
-        AutomaticDecompression = DecompressionMethods.None,
-        ConnectTimeout = TimeSpan.FromSeconds(15)
-    })
+    internal static readonly HttpClient Client = new(ProviderHttp.Shared, disposeHandler: false)
     {
         Timeout = TimeSpan.FromSeconds(30)
     };

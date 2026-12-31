@@ -440,8 +440,21 @@ export class HttpGateway {
     token: string;
     onListening?: (address: Deno.NetAddr) => void;
   }): Promise<Deno.NetAddr> {
-    if (this.#disposed) return Promise.reject(new Error("http_gateway_disposed"));
-    if (this.#router !== undefined) return Promise.resolve(this.#router.addr);
+    try {
+      return Promise.resolve(this.ensureRouter(options));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  ensureRouter(options: {
+    hostname?: string;
+    port?: number;
+    token: string;
+    onListening?: (address: Deno.NetAddr) => void;
+  }): Deno.NetAddr {
+    if (this.#disposed) throw new Error("http_gateway_disposed");
+    if (this.#router !== undefined) return this.#router.addr;
     const hostname = options.hostname ?? "127.0.0.1";
     const token = options.token;
     const controller = new AbortController();
@@ -458,7 +471,7 @@ export class HttpGateway {
       },
     };
     options.onListening?.(addr);
-    return Promise.resolve(addr);
+    return addr;
   }
 
   async stopRouter(): Promise<void> {

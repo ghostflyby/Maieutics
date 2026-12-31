@@ -109,9 +109,8 @@ internal sealed partial class PluginHostManager
     private static (PromptPhase Phase, int Priority) DescribeSystemPromptDefault(PluginExtensionEntry declaration)
     {
         if (TryReadProviderDeclaration(declaration) is { } provider) return (provider.Phase, provider.Priority);
-        using var document = JsonDocument.Parse($"[{declaration.Data.GetRawText()}]");
-        if (SystemPromptContributionKind.TryRead(document.RootElement, "catalog", out var parsed, out _,
-                PromptPhase.Capabilities) && parsed.Count > 0)
+        if (SystemPromptContributionKind.TryRead(declaration.Data, "catalog", out var parsed, out _,
+                PromptPhase.Capabilities, declaration: true) && parsed.Count > 0)
             return (parsed[0].Phase ?? PromptPhase.Capabilities, parsed[0].Priority ?? 0);
 
         return (PromptPhase.Capabilities, 0);
@@ -217,9 +216,8 @@ internal sealed partial class PluginHostManager
                     valid = false;
                     break;
                 }
-                using var declared = JsonDocument.Parse($"[{declaration.Data.GetRawText()}]");
-                if (!SystemPromptContributionKind.TryRead(declared.RootElement, descriptor.Id, out var parsed,
-                        out var error, PromptPhase.Capabilities))
+                if (!SystemPromptContributionKind.TryRead(declaration.Data, descriptor.Id, out var parsed,
+                        out var error, PromptPhase.Capabilities, declaration: true))
                 {
                     _logger.LogWarning("Plugin '{PluginId}' SystemPrompt declaration rejected: {Reason}", descriptor.Id, error);
                     valid = false;
@@ -231,12 +229,14 @@ internal sealed partial class PluginHostManager
             var request = JsonSerializer.SerializeToElement(
                 CreateSystemPromptPayload(context, ResolveOptions(descriptor.Id, optionsAccessor)),
                 ReplControlJsonContext.Default.SystemPromptInvokePayload);
-            foreach (var providerDeclaration in providers)
+            var outcomes = await Task.WhenAll(providers.Select(provider =>
+                InvokeSystemPromptAsync(descriptor,
+                    new PluginRegistration(descriptor.Id, provider.Export, ReplExtensionPointName.SystemPrompt),
+                    request, budget.Token, cancellationToken))).ConfigureAwait(false);
+            for (var index = 0; index < providers.Length; index++)
             {
-                if (budget.IsCancellationRequested) break;
-                var outcome = await InvokeSystemPromptAsync(descriptor,
-                    new PluginRegistration(descriptor.Id, providerDeclaration.Export, ReplExtensionPointName.SystemPrompt),
-                    request, budget.Token, cancellationToken).ConfigureAwait(false);
+                var providerDeclaration = providers[index];
+                var outcome = outcomes[index];
                 if (outcome?.Value is not { } value) continue;
                 if (SystemPromptContributionKind.TryRead(value, descriptor.Id, out var parsed, out var error,
                         providerDeclaration.Phase, providerDeclaration.Priority, providerDeclaration.AppliesTo))
@@ -289,13 +289,12 @@ internal sealed partial class PluginHostManager
             var valid = true;
             foreach (var declaration in declarations)
             {
-                using var declared = JsonDocument.Parse($"[{declaration.Data.GetRawText()}]");
                 if (!SystemPromptContributionKind.TryRead(
-                        declared.RootElement,
+                        declaration.Data,
                         descriptor.Id,
                         out var parsed,
                         out var error,
-                        PromptPhase.Workspace))
+                        PromptPhase.Workspace, declaration: true))
                 {
                     _logger.LogWarning(
                         "Workspace SystemPrompt declaration rejected: {Reason}", error);

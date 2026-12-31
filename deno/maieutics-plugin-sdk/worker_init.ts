@@ -25,7 +25,7 @@ import {
   type LinkHandle,
   messageTransport,
   serveWorker,
-} from "./actor-runtime/mod.ts";
+} from "./actor-runtime/worker.ts";
 import { ACTOR_RELAY_MAX_FRAME_BYTES } from "./actor_wire.ts";
 import { ExtensionPoint } from "./extension_points.ts";
 import { cancelCapabilities, handleCapabilityResponse } from "./capabilities.ts";

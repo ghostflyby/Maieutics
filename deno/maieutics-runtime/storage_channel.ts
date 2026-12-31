@@ -286,7 +286,7 @@ export function createMemoryStorage(quota: number = STORAGE_QUOTA_LENGTH): WebSt
 /** RPC-backed store behind `localStorage`: every op round-trips the host's
  * authoritative per-plugin store through the mailbox. */
 export function createRpcStorage(
-  mailbox: StorageMailbox,
+  mailbox: StorageMailbox | undefined,
   post: (frame: StorageRequestFrame) => void,
   timeoutMs: number = STORAGE_TIMEOUT_MS,
 ): WebStorageLike {
@@ -298,7 +298,7 @@ export function createRpcStorage(
       );
     }
     try {
-      return performStorageOp(mailbox, request, post, timeoutMs);
+      return performStorageOp(mailbox ??= createStorageMailbox(), request, post, timeoutMs);
     } catch (error) {
       if (error instanceof StorageTimeoutError) poisoned = true;
       throw error;
@@ -363,10 +363,9 @@ export function installPluginStorage(): void {
   onControlledWorkerCreated((worker) => {
     worker.addEventListener("message", relayFrame);
   });
-  const mailbox = createStorageMailbox();
   defineStorageGlobal(
     "localStorage",
-    createRpcStorage(mailbox, (frame) => scope.postMessage(frame)),
+    createRpcStorage(undefined, (frame) => scope.postMessage(frame)),
   );
   defineStorageGlobal("sessionStorage", createMemoryStorage());
 }

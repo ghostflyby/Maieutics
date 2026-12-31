@@ -189,7 +189,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropWrite
+            FullMode = BoundedChannelFullMode.Wait
         });
 
     public PluginHostManager(
@@ -1158,7 +1158,9 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             // shared runner with process startups. The slot leaves with the spawned
             // child (wired to its completion in DenoRunProcess); the catch below
             // unwinds it when the lifecycle check or the spawn itself fails first.
-            ChildSlotLease? hostSlot = plan.Enabled.Any(plugin => plugin.Workers.Count > 0)
+            var needsHost = plan.Enabled.Any(plugin => plugin.Workers.Count > 0) &&
+                (_overlayWorkspaceRoot is null || plan.Enabled.Any(plugin => plugin.Scope == PluginScope.Workspace));
+            ChildSlotLease? hostSlot = needsHost
                 ? await InternalDenoProcessGate.AcquireAsync(cancellationToken).ConfigureAwait(false)
                 : null;
 
@@ -2692,7 +2694,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                             .Select(worker => new PluginHostConfigWorker(
                                 worker.ExportName,
                                 worker.EntryUrl,
-                                SpecifierOf(descriptor, worker.ExportName)))
+                                SpecifierOf(descriptor, worker.ExportName),
+                                StaticExtensions(descriptor, worker.ExportName)))
                     ],
                     ToConfigPermissions(descriptor.Permissions),
                     descriptor.Dependencies.ToArray(),
@@ -2701,6 +2704,19 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             })
             .ToArray();
         return new PluginHostConfigFile(configured, storageRoot, ReadIdleGraceMs());
+    }
+
+    private static string[] StaticExtensions(PluginDescriptor descriptor, string export)
+    {
+        // Unverified dynamic registrations and actor contracts still require a startup handshake.
+        if (!descriptor.IsBuiltIn || descriptor.Triggers.Count != 0 || descriptor.AgentHooks.Count != 0)
+            return [];
+        return [.. descriptor.Extensions.Where(entry =>
+                entry.Data.ValueKind == JsonValueKind.Object &&
+                entry.Data.TryGetProperty("provider", out var provider) &&
+                provider.ValueKind == JsonValueKind.String && provider.GetString() == export)
+            .Select(entry => ContributionKindCatalog.ByExtensionKind(entry.Kind)?.ExtensionPointName)
+            .OfType<string>().Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>Wire form of a plugin's triggers (ADR 0036): watch paths already
@@ -2757,9 +2773,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         switch (envelope.Type)
         {
             case ReplMessageType.CapabilityInvoke:
-                if (_connection.Socket is { } socket)
-                    _capabilityWriter.TryWrite(
-                        new PluginCapabilityInvocation(socket, envelope, _lifetime.Token, this));
+                if (_connection.Socket is { } socket &&
+                    !_capabilityWriter.TryWrite(new PluginCapabilityInvocation(socket, envelope, _lifetime.Token, this)))
+                {
+                    _logger.LogWarning("Closing a plugin connection because the capability queue is unavailable.");
+                    socket.Abort();
+                }
                 break;
             case ReplMessageType.ExtensionRegistry:
                 UpdateRegistry(ParsePayload<ExtensionRegistryPayload>(envelope));

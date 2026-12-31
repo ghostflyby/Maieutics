@@ -100,7 +100,8 @@ internal sealed record PluginHostConfigPlugin(
     PluginHostConfigStorage? Storage = null,
     IReadOnlyList<PluginHostConfigTrigger>? Triggers = null);
 
-internal sealed record PluginHostConfigWorker(string ExportName, string EntryUrl, string Specifier);
+internal sealed record PluginHostConfigWorker(string ExportName, string EntryUrl, string Specifier,
+    string[]? StaticExtensions = null);
 
 /// <summary>The kernel-assisted persistent-storage directory for one plugin (ADR 0022): the
 /// authoritative store lives in the Deno host process and persists here. The kernel derives the

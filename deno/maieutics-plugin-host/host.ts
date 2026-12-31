@@ -49,6 +49,7 @@ export interface PermissionGrants {
 }
 
 export interface PluginWorkerConfig {
+  staticExtensions?: readonly string[] | null;
   /** Export subpath, e.g. "./main"; stable identity within the plugin. */
   exportName: string;
   /** File URL of the plugin export module. */
@@ -287,6 +288,7 @@ export class PluginHost {
   readonly extensions: RegisteredExtension[] = [];
 
   #workers = new Map<string, WorkerHandle>();
+  readonly #byWorker = new WeakMap<Worker, WorkerHandle>();
   #bySpecifier = new Map<string, string>(); // specifier → workerKey
   #options: HostOptions;
   /** Live per-plugin config registry (ADR 0037): the boot-time options snapshot was
@@ -645,12 +647,22 @@ export class PluginHost {
     this.#installAcquireRouter();
   }
 
-  /** Starts every worker in topological waves (dependencies first) and collects the registry.
+  /** Starts dynamic workers and their dependencies, and publishes static registrations.
    * One broken plugin fails alone: its worker ends Failed with the reason recorded, its
    * dependents still start (their actor acquisitions will refuse until it is reloaded), and
    * the host process — and with it every healthy plugin — stays up. */
   async startAll(): Promise<readonly RegisteredExtension[]> {
-    const waves = this.#computeStartWaves();
+    const eager = new Set<string>();
+    for (const [key, handle] of this.#workers) {
+      const names = handle.config.staticExtensions;
+      if (names?.length && !handle.plugin.triggers?.length) {
+        handle.extensionPoints = new Set(names);
+        continue;
+      }
+      for (const required of this.#requirementsClosure(key)) eager.add(required);
+      eager.add(key);
+    }
+    const waves = this.#computeStartWaves([...eager]);
     for (const wave of waves) {
       await Promise.all(wave.map((key) =>
         this.#startWorker(key).catch((error: unknown) => {
@@ -1017,18 +1029,10 @@ export class PluginHost {
       handle.restarts = 0;
       await this.#startSubgraph(this.#requirementsClosure(key));
       await this.#startWorker(key);
-    }).then(
-      () => {
-        this.#starting.delete(key);
-      },
-      () => {
-        this.#starting.delete(key);
-      },
-    );
-    // The tail mutation itself is what callers await; the cleanup chain keeps
-    // the map tidy without changing the awaited outcome.
-    this.#starting.set(key, started.then(() => undefined, () => undefined));
-    void started;
+    }).finally(() => {
+      this.#starting.delete(key);
+    });
+    this.#starting.set(key, started);
     return started;
   }
 
@@ -1346,7 +1350,7 @@ export class PluginHost {
         // comes from the worker→plugin mapping, never from the frame (same rule
         // as the storage relay): a worker cannot claim another plugin's grants.
         const requester = event.currentTarget as Worker;
-        const sender = [...this.#workers.values()].find((handle) => handle.worker === requester);
+        const sender = this.#byWorker.get(requester);
         const id = typeof frame.id === "string" ? frame.id : "";
         const capability = typeof frame.capability === "string" ? frame.capability : "";
         if (id === "") return;
@@ -1386,7 +1390,7 @@ export class PluginHost {
       }
       if (frame?.type === STORAGE_FRAME_TYPE) {
         const requester = event.currentTarget as Worker;
-        const sender = [...this.#workers.values()].find((handle) => handle.worker === requester);
+        const sender = this.#byWorker.get(requester);
         if (sender !== undefined && frame.sab instanceof SharedArrayBuffer) {
           // Identity comes from the worker→plugin mapping, never from the
           // frame: a relayed mailbox cannot claim another plugin's store.
@@ -1396,7 +1400,7 @@ export class PluginHost {
       }
       if (frame?.type === "__admit") {
         const requester = event.currentTarget as Worker;
-        const provider = [...this.#workers.values()].find((handle) => handle.worker === requester);
+        const provider = this.#byWorker.get(requester);
         if (
           provider !== undefined &&
           typeof frame.ep === "string" &&
@@ -1444,7 +1448,7 @@ export class PluginHost {
   ): Promise<void> {
     if (this.#disposed) return;
     if (specifier === HTTP_AGGREGATOR_SPECIFIER) {
-      const provider = [...this.#workers.values()].find((handle) => handle.worker === requester);
+      const provider = this.#byWorker.get(requester);
       if (!provider) return;
       const { port1, port2 } = new MessageChannel();
       this.httpGateway().serveCollection(port1, {
@@ -1462,9 +1466,7 @@ export class PluginHost {
       this.#denyAcquire(requester, refId, "actor_not_found");
       return;
     }
-    const requesterHandle = [...this.#workers.values()].find((handle) =>
-      handle.worker === requester
-    );
+    const requesterHandle = this.#byWorker.get(requester);
     const ownerHandle = this.#workers.get(key);
     if (requesterHandle === undefined) return;
     if (ownerHandle === undefined) {
@@ -1569,6 +1571,7 @@ export class PluginHost {
       });
       handle.actor = actor;
       handle.worker = worker;
+      this.#byWorker.set(worker, handle);
       // worker-actor's own onerror classifies the crash internally but never
       // suppresses the event, and Deno rethrows an unsuppressed worker error as
       // an uncaught host error — killing the whole plugin host process. Wrap
@@ -1648,6 +1651,7 @@ export class PluginHost {
   #handleDeath(key: string, reason: unknown): void {
     const handle = this.#workers.get(key);
     if (handle === undefined || handle.state === State.Stopped) return;
+    this.#byWorker.delete(handle.worker);
     handle.state = State.Crashed;
     handle.failure = reason instanceof Error ? reason.message : String(reason);
     handle.restarts += 1;
@@ -1681,6 +1685,7 @@ export class PluginHost {
     await this.#http?.withdrawProvider(handle.specifier);
     this.#notifyProviderDead(handle);
     handle.state = State.Stopping;
+    this.#byWorker.delete(handle.worker);
     const grace = this.#options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
     const stopped = Promise.race([
       handle.actor?.dispose().catch(() => {}),
@@ -1825,19 +1830,7 @@ export class PluginHost {
   }
 
   #reverseWaves(closure: string[]): string[][] {
-    const remaining = new Set(closure);
-    const waves: string[][] = [];
-    while (remaining.size > 0) {
-      const wave = [...remaining].filter((key) =>
-        this.#dependencyOf(key).every((dep) => !remaining.has(dep))
-      );
-      if (wave.length === 0) {
-        wave.push(...remaining);
-      }
-      for (const key of wave) remaining.delete(key);
-      waves.push(wave);
-    }
-    return waves;
+    return this.#computeStartWaves(closure).reverse();
   }
 
   #requireHandle(key: string): WorkerHandle {

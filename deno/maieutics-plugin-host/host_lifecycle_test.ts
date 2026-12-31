@@ -68,6 +68,23 @@ const PASS_HOOK = `export const hook = defineExtensionPoint("ToolPreInvoke", {
   },
 });`;
 
+Deno.test("static registrations start on first invocation", async () => {
+  await using fixture = new LifecycleFixture();
+  const plugin = fixture.plugin("lazy");
+  const host = fixture.start([{
+    ...plugin,
+    workers: plugin.workers.map((worker) => ({
+      ...worker,
+      staticExtensions: ["ToolPreInvoke"],
+    })),
+  }]);
+  const registrations = await host.startAll();
+  assertEquals(registrations.map((item) => item.extensionPoint), ["ToolPreInvoke"]);
+  assertEquals(host.states()[0].state, "stopped");
+  assertEquals(await host.invoke("lazy", "./main", "ToolPreInvoke", {}), { action: "pass" });
+  assertEquals(host.states()[0].state, "running");
+});
+
 Deno.test("idle reclamation preserves registrations and the next invocation wakes the worker", async () => {
   await using fixture = new LifecycleFixture();
   const host = fixture.start([fixture.plugin("idle")]);

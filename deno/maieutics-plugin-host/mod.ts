@@ -132,18 +132,13 @@ async function main(): Promise<void> {
   // surfaced by the kernel's own bearer-authed endpoints, never logged.
   const gatewayToken = crypto.randomUUID();
   const gateway = host.httpGateway();
-  const gatewayAddr = await gateway.startRouter({
-    token: gatewayToken,
-    onListening: (address) => {
-      console.error(`[plugin-host] HTTP gateway listening on ${address.hostname}:${address.port}`);
-    },
-  });
-  const gatewayDescriptor = (): HttpGatewayDescriptor => ({
-    hostname: gatewayAddr.hostname,
-    port: gatewayAddr.port,
-    token: gatewayToken,
-    mounts: gateway.snapshots(),
-  });
+  let gatewayAddr: Deno.NetAddr | undefined;
+  const gatewayDescriptor = (): HttpGatewayDescriptor | undefined => {
+    const mounts = gateway.snapshots();
+    if (!mounts.length && !gatewayAddr) return undefined;
+    gatewayAddr ??= gateway.ensureRouter({ token: gatewayToken });
+    return { hostname: gatewayAddr.hostname, port: gatewayAddr.port, token: gatewayToken, mounts };
+  };
   console.error(
     `[plugin-host] ${hostId}: ${registered.length} extension registration(s) across ` +
       `${config.plugins?.length ?? 0} plugin(s).`,

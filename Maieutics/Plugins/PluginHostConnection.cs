@@ -685,7 +685,7 @@ internal sealed class PluginHostConnection(ILogger logger)
     {
         if (envelope.Payload is not { } payload) return null;
 
-        return (T?)JsonSerializer.Deserialize(payload.GetRawText(), JsonTypeInfoFor<T>());
+        return (T?)JsonSerializer.Deserialize(payload, JsonTypeInfoFor<T>());
     }
 
     private static JsonTypeInfo JsonTypeInfoFor<T>()

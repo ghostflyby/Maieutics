@@ -257,7 +257,13 @@ async function pendingRender(api: OutputClient): Promise<void> {
 
     const slow = gate();
     release = () => slow.release.resolve();
-    const olderPaint = paint("slow native preparation");
+    await paint("slow native preparation");
+    assertStrictEquals(
+      hold,
+      slow,
+      "Committed SSR should defer native preparation until unavailable",
+    );
+    const olderPaint = renderer.receive({ ...request(), type: "unavailable" });
     await slow.entered.promise;
     assert(paragraph.isConnected, "Pending native preparation removed committed content");
     await paint("latest source");

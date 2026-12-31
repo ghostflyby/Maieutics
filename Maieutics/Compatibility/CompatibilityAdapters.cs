@@ -73,24 +73,18 @@ internal static class CompatibilityPluginAdapters
         string directory,
         MaieuticsCompatibilityOptions options)
     {
-        if (!options.MarkdownAssets &&
-            !Directory.Exists(Path.Combine(directory, "skills")) &&
-            !Directory.Exists(Path.Combine(directory, ".claude", "skills")))
-            return descriptor;
+        if (!options.MarkdownAssets) return descriptor;
         var extensions = descriptor.Extensions.ToList();
         var diagnostics = descriptor.CompatibilityDiagnostics.ToList();
-        if (options.MarkdownAssets)
-        {
-            var compilation = MarkdownAssetCompiler.Compile(
+        var compilation = MarkdownAssetCompiler.Compile(
                 directory,
                 "native-markdown",
                 "commands",
                 "agents",
                 [("rules", "*.md")]);
-            extensions.AddRange(compilation.Extensions);
-            diagnostics.AddRange(compilation.Diagnostics);
-            descriptor = descriptor with { ExtensionDiagnostics = [.. descriptor.ExtensionDiagnostics, .. compilation.Diagnostics] };
-        }
+        extensions.AddRange(compilation.Extensions);
+        diagnostics.AddRange(compilation.Diagnostics);
+        descriptor = descriptor with { ExtensionDiagnostics = [.. descriptor.ExtensionDiagnostics, .. compilation.Diagnostics] };
 
         var skillRoots = new List<string>();
         var hasDeclaredSkills = extensions.Any(static entry => entry.Kind == SkillsContributionKind.Instance.KindName);

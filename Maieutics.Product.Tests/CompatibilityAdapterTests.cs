@@ -1349,6 +1349,28 @@ public sealed class CompatibilityAdapterTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task ImplicitNativeSkillRootsRequireMarkdownCompatibility()
+    {
+        using var area = TempArea.Create("native-skills");
+        var source = Path.Combine(area.Path, "native");
+        await WriteNativePluginAsync(source, "export const version = 1;", TestContext.Current.CancellationToken);
+        Directory.CreateDirectory(Path.Combine(source, "skills"));
+        Directory.CreateDirectory(Path.Combine(source, ".claude", "skills"));
+
+        Assert.True(CompatibilityPluginAdapters.TryLoad(
+            source, null, new MaieuticsCompatibilityOptions { MarkdownAssets = false }, allowStandalone: true,
+            out _, out var disabled, out var error), error);
+        Assert.NotNull(disabled);
+        Assert.DoesNotContain(disabled.Extensions, static entry => entry.Kind == "Skills");
+        Assert.True(CompatibilityPluginAdapters.TryLoad(
+            source, null, new MaieuticsCompatibilityOptions { MarkdownAssets = true }, allowStandalone: true,
+            out _, out var enabled, out error), error);
+        Assert.NotNull(enabled);
+        Assert.Contains(enabled.Extensions, static entry => entry.Kind == "Skills");
+        Assert.NotEqual(PluginDeclarationFingerprint.Compute(disabled), PluginDeclarationFingerprint.Compute(enabled));
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task NonDefaultCompatibilityOptionsKeepMarkdownEditsOutOfFingerprint()
     {
         using var area = TempArea.Create("compat-markdown-disabled");

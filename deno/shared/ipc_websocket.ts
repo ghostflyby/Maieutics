@@ -357,9 +357,12 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
   }
 }
 
+const payloadEncoder = new TextEncoder();
+
 function validateSendPayload(data: string | Uint8Array, maxMessageBytes: number): void {
+  if (typeof data === "string" && data.length * 3 <= maxMessageBytes) return;
   const length = typeof data === "string"
-    ? new TextEncoder().encode(data).byteLength
+    ? payloadEncoder.encode(data).byteLength
     : data.byteLength;
   if (length > maxMessageBytes) {
     throw new RangeError(`The IPC WebSocket message exceeds ${maxMessageBytes} bytes.`);

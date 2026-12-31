@@ -15,8 +15,10 @@ internal static class PermissionMatching
     {
         var comparison = Comparison;
         var mode = PermissionKinds.MatchMode(kind);
-        foreach (var pattern in patterns)
+        if (mode == PermissionMatchMode.PathBoundary) value = NormalizeLexically(NormalizeSeparators(value));
+        for (var i = 0; i < patterns.Count; i++)
         {
+            var pattern = patterns[i];
             if (pattern.Length == 0) continue;
 
             var matched = mode switch
@@ -38,7 +40,7 @@ internal static class PermissionMatching
     /// patterns never match.</summary>
     internal static bool MatchesPath(string pattern, string value)
     {
-        return MatchesPath(pattern, value, Comparison);
+        return MatchesPath(pattern, NormalizeLexically(NormalizeSeparators(value)), Comparison);
     }
 
     private static StringComparison Comparison =>
@@ -48,12 +50,9 @@ internal static class PermissionMatching
     {
         if (pattern.Length == 0 || value.Length == 0) return false;
 
-        pattern = NormalizeLexically(NormalizeSeparators(pattern)).TrimEnd(Path.DirectorySeparatorChar);
-        if (pattern.Length == 0) return false;
-
-        var normalizedValue = NormalizeLexically(NormalizeSeparators(value));
-        return normalizedValue.Equals(pattern, comparison) ||
-               normalizedValue.StartsWith(pattern + Path.DirectorySeparatorChar, comparison);
+        var prefix = NormalizeLexically(NormalizeSeparators(pattern)).AsSpan().TrimEnd(Path.DirectorySeparatorChar);
+        return !prefix.IsEmpty && value.AsSpan().StartsWith(prefix, comparison) &&
+               (value.Length == prefix.Length || value[prefix.Length] == Path.DirectorySeparatorChar);
     }
 
     private static string NormalizeSeparators(string path)

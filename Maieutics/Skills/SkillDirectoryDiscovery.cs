@@ -216,7 +216,8 @@ internal static class SkillDirectoryDiscovery
         try
         {
             visits?.Increment();
-            foreach (var file in Directory.EnumerateFiles(directory))
+            foreach (var file in Directory.EnumerateFiles(directory, SkillFileName,
+                         new EnumerationOptions { MatchCasing = MatchCasing.CaseSensitive, AttributesToSkip = 0 }))
                 if (string.Equals(Path.GetFileName(file), SkillFileName, StringComparison.Ordinal))
                     return file;
         }

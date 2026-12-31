@@ -105,7 +105,8 @@ internal sealed class WorkspaceCheckpointStore(
         {
             if (_disposed) return;
             var key = (sessionId.Value, runId.Value);
-            if (!_runIndex.TryGetValue(key, out var id) ||
+            var created = !_runIndex.TryGetValue(key, out var id);
+            if (created ||
                 !_active.TryGetValue(id, out var builder))
             {
                 id = Guid.NewGuid();
@@ -117,9 +118,19 @@ internal sealed class WorkspaceCheckpointStore(
 
             try
             {
-                builder.Capture(capture);
-                PersistBeforeImagesLocked(builder);
-                PersistLocked(builder);
+                builder.ByUri.TryGetValue(capture.Uri, out var existing);
+                byte[]? original = existing?.Before;
+                if (existing is { Persisted: true, BeforeSha256: { } sha } && objectStore is not null)
+                {
+                    using var stream = objectStore.Open(sha);
+                    original = new byte[checked((int)existing.BeforeBytes)];
+                    stream.ReadExactly(original);
+                }
+                builder.Capture(capture, original);
+                builder.ByUri.TryGetValue(capture.Uri, out var modified);
+                PersistBeforeImageLocked(builder, modified);
+                PersistLocked(builder, modified, created);
+                if (databasePath is null) TrimLocked();
             }
             catch (Exception exception) when (exception is SqliteException or IOException or
                                                   UnauthorizedAccessException or InvalidOperationException or
@@ -319,7 +330,8 @@ internal sealed class WorkspaceCheckpointStore(
 
     private void TrimLocked()
     {
-        while (_active.Count > MaximumCheckpoints)
+        while (_active.Count > MaximumCheckpoints ||
+               databasePath is null && _active.Values.Sum(static item => item.TotalBytes) > 64L * 1024 * 1024)
         {
             var oldest = _active.Values
                 .Where(item => !_pinned.Contains(item.Id))
@@ -334,7 +346,7 @@ internal sealed class WorkspaceCheckpointStore(
         }
     }
 
-    private void PersistBeforeImagesLocked(Builder builder)
+    private void PersistBeforeImageLocked(Builder builder, MutableFile? file)
     {
         if (databasePath is null) return;
         if (objectStore is null)
@@ -343,14 +355,14 @@ internal sealed class WorkspaceCheckpointStore(
             return;
         }
 
-        foreach (var file in builder.Files)
+        if (file is { Before: { } before, Persisted: false })
         {
-            if (file.Before is not { } before || file.Persisted) continue;
             try
             {
                 using var stream = new MemoryStream(before, writable: false);
                 objectStore.Ingest(stream);
                 file.Persisted = true;
+                file.Before = null;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -359,7 +371,7 @@ internal sealed class WorkspaceCheckpointStore(
         }
     }
 
-    private void PersistLocked(Builder builder)
+    private void PersistLocked(Builder builder, MutableFile? file, bool created)
     {
         if (databasePath is null) return;
         try
@@ -392,7 +404,7 @@ internal sealed class WorkspaceCheckpointStore(
                 checkpoint.ExecuteNonQuery();
             }
 
-            foreach (var (index, file) in builder.Files.Select((file, index) => (index, file)))
+            if (file is not null)
             {
                 using var insert = connection.CreateCommand();
                 insert.Transaction = transaction;
@@ -410,7 +422,7 @@ internal sealed class WorkspaceCheckpointStore(
                         preview_truncated = excluded.preview_truncated, can_restore = excluded.can_restore;
                     """;
                 insert.Parameters.AddWithValue("$checkpoint", builder.Id.ToString("N"));
-                insert.Parameters.AddWithValue("$ordinal", index);
+                insert.Parameters.AddWithValue("$ordinal", file.Ordinal);
                 insert.Parameters.AddWithValue("$uri", file.Uri);
                 insert.Parameters.AddWithValue("$path", file.Path);
                 insert.Parameters.AddWithValue("$physical", file.PhysicalPath);
@@ -438,7 +450,7 @@ internal sealed class WorkspaceCheckpointStore(
             return;
         }
 
-        TrimPersistedLocked([builder.Id]);
+        if (created) TrimPersistedLocked([builder.Id]);
     }
 
     private void PersistStateLocked(Builder builder)
@@ -709,13 +721,13 @@ internal sealed class WorkspaceCheckpointStore(
             IncompleteReason ??= reason;
         }
 
-        internal void Capture(WorkspaceCheckpointCapture capture)
+        internal void Capture(WorkspaceCheckpointCapture capture, byte[]? original)
         {
             if (ByUri.TryGetValue(capture.Uri, out var existing))
             {
                 existing.AfterRevision = Revision(capture.After);
                 existing.AfterPreview = Preview(capture.After);
-                existing.Diff = DiffFor(existing, capture.After, out var truncated);
+                existing.Diff = DiffFor(existing, original, capture.After, out var truncated);
                 existing.DiffTruncated = truncated;
                 if (!capture.Reversible) MarkIncomplete("before_image_unavailable");
                 return;
@@ -753,10 +765,11 @@ internal sealed class WorkspaceCheckpointStore(
                 PhysicalPath = capture.PhysicalPath,
                 WorkspaceVersion = capture.WorkspaceVersion,
                 Bridged = capture.Bridged,
+                Ordinal = Files.Count,
                 Before = before,
                 BeforeSha256 = sha,
                 BeforeBytes = before?.LongLength ?? 0,
-                BeforeRevision = before is null ? "missing" : Revision(before),
+                BeforeRevision = sha ?? "missing",
                 AfterRevision = Revision(capture.After),
                 BeforePreview = Preview(before),
                 AfterPreview = Preview(capture.After),
@@ -765,14 +778,14 @@ internal sealed class WorkspaceCheckpointStore(
             TotalBytes += file.BeforeBytes;
             Files.Add(file);
             ByUri.Add(file.Uri, file);
-            file.Diff = DiffFor(file, capture.After, out var diffTruncated);
+            file.Diff = DiffFor(file, before, capture.After, out var diffTruncated);
             file.DiffTruncated = diffTruncated;
         }
 
-        private string? DiffFor(MutableFile file, byte[]? after, out bool truncated)
+        private static string? DiffFor(MutableFile file, byte[]? before, byte[]? after, out bool truncated)
         {
             truncated = false;
-            if (!TryDecodeUtf8(file.Before, out var beforeText) || !TryDecodeUtf8(after, out var afterText))
+            if (!TryDecodeUtf8(before, out var beforeText) || !TryDecodeUtf8(after, out var afterText))
                 return null;
             var diff = UnifiedDiff.Create(beforeText, afterText, file.Path, MaximumDiffBytes, MaximumDiffLines);
             if (diff is null) return null;
@@ -817,7 +830,8 @@ internal sealed class WorkspaceCheckpointStore(
         internal required string PhysicalPath { get; init; }
         internal required long WorkspaceVersion { get; init; }
         internal required bool Bridged { get; init; }
-        internal byte[]? Before { get; init; }
+        internal required int Ordinal { get; init; }
+        internal byte[]? Before { get; set; }
         internal bool Persisted { get; set; }
         internal string? BeforeSha256 { get; init; }
         internal required long BeforeBytes { get; init; }
@@ -827,7 +841,7 @@ internal sealed class WorkspaceCheckpointStore(
         internal bool DiffTruncated { get; set; }
         internal required string BeforePreview { get; init; }
         internal required string AfterPreview { get; set; }
-        internal bool PreviewTruncated => Before is { Length: > PreviewCharacters } || AfterPreview.Length >= PreviewCharacters;
+        internal bool PreviewTruncated => BeforeBytes > PreviewCharacters || AfterPreview.Length >= PreviewCharacters;
         internal required bool CanRestore { get; init; }
     }
 }

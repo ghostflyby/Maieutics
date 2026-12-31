@@ -180,6 +180,11 @@ internal sealed class PermissionOverrideRegistry
         {
             if (!_childScopes.Remove(childSessionId)) return;
             _overrides.Remove(childSessionId);
+            for (var count = _childSnapshotOrder.Count; count > 0; count--)
+            {
+                var snapshot = _childSnapshotOrder.Dequeue();
+                if (snapshot != childSessionId) _childSnapshotOrder.Enqueue(snapshot);
+            }
             var remaining = _childScopeOrder.Where(id => !id.Equals(childSessionId)).ToArray();
             _childScopeOrder.Clear();
             foreach (var id in remaining)

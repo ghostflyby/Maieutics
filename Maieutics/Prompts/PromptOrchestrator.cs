@@ -56,20 +56,24 @@ internal sealed class PromptOrchestrator
                 null));
         }
 
-        foreach (var contributor in _contributors)
+        var groups = await Task.WhenAll(_contributors.Select(CollectAsync)).ConfigureAwait(false);
+        foreach (var group in groups) composed.AddRange(group);
+
+        async Task<List<ComposedSegment>> CollectAsync(IPromptContributor contributor)
         {
+            var segments = new List<ComposedSegment>();
             cancellationToken.ThrowIfCancellationRequested();
             var config = Resolve(contributor.Id);
             var phase = config?.Phase ?? contributor.Phase;
             var priority = ClampPriority(config?.Priority ?? contributor.Priority);
             if (config is { Enabled: false })
             {
-                composed.Add(Skipped(contributor, phase, priority, PromptEntryStatus.Disabled,
+                segments.Add(Skipped(contributor, phase, priority, PromptEntryStatus.Disabled,
                     "disabled by configuration"));
-                continue;
+                return segments;
             }
             if (contributor is IPromptContributorGate gate && !gate.IsActive(context, config))
-                continue;
+                return segments;
 
             IReadOnlyList<PromptSegmentCandidate> candidates;
             try
@@ -83,16 +87,16 @@ internal sealed class PromptOrchestrator
             }
             catch (Exception exception)
             {
-                composed.Add(Skipped(contributor, phase, priority, PromptEntryStatus.Failed,
+                segments.Add(Skipped(contributor, phase, priority, PromptEntryStatus.Failed,
                     $"contributor failed ({exception.GetType().Name})"));
-                continue;
+                return segments;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             if (candidates.Count == 0)
             {
-                composed.Add(Skipped(contributor, phase, priority, PromptEntryStatus.Empty, null));
-                continue;
+                segments.Add(Skipped(contributor, phase, priority, PromptEntryStatus.Empty, null));
+                return segments;
             }
 
             var contributedCharacters = 0;
@@ -105,7 +109,7 @@ internal sealed class PromptOrchestrator
                 var candidateSourceKind = candidate.SourceKind ?? contributor.SourceKind;
                 if (candidate.Status is { } overridden && overridden != PromptEntryStatus.Included)
                 {
-                    composed.Add(new ComposedSegment(
+                    segments.Add(new ComposedSegment(
                         Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                             overridden, candidate.Reason, 0, false, candidateSource, candidateSourceKind),
                         null));
@@ -113,7 +117,7 @@ internal sealed class PromptOrchestrator
                 }
                 if (candidate.AppliesTo is { } applicability && !applicability.Matches(context))
                 {
-                    composed.Add(new ComposedSegment(
+                    segments.Add(new ComposedSegment(
                         Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                             PromptEntryStatus.Filtered, "not applicable to this run", 0, false,
                             candidateSource, candidateSourceKind),
@@ -123,7 +127,7 @@ internal sealed class PromptOrchestrator
 
                 if (!candidate.MatchesPaths(context.WorkspaceFilePaths))
                 {
-                    composed.Add(new ComposedSegment(
+                    segments.Add(new ComposedSegment(
                         Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                             PromptEntryStatus.Filtered, "no workspace path matches the rule globs", 0, false,
                             candidateSource, candidateSourceKind),
@@ -133,7 +137,7 @@ internal sealed class PromptOrchestrator
 
                 if (string.IsNullOrWhiteSpace(candidate.Content))
                 {
-                    composed.Add(new ComposedSegment(
+                    segments.Add(new ComposedSegment(
                         Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                             PromptEntryStatus.Empty, null, 0, false, candidateSource, candidateSourceKind),
                         null));
@@ -147,7 +151,7 @@ internal sealed class PromptOrchestrator
                     var remaining = limit - contributedCharacters;
                     if (remaining <= 0)
                     {
-                        composed.Add(new ComposedSegment(
+                        segments.Add(new ComposedSegment(
                             Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                                 PromptEntryStatus.BudgetExceeded, "contributor character budget exhausted", 0, false,
                                 candidateSource, candidateSourceKind),
@@ -168,13 +172,14 @@ internal sealed class PromptOrchestrator
                 var section = candidateSourceKind == PromptSourceKind.Plugin
                     ? $"SystemPrompt {JsonEncodedText.Encode(candidateSource)}/{candidate.Name}\n\n{content}"
                     : content;
-                composed.Add(new ComposedSegment(
+                segments.Add(new ComposedSegment(
                     Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                         PromptEntryStatus.Included,
                         truncated ? "truncated by the contributor character budget" : null,
                         section.Length, truncated, candidateSource, candidateSourceKind),
                     section));
             }
+            return segments;
         }
 
         var ordered = composed

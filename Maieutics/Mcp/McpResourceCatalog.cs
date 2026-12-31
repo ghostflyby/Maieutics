@@ -70,13 +70,16 @@ internal interface IMcpResourceCatalogSource
 /// templates; richer forms simply do not match (ADR 0026 decision 3).</summary>
 internal static class McpResourceTemplateMatcher
 {
+    private sealed record Compiled(ImmutableArray<object>? Tokens);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, Compiled> Templates = new();
+
     internal static bool Matches(string template, string candidate)
     {
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(candidate);
-        if (Tokenize(template) is not { } tokens) return false;
+        if (Templates.GetValue(template, static key => new Compiled(Tokenize(key))).Tokens is not { } tokens) return false;
 
-        return Match(tokens, 0, candidate, 0);
+        return Match(tokens, candidate);
     }
 
     /// <summary>Extracts the provider claim for a template: its scheme, and the
@@ -103,38 +106,36 @@ internal static class McpResourceTemplateMatcher
             : new ResourceClaim(scheme, authority);
     }
 
-    private static bool Match(ImmutableArray<object> tokens, int tokenIndex, string candidate, int charIndex)
+    private static bool Match(ImmutableArray<object> tokens, string candidate)
     {
-        if (tokenIndex == tokens.Length) return charIndex == candidate.Length;
-
-        switch (tokens[tokenIndex])
+        // Reachable offsets after each token. A nonempty expansion can extend a
+        // previous match by one character or consume another character itself.
+        var reachable = new bool[candidate.Length + 1];
+        reachable[0] = true;
+        foreach (var token in tokens)
         {
-            case string literal:
-                return candidate.AsSpan(charIndex).StartsWith(literal, StringComparison.Ordinal) &&
-                       Match(tokens, tokenIndex + 1, candidate, charIndex + literal.Length);
-            case Expansion { Reserved: true }:
-                // A reserved expansion may span separators; every split point is
-                // tried so a following literal can pull the match back shorter.
-                for (var end = candidate.Length; end > charIndex; end--)
-                    if (Match(tokens, tokenIndex + 1, candidate, end))
-                        return true;
+            if (token is string literal)
+            {
+                if (literal.Length > candidate.Length) return false;
+                for (var end = candidate.Length; end >= literal.Length; end--)
+                    reachable[end] = reachable[end - literal.Length] &&
+                        candidate.AsSpan(end - literal.Length, literal.Length).SequenceEqual(literal);
+                Array.Clear(reachable, 0, literal.Length);
+                continue;
+            }
 
-                return false;
-            case Expansion:
-                // A simple expansion covers one non-empty segment without "/", "?", "#".
-                var segmentEnd = charIndex;
-                while (segmentEnd < candidate.Length &&
-                       candidate[segmentEnd] is not ('/' or '?' or '#'))
-                    segmentEnd++;
-
-                for (var end = segmentEnd; end > charIndex; end--)
-                    if (Match(tokens, tokenIndex + 1, candidate, end))
-                        return true;
-
-                return false;
-            default:
-                throw new InvalidOperationException("Unknown template token.");
+            var reserved = token is Expansion { Reserved: true };
+            var previous = reachable[0];
+            reachable[0] = false;
+            for (var i = 1; i <= candidate.Length; i++)
+            {
+                var next = reachable[i];
+                reachable[i] = (previous || reachable[i - 1]) &&
+                    (reserved || candidate[i - 1] is not ('/' or '?' or '#'));
+                previous = next;
+            }
         }
+        return reachable[candidate.Length];
     }
 
     /// <summary>Parses a template into alternating literals and expansions; null when

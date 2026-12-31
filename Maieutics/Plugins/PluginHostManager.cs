@@ -2770,6 +2770,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     internal void HandleHostBinaryMessage(byte[] bytes) => _connection.HandleBinaryMessage(bytes);
 
+    private async Task ReplyCapabilityOverloadedAsync(WebSocket socket, ReplEnvelope reply)
+    {
+        try
+        {
+            await SendCapabilityReplyAsync(socket, reply, _lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException or WebSocketException or IOException)
+        {
+        }
+    }
+
     private void DispatchHostMessage(ReplEnvelope envelope)
     {
         switch (envelope.Type)
@@ -2778,8 +2789,20 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 if (_connection.Socket is { } socket &&
                     !_capabilityWriter.TryWrite(new PluginCapabilityInvocation(socket, envelope, _lifetime.Token, this)))
                 {
-                    _logger.LogWarning("Closing a plugin connection because the capability queue is unavailable.");
-                    socket.Abort();
+                    _logger.LogWarning(
+                        "Rejecting plugin capability request '{CorrelationId}' because the capability queue is saturated.",
+                        envelope.CorrelationId);
+                    if (envelope.CorrelationId is { } correlationId)
+                    {
+                        var reply = new ReplEnvelope(
+                            EnvelopeVersion,
+                            ReplMessageType.CapabilityError,
+                            correlationId,
+                            JsonSerializer.SerializeToElement(
+                                new BusErrorPayload("capability_overloaded", "The kernel capability queue is saturated."),
+                                ReplControlJsonContext.Default.BusErrorPayload));
+                        _ = ReplyCapabilityOverloadedAsync(socket, reply);
+                    }
                 }
                 break;
             case ReplMessageType.ExtensionRegistry:

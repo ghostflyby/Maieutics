@@ -1552,6 +1552,7 @@ export class PluginHost {
         this.#handleDeath(key, (event as ErrorEvent).error ?? event.message);
       };
       worker.onmessageerror = () => this.#handleDeath(key, "Worker message deserialization error");
+      this.#byWorker.set(worker, handle);
       this.#attachAcquireListener(worker);
       // The worker's SDK reads its specifier and the actor-entry registry of
       // its declared dependencies from this per-worker message. It must be
@@ -1571,7 +1572,6 @@ export class PluginHost {
       });
       handle.actor = actor;
       handle.worker = worker;
-      this.#byWorker.set(worker, handle);
       // worker-actor's own onerror classifies the crash internally but never
       // suppresses the event, and Deno rethrows an unsuppressed worker error as
       // an uncaught host error — killing the whole plugin host process. Wrap

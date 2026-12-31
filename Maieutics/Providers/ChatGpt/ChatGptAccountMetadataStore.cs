@@ -126,21 +126,32 @@ internal sealed class ChatGptAccountMetadataStore
         }
         var stamp = (file.LastWriteTimeUtc.Ticks, file.Length);
         if (_cached is not null && stamp == _stamp) return _cached;
-        var records = ReadFromDisk();
-        _stamp = stamp;
-        _cached = records.Count == 0 ? null : records;
+        var (records, succeeded) = ReadFromDiskDetailed();
+        if (succeeded)
+        {
+            _stamp = stamp;
+            _cached = records;
+        }
+        else
+        {
+            _cached = null;
+        }
+
         return records;
     }
 
-    private Dictionary<string, ChatGptAccountRecord> ReadFromDisk()
+    private Dictionary<string, ChatGptAccountRecord> ReadFromDisk() => ReadFromDiskDetailed().Records;
+
+    private (Dictionary<string, ChatGptAccountRecord> Records, bool Succeeded) ReadFromDiskDetailed()
     {
         var loaded = new Dictionary<string, ChatGptAccountRecord>(StringComparer.OrdinalIgnoreCase);
+        var succeeded = true;
         if (File.Exists(_path))
         {
             try
             {
                 var bytes = ReadAllBytesShared(_path);
-                if (bytes is null) return loaded;
+                if (bytes is null) return (loaded, true);
                 var parsed = JsonSerializer.Deserialize(bytes, ChatGptJsonContext.Default.ChatGptAccountMetadataFile);
                 if (parsed?.Accounts is { } accounts)
                 {
@@ -154,11 +165,12 @@ internal sealed class ChatGptAccountMetadataStore
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
+                succeeded = false;
                 _logger?.LogWarning(exception, "Failed to read ChatGPT account metadata; starting with an empty index.");
             }
         }
 
-        return loaded;
+        return (loaded, succeeded);
     }
 
     private static byte[]? ReadAllBytesShared(string path)

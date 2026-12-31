@@ -2,7 +2,7 @@
   "name": "python",
   "platforms": ["macos", "linux"],
   "detectFiles": ["pyproject.toml", "requirements.txt", "uv.lock"],
-  "cacheRoots": [
+  "write": [
     "${env.UV_CACHE_DIR:-${var.cacheDir}/uv}",
     "${env.PIP_CACHE_DIR:-${var.cacheDir}/pip}"
   ]

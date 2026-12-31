@@ -92,25 +92,25 @@ mounted project roots.
 file path (containing a profile object or array inside the plugin root), or an
 array mixing inline profile objects and relative JSON file paths (expanded at
 manifest load time so external file edits participate in the plugin approval
-fingerprint). Each profile declares a name and at least one of `readOnlyRoots`,
-`cacheRoots`, or `env`, with optional `platforms` (`macos`, `linux`, `windows`)
-and workspace marker `detectFiles` patterns.
-Roots and `env` values support global variable interpolation
-(`${env.*}`, `${var.*}`, and Bash-style `${...:-fallback}` defaults) using the
-shared `VariableTable`, which exposes platform roots (`home`, `cacheDir`,
-`configDir`, `tempDir`, and macOS `xcodeDeveloper`) alongside workspace roots
-and global custom variables declared under `Maieutics:Permissions:Variables`.
-The approval review shows the declared roots and environment entries, and every
-declaration participates in the plugin approval fingerprint. Literal paths
-without platform filters must exist and cannot be symbolic links; interpolated
-or platform-filtered roots skip missing directories at launch time and still
-reject symbolic links. Approved SDK directories contribute read access; existing
-cache directories join the writable mounts only under a policy that permits
-writes; `env` entries cannot set security-sensitive keys (such as `PATH`,
-`LD_*`, `DYLD_*`, proxy/CA, or Git hook/config variables) and remain subject to
-`env` denials. Explicit denials, protected paths, and launcher symlink checks
-still apply. Profiles cannot change the enforcement mode, add a network grant,
-or supply executable launcher instructions.
+fingerprint). Each profile declares a name and at least one of `read`, `write`,
+or `env`, with optional `platforms` (`macos`, `linux`, `windows`) and workspace
+marker `detectFiles` patterns. Paths and `env` values support global variable
+interpolation (`${env.*}`, `${var.*}`, and Bash-style `${...:-fallback}`
+defaults) using the shared `VariableTable`, which exposes platform roots
+(`home`, `cacheDir`, `configDir`, `tempDir`, and macOS `xcodeDeveloper`)
+alongside workspace roots and global custom variables declared under
+`Maieutics:Permissions:Variables`. The approval review shows the declared
+`read`, `write`, and `env` entries, and every declaration participates in the
+plugin approval fingerprint. Literal paths without platform filters must exist
+and cannot be symbolic links; interpolated or platform-filtered paths skip
+missing entries at launch time and still reject symbolic links. Approved `read`
+paths contribute read access; existing `write` paths join the writable mounts
+only under a policy that permits writes; `env` entries cannot set
+security-sensitive keys (such as `PATH`, `LD_*`, `DYLD_*`, proxy/CA, or Git
+hook/config variables) and remain subject to `env` denials. Explicit denials,
+protected paths, and launcher symlink checks still apply. Profiles cannot
+change the enforcement mode, add a network grant, or supply executable launcher
+instructions.
 
 Sandboxed Unix launches scope Seatbelt Unix-domain sockets to the launch's
 private `TMPDIR` (never exposing host sockets) and disable Git's host fsmonitor

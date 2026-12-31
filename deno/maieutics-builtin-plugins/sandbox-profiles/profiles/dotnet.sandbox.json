@@ -2,11 +2,11 @@
   "name": "dotnet",
   "platforms": ["macos", "linux"],
   "detectFiles": ["*.slnx", "*.sln", "*.csproj", "*.fsproj", "global.json"],
-  "readOnlyRoots": [
+  "read": [
     "/usr/local/share/dotnet",
     "${env.DOTNET_ROOT:-${var.home}/.dotnet}"
   ],
-  "cacheRoots": [
+  "write": [
     "${env.NUGET_PACKAGES:-${var.home}/.nuget/packages}",
     "${env.NUGET_HTTP_CACHE_PATH:-${var.home}/.local/share/NuGet/v3-cache}",
     "${var.home}/.dotnet"

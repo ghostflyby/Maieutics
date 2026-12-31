@@ -139,7 +139,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         writableRoots.AddRange(WorkspacePermissionSurface.SystemTempPaths());
         if (_trustedProjectRoots?.Invoke(sessionId, workspaceRoot) is { } projects) writableRoots.AddRange(projects);
         writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
-        writableRoots.AddRange(Profiles(sessionId, workspaceRoot).SelectMany(item => item.CacheRoots).Where(Directory.Exists));
+        writableRoots.AddRange(Profiles(sessionId, workspaceRoot).SelectMany(item => item.WritePaths).Where(Path.Exists));
         var protectedPaths = _protectedPaths.Concat(_optionalProtectedPaths)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -372,12 +372,12 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         if (!read.DenyAll && profiles is not null)
             foreach (var profile in profiles)
             {
-                system.AddRange(profile.ReadOnlyRoots.Where(Directory.Exists));
+                system.AddRange(profile.ReadPaths.Where(Path.Exists));
                 if (write.DenyAll || write is { AllowAll: false, Allow.Count: 0 }) continue;
-                foreach (var root in profile.CacheRoots.Where(Directory.Exists))
+                foreach (var path in profile.WritePaths.Where(Path.Exists))
                 {
-                    system.Add(root);
-                    writable.Add(root);
+                    system.Add(path);
+                    writable.Add(path);
                 }
             }
 

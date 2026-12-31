@@ -2,10 +2,10 @@
   "name": "rust",
   "platforms": ["macos", "linux"],
   "detectFiles": ["Cargo.toml"],
-  "readOnlyRoots": [
+  "read": [
     "${env.RUSTUP_HOME:-${var.home}/.rustup}"
   ],
-  "cacheRoots": [
+  "write": [
     "${env.CARGO_HOME:-${var.home}/.cargo}"
   ]
 }

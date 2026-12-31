@@ -5,16 +5,16 @@ namespace Maieutics.Plugins.Contributions;
 
 internal sealed record SandboxRoots(
     string Name,
-    string[] ReadOnlyRoots,
-    string[] CacheRoots,
+    string[] ReadPaths,
+    string[] WritePaths,
     IReadOnlyDictionary<string, string>? EnvironmentTemplates = null);
 
 internal sealed record SandboxProfileDeclaration(
     string Name,
     string[] Platforms,
     string[] DetectFiles,
-    string[] ReadOnlyRoots,
-    string[] CacheRoots,
+    string[] ReadPaths,
+    string[] WritePaths,
     IReadOnlyDictionary<string, string> Environment);
 
 internal sealed class SandboxProfileContributionKind : ContributionKindContract
@@ -79,23 +79,23 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in entry.EnumerateObject())
-            if (!seen.Add(field.Name) || field.Name is not ("name" or "platforms" or "detectFiles" or "readOnlyRoots" or "cacheRoots" or "env"))
+            if (!seen.Add(field.Name) || field.Name is not ("name" or "platforms" or "detectFiles" or "read" or "write" or "env"))
                 throw new JsonException("SandboxProfile contains an unknown or repeated field.");
 
         if (!entry.TryGetProperty("name", out var label) || label.ValueKind != JsonValueKind.String ||
             label.GetString() is not { Length: > 0 and <= 64 } name ||
             name.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('_' or '-' or '.')))
-            throw new JsonException("SandboxProfile requires a short toolchain name.");
+            throw new JsonException("SandboxProfile requires a short profile name.");
 
         var platforms = ParsePlatforms(entry);
         var detectFiles = ParseDetectFiles(entry);
-        var read = ParseRoots(entry, "readOnlyRoots", platforms.Length > 0);
-        var cache = ParseRoots(entry, "cacheRoots", platforms.Length > 0);
+        var read = ParsePaths(entry, "read", platforms.Length > 0);
+        var write = ParsePaths(entry, "write", platforms.Length > 0);
         var env = ParseEnvironment(entry);
-        if (read.Length + cache.Length + env.Count == 0)
-            throw new JsonException("SandboxProfile requires at least one root or environment entry.");
+        if (read.Length + write.Length + env.Count == 0)
+            throw new JsonException("SandboxProfile requires at least one read path, write path, or environment entry.");
 
-        return new SandboxProfileDeclaration(name, platforms, detectFiles, read, cache, env);
+        return new SandboxProfileDeclaration(name, platforms, detectFiles, read, write, env);
     }
 
     internal static SandboxRoots Parse(JsonElement entry)
@@ -103,8 +103,8 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         var declaration = ParseDeclaration(entry);
         return new SandboxRoots(
             declaration.Name,
-            declaration.ReadOnlyRoots,
-            declaration.CacheRoots,
+            declaration.ReadPaths,
+            declaration.WritePaths,
             declaration.Environment.Count > 0 ? declaration.Environment : null);
     }
 
@@ -126,15 +126,15 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             !MatchesWorkspaceMarkers(declaration.DetectFiles, workspaceRoot, projectRoots))
             return null;
 
-        var read = ResolveRoots(declaration.ReadOnlyRoots, variables);
-        var cache = ResolveRoots(declaration.CacheRoots, variables);
-        if (read.Length + cache.Length + declaration.Environment.Count == 0)
+        var read = ResolvePaths(declaration.ReadPaths, variables);
+        var write = ResolvePaths(declaration.WritePaths, variables);
+        if (read.Length + write.Length + declaration.Environment.Count == 0)
             return null;
 
         return new SandboxRoots(
             declaration.Name,
             read,
-            cache,
+            write,
             declaration.Environment.Count > 0 ? declaration.Environment : null);
     }
 
@@ -195,7 +195,7 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         return false;
     }
 
-    private static string[] ResolveRoots(string[] templates, VariableTable variables)
+    private static string[] ResolvePaths(string[] templates, VariableTable variables)
     {
         if (templates.Length == 0) return [];
         var resolved = new List<string>(templates.Length);
@@ -228,8 +228,8 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             catch (PathTooLongException) { continue; }
 
             if (Path.GetPathRoot(normalized) == normalized) continue;
-            if (!Directory.Exists(normalized)) continue;
-            if (new DirectoryInfo(normalized).LinkTarget is not null) continue;
+            if (!Path.Exists(normalized)) continue;
+            if (IsSymbolicLink(normalized)) continue;
             resolved.Add(normalized);
         }
 
@@ -275,17 +275,17 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         return result.Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    private static string[] ParseRoots(JsonElement entry, string key, bool hasPlatformFilter)
+    private static string[] ParsePaths(JsonElement entry, string key, bool hasPlatformFilter)
     {
         if (!entry.TryGetProperty(key, out var array)) return [];
         if (array.ValueKind != JsonValueKind.Array)
             throw new JsonException($"SandboxProfile {key} must be an array.");
-        var roots = new List<string>();
+        var paths = new List<string>();
         foreach (var item in array.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.String ||
                 item.GetString() is not { Length: > 0 and <= 2048 } path || path.Any(char.IsControl))
-                throw new JsonException("SandboxProfile requires valid root paths or interpolated templates.");
+                throw new JsonException("SandboxProfile requires valid paths or interpolated templates.");
 
             if (path.Contains("${", StringComparison.Ordinal))
             {
@@ -293,26 +293,31 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
                 catch (PermissionException exception) { throw new JsonException(exception.Message, exception); }
                 if (ContainsParentSegment(path))
                     throw new JsonException("SandboxProfile path templates cannot contain parent directory segments.");
-                roots.Add(path);
+                paths.Add(path);
                 continue;
             }
 
             if (!Path.IsPathFullyQualified(path) || path.StartsWith("//", StringComparison.Ordinal) ||
                 path.StartsWith(@"\\", StringComparison.Ordinal) ||
                 Path.GetFullPath(path) != path || Path.GetPathRoot(path) == path)
-                throw new JsonException("SandboxProfile requires existing, normalized absolute local directories below the volume root.");
+                throw new JsonException("SandboxProfile requires existing, normalized absolute local paths below the volume root.");
 
-            if (!hasPlatformFilter &&
-                (!Directory.Exists(path) || new DirectoryInfo(path).LinkTarget is not null))
-                throw new JsonException("SandboxProfile requires existing, normalized absolute local directories below the volume root.");
+            if (!hasPlatformFilter && (!Path.Exists(path) || IsSymbolicLink(path)))
+                throw new JsonException("SandboxProfile requires existing, normalized absolute local paths below the volume root.");
 
-            if (hasPlatformFilter && Directory.Exists(path) && new DirectoryInfo(path).LinkTarget is not null)
-                throw new JsonException("SandboxProfile roots cannot be symbolic links.");
+            if (hasPlatformFilter && Path.Exists(path) && IsSymbolicLink(path))
+                throw new JsonException("SandboxProfile paths cannot be symbolic links.");
 
-            roots.Add(Path.TrimEndingDirectorySeparator(path));
+            paths.Add(Path.TrimEndingDirectorySeparator(path));
         }
 
-        return roots.Distinct(StringComparer.Ordinal).ToArray();
+        return paths.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool IsSymbolicLink(string path)
+    {
+        FileSystemInfo info = File.Exists(path) ? new FileInfo(path) : new DirectoryInfo(path);
+        return info.LinkTarget is not null;
     }
 
     private static Dictionary<string, string> ParseEnvironment(JsonElement entry)

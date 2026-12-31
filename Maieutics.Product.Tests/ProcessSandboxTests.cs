@@ -58,7 +58,7 @@ public sealed class ProcessSandboxTests : IDisposable
             extensions = new
             {
                 SandboxProfile = new[]
-            { new { name = "sdk", cacheRoots = new[] { cache }, readOnlyRoots = new[] { sdk } } }
+            { new { name = "sdk", write = new[] { cache }, read = new[] { sdk } } }
             }
         };
         await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"), JsonSerializer.Serialize(manifest), token);
@@ -87,19 +87,19 @@ public sealed class ProcessSandboxTests : IDisposable
     {
         var declaration = JsonSerializer.SerializeToElement(new
         {
-            name = "test", cacheRoots = new[] { Path.Combine(_workspace.Path, "future-cache") }
+            name = "test", write = new[] { Path.Combine(_workspace.Path, "future-cache") }
         });
         Assert.Throws<JsonException>(() => SandboxProfileContributionKind.Parse(declaration));
     }
 
     [Theory]
-    [InlineData("""{"name":"test","cacheRoots":["../escape"]}""")]
-    [InlineData("""{"name":"test","readOnlyRoots":["/"]}""")]
+    [InlineData("""{"name":"test","write":["../escape"]}""")]
+    [InlineData("""{"name":"test","read":["/"]}""")]
     [InlineData("""{"name":"test","allowNetwork":true}""")]
     [InlineData("""{"name":"test","env":{"DYLD_INSERT_LIBRARIES":"/evil.dylib"}}""")]
     [InlineData("""{"name":"test","env":{"PATH":"/tmp"}}""")]
     [InlineData("""{"name":"test","detectFiles":["../Package.swift"]}""")]
-    [InlineData("""{"name":"test","platforms":["freebsd"],"readOnlyRoots":["/tmp"]}""")]
+    [InlineData("""{"name":"test","platforms":["freebsd"],"read":["/tmp"]}""")]
     public void SandboxProfilesRejectUnboundedAndUnknownGrants(string declaration)
     {
         using var document = JsonDocument.Parse(declaration);
@@ -120,7 +120,7 @@ public sealed class ProcessSandboxTests : IDisposable
               "name": "swift",
               "platforms": ["macos", "linux", "windows"],
               "detectFiles": ["Package.swift"],
-              "cacheRoots": ["${env.MAIEUTICS_TEST_SWIFTPM:-${var.cacheDir}/org.swift.swiftpm}", "${var.cacheDir}/missing-dir"],
+              "write": ["${env.MAIEUTICS_TEST_SWIFTPM:-${var.cacheDir}/org.swift.swiftpm}", "${var.cacheDir}/missing-dir"],
               "env": { "CLANG_MODULE_CACHE_PATH": "${var.tempDir}/clang-module-cache" }
             }
             """);
@@ -133,11 +133,11 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Null(SandboxProfileContributionKind.Resolve(declaration, variables, otherWorkspace));
         var forced = SandboxProfileContributionKind.Resolve(declaration, variables, otherWorkspace, modeOverride: "on");
         Assert.NotNull(forced);
-        Assert.Equal([swiftCache], forced.CacheRoots);
+        Assert.Equal([swiftCache], forced.WritePaths);
 
         var detected = SandboxProfileContributionKind.Resolve(declaration, variables, markerWorkspace);
         Assert.NotNull(detected);
-        Assert.Equal([swiftCache], detected.CacheRoots);
+        Assert.Equal([swiftCache], detected.WritePaths);
         Assert.Null(SandboxProfileContributionKind.Resolve(declaration, variables, markerWorkspace, modeOverride: "off"));
 
         var tempDir = Path.Combine(_workspace.Path, "launch-tmp");
@@ -215,7 +215,7 @@ public sealed class ProcessSandboxTests : IDisposable
         File.WriteAllText(swiftFile, JsonSerializer.Serialize(new
         {
             name = "swift",
-            readOnlyRoots = new[] { sdk }
+            read = new[] { sdk }
         }));
         File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), JsonSerializer.Serialize(new
         {
@@ -224,7 +224,7 @@ public sealed class ProcessSandboxTests : IDisposable
                 SandboxProfile = new object[]
                 {
                     "./profiles/swift.sandbox.json",
-                    new { name = "inline", cacheRoots = new[] { cache } }
+                    new { name = "inline", write = new[] { cache } }
                 }
             }
         }));
@@ -238,8 +238,8 @@ public sealed class ProcessSandboxTests : IDisposable
         File.WriteAllText(swiftFile, JsonSerializer.Serialize(new
         {
             name = "swift",
-            readOnlyRoots = new[] { sdk },
-            cacheRoots = new[] { cache }
+            read = new[] { sdk },
+            write = new[] { cache }
         }));
         Assert.True(PluginManifest.TryLoad(pluginRoot, out var updatedDescriptor, out var updatedError), updatedError);
         Assert.NotNull(updatedDescriptor);
@@ -248,8 +248,8 @@ public sealed class ProcessSandboxTests : IDisposable
         // 2. Section-level string pointing to a JSON array of profiles.
         File.WriteAllText(Path.Combine(profilesDir, "all.json"), JsonSerializer.Serialize(new object[]
         {
-            new { name = "a", readOnlyRoots = new[] { sdk } },
-            new { name = "b", cacheRoots = new[] { cache } }
+            new { name = "a", read = new[] { sdk } },
+            new { name = "b", write = new[] { cache } }
         }));
         File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"./profiles/all.json"}}""");
         Assert.True(PluginManifest.TryLoad(pluginRoot, out var fileDescriptor, out var fileError), fileError);
@@ -261,7 +261,7 @@ public sealed class ProcessSandboxTests : IDisposable
         {
             extensions = new
             {
-                SandboxProfile = new { name = "single", readOnlyRoots = new[] { sdk } }
+                SandboxProfile = new { name = "single", read = new[] { sdk } }
             }
         }));
         Assert.True(PluginManifest.TryLoad(pluginRoot, out var singleDescriptor, out var singleError), singleError);
@@ -270,7 +270,7 @@ public sealed class ProcessSandboxTests : IDisposable
 
         // 4. Escaping relative path is rejected.
         var outsideFile = Path.Combine(_workspace.Path, "outside.json");
-        File.WriteAllText(outsideFile, JsonSerializer.Serialize(new { name = "escape", readOnlyRoots = new[] { sdk } }));
+        File.WriteAllText(outsideFile, JsonSerializer.Serialize(new { name = "escape", read = new[] { sdk } }));
         File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"../outside.json"}}""");
         Assert.False(PluginManifest.TryLoad(pluginRoot, out _, out var escapeError));
         Assert.Contains("outside the plugin root", escapeError, StringComparison.Ordinal);

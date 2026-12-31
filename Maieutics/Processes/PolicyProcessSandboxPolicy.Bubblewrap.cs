@@ -56,6 +56,8 @@ internal sealed partial class PolicyProcessSandboxPolicy
         var readDenials = requiredReadDenials.Concat(optionalReadDenials).Distinct(StringComparer.Ordinal)
             .OrderBy(static path => path.Length).ToArray();
         var writeDenials = ResolveLinuxDenials(profile.WriteDeniedPaths ?? []);
+        var optionalWriteDenials = ResolveLinuxDenials(profile.OptionalWriteDeniedPaths ?? []);
+        var allWriteDenials = writeDenials.Concat(optionalWriteDenials).Distinct(StringComparer.Ordinal).ToArray();
         if (readDenials.Contains("/", StringComparer.Ordinal))
             throw new NotSupportedException("The Linux sandbox policy denies the filesystem root.");
 
@@ -88,14 +90,18 @@ internal sealed partial class PolicyProcessSandboxPolicy
         if (!mounted.ContainsKey("/tmp")) argv.AddRange(["--dir", "/tmp"]);
         var exposedRoots = mounted.Keys.Concat(["/dev", "/proc", "/tmp"]).ToArray();
 
-        foreach (var path in writeDenials)
+        foreach (var path in allWriteDenials)
         {
             if (readDenials.Any(parent => SandboxContains(parent, path)) ||
                 !mounted.Any(grant => grant.Value && SandboxContains(grant.Key, path)))
                 continue;
             if (!Directory.Exists(path) && !File.Exists(path))
+            {
+                if (!writeDenials.Contains(path, StringComparer.Ordinal))
+                    continue;
                 throw new NotSupportedException(
                     $"The Linux sandbox cannot make the missing path '{path}' read-only inside a writable directory.");
+            }
             argv.AddRange(["--ro-bind", path, path]);
         }
 
@@ -147,7 +153,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
                 if (!Directory.Exists(lexical) && !File.Exists(lexical)) continue;
                 var resolved = ResolveRealPath(lexical) ?? lexical;
                 if (!trusted.Contains(lexical) && !SandboxContains(lexical, resolved)) continue;
-                if (writable && (writeDenials.Any(denied => SandboxContains(denied, resolved)) ||
+                if (writable && (allWriteDenials.Any(denied => SandboxContains(denied, resolved)) ||
                                  (profile.HostRead && readDenials.Any(denied => SandboxContains(denied, resolved)))))
                     continue;
                 if (trusted.Contains(lexical) && !profile.HostRead)

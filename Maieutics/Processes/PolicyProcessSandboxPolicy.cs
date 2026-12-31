@@ -139,8 +139,11 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         writableRoots.AddRange(WorkspacePermissionSurface.SystemTempPaths());
         if (_trustedProjectRoots?.Invoke(sessionId, workspaceRoot) is { } projects) writableRoots.AddRange(projects);
         writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
-        writableRoots.AddRange(Profiles(sessionId, workspaceRoot).SelectMany(item => item.WritePaths).Where(Path.Exists));
-        var protectedPaths = _protectedPaths.Concat(_optionalProtectedPaths)
+        var activeProfiles = Profiles(sessionId, workspaceRoot);
+        writableRoots.AddRange(activeProfiles.SelectMany(item => item.WritePaths).Where(Path.Exists));
+        var protectedPaths = _protectedPaths
+            .Concat(_optionalProtectedPaths)
+            .Concat(activeProfiles.SelectMany(static item => item.ReadDeniedPaths ?? []))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         return new ProcessSandboxStatus(settings.Mode.ToString(), launcher is not null, launcher, detail)
@@ -369,9 +372,26 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         }
 
         // Plugin paths stay subject to each renderer's symlink checks and explicit denial rules.
-        if (!read.DenyAll && profiles is not null)
+        // Denials from plugin profiles always apply (deny-wins, order-independent across profiles).
+        List<string>? profileReadDenials = null;
+        List<string>? profileWriteDenials = null;
+        if (profiles is not null)
+        {
             foreach (var profile in profiles)
             {
+                if (profile.ReadDeniedPaths is { Length: > 0 } deniedReads)
+                {
+                    profileReadDenials ??= [];
+                    profileReadDenials.AddRange(deniedReads);
+                }
+
+                if (profile.WriteDeniedPaths is { Length: > 0 } deniedWrites)
+                {
+                    profileWriteDenials ??= [];
+                    profileWriteDenials.AddRange(deniedWrites);
+                }
+
+                if (read.DenyAll) continue;
                 system.AddRange(profile.ReadPaths.Where(Path.Exists));
                 if (write.DenyAll || write is { AllowAll: false, Allow.Count: 0 }) continue;
                 foreach (var path in profile.WritePaths.Where(Path.Exists))
@@ -380,6 +400,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                     writable.Add(path);
                 }
             }
+        }
 
         // The kernel-fixed workspace root is trusted: its spelling is chosen by the kernel
         // (not by anything a cell can plant), so it resolves without the steering guard —
@@ -400,6 +421,10 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         // denial at all (host allowlists are not expressible in a launch profile) keeps it off.
         var networkAllowed = net is { AllowAll: true, DenyAll: false, Deny.Count: 0 };
 
+        var mergedOptionalProtected = profileReadDenials is null
+            ? optionalProtectedPaths
+            : [.. optionalProtectedPaths ?? [], .. profileReadDenials];
+
         hostRead |= read.AllowAll;
         return new SandboxProfile(
             ReadOnlyPaths: [.. read.Allow, .. system],
@@ -409,8 +434,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             NetworkAllowed: networkAllowed,
             WriteDeniedPaths: write.Deny,
             HostRead: hostRead,
-            OptionalProtectedPaths: optionalProtectedPaths,
-            PrivateTempDirectory: !write.DenyAll ? sandboxedTemporaryDirectory : null);
+            OptionalProtectedPaths: mergedOptionalProtected,
+            PrivateTempDirectory: !write.DenyAll ? sandboxedTemporaryDirectory : null,
+            OptionalWriteDeniedPaths: profileWriteDenials);
     }
 
     internal static IReadOnlyDictionary<string, string>? ResolveProfileEnvironment(
@@ -546,7 +572,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         builder.Append("(allow process-exec*)(allow process-fork)");
         foreach (var path in profile.ReadDeniedPaths.Concat(profile.OptionalProtectedPaths ?? []).Distinct(StringComparer.Ordinal))
             AppendDenial(path, "file-read*", "file-write*");
-        foreach (var path in profile.WriteDeniedPaths?.Distinct(StringComparer.Ordinal) ?? [])
+        foreach (var path in (profile.WriteDeniedPaths ?? [])
+                     .Concat(profile.OptionalWriteDeniedPaths ?? [])
+                     .Distinct(StringComparer.Ordinal))
             AppendDenial(path, "file-write*");
 
         return builder.ToString();
@@ -714,5 +742,6 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         IReadOnlyList<string>? WriteDeniedPaths = null,
         bool HostRead = false,
         IReadOnlyList<string>? OptionalProtectedPaths = null,
-        string? PrivateTempDirectory = null);
+        string? PrivateTempDirectory = null,
+        IReadOnlyList<string>? OptionalWriteDeniedPaths = null);
 }

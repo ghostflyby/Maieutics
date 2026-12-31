@@ -64,7 +64,9 @@ internal static class PluginDeclarationFingerprint
         {
             var profile = Contributions.SandboxProfileContributionKind.ParseDeclaration(entry.Data);
             items.AddRange(profile.ReadPaths.Select(path => new PluginDeclarationReviewItem("sandbox.read", profile.Name, path)));
+            items.AddRange(profile.ReadDeniedPaths.Select(path => new PluginDeclarationReviewItem("sandbox.read.deny", profile.Name, path)));
             items.AddRange(profile.WritePaths.Select(path => new PluginDeclarationReviewItem("sandbox.write", profile.Name, path)));
+            items.AddRange(profile.WriteDeniedPaths.Select(path => new PluginDeclarationReviewItem("sandbox.write.deny", profile.Name, path)));
             items.AddRange(profile.Environment
                 .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => new PluginDeclarationReviewItem("sandbox.env", profile.Name, $"{pair.Key}={pair.Value}")));

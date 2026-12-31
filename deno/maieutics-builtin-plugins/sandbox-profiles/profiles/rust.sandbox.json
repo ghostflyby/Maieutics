@@ -2,9 +2,13 @@
   "name": "rust",
   "platforms": ["macos", "linux"],
   "detectFiles": ["Cargo.toml"],
-  "read": [
-    "${env.RUSTUP_HOME:-${var.home}/.rustup}"
-  ],
+  "read": {
+    "allow": ["${env.RUSTUP_HOME:-${var.home}/.rustup}"],
+    "deny": [
+      "${env.CARGO_HOME:-${var.home}/.cargo}/credentials",
+      "${env.CARGO_HOME:-${var.home}/.cargo}/credentials.toml"
+    ]
+  },
   "write": [
     "${env.CARGO_HOME:-${var.home}/.cargo}"
   ]

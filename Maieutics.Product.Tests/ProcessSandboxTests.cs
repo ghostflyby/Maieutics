@@ -286,6 +286,99 @@ public sealed class ProcessSandboxTests : IDisposable
         }
     }
 
+    [Fact]
+    public void SandboxProfileDenyRulesAreOrderIndependentAndDenyWinsAcrossRenderers()
+    {
+        var rawCargoHome = Directory.CreateDirectory(Path.Combine(_workspace.Path, "cargo-home")).FullName;
+        var cargoHome = PolicyProcessSandboxPolicy.ResolveRealPath(rawCargoHome) ?? rawCargoHome;
+        var existingSecret = Path.Combine(cargoHome, "credentials.toml");
+        var missingSecret = Path.Combine(cargoHome, "credentials");
+        var readOnlyConfig = Path.Combine(cargoHome, "config.toml");
+        File.WriteAllText(existingSecret, "token = 'secret'\n");
+        File.WriteAllText(readOnlyConfig, "[build]\n");
+
+        using var allowDoc = JsonDocument.Parse($$"""
+            {
+              "name": "cargo-allow",
+              "platforms": ["macos", "linux", "windows"],
+              "write": ["${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}"]
+            }
+            """);
+        using var denyDoc = JsonDocument.Parse($$"""
+            {
+              "name": "cargo-deny",
+              "platforms": ["macos", "linux", "windows"],
+              "read": { "deny": ["${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/credentials.toml", "${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/credentials"] },
+              "write": { "deny": ["${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/config.toml", "${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/missing-config.toml"] }
+            }
+            """);
+
+        var variables = new VariableTable(new NullVariableSource(), getEnvironmentVariable: _ => null);
+        var allowProfile = Assert.IsType<SandboxRoots>(
+            SandboxProfileContributionKind.Resolve(SandboxProfileContributionKind.ParseDeclaration(allowDoc.RootElement), variables));
+        var denyProfile = Assert.IsType<SandboxRoots>(
+            SandboxProfileContributionKind.Resolve(SandboxProfileContributionKind.ParseDeclaration(denyDoc.RootElement), variables));
+
+        var policy = Policy(null, writeAllow: _workspace.Path);
+        var ab = PolicyProcessSandboxPolicy.Classify(policy, "cargo", ["build"], profiles: [allowProfile, denyProfile]);
+        var ba = PolicyProcessSandboxPolicy.Classify(policy, "cargo", ["build"], profiles: [denyProfile, allowProfile]);
+
+        foreach (var classified in new[] { ab, ba })
+        {
+            Assert.Contains(cargoHome, classified.WritablePaths);
+            Assert.NotNull(classified.OptionalProtectedPaths);
+            Assert.Contains(existingSecret, classified.OptionalProtectedPaths);
+            Assert.Contains(missingSecret, classified.OptionalProtectedPaths);
+            Assert.NotNull(classified.OptionalWriteDeniedPaths);
+            Assert.Contains(readOnlyConfig, classified.OptionalWriteDeniedPaths);
+
+            var sbpl = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(classified);
+            Assert.Contains($"(deny file-read* (subpath \"{existingSecret.Replace("\\", "\\\\")}\")", sbpl, StringComparison.Ordinal);
+            Assert.Contains($"(deny file-read* (subpath \"{missingSecret.Replace("\\", "\\\\")}\")", sbpl, StringComparison.Ordinal);
+            Assert.Contains($"(deny file-write* (subpath \"{readOnlyConfig.Replace("\\", "\\\\")}\")", sbpl, StringComparison.Ordinal);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                var maskFile = Path.Combine(_workspace.Path, "deny-mask");
+                File.WriteAllText(maskFile, "");
+                var bwrap = PolicyProcessSandboxPolicy.RenderBubblewrap("/usr/bin/bwrap", classified, "cargo", ["build"], maskFile);
+                var physicalSecret = PolicyProcessSandboxPolicy.ResolveRealPath(existingSecret) ?? existingSecret;
+                var physicalConfig = PolicyProcessSandboxPolicy.ResolveRealPath(readOnlyConfig) ?? readOnlyConfig;
+                var physicalMissing = PolicyProcessSandboxPolicy.ResolveRealPath(missingSecret) ?? missingSecret;
+                Assert.Contains(physicalSecret, bwrap);
+                Assert.Contains(physicalConfig, bwrap);
+                // Missing optional deny paths do not fail Linux Bubblewrap rendering.
+                Assert.DoesNotContain(missingSecret, bwrap);
+                Assert.DoesNotContain(physicalMissing, bwrap);
+            }
+        }
+
+        // Fingerprint review exposes both sandbox.read.deny and sandbox.write.deny.
+        var pluginRoot = Directory.CreateDirectory(Path.Combine(_workspace.Path, "deny-fp-plugin")).FullName;
+        File.WriteAllText(Path.Combine(pluginRoot, "deno.json"), """{"name":"@test/deny-fp","version":"1.0.0"}""");
+        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), JsonSerializer.Serialize(new
+        {
+            extensions = new
+            {
+                SandboxProfile = new[]
+                {
+                    new
+                    {
+                        name = "cargo",
+                        platforms = new[] { "macos", "linux", "windows" },
+                        read = new { allow = new[] { cargoHome }, deny = new[] { existingSecret } },
+                        write = new { allow = new[] { cargoHome }, deny = new[] { readOnlyConfig } }
+                    }
+                }
+            }
+        }));
+        Assert.True(PluginManifest.TryLoad(pluginRoot, out var descriptor, out var error), error);
+        Assert.NotNull(descriptor);
+        var review = PluginDeclarationFingerprint.Describe(descriptor);
+        Assert.Contains(review, item => item.Kind == "sandbox.read.deny" && item.Value == existingSecret);
+        Assert.Contains(review, item => item.Kind == "sandbox.write.deny" && item.Value == readOnlyConfig);
+    }
+
     // ---------- plan matrix ----------
 
     [Fact]

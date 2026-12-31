@@ -7,7 +7,9 @@ internal sealed record SandboxRoots(
     string Name,
     string[] ReadPaths,
     string[] WritePaths,
-    IReadOnlyDictionary<string, string>? EnvironmentTemplates = null);
+    IReadOnlyDictionary<string, string>? EnvironmentTemplates = null,
+    string[]? ReadDeniedPaths = null,
+    string[]? WriteDeniedPaths = null);
 
 internal sealed record SandboxProfileDeclaration(
     string Name,
@@ -15,7 +17,9 @@ internal sealed record SandboxProfileDeclaration(
     string[] DetectFiles,
     string[] ReadPaths,
     string[] WritePaths,
-    IReadOnlyDictionary<string, string> Environment);
+    IReadOnlyDictionary<string, string> Environment,
+    string[] ReadDeniedPaths,
+    string[] WriteDeniedPaths);
 
 internal sealed class SandboxProfileContributionKind : ContributionKindContract
 {
@@ -89,13 +93,13 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
 
         var platforms = ParsePlatforms(entry);
         var detectFiles = ParseDetectFiles(entry);
-        var read = ParsePaths(entry, "read", platforms.Length > 0);
-        var write = ParsePaths(entry, "write", platforms.Length > 0);
+        var (readAllow, readDeny) = ParsePathRules(entry, "read", platforms.Length > 0);
+        var (writeAllow, writeDeny) = ParsePathRules(entry, "write", platforms.Length > 0);
         var env = ParseEnvironment(entry);
-        if (read.Length + write.Length + env.Count == 0)
+        if (readAllow.Length + readDeny.Length + writeAllow.Length + writeDeny.Length + env.Count == 0)
             throw new JsonException("SandboxProfile requires at least one read path, write path, or environment entry.");
 
-        return new SandboxProfileDeclaration(name, platforms, detectFiles, read, write, env);
+        return new SandboxProfileDeclaration(name, platforms, detectFiles, readAllow, writeAllow, env, readDeny, writeDeny);
     }
 
     internal static SandboxRoots Parse(JsonElement entry)
@@ -105,7 +109,9 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             declaration.Name,
             declaration.ReadPaths,
             declaration.WritePaths,
-            declaration.Environment.Count > 0 ? declaration.Environment : null);
+            declaration.Environment.Count > 0 ? declaration.Environment : null,
+            declaration.ReadDeniedPaths.Length > 0 ? declaration.ReadDeniedPaths : null,
+            declaration.WriteDeniedPaths.Length > 0 ? declaration.WriteDeniedPaths : null);
     }
 
     internal static SandboxRoots? Resolve(
@@ -126,16 +132,20 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             !MatchesWorkspaceMarkers(declaration.DetectFiles, workspaceRoot, projectRoots))
             return null;
 
-        var read = ResolvePaths(declaration.ReadPaths, variables);
-        var write = ResolvePaths(declaration.WritePaths, variables);
-        if (read.Length + write.Length + declaration.Environment.Count == 0)
+        var read = ResolvePaths(declaration.ReadPaths, variables, requireExisting: true);
+        var write = ResolvePaths(declaration.WritePaths, variables, requireExisting: true);
+        var readDeny = ResolvePaths(declaration.ReadDeniedPaths, variables, requireExisting: false);
+        var writeDeny = ResolvePaths(declaration.WriteDeniedPaths, variables, requireExisting: false);
+        if (read.Length + write.Length + readDeny.Length + writeDeny.Length + declaration.Environment.Count == 0)
             return null;
 
         return new SandboxRoots(
             declaration.Name,
             read,
             write,
-            declaration.Environment.Count > 0 ? declaration.Environment : null);
+            declaration.Environment.Count > 0 ? declaration.Environment : null,
+            readDeny.Length > 0 ? readDeny : null,
+            writeDeny.Length > 0 ? writeDeny : null);
     }
 
     internal static bool IsBlockedEnvironmentName(string name) =>
@@ -195,7 +205,7 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         return false;
     }
 
-    private static string[] ResolvePaths(string[] templates, VariableTable variables)
+    private static string[] ResolvePaths(string[] templates, VariableTable variables, bool requireExisting)
     {
         if (templates.Length == 0) return [];
         var resolved = new List<string>(templates.Length);
@@ -228,8 +238,7 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             catch (PathTooLongException) { continue; }
 
             if (Path.GetPathRoot(normalized) == normalized) continue;
-            if (!Path.Exists(normalized)) continue;
-            if (IsSymbolicLink(normalized)) continue;
+            if (requireExisting && (!Path.Exists(normalized) || IsSymbolicLink(normalized))) continue;
             resolved.Add(normalized);
         }
 
@@ -275,11 +284,33 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         return result.Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    private static string[] ParsePaths(JsonElement entry, string key, bool hasPlatformFilter)
+    private static (string[] Allow, string[] Deny) ParsePathRules(JsonElement entry, string key, bool hasPlatformFilter)
     {
-        if (!entry.TryGetProperty(key, out var array)) return [];
+        if (!entry.TryGetProperty(key, out var section)) return ([], []);
+        if (section.ValueKind == JsonValueKind.Array)
+            return (ParsePathArray(section, key, requireExistingLiteral: !hasPlatformFilter), []);
+
+        if (section.ValueKind != JsonValueKind.Object)
+            throw new JsonException($"SandboxProfile {key} must be an array of paths or an object with allow/deny arrays.");
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in section.EnumerateObject())
+            if (!seen.Add(field.Name) || field.Name is not ("allow" or "deny"))
+                throw new JsonException($"SandboxProfile {key} contains an unknown or repeated field.");
+
+        var allow = section.TryGetProperty("allow", out var allowArray)
+            ? ParsePathArray(allowArray, $"{key}.allow", requireExistingLiteral: !hasPlatformFilter)
+            : [];
+        var deny = section.TryGetProperty("deny", out var denyArray)
+            ? ParsePathArray(denyArray, $"{key}.deny", requireExistingLiteral: false)
+            : [];
+        return (allow, deny);
+    }
+
+    private static string[] ParsePathArray(JsonElement array, string fieldName, bool requireExistingLiteral)
+    {
         if (array.ValueKind != JsonValueKind.Array)
-            throw new JsonException($"SandboxProfile {key} must be an array.");
+            throw new JsonException($"SandboxProfile {fieldName} must be an array.");
         var paths = new List<string>();
         foreach (var item in array.EnumerateArray())
         {
@@ -300,12 +331,13 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             if (!Path.IsPathFullyQualified(path) || path.StartsWith("//", StringComparison.Ordinal) ||
                 path.StartsWith(@"\\", StringComparison.Ordinal) ||
                 Path.GetFullPath(path) != path || Path.GetPathRoot(path) == path)
+                throw new JsonException("SandboxProfile requires normalized absolute local paths below the volume root.");
+
+            if (requireExistingLiteral && (!Path.Exists(path) || IsSymbolicLink(path)))
                 throw new JsonException("SandboxProfile requires existing, normalized absolute local paths below the volume root.");
 
-            if (!hasPlatformFilter && (!Path.Exists(path) || IsSymbolicLink(path)))
-                throw new JsonException("SandboxProfile requires existing, normalized absolute local paths below the volume root.");
-
-            if (hasPlatformFilter && Path.Exists(path) && IsSymbolicLink(path))
+            if (!requireExistingLiteral && !fieldName.EndsWith(".deny", StringComparison.Ordinal) &&
+                Path.Exists(path) && IsSymbolicLink(path))
                 throw new JsonException("SandboxProfile paths cannot be symbolic links.");
 
             paths.Add(Path.TrimEndingDirectorySeparator(path));

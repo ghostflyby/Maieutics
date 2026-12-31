@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -29,35 +30,31 @@ internal static class ReplCommCodec
     internal static byte[] Encode(ReplCommMessage message)
     {
         var kind = (byte)message.Kind;
-        var commId = Encoding.UTF8.GetBytes(message.CommId);
-        var targetName = message.TargetName is null ? [] : Encoding.UTF8.GetBytes(message.TargetName);
-        var data = message.Data is { } dataElement
-            ? JsonSerializer.SerializeToUtf8Bytes(dataElement, ReplJsonContext.Default.JsonElement)
-            : [];
-        var metadata = message.Metadata is { } metadataElement
-            ? JsonSerializer.SerializeToUtf8Bytes(metadataElement, ReplJsonContext.Default.JsonElement)
-            : [];
+        var commIdLength = Encoding.UTF8.GetByteCount(message.CommId);
+        var targetNameLength = Encoding.UTF8.GetByteCount(message.TargetName ?? "");
+        var data = message.Data is { } body ? JsonMarshal.GetRawUtf8Value(body) : ReadOnlySpan<byte>.Empty;
+        var metadata = message.Metadata is { } meta ? JsonMarshal.GetRawUtf8Value(meta) : ReadOnlySpan<byte>.Empty;
         var buffers = message.Buffers;
+        if (commIdLength > ushort.MaxValue || targetNameLength > ushort.MaxValue || buffers.Count > ushort.MaxValue)
+            throw new ArgumentException("Comm fields exceed the wire format limits.", nameof(message));
 
-        var total = 1 + 2 + commId.Length + 2 + targetName.Length + 4 + data.Length +
-                    4 + metadata.Length + 2;
-        foreach (var buffer in buffers)
-            total += 4 + buffer.Length;
+        long total = 15L + commIdLength + targetNameLength + data.Length + metadata.Length;
+        foreach (var buffer in buffers) total += 4L + buffer.Length;
+        if (total > ReplCommLimits.MaximumMessageBytes)
+            throw new ArgumentException("Comm message exceeds its size limit.", nameof(message));
 
-        var result = new byte[total];
+        var result = new byte[(int)total];
         var offset = 0;
         result[offset++] = kind;
-        WriteUInt16(result, ref offset, commId.Length);
-        commId.CopyTo(result, offset);
-        offset += commId.Length;
-        WriteUInt16(result, ref offset, targetName.Length);
-        targetName.CopyTo(result, offset);
-        offset += targetName.Length;
+        WriteUInt16(result, ref offset, commIdLength);
+        offset += Encoding.UTF8.GetBytes(message.CommId, result.AsSpan(offset));
+        WriteUInt16(result, ref offset, targetNameLength);
+        offset += Encoding.UTF8.GetBytes(message.TargetName ?? "", result.AsSpan(offset));
         WriteUInt32(result, ref offset, data.Length);
-        data.CopyTo(result, offset);
+        data.CopyTo(result.AsSpan(offset));
         offset += data.Length;
         WriteUInt32(result, ref offset, metadata.Length);
-        metadata.CopyTo(result, offset);
+        metadata.CopyTo(result.AsSpan(offset));
         offset += metadata.Length;
         WriteUInt16(result, ref offset, buffers.Count);
         foreach (var buffer in buffers)
@@ -73,11 +70,15 @@ internal static class ReplCommCodec
     internal static ReplCommMessage Decode(byte[] frames)
     {
         var offset = 0;
+        if (frames.Length is < 15 or > ReplCommLimits.MaximumMessageBytes)
+            throw new JsonException("Invalid comm frame size.");
         var kind = (ReplCommKind)frames[offset++];
         var commIdLength = ReadUInt16(frames, ref offset);
+        if (commIdLength > frames.Length - offset) throw new JsonException("Invalid comm id length.");
         var commId = Encoding.UTF8.GetString(frames, offset, commIdLength);
         offset += commIdLength;
         var targetNameLength = ReadUInt16(frames, ref offset);
+        if (targetNameLength > frames.Length - offset) throw new JsonException("Invalid target name length.");
         var targetName = targetNameLength == 0
             ? null
             : Encoding.UTF8.GetString(frames, offset, targetNameLength);
@@ -85,20 +86,20 @@ internal static class ReplCommCodec
         var dataLength = ReadUInt32(frames, ref offset);
         JsonElement? data = dataLength == 0
             ? null
-            : JsonDocument.Parse(frames.AsMemory(offset, dataLength)).RootElement.Clone();
+            : JsonElement.Parse(frames.AsSpan(offset, dataLength));
         offset += dataLength;
         var metadataLength = ReadUInt32(frames, ref offset);
         JsonElement? metadata = metadataLength == 0
             ? null
-            : JsonDocument.Parse(frames.AsMemory(offset, metadataLength)).RootElement.Clone();
+            : JsonElement.Parse(frames.AsSpan(offset, metadataLength));
         offset += metadataLength;
         var bufferCount = ReadUInt16(frames, ref offset);
+        if (bufferCount > (frames.Length - offset) / 4) throw new JsonException("Invalid comm buffer count.");
         var buffers = new List<byte[]>(bufferCount);
         for (var index = 0; index < bufferCount; index++)
         {
             var bufferLength = ReadUInt32(frames, ref offset);
-            var buffer = new byte[bufferLength];
-            Array.Copy(frames, offset, buffer, 0, bufferLength);
+            var buffer = frames.AsSpan(offset, bufferLength).ToArray();
             offset += bufferLength;
             buffers.Add(buffer);
         }
@@ -126,6 +127,7 @@ internal static class ReplCommCodec
 
     private static ushort ReadUInt16(byte[] source, ref int offset)
     {
+        if (source.Length - offset < 2) throw new JsonException("Missing comm field length.");
         var value = BinaryPrimitives.ReadUInt16BigEndian(source.AsSpan(offset, 2));
         offset += 2;
         return value;
@@ -133,9 +135,11 @@ internal static class ReplCommCodec
 
     private static int ReadUInt32(byte[] source, ref int offset)
     {
+        if (source.Length - offset < 4) throw new JsonException("Missing comm field length.");
         var value = BinaryPrimitives.ReadUInt32BigEndian(source.AsSpan(offset, 4));
         offset += 4;
-        return checked((int)value);
+        if (value > source.Length - offset) throw new JsonException("Invalid comm field length.");
+        return (int)value;
     }
 }
 

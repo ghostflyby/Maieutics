@@ -54,7 +54,8 @@ internal sealed record WorkspaceCheckpointCapture(
     bool Bridged,
     byte[]? Before,
     byte[]? After,
-    bool Reversible);
+    bool Reversible,
+    WorkspaceMutationSnapshot? Mutation = null);
 
 /// <summary>
 ///     Persists one checkpoint per mutating run: the earliest before image of every affected
@@ -74,7 +75,6 @@ internal sealed class WorkspaceCheckpointStore(
     internal const int MaximumCheckpoints = 512;
     internal const int MaximumDiffBytes = 8 * 1024;
     internal const int MaximumDiffLines = 400;
-    private const int PreviewCharacters = 8192;
     private const int CurrentSchemaVersion = 1;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -138,8 +138,22 @@ internal sealed class WorkspaceCheckpointStore(
             {
                 // A checkpoint is auxiliary to the already-successful edit: keep the captured
                 // metadata in memory, make it safely non-restorable, and never fail the tool.
+                builder.Durable = false;
                 builder.MarkIncomplete("checkpoint_capture_failed");
             }
+        }
+    }
+
+    internal void CompleteRun(AgentSessionId sessionId, AgentRunId runId)
+    {
+        if (databasePath is null) return;
+        lock (_gate)
+        {
+            var key = (sessionId.Value, runId.Value);
+            if (!_runIndex.TryGetValue(key, out var id) ||
+                !_active.TryGetValue(id, out var builder) || !builder.Durable) return;
+            _runIndex.Remove(key);
+            _active.Remove(id);
         }
     }
 
@@ -303,15 +317,19 @@ internal sealed class WorkspaceCheckpointStore(
             keep.UnionWith(_pinned);
             if (pinned is not null) keep.UnionWith(pinned);
             var connection = RequiredConnectionLocked();
+            using var count = connection.CreateCommand();
+            count.CommandText = "SELECT COUNT(*) FROM checkpoints;";
+            var excess = Convert.ToInt64(count.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) - MaximumCheckpoints;
+            if (excess <= 0) return;
             var ids = new List<Guid>();
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = "SELECT id FROM checkpoints ORDER BY created_at ASC, id ASC;";
+                command.CommandText = "SELECT id FROM checkpoints ORDER BY created_at ASC, id ASC LIMIT $limit;";
+                command.Parameters.AddWithValue("$limit", excess + keep.Count);
                 using var reader = command.ExecuteReader();
                 while (reader.Read()) ids.Add(Guid.ParseExact(reader.GetString(0), "N"));
             }
 
-            var excess = ids.Count - MaximumCheckpoints;
             foreach (var id in ids)
             {
                 if (excess <= 0) break;
@@ -446,6 +464,7 @@ internal sealed class WorkspaceCheckpointStore(
         catch (Exception exception) when (exception is SqliteException or IOException or InvalidOperationException)
         {
             // Keep the in-memory checkpoint usable and make the persisted one safely incomplete.
+            builder.Durable = false;
             builder.MarkIncomplete("checkpoint_store_unavailable");
             return;
         }
@@ -656,24 +675,6 @@ internal sealed class WorkspaceCheckpointStore(
         return _connection;
     }
 
-    private static string Preview(byte[]? bytes)
-    {
-        if (bytes is null) return "";
-        var length = Math.Min(bytes.Length, PreviewCharacters);
-        var span = bytes.AsSpan(0, length);
-        if (length < bytes.Length && span.Length > 0)
-        {
-            var start = span.Length - 1;
-            while (start > Math.Max(0, span.Length - 4) && (span[start] & 0b1100_0000) == 0b1000_0000) start--;
-            var expected = (span[start] & 0b1110_0000) == 0b1100_0000 ? 2
-                : (span[start] & 0b1111_0000) == 0b1110_0000 ? 3
-                : (span[start] & 0b1111_1000) == 0b1111_0000 ? 4
-                : 1;
-            if (span.Length - start < expected) span = span[..start];
-        }
-        return Encoding.UTF8.GetString(span);
-    }
-
     private static bool TryDecodeUtf8(byte[]? bytes, out string text)
     {
         if (bytes is null)
@@ -713,6 +714,7 @@ internal sealed class WorkspaceCheckpointStore(
         internal bool Complete { get; private set; } = true;
         internal string? IncompleteReason { get; private set; }
         internal bool Restored { get; set; }
+        internal bool Durable { get; set; } = true;
 
         internal void MarkIncomplete(string reason)
         {
@@ -723,10 +725,12 @@ internal sealed class WorkspaceCheckpointStore(
 
         internal void Capture(WorkspaceCheckpointCapture capture, byte[]? original)
         {
+            var mutation = capture.Mutation ?? WorkspaceMutationSnapshot.Create(capture.Before, capture.After, null);
             if (ByUri.TryGetValue(capture.Uri, out var existing))
             {
-                existing.AfterRevision = Revision(capture.After);
-                existing.AfterPreview = Preview(capture.After);
+                existing.AfterRevision = mutation.AfterRevision;
+                existing.AfterPreview = mutation.AfterPreview;
+                existing.AfterTruncated = mutation.AfterTruncated;
                 existing.Diff = DiffFor(existing, original, capture.After, out var truncated);
                 existing.DiffTruncated = truncated;
                 if (!capture.Reversible) MarkIncomplete("before_image_unavailable");
@@ -747,16 +751,9 @@ internal sealed class WorkspaceCheckpointStore(
                 return;
             }
 
-            string? sha = null;
-            if (before is not null)
-            {
-                // Ingest is deferred to the persistent layer; the in-memory copy is the source
-                // for the diff and for restore in an ephemeral host.
-                sha = Revision(before);
-            }
-
-            if (capture.Bridged && before is not null && !TryDecodeUtf8(before, out _))
-                MarkIncomplete("bridged_before_not_utf8");
+            var sha = before is null ? null : mutation.BeforeRevision;
+            var valid = !capture.Bridged || before is null || TryDecodeUtf8(before, out _);
+            if (!valid) MarkIncomplete("bridged_before_not_utf8");
 
             var file = new MutableFile
             {
@@ -770,14 +767,21 @@ internal sealed class WorkspaceCheckpointStore(
                 BeforeSha256 = sha,
                 BeforeBytes = before?.LongLength ?? 0,
                 BeforeRevision = sha ?? "missing",
-                AfterRevision = Revision(capture.After),
-                BeforePreview = Preview(before),
-                AfterPreview = Preview(capture.After),
-                CanRestore = capture.Reversible && (!capture.Bridged || before is null || TryDecodeUtf8(before, out _))
+                AfterRevision = mutation.AfterRevision,
+                BeforePreview = before is null ? "" : mutation.BeforePreview,
+                BeforeTruncated = before is not null && mutation.BeforeTruncated,
+                AfterTruncated = mutation.AfterTruncated,
+                AfterPreview = mutation.AfterPreview,
+                CanRestore = capture.Reversible && valid
             };
             TotalBytes += file.BeforeBytes;
             Files.Add(file);
             ByUri.Add(file.Uri, file);
+            if (capture.Reversible && valid && mutation.InitialDiff is { } diff)
+            {
+                file.Diff = diff.Unified;
+                return;
+            }
             file.Diff = DiffFor(file, before, capture.After, out var diffTruncated);
             file.DiffTruncated = diffTruncated;
         }
@@ -841,7 +845,9 @@ internal sealed class WorkspaceCheckpointStore(
         internal bool DiffTruncated { get; set; }
         internal required string BeforePreview { get; init; }
         internal required string AfterPreview { get; set; }
-        internal bool PreviewTruncated => BeforeBytes > PreviewCharacters || AfterPreview.Length >= PreviewCharacters;
+        internal required bool BeforeTruncated { get; init; }
+        internal required bool AfterTruncated { get; set; }
+        internal bool PreviewTruncated => BeforeTruncated || AfterTruncated;
         internal required bool CanRestore { get; init; }
     }
 }

@@ -162,7 +162,7 @@ internal sealed partial class PluginHostManager
     internal sealed class FrontendActorRelayRegistration : IDisposable, IPluginAuthorizationLease
     {
         private readonly PluginHostManager _owner;
-        private readonly Action<ActorWireHeader, byte[]> _onFrame;
+        private readonly Action<ActorWireHeader, ReadOnlyMemory<byte>> _onFrame;
         private readonly TaskCompletionSource<string> _revoked =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _disposed;
@@ -173,7 +173,7 @@ internal sealed partial class PluginHostManager
             string pluginId,
             string? workspaceRoot,
             string fingerprint,
-            Action<ActorWireHeader, byte[]> onFrame)
+            Action<ActorWireHeader, ReadOnlyMemory<byte>> onFrame)
         {
             _owner = owner;
             RelayId = relayId;
@@ -189,7 +189,7 @@ internal sealed partial class PluginHostManager
         public string Fingerprint { get; }
         internal Task<string> Revoked => _revoked.Task;
 
-        internal void DeliverFrame(ActorWireHeader header, byte[] payload)
+        internal void DeliverFrame(ActorWireHeader header, ReadOnlyMemory<byte> payload)
         {
             if (Volatile.Read(ref _disposed) != 0) return;
             _onFrame(header, payload);
@@ -289,7 +289,7 @@ internal sealed partial class PluginHostManager
     internal FrontendActorRelayRegistration? RegisterRelaySession(
         FrontendActorRelayTarget target,
         string relayId,
-        Action<ActorWireHeader, byte[]> onFrame)
+        Action<ActorWireHeader, ReadOnlyMemory<byte>> onFrame)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentException.ThrowIfNullOrWhiteSpace(relayId);
@@ -342,7 +342,7 @@ internal sealed partial class PluginHostManager
         return _connection.PushBinaryAsync(hostSocket, frame, cancellationToken);
     }
 
-    private void HandleRelayBinaryFrame(ActorWireHeader header, byte[] payload)
+    private void HandleRelayBinaryFrame(ActorWireHeader header, ReadOnlyMemory<byte> payload)
     {
         if (header.RelayId is not { Length: > 0 } relayId) return;
         if (_activeRelays.TryGetValue(relayId, out var registration))

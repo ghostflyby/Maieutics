@@ -148,6 +148,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             if (!_initialized)
             {
                 Migrate();
+                _cache?.MarkOpened(_connection.DataSource);
                 _initialized = true;
             }
             return lease;
@@ -170,10 +171,22 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     {
         ArgumentNullException.ThrowIfNull(turn);
         ArgumentNullException.ThrowIfNull(objectReferences);
-        AppendEncodedTurn(sessionId, turn, objectReferences, AgentTranscriptEncoding.Encode(turn.Messages));
+        var encoded = AgentTranscriptEncoding.Encode(turn.Messages);
+        using var reservation = Reserve();
+        AppendEncodedTurn(sessionId, turn, objectReferences, encoded);
     }
 
-    public void AppendEncodedTurn(AgentSessionId sessionId, AgentTranscriptTurn turn,
+    public async ValueTask AppendEncodedTurnAsync(AgentSessionId sessionId, AgentTranscriptTurn turn,
+        IReadOnlyList<string> objectReferences, ReadOnlyMemory<byte> canonical)
+    {
+        TranscriptConnectionCache? cache;
+        lock (_gate) cache = _cache;
+        using var reservation = cache is null ? (TranscriptConnectionCache.Reservation?)null
+            : await cache.ReserveAsync().ConfigureAwait(false);
+        AppendEncodedTurn(sessionId, turn, objectReferences, canonical);
+    }
+
+    private void AppendEncodedTurn(AgentSessionId sessionId, AgentTranscriptTurn turn,
         IReadOnlyList<string> objectReferences, ReadOnlyMemory<byte> canonical)
     {
         var messages = System.Runtime.InteropServices.MemoryMarshal.TryGetArray(canonical, out var segment) &&
@@ -198,7 +211,6 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 presentations.Add((item.TranscriptCallId, $"object://{ingested.Sha256}", ingested.Sha256));
             }
         }
-        using var reservation = Reserve();
         lock (_gate)
         {
             using var lease = Enter();
@@ -904,6 +916,21 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         return segments;
     }
 
+    internal AgentSessionId[] ReadFamilyMembers()
+    {
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var query = _connection.CreateCommand();
+            query.CommandText = "SELECT id FROM sessions WHERE parent_session_id IS NOT NULL AND deleted_at IS NULL;";
+            using var reader = query.ExecuteReader();
+            List<AgentSessionId> members = [];
+            while (reader.Read()) members.Add(new AgentSessionId(Guid.ParseExact(reader.GetString(0), "N")));
+            return [.. members];
+        }
+    }
+
     /// <summary>Checks stored membership without decoding any transcript messages.</summary>
     internal bool ContainsSession(AgentSessionId sessionId)
     {
@@ -1363,6 +1390,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
 
             if (current == CurrentSchemaVersion)
             {
+                if (_cache?.HasOpened(_connection.DataSource) == true) return;
                 using var recover = _connection.CreateCommand();
                 recover.CommandText = "SELECT EXISTS(SELECT 1 FROM sessions WHERE title_initial = 'pending');";
                 if (recover.ExecuteScalar() is not 1L) return;

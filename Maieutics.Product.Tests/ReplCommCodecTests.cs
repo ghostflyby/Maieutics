@@ -7,6 +7,23 @@ namespace Maieutics.Product.Tests;
 public sealed class ReplCommCodecTests
 {
     [Fact]
+    public void CommFieldsSurviveFrameReuseAndRejectOversizedBufferLengths()
+    {
+        var message = new ReplCommMessage(ReplCommKind.Open, "例", "🎻",
+            JsonElement.Parse("""{"text":"hello"}"""), JsonElement.Parse("true"), [[9]]);
+        var frame = ReplCommCodec.Encode(message);
+        var decoded = ReplCommCodec.Decode(frame);
+        frame.AsSpan(frame.Length - 5, 4).Fill(0x7f);
+        Assert.Throws<JsonException>(() => ReplCommCodec.Decode(frame));
+        frame.AsSpan().Clear();
+        Assert.Equal("例", decoded.CommId);
+        Assert.Equal("🎻", decoded.TargetName);
+        Assert.Equal("hello", decoded.Data?.GetProperty("text").GetString());
+        Assert.True(decoded.Metadata?.GetBoolean());
+        Assert.Equal((byte)9, Assert.Single(Assert.Single(decoded.Buffers)));
+    }
+
+    [Fact]
     public void EncodeDecodeRoundTripsCommMessageWithBuffers()
     {
         var data = JsonSerializer.SerializeToElement(new { marker = "payload" });
@@ -30,7 +47,7 @@ public sealed class ReplCommCodecTests
         Assert.Equal("comm-42", decoded.CommId);
         Assert.Equal("widget-test", decoded.TargetName);
         Assert.NotNull(decoded.Data);
-        Assert.Equal("payload", decoded.Data!.Value.GetProperty("marker").GetString());
+        Assert.Equal("payload", decoded.Data.Value.GetProperty("marker").GetString());
         Assert.Equal(2, decoded.Buffers.Count());
         Assert.Equal(buffers[0], decoded.Buffers[0]);
         Assert.Equal(buffers[1], decoded.Buffers[1]);

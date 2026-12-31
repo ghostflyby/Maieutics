@@ -36,7 +36,7 @@ internal sealed class PluginModelProviderAuthHandler : DelegatingHandler
         PluginModelProviderDefinition definition,
         PluginHostManager hosts,
         string? configuredValue)
-        : base(new HttpClientHandler())
+        : base(new ProviderHttp.PooledTransport())
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(hosts);

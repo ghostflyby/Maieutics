@@ -2358,7 +2358,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         using var peer = CancellationTokenSource.CreateLinkedTokenSource(
             context.RequestAborted,
             _lifetime.Token);
-        var drain = DrainReceiveAsync(socket, peer.Token);
+        var drain = FrontendWebSocketPump.DrainReceiveAsync(socket, peer.Token);
         var first = true;
         try
         {
@@ -2416,7 +2416,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             // Send the close frame before tearing the transport down: disposing an open
             // socket aborts it, and a peer that has not yet read the last terminal frame
             // then observes a reset instead of a completed close handshake.
-            await CloseSocketOutputAsync(
+            await FrontendWebSocketPump.CloseSocketOutputAsync(
                 socket, WebSocketCloseStatus.NormalClosure, "terminal closed").ConfigureAwait(false);
             try
             {
@@ -2642,7 +2642,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             using var owner = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.Token);
             static async Task ReceiveAsync(WebSocket peer, CancellationTokenSource lifetime)
             {
-                await DrainReceiveAsync(peer, lifetime.Token).ConfigureAwait(false);
+                await FrontendWebSocketPump.DrainReceiveAsync(peer, lifetime.Token).ConfigureAwait(false);
                 await lifetime.CancelAsync().ConfigureAwait(false);
             }
             var receive = ReceiveAsync(socket, owner);
@@ -2657,12 +2657,12 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             catch (FrontendFailureException exception)
             {
                 _logger.LogDebug("Conversation view disconnected with {Code}.", exception.Code);
-                await CloseSocketOutputAsync(socket, (WebSocketCloseStatus)1011, exception.Code).ConfigureAwait(false);
+                await FrontendWebSocketPump.CloseSocketOutputAsync(socket, (WebSocketCloseStatus)1011, exception.Code).ConfigureAwait(false);
             }
             finally
             {
                 if (socket.State == WebSocketState.CloseReceived)
-                    await CloseSocketOutputAsync(socket, WebSocketCloseStatus.NormalClosure, "view closed").ConfigureAwait(false);
+                    await FrontendWebSocketPump.CloseSocketOutputAsync(socket, WebSocketCloseStatus.NormalClosure, "view closed").ConfigureAwait(false);
                 await owner.CancelAsync().ConfigureAwait(false);
                 socket.Abort();
                 await receive.ConfigureAwait(false);
@@ -3054,19 +3054,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         // the comm socket applies — because an unserialized second send faults the run
         // stream (the exception escapes ServeStreamAsync and this handler's catches) and
         // makes FrontendIdeSockets withdraw the announcer as if the socket had died.
-        using var sendGate = new SemaphoreSlim(1, 1);
-        async Task SendAsync(Func<Task> write, CancellationToken token)
-        {
-            await sendGate.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                await write().ConfigureAwait(false);
-            }
-            finally
-            {
-                sendGate.Release();
-            }
-        }
+        using var pump = new FrontendWebSocketPump(socket);
+        Task SendAsync(Func<Task> write, CancellationToken token) => pump.SendAsync(write, token);
 
         Guid? ideRegistration = ideAnnounced && _ideSockets is not null
             ? _ideSockets.Announce(sessionId, (frame, token) => SendAsync(() => SendFrameAsync(socket, frame, token), token))
@@ -3089,26 +3078,29 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         using var inputs = singleRunId is null && context.Request.Query["inputRequests"] == "1"
             ? _inputRequests?.Subscribe(new AgentSessionId(addressedSession))
             : null;
-        var drain = DrainReceiveAsync(socket, peer.Token);
+        var drain = FrontendWebSocketPump.DrainReceiveAsync(socket, peer.Token);
         // Producer waits stop independently of the receive transport, so acknowledging
         // a client close never requires aborting its WebSocket first.
         using var serving = CancellationTokenSource.CreateLinkedTokenSource(peer.Token);
         using var metadataLifetime = CancellationTokenSource.CreateLinkedTokenSource(peer.Token);
-        async Task PumpTitleMetadataAsync()
+        async Task PumpMetadataAsync(bool plan)
         {
-            var revision = helloSession.TitleRevision;
+            var revision = plan ? helloSession.Plan?.Revision ?? 0 : helloSession.TitleRevision;
+            var token = metadataLifetime.Token;
             try
             {
-                while (!metadataLifetime.IsCancellationRequested)
+                while (!token.IsCancellationRequested)
                 {
-                    await _service.WaitForTitleChangeAsync(sessionId, revision, metadataLifetime.Token).ConfigureAwait(false);
-                    var metadata = _service.DescribeSession(sessionId);
-                    revision = metadata.TitleRevision;
-                    await SendAsync(() => SendFrameAsync(socket,
-                        new FrontendEventFrame("session.updated", Session: metadata), metadataLifetime.Token), metadataLifetime.Token).ConfigureAwait(false);
+                    var frame = await _metadataUpdates.WaitAsync(sessionId, plan, revision,
+                        plan ? _service.WaitForPlanChangeAsync : _service.WaitForTitleChangeAsync,
+                        id => new FrontendEventFrame("session.updated", Session: _service.DescribeSession(id)),
+                        token).ConfigureAwait(false);
+                    if (frame.Session is not { } metadata) return;
+                    revision = plan ? metadata.Plan?.Revision ?? revision : metadata.TitleRevision;
+                    await pump.SendTextAsync(EncodeFrame(frame), token).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException) when (metadataLifetime.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception exception)
             {
                 _logger.LogWarning("Session metadata socket failed for {SessionId} ({FailureType}).", sessionId, exception.GetType().Name);
@@ -3142,27 +3134,6 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             catch (Exception exception)
             {
                 _logger.LogWarning("Session profile socket failed for {SessionId} ({FailureType}).", sessionId, exception.GetType().Name);
-                await peer.CancelAsync().ConfigureAwait(false);
-            }
-        }
-        async Task PumpPlanMetadataAsync()
-        {
-            var revision = helloSession.Plan?.Revision ?? 0;
-            try
-            {
-                while (!metadataLifetime.IsCancellationRequested)
-                {
-                    await _service.WaitForPlanChangeAsync(sessionId, revision, metadataLifetime.Token).ConfigureAwait(false);
-                    var metadata = _service.DescribeSession(sessionId);
-                    revision = metadata.Plan?.Revision ?? revision;
-                    await SendAsync(() => SendFrameAsync(socket,
-                        new FrontendEventFrame("session.updated", Session: metadata), metadataLifetime.Token), metadataLifetime.Token).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) when (metadataLifetime.IsCancellationRequested) { }
-            catch (Exception exception)
-            {
-                _logger.LogWarning("Session plan socket failed for {SessionId} ({FailureType}).", sessionId, exception.GetType().Name);
                 await peer.CancelAsync().ConfigureAwait(false);
             }
         }
@@ -3223,8 +3194,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             }
         }
 
-        var metadataPump = singleRunId is null ? PumpTitleMetadataAsync() : Task.CompletedTask;
-        var planPump = singleRunId is null && _service.HasPlan ? PumpPlanMetadataAsync() : Task.CompletedTask;
+        var metadataPump = singleRunId is null ? PumpMetadataAsync(plan: false) : Task.CompletedTask;
+        var planPump = singleRunId is null && _service.HasPlan ? PumpMetadataAsync(plan: true) : Task.CompletedTask;
         var profilePump = singleRunId is null && _service.HasProfileSelection ? PumpProfileMetadataAsync() : Task.CompletedTask;
         var inputPump = inputs is null ? Task.CompletedTask : PumpInputsAsync(inputs);
         var historyPump = historyFrames is null ? Task.CompletedTask : PumpHistoryAsync(historyFrames);
@@ -3247,7 +3218,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     // until cancellation rather than spinning on a completed no-op task.
                     await ServeStreamAsync(
                         socket,
-                        SendAsync,
+                        pump,
                         runStream,
                         since,
                         static token => Task.Delay(Timeout.InfiniteTimeSpan, token),
@@ -3338,7 +3309,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         resumeRunId = null;
                         await ServeStreamAsync(
                             socket,
-                            SendAsync,
+                            pump,
                             stream,
                             since,
                             async token =>
@@ -3426,49 +3397,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             TaskScheduler.Default);
     }
 
-    /// <summary>Sends the close frame with a bounded write: the events endpoint closes
-    /// send-only (it never waits for the peer's handshake), but a dead socket must not
-    /// hold the request's teardown open either.</summary>
-    private static async Task CloseSocketOutputAsync(
-        WebSocket socket,
-        WebSocketCloseStatus closeStatus,
-        string description)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        try
-        {
-            await socket.CloseOutputAsync(closeStatus, description, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception exception) when
-            (exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-        {
-        }
-    }
-
-    /// <summary>Closes a frontend WebSocket with a bounded handshake: a vanished or
-    /// suspended peer can stall the close for a TCP-retransmit scale of time, and the
-    /// wait must never consume the host's shutdown budget.</summary>
-    private static async Task CloseSocketAsync(
-        WebSocket socket,
-        WebSocketCloseStatus closeStatus,
-        string description)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        try
-        {
-            await socket.CloseAsync(closeStatus, description, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception exception) when
-            (exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-        {
-            // The peer vanished, the close lost the race with a concurrent close, or
-            // the handshake overran its budget; the request ends either way.
-        }
-    }
-
     private async Task ServeStreamAsync(
         WebSocket socket,
-        Func<Func<Task>, CancellationToken, Task> send,
+        FrontendWebSocketPump pump,
         FrontendRunStream stream,
         long since,
         Func<CancellationToken, Task> flushQueueAsync,
@@ -3493,7 +3424,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     FrontendToolApprovalPresenter.OwnsRequestId(requestId) &&
                     _toolApprovalPresenter?.IsPending(requestId) != true)
                     continue;
-                await send(() => SendFrameAsync(socket, FrontendMediaProjection.Project(frame, images), cancellationToken), cancellationToken).ConfigureAwait(false);
+                await pump.SendTextAsync(EncodeFrame(FrontendMediaProjection.Project(frame, images)), cancellationToken).ConfigureAwait(false);
             }
 
             // Queue frames must interleave with run frames, not defer behind the whole
@@ -3526,7 +3457,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     // Copied per iteration: `frame` is one variable across the loop, and the
                     // awaited send must pin the frame it was handed.
                     var currentFrame = frame;
-                    await send(() => SendFrameAsync(socket, FrontendMediaProjection.Project(currentFrame, images), cancellationToken), cancellationToken).ConfigureAwait(false);
+                    await pump.SendTextAsync(EncodeFrame(FrontendMediaProjection.Project(currentFrame, images)), cancellationToken).ConfigureAwait(false);
                     if (queueWake.IsCompleted)
                     {
                         await queueWake.ConfigureAwait(false);
@@ -3539,8 +3470,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             (exception.InnerException is FrontendRunStream.FrontendBackpressureException)
         {
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                await send(
-                    () => CloseSocketAsync(
+                await pump.SendAsync(
+                    () => FrontendWebSocketPump.CloseSocketAsync(
                         socket,
                         (WebSocketCloseStatus)1011,
                         "backpressure"),
@@ -3625,19 +3556,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         using var peer = CancellationTokenSource.CreateLinkedTokenSource(
             context.RequestAborted,
             _lifetime.Token);
-        using var sendGate = new SemaphoreSlim(1, 1);
-        async Task SendAsync(Func<Task> write)
-        {
-            await sendGate.WaitAsync(peer.Token).ConfigureAwait(false);
-            try
-            {
-                await write().ConfigureAwait(false);
-            }
-            finally
-            {
-                sendGate.Release();
-            }
-        }
+        using var pump = new FrontendWebSocketPump(socket);
+        Task SendAsync(Func<Task> write) => pump.SendAsync(write, peer.Token);
 
         async Task CloseAsyncOutput(WebSocketCloseStatus status, string description)
         {
@@ -3736,7 +3656,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 {
                     // Invariant 17: a malformed frame ends this connection with a typed
                     // close instead of crashing the receive loop.
-                    await send(() => CloseSocketOutputAsync(
+                    await send(() => FrontendWebSocketPump.CloseSocketOutputAsync(
                         socket,
                         WebSocketCloseStatus.InvalidMessageType,
                         "comm frame is malformed")).ConfigureAwait(false);
@@ -3752,7 +3672,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 catch (FrontendCommRejectException reject) when
                     (reject.Code == FrontendErrors.InvalidRequest)
                 {
-                    await send(() => CloseSocketOutputAsync(
+                    await send(() => FrontendWebSocketPump.CloseSocketOutputAsync(
                         socket,
                         WebSocketCloseStatus.PolicyViolation,
                         reject.Message)).ConfigureAwait(false);
@@ -3804,27 +3724,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    private static async Task DrainReceiveAsync(WebSocket socket, CancellationToken cancellationToken)
-    {
-        var buffer = new byte[1024];
-        try
-        {
-            while (socket.State == WebSocketState.Open)
-            {
-                var result = await socket
-                    .ReceiveAsync(new ArraySegment<byte>(buffer), cancellationToken)
-                    .ConfigureAwait(false);
-                if (result.MessageType == WebSocketMessageType.Close) break;
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (WebSocketException)
-        {
-        }
-    }
-
+    private readonly FrontendMetadataUpdates _metadataUpdates = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrontendEventFrame, Lazy<byte[]>> _encodedFrames = new();
 
     private async Task SendFrameAsync(
@@ -3832,16 +3732,17 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         FrontendEventFrame frame,
         CancellationToken cancellationToken)
     {
-        var payload = _encodedFrames.GetValue(frame, static item => new Lazy<byte[]>(() =>
+        await socket.SendAsync(EncodeFrame(frame), WebSocketMessageType.Text, true, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private ReadOnlyMemory<byte> EncodeFrame(FrontendEventFrame frame) =>
+        _encodedFrames.GetValue(frame, static item => new Lazy<byte[]>(() =>
         {
             var wire = item.TranscriptCallId is null || item.Type is "tool.finished" or "tool.presentation"
                 ? item : item with { TranscriptCallId = null };
             return JsonSerializer.SerializeToUtf8Bytes(wire, FrontendEventJsonContext.Default.FrontendEventFrame);
         })).Value;
-        await socket
-            .SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, cancellationToken)
-            .ConfigureAwait(false);
-    }
 
     /// <summary>Runs a handler, executes its result, and renders typed frontend and resource
     /// failures as protocol error bodies.</summary>
@@ -3884,11 +3785,11 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         try
         {
             using var buffer = new MemoryStream();
-            var chunk = new byte[64 * 1024];
+            using var chunk = System.Buffers.MemoryPool<byte>.Shared.Rent(64 * 1024);
             while (true)
             {
                 var read = await context.Request.Body
-                    .ReadAsync(chunk, context.RequestAborted)
+                    .ReadAsync(chunk.Memory, context.RequestAborted)
                     .ConfigureAwait(false);
                 if (read == 0) break;
                 if (buffer.Length + read > ActorWireProtocol.MaximumFrameBytes)
@@ -3896,7 +3797,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
                     return null;
                 }
-                buffer.Write(chunk, 0, read);
+                buffer.Write(chunk.Memory.Span[..read]);
             }
             return buffer.ToArray();
         }

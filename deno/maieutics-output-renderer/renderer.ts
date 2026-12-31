@@ -326,6 +326,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         ...(template ? { expressions: template.expressions } : {}),
       };
     };
+    const failedPrefixes = new Map<string, { source: string; offsets: Set<number> }>();
     const prepareVueMarkdown = async (
       documentId: string,
       source: string,
@@ -465,8 +466,20 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
           if (!/<script(?:\s|>)/i.test(source)) {
             return await render(documentId, source, signal, undefined, artifacts);
           }
+          const memoize = !artifacts?.length && source.length <= 128 * 1024;
+          const previous = memoize ? failedPrefixes.get(documentId) : undefined;
+          const failed = new Set<number>();
           let candidate = source;
           for (let attempt = 0; attempt < 16; attempt++) {
+            const boundary = candidate.lastIndexOf("\n\n");
+            if (
+              boundary >= 0 && previous?.offsets.has(candidate.length) &&
+              previous.source.startsWith(candidate)
+            ) {
+              failed.add(candidate.length);
+              candidate = candidate.slice(0, boundary);
+              continue;
+            }
             let component: CompiledVueComponent | undefined;
             let diagnostics: RenderDiagnostic[] | undefined;
             try {
@@ -488,8 +501,16 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
               );
             } catch (error) {
               if (!(error instanceof VueComponentError)) throw error;
-              const boundary = candidate.lastIndexOf("\n\n");
               if (boundary < 0) throw error;
+              if (memoize && !disposed) {
+                failed.add(candidate.length);
+                failedPrefixes.delete(documentId);
+                if (failedPrefixes.size === 4) {
+                  const oldest = failedPrefixes.keys().next().value;
+                  if (oldest !== undefined) failedPrefixes.delete(oldest);
+                }
+                failedPrefixes.set(documentId, { source, offsets: failed });
+              }
               candidate = candidate.slice(0, boundary);
               continue;
             }
@@ -550,6 +571,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       [Symbol.dispose]() {
         if (disposed) return;
         disposed = true;
+        failedPrefixes.clear();
         componentLifetime.abort();
         workers?.[Symbol.dispose]();
         highlighter?.dispose();

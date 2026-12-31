@@ -237,6 +237,10 @@ public sealed class WorkspaceCheckpointTests
             var summary = Assert.Single(checkpoints.ReadSummaries(session, run));
             active = Assert.IsType<WorkspaceCheckpointReview>(checkpoints.Read(summary.Id));
             AssertMetadata(active);
+            checkpoints.CompleteRun(session, run);
+            var settled = Assert.IsType<WorkspaceCheckpointReview>(checkpoints.Read(summary.Id));
+            AssertMetadata(settled);
+            Assert.Equal(active.Files.ToArray(), settled.Files.ToArray());
         }
 
         {

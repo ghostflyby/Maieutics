@@ -39,6 +39,7 @@ const MODEL_COMPLETE_CAPABILITY_TIMEOUT = 35_000;
 const KNOWN_CAPABILITY_ERROR_CODES = new Set([
   "capability_timeout",
   "capability_unavailable",
+  "capability_overloaded",
   "capability_denied",
   "capability_unknown",
   "model_timeout",

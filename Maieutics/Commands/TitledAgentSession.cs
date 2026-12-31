@@ -71,7 +71,7 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
             try
             {
                 var result = await inner.Completion.ConfigureAwait(false);
-                if (sessions.Titles.Committed(owner, Id, captured, namingLease)) namingLease = null;
+                if (sessions.Titles.Committed(owner, result, captured, namingLease)) namingLease = null;
                 return result;
             }
             finally

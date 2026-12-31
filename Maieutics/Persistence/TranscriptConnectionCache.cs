@@ -10,8 +10,22 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
     private readonly Lock _gate = new();
     private readonly Channel<bool> _slots = Channel.CreateBounded<bool>(capacity);
     private readonly LinkedList<SqliteConnection> _idle = [];
+    private readonly Dictionary<SqliteConnection, LinkedListNode<SqliteConnection>> _nodes = [];
+    private readonly HashSet<string> _opened = new(StringComparer.Ordinal);
     private int _active;
     private bool _disposed;
+
+    // A wrapper can leave the LRU between an initial title request and its completion.
+    // Only the first open in this registry may recover pending titles from a previous host.
+    internal bool HasOpened(string path)
+    {
+        lock (_gate) return _opened.Contains(path);
+    }
+
+    internal void MarkOpened(string path)
+    {
+        lock (_gate) _opened.Add(path);
+    }
 
     internal int OpenCount
     {
@@ -41,9 +55,10 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!_idle.Remove(connection) && _active + _idle.Count >= capacity &&
+            if (!RemoveIdle(connection) && _active + _idle.Count >= capacity &&
                 _idle.First is { } oldest)
             {
+                _nodes.Remove(oldest.Value);
                 oldest.Value.Close();
                 _idle.RemoveFirst();
             }
@@ -52,9 +67,16 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
         }
     }
 
+    private bool RemoveIdle(SqliteConnection connection)
+    {
+        if (!_nodes.Remove(connection, out var node)) return false;
+        _idle.Remove(node);
+        return true;
+    }
+
     internal void Remove(SqliteConnection connection)
     {
-        lock (_gate) _idle.Remove(connection);
+        lock (_gate) RemoveIdle(connection);
     }
 
     private void Return(SqliteConnection connection)
@@ -63,7 +85,7 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
         {
             _active--;
             if (_disposed) connection.Close();
-            else if (connection.State == System.Data.ConnectionState.Open) _idle.AddLast(connection);
+            else if (connection.State == System.Data.ConnectionState.Open) _nodes.Add(connection, _idle.AddLast(connection));
         }
     }
 
@@ -75,6 +97,7 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
             _disposed = true;
             _slots.Writer.TryComplete();
             foreach (var connection in _idle) connection.Close();
+            _nodes.Clear();
             _idle.Clear();
         }
     }

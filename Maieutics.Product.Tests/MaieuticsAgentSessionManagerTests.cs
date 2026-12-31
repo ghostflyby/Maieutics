@@ -377,6 +377,8 @@ public sealed class MaieuticsAgentSessionManagerTests : IAsyncDisposable
         }
 
         using var manager = CreateManager();
+        var released = new List<AgentSessionId>();
+        manager.SessionReleased += released.Add;
         manager.Resolve(stored);
 
         // Push the live set past its capacity with sessions that have no stored
@@ -386,6 +388,7 @@ public sealed class MaieuticsAgentSessionManagerTests : IAsyncDisposable
             manager.StartNew();
         }
 
+        Assert.Contains(stored, released);
         var resolved = manager.Resolve(stored);
         Assert.Single(resolved.GetTranscriptSnapshot().Turns);
         // The cap is soft by design: the zero-turn siblings cannot be evicted

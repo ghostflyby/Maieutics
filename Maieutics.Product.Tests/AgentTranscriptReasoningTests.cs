@@ -30,7 +30,7 @@ public sealed class AgentTranscriptReasoningTests
         var turn = AgentTranscriptCodec.DetachPrivateTurn(
             AgentRunId.Create(), null, [message]);
 
-        var canonical = Assert.Single(turn.Messages).Contents;
+        var canonical = Assert.Single(AgentTranscriptCodec.DeserializeMessages(turn.CanonicalBytes)).Contents;
         var reasoning = Assert.IsType<TextReasoningContent>(canonical[0]);
         Assert.Equal("private chain", reasoning.Text);
         Assert.Equal("encrypted-reasoning", reasoning.ProtectedData);

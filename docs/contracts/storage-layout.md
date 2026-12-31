@@ -100,6 +100,11 @@ sensitive subtrees (`agent/`, `plugin-data/`, `plugin-approvals.json`, `credenti
 | `<DataRoot>/agent/checkpoints.db` | `IAgentCheckpointsPath` | `WorkspaceCheckpoints` | SQLite index of bounded workspace before-image checkpoints backed by `ObjectStore`. |
 | `<DataRoot>/workspaces/` | `IWorkspacesRootPath` | `WorkspaceRegistry` + `WorkspaceStore` | Root for managed workspaces (`<id>/`), `locations.json` (workspace registry index), and `.external-state/<hash>/` (isolated product state for external workspaces). |
 
+The object store creates staging directories on first ingest. The model-facing object_fetch
+tool accepts JSON up to 16 MiB and returns object_too_large for larger payloads. Transcript
+schema 16 indexes parent relationships and retention order. Replay can skip obsolete turns
+while keeping the full history available to inspection and forks.
+
 ### 4. Rebuildable Caches (`CacheRoot`)
 
 Every directory under `CacheRoot` is safe to delete while the host is stopped; the host rebuilds it

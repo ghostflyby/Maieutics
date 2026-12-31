@@ -40,8 +40,6 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
         ArgumentException.ThrowIfNullOrWhiteSpace(stagingRoot);
         _objectsRoot = objectsRoot;
         _stagingRoot = stagingRoot;
-        Directory.CreateDirectory(objectsRoot);
-        Directory.CreateDirectory(_stagingRoot);
     }
 
     /// <summary>One published object: its content address and byte size.</summary>
@@ -59,6 +57,7 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
     public IngestedObject Ingest(Stream content)
     {
         ArgumentNullException.ThrowIfNull(content);
+        Directory.CreateDirectory(_stagingRoot);
         var tempPath = Path.Combine(_stagingRoot, $"{Guid.NewGuid():N}.tmp");
         try
         {
@@ -66,10 +65,10 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
             long size;
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             using (var target = new FileStream(
-                       tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20,
+                       tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024,
                        FileOptions.SequentialScan))
             {
-                var buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+                var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
                 try
                 {
                     size = 0;
@@ -105,6 +104,7 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
     public async Task<IngestedObject> IngestAsync(Stream content, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
+        Directory.CreateDirectory(_stagingRoot);
         var tempPath = Path.Combine(_stagingRoot, $"{Guid.NewGuid():N}.tmp");
         try
         {
@@ -203,7 +203,7 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
             throw new FileNotFoundException($"Object '{sha256}' is not present in the store.", path);
 
         return new FileStream(
-            path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
+            path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
     }
 
     /// <summary>Describes a published object without opening it; null when absent. The turn

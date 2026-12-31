@@ -45,11 +45,10 @@ internal static class AgentTranscriptCodec
         // Turns are immutable once committed, so their sanitized public projection is computed
         // and serialized exactly once here; snapshots and run results later deserialize the
         // cached bytes into fresh instances instead of re-sanitizing every content item.
-        var publicBytes = SerializeMessages(CreatePublicMessages(canonical));
+        var publicBytes = SerializeMessages(CreatePublicMessages(canonical, detached: true));
         return new AgentTranscriptStateTurn(
             runId,
             modelIdentity,
-            canonical.ToImmutableArray(),
             serialized,
             publicBytes,
             truncated,
@@ -79,9 +78,13 @@ internal static class AgentTranscriptCodec
     internal static ChatMessage CreatePublicMessage(ChatMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        return ProjectPublicMessage(message, null);
+    }
+
+    private static ChatMessage ProjectPublicMessage(ChatMessage message, ChatMessage? detached)
+    {
         var contents = message.Contents;
-        ChatMessage? detached = null;
-        if (contents.Count > 0)
+        if (detached is null && contents.Count > 0)
         {
             // One JSON pass per message instead of one per content: detached contents mirror the
             // source list one-to-one, so the skip and sanitize decisions below are identical to
@@ -202,11 +205,11 @@ internal static class AgentTranscriptCodec
 
     /// <summary>Projects every message onto its sanitized public form; callers that need fresh
     /// instances deserialize <see cref="AgentTranscriptStateTurn.PublicBytes" /> instead.</summary>
-    internal static ChatMessage[] CreatePublicMessages(IReadOnlyList<ChatMessage> messages)
+    internal static ChatMessage[] CreatePublicMessages(IReadOnlyList<ChatMessage> messages, bool detached = false)
     {
         var publicMessages = new ChatMessage[messages.Count];
         for (var index = 0; index < messages.Count; index++)
-            publicMessages[index] = CreatePublicMessage(messages[index]);
+            publicMessages[index] = ProjectPublicMessage(messages[index], detached ? messages[index] : null);
 
         return publicMessages;
     }
@@ -248,7 +251,7 @@ internal static class AgentTranscriptCodec
     {
         try
         {
-            return JsonSerializer.SerializeToUtf8Bytes(messages.ToArray(), ChatMessageArrayTypeInfo);
+            return JsonSerializer.SerializeToUtf8Bytes(messages as ChatMessage[] ?? messages.ToArray(), ChatMessageArrayTypeInfo);
         }
         catch (Exception exception) when (exception is JsonException or NotSupportedException)
         {
@@ -483,12 +486,14 @@ internal static class AgentTranscriptCodec
 internal sealed record AgentTranscriptState(
     AgentSessionId SessionId,
     long Version,
-    ImmutableArray<AgentTranscriptStateTurn> Turns);
+    ImmutableArray<AgentTranscriptStateTurn> Turns)
+{
+    internal long RetainedBytes { get; } = Turns.Sum(static turn => turn.RetainedByteCount);
+}
 
 internal sealed record AgentTranscriptStateTurn(
     AgentRunId RunId,
     AgentModelIdentity? ModelIdentity,
-    ImmutableArray<ChatMessage> Messages,
     byte[] CanonicalBytes,
     byte[] PublicBytes,
     bool Truncated,

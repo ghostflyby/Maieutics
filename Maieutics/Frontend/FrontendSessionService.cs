@@ -1918,7 +1918,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
         try
         {
-            await child.Run.CancelAsync(cancellationToken).ConfigureAwait(false);
+            await child.CancelAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

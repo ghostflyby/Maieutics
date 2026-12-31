@@ -88,7 +88,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly SessionWorkspaceRouter? _workspaces;
     private readonly Lock _gate = new();
     private readonly Lock[] _assignWorkspaceStripes = Enumerable.Range(0, 32).Select(static _ => new Lock()).ToArray();
-    private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
+    private readonly Dictionary<AgentSessionId, LiveSession> _live = [];
     internal const int FamilyConnectionCapacity = AgentSessionRegistry.FamilyConnectionCapacity;
     internal int OpenFamilyConnections => _sessionRegistry.OpenFamilyConnections;
 
@@ -349,7 +349,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         lock (_gate)
         {
-            return _live.ContainsKey(sessionId.Value.ToString("N"));
+            return _live.ContainsKey(sessionId);
         }
     }
 
@@ -360,7 +360,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         lock (_gate)
         {
-            return [.. _live.Keys.Select(static key => new AgentSessionId(Guid.ParseExact(key, "N")))];
+            return [.. _live.Keys];
         }
     }
 
@@ -369,7 +369,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// match) fail typed.</summary>
     public IAgentSession Resolve(AgentSessionId sessionId)
     {
-        var key = sessionId.Value.ToString("N");
+        var key = sessionId;
         lock (_gate)
         {
             if (_live.TryGetValue(key, out var existing))
@@ -426,7 +426,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         {
             lock (_gate)
             {
-                if (_live.TryGetValue(sessionId.Value.ToString("N"), out var existing))
+                if (_live.TryGetValue(sessionId, out var existing))
                 {
                     MoveForegroundLocked(existing.Session);
                     _logger.LogDebug("Resumed session {SessionId} as the foreground.", sessionId);
@@ -486,7 +486,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         lock (_gate)
         {
-            _live[sessionId.Value.ToString("N")] = new LiveSession(session, wrapper);
+            _live[sessionId] = new LiveSession(session, wrapper);
             _sessionRegistry.RegisterLive(sessionId, runtimeSession);
             MoveForegroundLocked(session);
         }
@@ -638,13 +638,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         var familyId = ResolveFamily(sourceId) ?? throw new AgentSessionNotFoundException(sourceId);
         var store = RequiredStore(familyId);
-        // Validate the fork point against the source's visible history BEFORE
-        // writing the head row, so a rejected fork leaves no phantom session.
-        var sourceTranscript = store.LoadTranscript(sourceId) ??
-                               throw new AgentSessionNotFoundException(sourceId);
-        ArgumentOutOfRangeException.ThrowIfNegative(forkPointSeq);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(forkPointSeq, sourceTranscript.Turns.Length);
-
         var forkId = AgentSessionId.Create();
         var effectiveTitle = title ?? ForkTitle(store, sourceId, forkPointSeq);
         var wrapper = CreateWrapper();
@@ -664,12 +657,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (_workspaces?.TryGetWorkspaceRoot(sourceId) is { } sourceWorkspaceRoot)
             _workspaces.BindWorkspaceRoot(forkId, sourceWorkspaceRoot);
         IAgentSession forked = new TitledAgentSession(runtimeFork, this);
+        store.CreateForkSession(forkId, sourceId, forkPointSeq, effectiveTitle,
+            manualTitle: title is not null, titleMode: Titles.Mode(inherited));
         lock (_gate)
         {
-            store.CreateForkSession(forkId, sourceId, forkPointSeq, effectiveTitle,
-                manualTitle: title is not null, titleMode: Titles.Mode(inherited));
             _sessionRegistry.RecordFamilyOwner(forkId, familyId);
-            _live[forkId.Value.ToString("N")] = new LiveSession(forked, wrapper);
+            _live[forkId] = new LiveSession(forked, wrapper);
             _sessionRegistry.RegisterLive(forkId, runtimeFork);
             MoveForegroundLocked(forked);
         }
@@ -846,7 +839,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         string? profileOverride = null;
         lock (_gate)
         {
-            if (_live.TryGetValue(sessionId.Value.ToString("N"), out var entry))
+            if (_live.TryGetValue(sessionId, out var entry))
             {
                 live = entry.Session;
                 profileOverride = entry.Profile?.Override;
@@ -907,7 +900,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                       throw new AgentSessionNotFoundException(id);
         lock (_gate)
         {
-            if (!_live.TryGetValue(id.ToString(), out var live) ||
+            if (!_live.TryGetValue(id, out var live) ||
                 live.Session is not TitledAgentSession wrapper || !ReferenceEquals(wrapper.Inner, session))
                 throw new AgentTurnInProgressException();
             return session.ReserveMutation();
@@ -918,14 +911,17 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     internal Task<IAgentRunProfileLease> AcquireTitleProfileAsync(AgentSessionId sessionId, CancellationToken cancellationToken)
     {
         _ = Resolve(sessionId);
-        return SelectTitleProfileProvider(sessionId).AcquireAsync(cancellationToken);
+        var selected = SelectTitleProfileProvider(sessionId);
+        if ((_runProfileProvider ?? _profileProvider) is MaieuticsRunProfileProvider runtime)
+            return runtime.AcquireTitleAsync((selected as MaieuticsSessionProfileProvider)?.Override, cancellationToken);
+        return selected.AcquireAsync(cancellationToken);
     }
 
     internal bool IsKnownSession(AgentSessionId sessionId)
     {
         lock (_gate)
         {
-            if (_live.ContainsKey(sessionId.Value.ToString("N"))) return true;
+            if (_live.ContainsKey(sessionId)) return true;
         }
         if (!PersistenceEnabled)
             return false;
@@ -952,7 +948,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         MaieuticsSessionProfileProvider? wrapper;
         lock (_gate)
         {
-            wrapper = _live.TryGetValue(sessionId.Value.ToString("N"), out var entry)
+            wrapper = _live.TryGetValue(sessionId, out var entry)
                 ? entry.Profile
                 : null;
         }
@@ -964,7 +960,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     internal IAgentRunProfileProvider SelectTitleProfileProvider(AgentSessionId sessionId)
     {
         lock (_gate)
-            return _live.TryGetValue(sessionId.Value.ToString("N"), out var entry)
+            return _live.TryGetValue(sessionId, out var entry)
                 ? entry.Profile ?? _profileProvider
                 : _profileProvider;
     }
@@ -1022,7 +1018,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         lock (_gate)
         {
-            if (!_live.ContainsKey(sessionId.Value.ToString("N"))) return false;
+            if (!_live.ContainsKey(sessionId)) return false;
             var before = _volatileRetention.GetValueOrDefault(sessionId);
             _volatileRetention[sessionId] = new SessionRetention(
                 archived ?? before.Archived,
@@ -1038,7 +1034,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentSessionId sessionId,
         SessionWorkspaceAssociation? replacementWorkspace = null)
     {
-        var key = sessionId.Value.ToString("N");
+        var key = sessionId;
         LiveSession? entry;
         lock (_gate) _live.TryGetValue(key, out entry);
         if (entry is not null && entry.Session.IsRunInProgress) return SessionDeleteOutcome.Busy;
@@ -1076,6 +1072,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             }
         }
 
+        _sessionRegistry.ForgetWorkspaceRoot(sessionId);
+        _sessionRegistry.RemoveFamilyOwner(sessionId);
+        NotifyReleased(sessionId);
         if (wasForeground) StartNew(replacementWorkspace);
         _workspaces?.ForgetSession(sessionId);
         _plans?.Forget(sessionId);
@@ -1228,7 +1227,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         {
             lock (_gate)
             {
-                return (_foreground.Id, _foreground.GetTranscriptSnapshot().Turns.Length);
+                return (_foreground.Id, _foreground.GetContextUsage(null).RetainedTurns);
             }
         }
     }
@@ -1272,7 +1271,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         lock (_gate)
         {
-            if (!_live.TryGetValue(sessionId.ToString(), out var entry))
+            if (!_live.TryGetValue(sessionId, out var entry))
                 throw new AgentSessionNotFoundException(sessionId);
             entry.HumanRequests = humanRequests;
             if (imageOutput is { } enabled) entry.ImageOutput = enabled;
@@ -1284,7 +1283,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         lock (_gate)
         {
-            _live.TryGetValue(sessionId.ToString(), out var entry);
+            _live.TryGetValue(sessionId, out var entry);
             return (entry?.HumanRequests ?? _interactionTools?.HumanRequests ?? false, entry?.ImageOutput ?? false);
         }
     }
@@ -1400,7 +1399,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         IAgentSession session = new TitledAgentSession(runtimeSession, this);
         lock (_gate)
         {
-            _live[sessionId.Value.ToString("N")] = new LiveSession(session, wrapper);
+            _live[sessionId] = new LiveSession(session, wrapper);
             _sessionRegistry.RegisterLive(sessionId, runtimeSession);
             MoveForegroundLocked(session);
         }
@@ -1421,7 +1420,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         lock (_gate)
         {
-            if (_live.TryGetValue(sessionId.Value.ToString("N"), out var entry) && entry.Profile is { } profile)
+            if (_live.TryGetValue(sessionId, out var entry) && entry.Profile is { } profile)
             {
                 return profile;
             }
@@ -1439,7 +1438,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// pin exactly once, harmlessly, even after an eviction or disposal.</summary>
     internal IDisposable? TryPinSession(AgentSessionId sessionId)
     {
-        var key = sessionId.Value.ToString("N");
+        var key = sessionId;
         lock (_gate)
         {
             if (!_live.TryGetValue(key, out var entry)) return null;
@@ -1458,11 +1457,26 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         lock (_gate)
         {
-            return _live.TryGetValue(sessionId.Value.ToString("N"), out var entry) && entry.IsPinned;
+            return _live.TryGetValue(sessionId, out var entry) && entry.IsPinned;
         }
     }
 
-    private void ReleasePin(string key)
+    internal event Action<AgentSessionId>? SessionReleased;
+
+    private void NotifyReleased(AgentSessionId id)
+    {
+        if (SessionReleased is not { } listeners) return;
+        foreach (var listener in Delegate.EnumerateInvocationList(listeners))
+        {
+            try { listener(id); }
+            catch (Exception error)
+            {
+                _logger.LogWarning("Session cleanup failed for {SessionId} ({ErrorType}).", id, error.GetType().Name);
+            }
+        }
+    }
+
+    private void ReleasePin(AgentSessionId key)
     {
         lock (_gate)
         {
@@ -1486,7 +1500,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// Runs outside the gate because resumability checks open family databases.</summary>
     private void EnforceLiveCapacity(AgentSessionId? protectedId = null)
     {
-        List<(string Key, long Touched, AgentSessionId Id)> candidates;
+        List<(long Touched, AgentSessionId Id)> candidates;
         List<(AgentSessionId Id, string Reason)> skipped;
         lock (_gate)
         {
@@ -1508,7 +1522,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 }
                 else
                 {
-                    candidates.Add((entry.Session.Id.Value.ToString("N"), entry.Touched, entry.Session.Id));
+                    candidates.Add((entry.Touched, entry.Session.Id));
                 }
             }
 
@@ -1522,7 +1536,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             _logger.LogDebug("Eviction skipped session {SessionId}: {Reason}.", id, reason);
         }
 
-        foreach (var (key, touched, id) in candidates)
+        foreach (var (touched, id) in candidates)
         {
             var family = ResolveFamily(id);
             if (family is null || !RequiredStore(family.Value).ContainsSession(id)) continue;
@@ -1534,18 +1548,18 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 if (_live.Count <= LiveSessionCapacity) return;
                 // Still the stale entry we evaluated: not foreground or protected,
                 // not pinned, not touched since candidacy, and with no run in flight.
-                if (_live.TryGetValue(key, out var entry) &&
+                if (_live.TryGetValue(id, out var entry) &&
                     entry.Touched == touched &&
                     !ReferenceEquals(entry.Session, _foreground) &&
                     !entry.Session.IsRunInProgress &&
                     !entry.IsPinned &&
                     (protectedId is null || entry.Session.Id != protectedId.Value))
                 {
-                    _live.Remove(key);
+                    _live.Remove(id);
                     _sessionRegistry.UnregisterLive(id);
                     evicted = true;
                 }
-                else if (_live.TryGetValue(key, out var current))
+                else if (_live.TryGetValue(id, out var current))
                 {
                     recheckSkipReason =
                         current.Touched != touched ? "touched-since-candidacy" :
@@ -1558,6 +1572,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
             if (evicted)
             {
+                NotifyReleased(id);
                 PromptReports.Remove(id);
                 _logger.LogInformation(
                     "Evicted session {SessionId} from the live set (last touched at {TouchedAt}).",
@@ -1610,7 +1625,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     }
 
     /// <summary>One eviction-pin lease; disposal releases the pin exactly once.</summary>
-    private sealed class SessionPin(MaieuticsAgentSessionManager owner, string key) : IDisposable
+    private sealed class SessionPin(MaieuticsAgentSessionManager owner, AgentSessionId key) : IDisposable
     {
         private int _disposeState;
 

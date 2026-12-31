@@ -69,7 +69,7 @@ public sealed class AgentTranscriptCodecTests
         var state = new AgentTranscriptState(sessionId, 1, [detachedTurn]);
 
         Assert.True(detachedTurn.MessageByteCount > 0);
-        var privateAssistant = detachedTurn.Messages[1];
+        var privateAssistant = AgentTranscriptCodec.DeserializeMessages(detachedTurn.CanonicalBytes)[1];
         Assert.Equal("provider-message", privateAssistant.MessageId);
         Assert.Null(privateAssistant.RawRepresentation);
         Assert.True((privateAssistant.AdditionalProperties ?? throw new InvalidOperationException("the assertion subject is null")).ContainsKey("provider_message"));
@@ -198,9 +198,9 @@ public sealed class AgentTranscriptCodecTests
             new TextReasoningContent("private") { ProtectedData = "AQID" },
             new TextContent("answer"));
 
-        var reasoning = detached.Messages.Single().Contents.OfType<TextReasoningContent>().Single();
+        var reasoning = AgentTranscriptCodec.DeserializeMessages(detached.CanonicalBytes).Single().Contents.OfType<TextReasoningContent>().Single();
         Assert.Contains("AQID", JsonSerializer.Serialize(reasoning.ProtectedData));
-        Assert.DoesNotContain(AgentTranscriptCodec.CreatePublicMessage(detached.Messages.Single()).Contents, static content => content is TextReasoningContent);
+        Assert.DoesNotContain(AgentTranscriptCodec.CreatePublicMessage(AgentTranscriptCodec.DeserializeMessages(detached.CanonicalBytes).Single()).Contents, static content => content is TextReasoningContent);
     }
 
     [Fact]
@@ -253,7 +253,7 @@ public sealed class AgentTranscriptCodecTests
         // path produces, including reasoning removal and private-payload sanitization.
         var cached = AgentTranscriptCodec.CreatePublicTranscript(
             new AgentTranscriptState(AgentSessionId.Create(), 1, [turn]));
-        var naive = AgentTranscriptCodec.CreatePublicMessages(turn.Messages);
+        var naive = AgentTranscriptCodec.CreatePublicMessages(AgentTranscriptCodec.DeserializeMessages(turn.CanonicalBytes));
 
         var item = Assert.Single(cached.Turns);
         Assert.Equivalent(naive, item.Messages, strict: true);

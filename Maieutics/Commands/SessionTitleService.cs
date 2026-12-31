@@ -96,10 +96,10 @@ internal sealed class SessionTitleService(
         Update(id, current => current with { ControlRevision = current.ControlRevision + 1, Initial = "eligible" });
         var captured = sessions.GetTitleState(id);
         var session = sessions.Resolve(id);
-        if (session.GetTranscriptSnapshot().Turns.IsEmpty) return;
+        if (session.GetContextUsage(null).RetainedTurns == 0) return;
         var lease = await sessions.AcquireTitleProfileAsync(id, token).ConfigureAwait(false);
         var transferred = false;
-        try { transferred = Committed(session, AgentRunId.Create(), captured, lease); }
+        try { transferred = Committed(session, null, captured, lease); }
         finally { if (!transferred) await lease.DisposeAsync().ConfigureAwait(false); }
     }
 
@@ -164,10 +164,10 @@ internal sealed class SessionTitleService(
 
     /// <summary>Consumes a successful run's proposal, or admits its one initial naming job.
     /// Returns true exactly when the coordinator takes ownership of the supplied profile lease.</summary>
-    internal bool Committed(IAgentSession session, AgentRunId runId, SessionTitleState captured,
+    internal bool Committed(IAgentSession session, AgentRunResult? result, SessionTitleState captured,
         IAgentRunProfileLease? lease)
     {
-        try { return CommitCore(session, runId, captured, lease); }
+        try { return CommitCore(session, result, captured, lease); }
         catch (Exception exception)
         {
             logger.LogWarning("Title metadata update failed for {SessionId} ({FailureType}).", session.Id, exception.GetType().Name);
@@ -175,16 +175,16 @@ internal sealed class SessionTitleService(
         }
     }
 
-    private bool CommitCore(IAgentSession session, AgentRunId runId, SessionTitleState captured,
+    private bool CommitCore(IAgentSession session, AgentRunResult? result, SessionTitleState captured,
         IAgentRunProfileLease? lease)
     {
-        if (_proposals.TryRemove(runId, out var proposal))
+        if (result is not null && _proposals.TryRemove(result.RunId, out var proposal))
         {
             UpdateProposal(proposal);
         }
         var state = sessions.GetTitleState(session.Id);
         if (lease is null || !Eligible(state) || state.ControlRevision != captured.ControlRevision) return false;
-        var transcript = session.GetTranscriptSnapshot();
+        var transcript = result?.Transcript ?? session.GetTranscriptSnapshot();
         var request = transcript.Turns.LastOrDefault()?.Messages.FirstOrDefault(message => message.Role == ChatRole.User)?.Text;
         var answer = transcript.Turns.LastOrDefault()?.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant)?.Text;
         if (string.IsNullOrWhiteSpace(request)) return false;
@@ -197,9 +197,9 @@ internal sealed class SessionTitleService(
         if (!sessions.TrySetTitleState(session.Id, state, pending)) return false;
         var job = new Job(session.Id, pending, request[..Math.Min(request.Length, 1500)],
             answer?[..Math.Min(answer.Length, 1000)], lease, sessions.TryPinSession(session.Id), _lifetime.Token);
+        var current = sessions.GetTitleState(session.Id);
         lock (_gate)
         {
-            var current = sessions.GetTitleState(session.Id);
             if (!_stopped && current.ControlRevision == pending.ControlRevision && current.Initial == "pending" &&
                 _queue.Writer.TryWrite(job))
             {

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Persistence;
 
 namespace Maieutics.Product.Tests;
@@ -22,6 +23,19 @@ public sealed class ObjectStoreTests : IAsyncDisposable
     }
 
     private ObjectStore CreateStore() => new(_objectsRoot);
+
+    [Fact(Timeout = 30_000)]
+    public async Task FetchRejectsOversizedObjectsBeforeParsing()
+    {
+        var store = CreateStore();
+        Assert.False(Directory.Exists(_objectsRoot));
+        var path = Path.Combine(_objectsRoot, "ba");
+        Directory.CreateDirectory(path);
+        using (var file = File.Create(Path.Combine(path, AbcDigest))) file.SetLength(16 * 1024 * 1024 + 1);
+        var error = await Assert.ThrowsAsync<AgentToolException>(() =>
+            AgentObjectFunctions.FetchAsync(store, AbcDigest, TestContext.Current.CancellationToken));
+        Assert.Equal("object_too_large", error.Code);
+    }
 
     [Fact]
     public void IngestPublishesTheObjectAtItsHashAddress()
@@ -82,6 +96,7 @@ public sealed class ObjectStoreTests : IAsyncDisposable
     {
         var store = CreateStore();
         var staging = Path.Combine(_objectsRoot, ".staging");
+        Directory.CreateDirectory(staging);
         var stale = Path.Combine(staging, "00000000000000000000000000000000.tmp");
         var fresh = Path.Combine(staging, "11111111111111111111111111111111.tmp");
         File.WriteAllBytes(stale, [1]);
@@ -139,6 +154,26 @@ public sealed class ObjectStoreTests : IAsyncDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => store.IngestAsync(failing, cts.Token));
         Assert.Empty(Directory.GetFiles(Path.Combine(_objectsRoot, ".staging")));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task FetchAsync_ReadsNonSeekableJsonIncrementallyWithoutOversizedAllocation()
+    {
+        var sha = new string('a', 64);
+        var payload = "{\"ok\":true,\"value\":42}"u8.ToArray();
+        var store = new NonSeekableObjectStore(() => new AsyncOnlyStream(payload));
+
+        var result = await AgentObjectFunctions.FetchAsync(store, sha, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(result);
+        Assert.True(result.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal(42, result.Value.GetProperty("value").GetInt32());
+    }
+
+    private sealed class NonSeekableObjectStore(Func<Stream> open) : IAgentObjectStore
+    {
+        public AgentObjectDescriptor Ingest(Stream content) => throw new NotSupportedException();
+        public Stream Open(string sha256) => open();
     }
 
     private sealed class AsyncOnlyStream(byte[] payload) : Stream

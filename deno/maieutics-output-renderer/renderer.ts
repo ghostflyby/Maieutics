@@ -5,15 +5,13 @@ import yaml from "js-yaml";
 import grayMatter from "gray-matter";
 import { componentPlugin } from "@mdit-vue/plugin-component";
 import { sfcPlugin } from "@mdit-vue/plugin-sfc";
-import {
-  type CompiledVueComponent,
-  compileVueComponent,
-  VueComponentError,
-} from "./vueComponent.ts";
-import { type ReplyOnceContext, type SsrActorAccess, VueWorkerPool } from "./vueSsr.ts";
+import type { CompiledVueComponent } from "./vueComponent.ts";
+import { VueComponentError } from "./vueError.ts";
+import type { ReplyOnceContext, SsrActorAccess, VueWorkerPool } from "./vueSsr.ts";
 import { installCodeFences } from "./codeFences.ts";
 import { installDiagnostics, type RenderDiagnostic } from "./diagnostics.ts";
 import { installMath } from "./math.ts";
+import { RenderCache } from "./renderCache.ts";
 import { installCodeGroups } from "./codeGroups.ts";
 import { installContentPlugins } from "./contentPlugins.ts";
 import { installInterpolation, type TemplateEnvironment } from "./interpolation.ts";
@@ -107,19 +105,27 @@ export const MaximumHtmlCharacters = 4_000_000;
  */
 export async function createOutputRenderer(): Promise<OutputRenderer> {
   let highlighter: HighlighterCore | undefined;
-  let load: typeof import("./highlight.ts").loadGrammar | undefined;
-  async function prepareFences(source: string, signal?: AbortSignal) {
-    if (!highlighter && (source.includes("```") || source.includes("~~~"))) {
+  let compileMath: typeof import("./mathCompiler.ts").compileMath | undefined;
+  let diagram: typeof import("./mermaid.ts").renderMermaid | undefined;
+  const componentLifetime = new AbortController();
+  async function prepareFeatures(source: string, signal?: AbortSignal) {
+    if (!compileMath && source.includes("$")) {
+      compileMath = (await import("./mathCompiler.ts")).compileMath;
+    }
+    if (source.includes("```") || source.includes("~~~")) {
+      if (!diagram && /(?:```+|~~~+)[ \t]*(?:\[[^\]]*\][ \t]*)?mermaid\b/i.test(source)) {
+        diagram = (await import("./mermaid.ts")).renderMermaid;
+      }
       const module = await import("./highlight.ts");
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       highlighter ??= module.createFenceHighlighter();
-      load = module.loadGrammar;
+      await module.loadGrammars(highlighter, source, componentLifetime.signal);
     }
   }
-  function forFence(language: string) {
-    if (!highlighter || !load) throw new OutputRenderingError("disposed");
-    return load(highlighter, language);
+  function forFence() {
+    if (!highlighter) throw new OutputRenderingError("disposed");
+    return highlighter;
   }
   let disposed = false;
   try {
@@ -174,6 +180,9 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       env.excerpt = excerpt;
       return content;
     };
+    const highlightCache = new RenderCache(256);
+    const diagramCache = new RenderCache(64);
+    const mathCache = new RenderCache(512);
     const markdown = (html: boolean) => {
       const md = new MarkdownIt({
         html,
@@ -183,9 +192,18 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       md.render = (source, env = {}) => {
         return render(prepareMarkdown(source, env), env);
       };
-      installCodeFences(md, forFence);
+      installCodeFences(
+        md,
+        forFence,
+        (source, env, cache) => diagram?.(source, env, cache),
+        highlightCache,
+        diagramCache,
+      );
       installCodeGroups(md);
-      installMath(md);
+      installMath(md, (source, block) => {
+        if (!compileMath) throw new Error("math_unavailable");
+        return compileMath(source, block);
+      }, mathCache);
       installDiagnostics(md);
       const validateLink = md.validateLink;
       md.validateLink = (url) => {
@@ -258,8 +276,12 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
     const md = markdown(false);
     const vueMd = markdown(true);
 
-    const componentLifetime = new AbortController();
-    const workers = new VueWorkerPool();
+    let workers: VueWorkerPool | undefined;
+    const workerPool = async () => {
+      const { VueWorkerPool } = await import("./vueSsr.ts");
+      componentLifetime.signal.throwIfAborted();
+      return workers ??= new VueWorkerPool();
+    };
     const render = async (
       documentId: string,
       source: string,
@@ -289,7 +311,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
           ? {}
           : { artifacts: new Map(artifacts.map((item) => [item.key, item.html])) }),
       };
-      await prepareFences(source, signal);
+      await prepareFeatures(source, signal);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       const body = md.render(source, env);
@@ -314,13 +336,14 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         ...(template ? { expressions: template.expressions } : {}),
       };
     };
+    const failedPrefixes = new Map<string, { source: string; offsets: Set<number> }>();
     const prepareVueMarkdown = async (
       documentId: string,
       source: string,
       signal?: AbortSignal,
       artifacts?: readonly ArtifactReplacement[],
     ) => {
-      await prepareFences(source, signal);
+      await prepareFeatures(source, signal);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       const env: {
@@ -351,7 +374,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         }\n${env.sfcBlocks?.styles.map((block) => block.content).join("\n") ?? ""}`,
       };
     };
-    const compileLocated = (
+    const compileLocated = async (
       documentId: string,
       source: string,
       frontmatter?: Record<string, unknown>,
@@ -359,6 +382,8 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       line = 1,
     ) => {
       try {
+        const { compileVueComponent } = await import("./vueComponent.ts");
+        componentLifetime.signal.throwIfAborted();
         return compileVueComponent(documentId, source, frontmatter, progressive);
       } catch (error) {
         if (error instanceof VueComponentError) {
@@ -393,7 +418,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         ? await prepareVueMarkdown(documentId, source, signal, artifacts)
         : undefined;
       const sfc = prepared ?? markdown?.source ?? source;
-      const component = compileLocated(
+      const component = await compileLocated(
         documentId,
         sfc,
         frontmatter ?? markdown?.frontmatter,
@@ -403,7 +428,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       const active = signal
         ? AbortSignal.any([signal, componentLifetime.signal])
         : componentLifetime.signal;
-      const result = await workers.renderDetailed(component, reply, active, actor);
+      const result = await (await workerPool()).renderDetailed(component, reply, active, actor);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       return {
@@ -451,8 +476,20 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
           if (!/<script(?:\s|>)/i.test(source)) {
             return await render(documentId, source, signal, undefined, artifacts);
           }
+          const memoize = !artifacts?.length && source.length <= 128 * 1024;
+          const previous = memoize ? failedPrefixes.get(documentId) : undefined;
+          const failed = new Set<number>();
           let candidate = source;
           for (let attempt = 0; attempt < 16; attempt++) {
+            const boundary = candidate.lastIndexOf("\n\n");
+            if (
+              boundary >= 0 && previous?.offsets.has(candidate.length) &&
+              previous.source.startsWith(candidate)
+            ) {
+              failed.add(candidate.length);
+              candidate = candidate.slice(0, boundary);
+              continue;
+            }
             let component: CompiledVueComponent | undefined;
             let diagnostics: RenderDiagnostic[] | undefined;
             try {
@@ -465,7 +502,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
                 throw new VueComponentError("invalid_component");
               }
               // One closed setup module owns all later template bindings.
-              component = compileLocated(
+              component = await compileLocated(
                 documentId,
                 prepared.source,
                 prepared.frontmatter,
@@ -474,18 +511,28 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
               );
             } catch (error) {
               if (!(error instanceof VueComponentError)) throw error;
-              const boundary = candidate.lastIndexOf("\n\n");
               if (boundary < 0) throw error;
+              if (memoize && !disposed) {
+                failed.add(candidate.length);
+                failedPrefixes.delete(documentId);
+                if (failedPrefixes.size === 4) {
+                  const oldest = failedPrefixes.keys().next().value;
+                  if (oldest !== undefined) failedPrefixes.delete(oldest);
+                }
+                failedPrefixes.set(documentId, { source, offsets: failed });
+              }
               candidate = candidate.slice(0, boundary);
               continue;
             }
-            const result = progressive.compileOnly ? undefined : await workers.renderDetailed(
-              component,
-              reply,
-              signal
-                ? AbortSignal.any([signal, componentLifetime.signal])
-                : componentLifetime.signal,
-            );
+            const result = progressive.compileOnly
+              ? undefined
+              : await (await workerPool()).renderDetailed(
+                component,
+                reply,
+                signal
+                  ? AbortSignal.any([signal, componentLifetime.signal])
+                  : componentLifetime.signal,
+              );
             return {
               documentId,
               html: result?.html ?? "",
@@ -534,8 +581,9 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       [Symbol.dispose]() {
         if (disposed) return;
         disposed = true;
+        failedPrefixes.clear();
         componentLifetime.abort();
-        workers[Symbol.dispose]();
+        workers?.[Symbol.dispose]();
         highlighter?.dispose();
       },
     });

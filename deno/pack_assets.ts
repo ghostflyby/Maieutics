@@ -4,6 +4,12 @@ const source = browser ? "dist" : "dist/runtime";
 const target = "dist/embedded";
 await Deno.mkdir(target, { recursive: true });
 
+for await (const file of Deno.readDir(target)) {
+  if (file.isFile && /^[\w-]+\.(?:js|css)\.(?:gz|sha256)$/.test(file.name)) {
+    await Deno.remove(target + "/" + file.name);
+  }
+}
+
 async function pack(name: string, bytes: Uint8Array<ArrayBuffer>) {
   const compressed = new Response(bytes).body?.pipeThrough(new CompressionStream("gzip"));
   if (!compressed) throw new Error("Missing compression stream");

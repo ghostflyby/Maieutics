@@ -7,7 +7,7 @@ import {
   transformerNotationFocus,
   transformerNotationHighlight,
 } from "@shikijs/transformers";
-import { renderMermaid } from "./mermaid.ts";
+import { RenderCache } from "./renderCache.ts";
 
 interface FenceInfo {
   language: string;
@@ -71,7 +71,10 @@ function includesLine(ranges: FenceInfo["ranges"], line: number): boolean {
 /** Installs VitePress-style passive code presentation with on-demand offline Shiki grammars. */
 export function installCodeFences(
   md: MarkdownIt,
-  forFence: (language: string) => HighlighterCore,
+  forFence: () => HighlighterCore,
+  renderMermaid: typeof import("./mermaid.ts").renderMermaid,
+  highlights = new RenderCache(256),
+  diagrams = new RenderCache(64),
 ): void {
   md.renderer.rules.fence = (tokens, index, _options, env) => {
     const token = tokens[index];
@@ -82,7 +85,7 @@ export function installCodeFences(
       const replacement = artifacts?.get(key);
       if (replacement !== undefined) return replacement + "\n";
     }
-    const highlighter = forFence(info.language);
+    const highlighter = forFence();
     const language = highlighter.getLoadedLanguages().includes(info.language)
       ? info.language
       : "text";
@@ -103,7 +106,9 @@ export function installCodeFences(
         }
       },
     };
-    const html = highlighter.codeToHtml(token.content.replace(/\n$/, ""), {
+    const key = JSON.stringify([language, token.info, token.content]);
+    const cached = highlights.get(key);
+    const html = cached ?? highlighter.codeToHtml(token.content.replace(/\n$/, ""), {
       lang: language,
       themes: { light: "github-light", dark: "github-dark" },
       defaultColor: false,
@@ -119,6 +124,7 @@ export function installCodeFences(
         lineMetadata,
       ],
     });
+    if (cached === undefined) highlights.set(key, html);
     const tab = token.meta?.codeTab as CodeTab | undefined;
     const caption = info.title === undefined || tab !== undefined
       ? ""
@@ -129,7 +135,7 @@ export function installCodeFences(
       md.utils.escapeHtml(token.content)
     }" aria-label="复制代码">复制</button>${html}</div>\n`;
     const diagram = info.language === "mermaid" && token.meta?.fenceClosed
-      ? renderMermaid(token.content, env)
+      ? renderMermaid(token.content, env, diagrams)
       : undefined;
     const block = diagram === undefined
       ? code

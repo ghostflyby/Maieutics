@@ -1,5 +1,6 @@
 import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
-import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
+import type { CompiledVueComponent } from "./vueComponent.ts";
+import { VueComponentError } from "./vueError.ts";
 import {
   type ActorConnection,
   createActorConnection,

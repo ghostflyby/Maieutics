@@ -1,4 +1,5 @@
 if (import.meta.main) {
+  // Keep all notices in the required entry shared by every dynamically imported chunk.
   const path = "dist/runtime/service.js";
   const license = await Deno.readTextFile("upstream/vitepress/LICENSE");
   await Deno.writeTextFile(

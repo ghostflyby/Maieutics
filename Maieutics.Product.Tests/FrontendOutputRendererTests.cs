@@ -9,6 +9,7 @@ using Maieutics.DenoRepl;
 using Maieutics.Frontend;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using static Maieutics.Product.Tests.FrontendApiIntegrationTests;
 
 namespace Maieutics.Product.Tests;
@@ -71,7 +72,7 @@ public sealed class FrontendOutputRendererTests
             using var missing = await harness.Client.GetAsync(path + "unknown", budget.Token);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
             var math = await RenderAsync(harness, "$x^2$\n\n~~~py\nprint(42)\n~~~\n\n~~~md\nunclosed", budget.Token);
-            Assert.Contains("<svg ", math.Html);
+            Assert.Contains("<math ", math.Html);
             Assert.Contains("code-copy", math.Html);
             Assert.Contains("--shiki-light", math.Html);
             var diagnostic = Assert.Single(Assert.IsType<FrontendRenderDiagnostic[]>(math.Diagnostics));
@@ -257,6 +258,27 @@ public sealed class FrontendOutputRendererTests
         var recovered = await RenderAsync(harness, "After transient startup failure", budget.Token);
         Assert.Contains("After transient startup failure", recovered.Html);
         Assert.NotNull(harness.OutputRenderer.ProcessId);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task IdleRendererRetiresOnlyAfterFiveMinutesSinceTheLastRequest()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new FakeTimeProvider();
+        await using var harness = await FrontendHarness.StartAsync(token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false,
+            configureBuilder: builder => builder.Services.AddSingleton<TimeProvider>(clock));
+        await RenderAsync(harness, "First", token);
+        var process = Assert.IsType<int>(harness.OutputRenderer.ProcessId);
+        var stopped = Assert.IsAssignableFrom<Task>(harness.OutputRenderer.ProcessCompletion);
+        clock.Advance(TimeSpan.FromMinutes(4));
+        await RenderAsync(harness, "Second", token);
+        Assert.Equal(process, harness.OutputRenderer.ProcessId);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await stopped.WaitAsync(token);
+        Assert.Null(harness.OutputRenderer.ProcessId);
+        var recovered = await RenderAsync(harness, "After idle", token);
+        Assert.Contains("After idle", recovered.Html);
     }
 
     [Fact(Timeout = 60_000)]

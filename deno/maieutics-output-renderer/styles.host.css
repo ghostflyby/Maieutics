@@ -143,13 +143,11 @@
   overflow-x: auto;
   padding: 8px 0;
 }
-:where(.maieutics-output) mjx-container {
-  display: inline-block;
+:where(.maieutics-output) .math-inline math,
+:where(.maieutics-output) .math-block math {
   max-width: 100%;
-}
-:where(.maieutics-output) mjx-container svg {
-  max-width: 100%;
-  height: auto;
+  color: inherit;
+  font-size: inherit;
 }
 :where(.maieutics-output) .mermaid-block {
   margin-block: 16px;

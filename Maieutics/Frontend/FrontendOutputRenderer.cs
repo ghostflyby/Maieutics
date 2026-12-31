@@ -34,7 +34,8 @@ internal sealed class FrontendOutputRenderer(
     IBundledAssets assets,
     PermissionPolicyAcquirer policies,
     ILogger<FrontendOutputRenderer> logger,
-    FrontendArtifactRenderer? artifactRenderer = null) : IAsyncDisposable
+    FrontendArtifactRenderer? artifactRenderer = null,
+    TimeProvider? timeProvider = null) : IAsyncDisposable
 {
     private readonly Lock _disposeGate = new();
     private readonly Lock _stateGate = new();
@@ -52,6 +53,9 @@ internal sealed class FrontendOutputRenderer(
     private Generation? _generation;
     private Task? _disposing;
     private Task? _shutdown;
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private Task? _idleMonitor;
+    private long _idleSince;
     private int _queued;
     private bool _closed;
     private readonly ReplyOnceLedger _replyOnceLedger = new();
@@ -119,6 +123,50 @@ internal sealed class FrontendOutputRenderer(
             _queued++;
             return _lifetime.Token;
         }
+    }
+
+    private void ReleaseRequest()
+    {
+        lock (_stateGate)
+        {
+            if (--_queued != 0) return;
+            if (_closed) _drained.TrySetResult();
+            else if (_generation is not null)
+            {
+                _idleSince = _clock.GetTimestamp();
+                _idleMonitor ??= MonitorIdleAsync(_lifetime.Token);
+            }
+        }
+    }
+
+    private async Task MonitorIdleAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1), _clock);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
+                Generation idleGeneration;
+                lock (_stateGate)
+                {
+                    if (_closed) return;
+                    if (_generation is null)
+                    {
+                        _idleMonitor = null;
+                        return;
+                    }
+                    if (_queued != 0 || _generation.Stopping ||
+                        _clock.GetElapsedTime(_idleSince) < TimeSpan.FromMinutes(5)) continue;
+                    idleGeneration = _generation;
+                }
+                try { await RetireAsync(idleGeneration).ConfigureAwait(false); }
+                catch (Exception exception)
+                {
+                    logger.LogWarning("Idle renderer retirement failed with {FailureType}.", exception.GetType().Name);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     internal async Task<FrontendRenderedMarkdown> RenderAsync(
@@ -304,10 +352,7 @@ internal sealed class FrontendOutputRenderer(
         {
             if (entered) _requests.Release();
             replyLease?.Dispose();
-            lock (_stateGate)
-            {
-                if (--_queued == 0 && _closed) _drained.TrySetResult();
-            }
+            ReleaseRequest();
         }
     }
 
@@ -491,10 +536,7 @@ internal sealed class FrontendOutputRenderer(
         finally
         {
             if (entered) _requests.Release();
-            lock (_stateGate)
-            {
-                if (--_queued == 0 && _closed) _drained.TrySetResult();
-            }
+            ReleaseRequest();
         }
     }
 
@@ -520,9 +562,20 @@ internal sealed class FrontendOutputRenderer(
             ApplicationPaths.EnsureOwnerOnlyDirectory(stagingRoot.OutputRendererStagingRoot, "--temp-dir or MAIEUTICS_TEMP_DIR");
             ApplicationPaths.EnsureOwnerOnlyDirectory(_directory, "--temp-dir or MAIEUTICS_TEMP_DIR");
             var entry = Path.Combine(_directory, "service.js");
-            await using (var source = OpenResource("service.js"))
-            await using (var target = File.Create(entry))
+            const string prefix = "Deno/maieutics-output-renderer/";
+            var stagedEntry = false;
+            foreach (var resource in assets.List(prefix))
+            {
+                if (!resource.EndsWith(".js.gz", StringComparison.Ordinal)) continue;
+                var name = resource[prefix.Length..^3];
+                if (name.Length <= 3 || name[..^3].Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
+                    throw Unavailable();
+                await using var source = OpenResource(name);
+                await using var target = File.Create(Path.Combine(_directory, name));
                 await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
+                stagedEntry |= name == "service.js";
+            }
+            if (!stagedEntry) throw Unavailable();
             var policy = policies.Acquire(PermissionBaseline.ForOutputRendererLayer(frontend.Port));
             var environment = new Dictionary<string, string>
             {
@@ -720,6 +773,7 @@ internal sealed class FrontendOutputRenderer(
         await _drained.Task.ConfigureAwait(false);
         try
         {
+            if (_idleMonitor is { } monitor) await monitor.ConfigureAwait(false);
             await RetireCurrentAsync().ConfigureAwait(false);
         }
         finally

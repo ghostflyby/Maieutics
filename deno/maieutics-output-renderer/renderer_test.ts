@@ -777,6 +777,18 @@ Deno.test("progressive templates reuse a sealed setup scope and never SSR subseq
     { compileOnly: true },
   );
   assertEquals(partial.renderedSource, source);
+  const extended = await renderer.renderAssistant(
+    "progressive",
+    source + "\n\n<section><p>{{ doubled\n\n<p>More text</p>",
+    undefined,
+    { compileOnly: true },
+  );
+  assertEquals(extended.renderedSource, source);
+  const sealed = source + "\n\n<section><p>{{ doubled }}</p></section>";
+  const complete = await renderer.renderAssistant("progressive", sealed, undefined, {
+    compileOnly: true,
+  });
+  assertEquals(complete.renderedSource, sealed);
   const unresolved = await renderer.renderAssistant(
     "progressive",
     source + "\n\n{{ notDeclaredYet }}",
@@ -836,7 +848,7 @@ Deno.test("compile-only updates cannot execute even a throwing setup body", asyn
   );
 });
 
-Deno.test("offline math renders inline and block SVG while code, escapes and currency remain literal", async () => {
+Deno.test("offline math renders inline and block MathML while code, escapes and currency remain literal", async () => {
   using renderer = await createOutputRenderer();
   const output = await renderer.render(
     "math",
@@ -856,8 +868,11 @@ ${"`$literal$`"}
 $literal$
 ~~~`,
   );
-  assertEquals((output.html.match(/<svg /g) ?? []).length, 2);
+  assertEquals((output.html.match(/<math /g) ?? []).length, 2);
   assertStringIncludes(output.html, 'class="math-block"');
+  assertStringIncludes(output.html, 'display="block"');
+  assertStringIncludes(output.html, "<msup>");
+  assert(!output.html.includes("<svg"));
   assertStringIncludes(output.html, "Price $5 and $10");
   assertStringIncludes(output.html, "$literal$");
   assertEquals(output.diagnostics, []);
@@ -870,7 +885,7 @@ $literal$
 Deno.test("math macros are local, unsupported resource commands and oversized formulas stay escaped", async () => {
   using renderer = await createOutputRenderer();
   const declared = await renderer.render("math", String.raw`$\newcommand{\local}{x}\local$`);
-  assertStringIncludes(declared.html, "<svg ");
+  assertStringIncludes(declared.html, "<math ");
   const unknown = await renderer.render("math", String.raw`$\local$`);
   assertEquals(unknown.diagnostics?.[0].code, "math_invalid");
   for (
@@ -881,7 +896,7 @@ Deno.test("math macros are local, unsupported resource commands and oversized fo
     ]
   ) {
     const output = await renderer.render("math", `$${tex}$`);
-    assert(!output.html.includes("<svg "));
+    assert(!output.html.includes("<math "));
     assert(!output.html.includes('href="javascript:'));
     assert(output.diagnostics?.length);
   }
@@ -980,7 +995,7 @@ Deno.test("progressive Vue carries math, diagrams and code controls through the 
   const initial = await renderer.renderAssistant("vmath", source, undefined, {
     compileOnly: false,
   });
-  assertStringIncludes(initial.html, "<svg ");
+  assertStringIncludes(initial.html, "<math ");
   assertStringIncludes(initial.html, 'class="code-copy"');
   const later = await renderer.renderAssistant(
     "vmath",

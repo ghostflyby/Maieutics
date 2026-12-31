@@ -40,7 +40,7 @@ export default ({ mode }: ConfigEnv): UserConfig => {
     build: {
       ...config.build,
       outDir: fileURLToPath(new URL("./dist/runtime", directory)),
-      emptyOutDir: false,
+      emptyOutDir: true,
       rolldownOptions: {
         preserveEntrySignatures: "strict",
         input: { service: fileURLToPath(new URL("./service_main.ts", directory)) },
@@ -48,7 +48,8 @@ export default ({ mode }: ConfigEnv): UserConfig => {
         output: {
           format: "es",
           entryFileNames: "service.js",
-          codeSplitting: false,
+          chunkFileNames: "chunk-[hash].js",
+          codeSplitting: true,
         },
       },
     },

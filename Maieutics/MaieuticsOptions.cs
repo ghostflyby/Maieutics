@@ -403,6 +403,10 @@ public sealed class MaieuticsPermissionsOptions
     /// patterns must be absolute or variable-anchored like the other path kinds.</summary>
     public MaieuticsPermissionKindOptions? Instructions { get; set; }
 
+    /// <summary>Global custom <c>${var.&lt;name&gt;}</c> variables shared across permission
+    /// patterns and plugin manifest interpolation. Reserved internal names cannot be overridden.</summary>
+    public Dictionary<string, string>? Variables { get; set; }
+
     internal void Validate()
     {
         _ = PermissionPresets.Parse(Preset);
@@ -419,6 +423,21 @@ public sealed class MaieuticsPermissionsOptions
         ValidatePathPatterns(Write, PermissionKind.Write);
         ValidatePathPatterns(Ffi, PermissionKind.Ffi);
         ValidatePathPatterns(Instructions, PermissionKind.Instructions);
+        ValidateVariables(Variables);
+    }
+
+    private static void ValidateVariables(Dictionary<string, string>? variables)
+    {
+        if (variables is null) return;
+        foreach (var (name, value) in variables)
+        {
+            if (!VariableTable.IsValidCustomVariableName(name))
+                throw new ArgumentException(
+                    $"The permission variable name '{name}' is invalid or reserved.");
+            if (value is null || value.Any(char.IsControl))
+                throw new ArgumentException(
+                    $"The permission variable '{name}' value cannot be null or contain control characters.");
+        }
     }
 
     private static void ValidateKind(MaieuticsPermissionKindOptions? kind)

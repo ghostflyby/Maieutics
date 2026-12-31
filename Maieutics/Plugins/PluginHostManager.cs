@@ -1972,20 +1972,61 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate) return IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot);
     }
 
-    internal SandboxRoots[] SnapshotSandboxProfiles() =>
-        ForWorkspace(null).SnapshotSandboxProfiles();
+    internal SandboxRoots[] SnapshotSandboxProfiles(IReadOnlyList<string>? projectRoots = null) =>
+        ForWorkspace(null).SnapshotSandboxProfiles(projectRoots);
 
-    private SandboxRoots[] SnapshotSandboxProfilesCore(string? workspaceRoot)
+    private SandboxRoots[] SnapshotSandboxProfilesCore(
+        string? workspaceRoot,
+        IReadOnlyList<string>? projectRoots = null)
     {
+        (string PluginId, PluginExtensionEntry[] Entries)[] candidates;
         lock (_gate)
         {
             if (!IsContributionsEnabledLock(workspaceRoot) || _lifetime.IsCancellationRequested) return [];
-            return PublishedDescriptorsLock()
+            candidates = PublishedDescriptorsLock()
                 .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot))
-                .SelectMany(item => item.Extensions)
-                .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
-                .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
+                .Select(descriptor => (
+                    descriptor.Id,
+                    descriptor.Extensions
+                        .Where(static item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
+                        .ToArray()))
+                .Where(static pair => pair.Item2.Length > 0)
+                .ToArray();
         }
+
+        if (candidates.Length == 0) return [];
+        var variables = _manifestVariables ?? new VariableTable(new EmptyPluginScopeVariableSource());
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+            variables = variables.WithWorkspace(workspaceRoot);
+
+        var resolved = new List<SandboxRoots>();
+        foreach (var (pluginId, entries) in candidates)
+        {
+            var options = ResolveOptions(pluginId);
+            foreach (var entry in entries)
+            {
+                var declaration = SandboxProfileContributionKind.ParseDeclaration(entry.Data);
+                var modeOverride = ReadSandboxProfileModeOverride(options, declaration.Name);
+                if (SandboxProfileContributionKind.Resolve(
+                        declaration, variables, workspaceRoot, projectRoots, modeOverride) is { } active)
+                    resolved.Add(active);
+            }
+        }
+
+        return resolved.ToArray();
+    }
+
+    private static string? ReadSandboxProfileModeOverride(JsonElement options, string profileName)
+    {
+        if (options.ValueKind != JsonValueKind.Object) return null;
+        if (options.TryGetProperty(profileName, out var direct) && direct.ValueKind == JsonValueKind.String)
+            return direct.GetString();
+        if (options.TryGetProperty("profiles", out var profiles) &&
+            profiles.ValueKind == JsonValueKind.Object &&
+            profiles.TryGetProperty(profileName, out var nested) &&
+            nested.ValueKind == JsonValueKind.String)
+            return nested.GetString();
+        return null;
     }
 
     /// <summary>Enables or disables plugin contributions host-wide or for one workspace. The

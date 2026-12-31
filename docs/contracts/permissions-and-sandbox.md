@@ -88,14 +88,33 @@ mounted project roots.
 
 ### Plugin toolchain profiles
 
-An `extensions.SandboxProfile` entry declares a name and existing, absolute local
-`readOnlyRoots` or `cacheRoots`. The approval review shows the individual
-paths. Roots must be directories and cannot themselves be symbolic links. Every declaration participates in the plugin approval fingerprint.
-Approved SDK directories contribute read access. Existing cache directories
-can join the writable mounts only under a policy that permits writes.
-Explicit denials, protected paths and launcher symlink checks still apply.
-Profiles cannot change the enforcement mode, add a network grant or
-supply executable launcher instructions.
+An `extensions.SandboxProfile` entry declares a name and at least one of
+`readOnlyRoots`, `cacheRoots`, or `env`, with optional `platforms`
+(`macos`, `linux`, `windows`) and workspace marker `detectFiles` patterns.
+Roots and `env` values support global variable interpolation
+(`${env.*}`, `${var.*}`, and Bash-style `${...:-fallback}` defaults) using the
+shared `VariableTable`, which exposes platform roots (`home`, `cacheDir`,
+`configDir`, `tempDir`, and macOS `xcodeDeveloper`) alongside workspace roots
+and global custom variables declared under `Maieutics:Permissions:Variables`.
+The approval review shows the declared roots and environment entries, and every
+declaration participates in the plugin approval fingerprint. Literal paths
+without platform filters must exist and cannot be symbolic links; interpolated
+or platform-filtered roots skip missing directories at launch time and still
+reject symbolic links. Approved SDK directories contribute read access; existing
+cache directories join the writable mounts only under a policy that permits
+writes; `env` entries cannot set security-sensitive keys (such as `PATH`,
+`LD_*`, `DYLD_*`, proxy/CA, or Git hook/config variables) and remain subject to
+`env` denials. Explicit denials, protected paths, and launcher symlink checks
+still apply. Profiles cannot change the enforcement mode, add a network grant,
+or supply executable launcher instructions.
+
+Sandboxed Unix launches scope Seatbelt Unix-domain sockets to the launch's
+private `TMPDIR` (never exposing host sockets) and disable Git's host fsmonitor
+IPC (`core.fsmonitor=false` via `GIT_CONFIG_*`) when environment policy permits.
+The built-in `builtin:sandbox-profiles` plugin ships declarative auto-detected
+toolchain presets (`swift`, `dotnet`, `deno`, `node`, `rust`, `go`, `python`)
+with per-toolchain `auto`/`on`/`off` settings. On macOS, `swift build` still
+requires `--disable-sandbox` because Seatbelt disallows nested `sandbox-exec`.
 
 ## 5. GUI Inspection & Management Surface
 

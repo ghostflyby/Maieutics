@@ -239,7 +239,6 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<WorkspacePermissionProfileStore>();
         builder.Services.AddSingleton<AgentSessionRegistry>();
         builder.Services.AddSingleton<SessionWorkspaceRouter>();
-        builder.Services.AddSingleton<IPermissionVariableSource, WorkspacePermissionVariableSource>();
         builder.Services.AddSingleton<IMcpWorkspaceRootsSource, WorkspaceRootsSource>();
         builder.Services.AddSingleton<EndpointProbeStore>();
         builder.Services.AddSingleton(services => SecretStoreFactory.Create(
@@ -256,6 +255,13 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
         builder.Services.AddSingleton<IMaieuticsRuntimeConfiguration>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
+        builder.Services.AddSingleton<IPermissionVariableSource>(static services =>
+        {
+            var configuration = services.GetRequiredService<IMaieuticsRuntimeConfiguration>();
+            return new WorkspacePermissionVariableSource(
+                services.GetRequiredService<SessionWorkspaceRouter>(),
+                () => configuration.PermissionVariables);
+        });
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
         builder.Services.AddSingleton<RuntimePermissionLayers>();
         builder.Services.AddSingleton<IPermissionLayerSource>(static services =>

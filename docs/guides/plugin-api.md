@@ -48,7 +48,7 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
     "SessionTitle": [{ "provider": "main" }],
     "SubagentProfile": [{ "name": "researcher", "description": "...", "instructions": "..." }],
     "InstructionSurface": [{ "pattern": "**/TASKS.md" }],
-    "SandboxProfile": [{ "read": [], "write": [] }]
+    "SandboxProfile": [{ "name": "toolchain", "platforms": ["macos", "linux"], "detectFiles": ["Package.swift"], "readOnlyRoots": [], "cacheRoots": ["${env.TOOL_CACHE:-${var.cacheDir}/tool}"], "env": {} }]
   },
   "inspections": {
     "agentHooks": {
@@ -195,7 +195,7 @@ export const editDoc = defineTool({
 | `Skills` | Worker export and/or `skills.publish` | Dynamically generates or publishes bounded `SkillGeneration[]` entries into `SkillCatalog`. |
 | `McpDiscover` / `McpAdjust` | `entrypoints.mcp` data file and/or worker export | Declares MCP servers (with variable interpolation) or adjusts discovered server definitions. |
 | `ModelProviderAuth` / `ChatProvider` | `extensions.ModelProvider` + worker exports (`defineChatProvider`) | Supplies dynamic auth tokens for declarative providers or implements a Tier 2 streaming chat provider (requires explicit Deno `net` grant). |
-| `SandboxProfile` | Static manifest entries (max 16/plugin) | Declares additive process-sandbox read/write/env profile allowances subject to kernel validation and approval. |
+| `SandboxProfile` | Static manifest entries (max 16/plugin) | Declares additive process-sandbox `readOnlyRoots`, `cacheRoots`, and non-sensitive `env` defaults with optional `platforms`, `detectFiles`, and `${env.*}`/`${var.*}`/`${...:-fallback}` interpolation, subject to kernel validation and approval. |
 | `UiEvent` / `entrypoints.ui` / `http` | Data entry `ui` JSON, worker `UiEvent`, and SDK `http` router | Supports declarative `maieutics.form` UI definitions, `ui.models` interactive comm updates, and host-mounted zero-permission plugin HTTP pages (`/v1/plugins/{pluginId}/ui/...`). |
 
 ---

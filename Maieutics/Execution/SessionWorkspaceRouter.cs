@@ -222,19 +222,31 @@ internal sealed class SessionWorkspaceRouter
         _sessionRegistry?.ForgetWorkspaceRoot(sessionId);
 }
 
-/// <summary>Adapts <see cref="SessionWorkspaceRouter" /> as <see cref="IPermissionVariableSource" />
-/// without registering one instance under multiple service contracts.</summary>
-internal sealed class WorkspacePermissionVariableSource(SessionWorkspaceRouter workspaces) : IPermissionVariableSource
+/// <summary>Adapts <see cref="SessionWorkspaceRouter" /> and global custom permission variables
+/// as <see cref="IPermissionVariableSource" /> without registering one instance under multiple
+/// service contracts.</summary>
+internal sealed class WorkspacePermissionVariableSource(
+    SessionWorkspaceRouter workspaces,
+    Func<IReadOnlyDictionary<string, string>>? customVariables = null) : IPermissionVariableSource
 {
-    public string? GetVariable(string name) =>
-        workspaces.TryResolve(null) is IPermissionVariableSource source ? source.GetVariable(name) : null;
+    public string? GetVariable(string name)
+    {
+        if (workspaces.TryResolve(null) is IPermissionVariableSource source &&
+            source.GetVariable(name) is { } workspaceValue)
+            return workspaceValue;
+        return TryGetCustomVariable(name);
+    }
 
     public string? GetVariable(string name, AgentSessionId? sessionId)
     {
         if (sessionId is { } addressed)
             _ = workspaces.TryResolveValidatedWorkspaceRoot(addressed);
-        return workspaces.TryResolve(sessionId) is IPermissionVariableSource source
-            ? source.GetVariable(name)
-            : null;
+        if (workspaces.TryResolve(sessionId) is IPermissionVariableSource source &&
+            source.GetVariable(name) is { } workspaceValue)
+            return workspaceValue;
+        return TryGetCustomVariable(name);
     }
+
+    private string? TryGetCustomVariable(string name) =>
+        customVariables?.Invoke().TryGetValue(name, out var value) == true ? value : null;
 }

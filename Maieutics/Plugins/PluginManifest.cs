@@ -1224,7 +1224,7 @@ internal static class PluginManifest
                 {
                     if (entries.Count(item => item.Kind == extensionContract.KindName) >= 16)
                         throw new JsonException("A plugin can declare up to 16 sandbox profiles.");
-                    _ = Contributions.SandboxProfileContributionKind.Parse(entry);
+                    _ = Contributions.SandboxProfileContributionKind.ParseDeclaration(entry);
                 }
 
                 if (extensionContract is Contributions.InstructionSurfaceContributionKind)

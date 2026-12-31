@@ -62,9 +62,12 @@ internal static class PluginDeclarationFingerprint
             "extension", entry.Kind, Digest(CanonicalJson(entry.Data)))));
         foreach (var entry in descriptor.Extensions.Where(item => item.Kind == Contributions.SandboxProfileContributionKind.Instance.KindName))
         {
-            var profile = Contributions.SandboxProfileContributionKind.Parse(entry.Data);
+            var profile = Contributions.SandboxProfileContributionKind.ParseDeclaration(entry.Data);
             items.AddRange(profile.ReadOnlyRoots.Select(path => new PluginDeclarationReviewItem("sandbox.read", profile.Name, path)));
             items.AddRange(profile.CacheRoots.Select(path => new PluginDeclarationReviewItem("sandbox.cache", profile.Name, path)));
+            items.AddRange(profile.Environment
+                .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => new PluginDeclarationReviewItem("sandbox.env", profile.Name, $"{pair.Key}={pair.Value}")));
         }
         items.AddRange(descriptor.DataEntries.Select(entry => new PluginDeclarationReviewItem(
             "data", entry.Name, entry.Error is null ? Digest(CanonicalJson(entry.Data)) : "unavailable")));

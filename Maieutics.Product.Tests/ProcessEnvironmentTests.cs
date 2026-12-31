@@ -164,6 +164,42 @@ public sealed class ProcessEnvironmentTests
         Assert.Equal(ProcessEnvironment.TermName, Assert.Contains("TERM", environment));
     }
 
+    [Fact]
+    public void CaptureSandboxDisablesGitFsmonitorAndAppliesProfileDefaults()
+    {
+        var temporary = Path.Combine(Path.GetTempPath(), "sandbox-env");
+        var environment = ProcessEnvironment.CaptureSandbox(
+            EffectivePolicy.Default,
+            temporary,
+            profileEnvironment: new Dictionary<string, string>
+            {
+                ["CLANG_MODULE_CACHE_PATH"] = Path.Combine(temporary, "clang-cache"),
+                ["DYLD_INSERT_LIBRARIES"] = "/evil.dylib",
+                ["PATH"] = "/hijack"
+            });
+
+        Assert.Equal("1", Assert.Contains("GIT_CONFIG_COUNT", environment));
+        Assert.Equal("core.fsmonitor", Assert.Contains("GIT_CONFIG_KEY_0", environment));
+        Assert.Equal("false", Assert.Contains("GIT_CONFIG_VALUE_0", environment));
+        Assert.Equal(Path.Combine(temporary, "clang-cache"), Assert.Contains("CLANG_MODULE_CACHE_PATH", environment));
+        Assert.DoesNotContain("DYLD_INSERT_LIBRARIES", environment.Keys);
+        Assert.NotEqual("/hijack", environment.GetValueOrDefault("PATH"));
+
+        var deniedPolicy = Build((PermissionKind.Env, new PermissionKindRules
+        {
+            Deny = ["GIT_CONFIG_COUNT", "CLANG_MODULE_CACHE_PATH"]
+        }));
+        var restricted = ProcessEnvironment.CaptureSandbox(
+            deniedPolicy,
+            temporary,
+            profileEnvironment: new Dictionary<string, string>
+            {
+                ["CLANG_MODULE_CACHE_PATH"] = Path.Combine(temporary, "clang-cache")
+            });
+        Assert.DoesNotContain("GIT_CONFIG_COUNT", restricted.Keys);
+        Assert.DoesNotContain("CLANG_MODULE_CACHE_PATH", restricted.Keys);
+    }
+
     private static EffectivePolicy Build(params (PermissionKind Kind, PermissionKindRules Rules)[] kinds)
     {
         return PermissionLayerStore.Build(

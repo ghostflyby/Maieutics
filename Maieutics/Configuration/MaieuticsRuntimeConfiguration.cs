@@ -75,6 +75,14 @@ internal sealed class MaieuticsRuntimeConfiguration(
     public PermissionPreset ConfiguredPermissionPreset
         => CurrentSnapshot.Key.Preset;
 
+    public IReadOnlyDictionary<string, string> PermissionVariables
+        => CurrentSnapshot.Options.Permissions.Variables is { Count: > 0 } configured
+            ? configured
+            : EmptyPermissionVariables;
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyPermissionVariables =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+
     public AgentToolApprovalPolicy GetToolApprovalPolicy()
         => CurrentSnapshot.ToolApprovalPolicy;
 
@@ -266,7 +274,10 @@ internal sealed class MaieuticsRuntimeConfiguration(
             options.Agent.MaxToolResultBytes,
             options.Agent.MaxToolProgressEventsPerCall,
             options.Agent.EventBufferCapacity,
-            ComputePermissionsFingerprint(appPermissionsDefaults, workspacePermissionsProfile),
+            ComputePermissionsFingerprint(
+                appPermissionsDefaults,
+                workspacePermissionsProfile,
+                options.Permissions.Variables),
             PermissionPresets.Parse(options.Permissions.Preset),
             ComputeToolApprovalFingerprint(toolApprovalPolicy, toolApprovalWaitTimeout),
             string.Join('\0', new[]
@@ -1260,11 +1271,20 @@ internal sealed class MaieuticsRuntimeConfiguration(
     /// <summary>A canonical fingerprint of the two configuration-owned permission layers. It
     /// rides the runtime key so a reload whose permissions changed rebuilds the snapshot, while
     /// an unchanged pair short-circuits.</summary>
-    private static string ComputePermissionsFingerprint(PermissionLayer? appDefaults, PermissionLayer? workspaceProfile)
+    private static string ComputePermissionsFingerprint(
+        PermissionLayer? appDefaults,
+        PermissionLayer? workspaceProfile,
+        Dictionary<string, string>? variables)
     {
         var builder = new StringBuilder();
         AppendLayerFingerprint(builder, "app", appDefaults);
         AppendLayerFingerprint(builder, "workspace", workspaceProfile);
+        builder.Append("vars:");
+        if (variables is { Count: > 0 })
+        {
+            foreach (var (name, value) in variables.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+                builder.Append(name).Append('=').Append(value).Append(';');
+        }
         return builder.ToString();
     }
 

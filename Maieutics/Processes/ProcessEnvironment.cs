@@ -1,4 +1,6 @@
+using System.Globalization;
 using Maieutics.Permissions;
+using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Processes;
 
@@ -71,10 +73,14 @@ internal static class ProcessEnvironment
     }
 
     /// <summary>Points policy-admitted temporary-directory variables at the launch-owned
-    /// directory for the Unix sandbox launchers. Values and names denied by the environment
-    /// policy are never introduced.</summary>
+    /// directory for the Unix sandbox launchers, disables Git's host fsmonitor IPC inside
+    /// sandboxed processes, and applies policy-admitted toolchain profile defaults. Values and
+    /// names denied by the environment policy are never introduced.</summary>
     internal static IReadOnlyDictionary<string, string?> CaptureSandbox(
-        EffectivePolicy policy, string temporaryDirectory, bool hasTerminal = false)
+        EffectivePolicy policy,
+        string temporaryDirectory,
+        bool hasTerminal = false,
+        IReadOnlyDictionary<string, string>? profileEnvironment = null)
     {
         var result = new Dictionary<string, string?>(
             Capture(policy), StringComparer.Ordinal);
@@ -85,7 +91,47 @@ internal static class ProcessEnvironment
             else if (hasTerminal && name == "XDG_STATE_HOME")
                 result[name] = Path.Combine(temporaryDirectory, "state");
         }
+
+        ApplyGitFsmonitorOverride(policy, result);
+
+        if (profileEnvironment is { Count: > 0 })
+        {
+            var permitted = new HashSet<string>(
+                AllowedNames(policy, profileEnvironment.Keys.ToArray()),
+                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            foreach (var (name, value) in profileEnvironment)
+            {
+                if (SandboxProfileContributionKind.IsBlockedEnvironmentName(name)) continue;
+                if (!permitted.Contains(name)) continue;
+                if (result.ContainsKey(name)) continue;
+                result[name] = value;
+            }
+        }
+
         return result;
+    }
+
+    private static void ApplyGitFsmonitorOverride(
+        EffectivePolicy policy,
+        Dictionary<string, string?> environment)
+    {
+        var existingCount = 0;
+        if (environment.TryGetValue("GIT_CONFIG_COUNT", out var rawCount) &&
+            int.TryParse(rawCount, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedCount) &&
+            parsedCount < 64)
+            existingCount = parsedCount;
+
+        var keyName = $"GIT_CONFIG_KEY_{existingCount.ToString(CultureInfo.InvariantCulture)}";
+        var valueName = $"GIT_CONFIG_VALUE_{existingCount.ToString(CultureInfo.InvariantCulture)}";
+        var allowed = new HashSet<string>(
+            AllowedNames(policy, ["GIT_CONFIG_COUNT", keyName, valueName]),
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        if (!allowed.Contains("GIT_CONFIG_COUNT") || !allowed.Contains(keyName) || !allowed.Contains(valueName))
+            return;
+
+        environment["GIT_CONFIG_COUNT"] = (existingCount + 1).ToString(CultureInfo.InvariantCulture);
+        environment[keyName] = "core.fsmonitor";
+        environment[valueName] = "false";
     }
 
     private static IReadOnlyList<string> AllowedNames(

@@ -95,10 +95,109 @@ public sealed class ProcessSandboxTests : IDisposable
     [InlineData("""{"name":"test","cacheRoots":["../escape"]}""")]
     [InlineData("""{"name":"test","readOnlyRoots":["/"]}""")]
     [InlineData("""{"name":"test","allowNetwork":true}""")]
+    [InlineData("""{"name":"test","env":{"DYLD_INSERT_LIBRARIES":"/evil.dylib"}}""")]
+    [InlineData("""{"name":"test","env":{"PATH":"/tmp"}}""")]
+    [InlineData("""{"name":"test","detectFiles":["../Package.swift"]}""")]
+    [InlineData("""{"name":"test","platforms":["freebsd"],"readOnlyRoots":["/tmp"]}""")]
     public void SandboxProfilesRejectUnboundedAndUnknownGrants(string declaration)
     {
         using var document = JsonDocument.Parse(declaration);
         Assert.Throws<JsonException>(() => SandboxProfileContributionKind.Parse(document.RootElement));
+    }
+
+    [Fact]
+    public void InterpolatedSandboxProfileResolvesFallbackRootsDetectFilesAndLaunchTempEnv()
+    {
+        var cacheDir = Directory.CreateDirectory(Path.Combine(_workspace.Path, "cache-root")).FullName;
+        var swiftCache = Directory.CreateDirectory(Path.Combine(cacheDir, "org.swift.swiftpm")).FullName;
+        var markerWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "swift-app")).FullName;
+        var otherWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "plain-app")).FullName;
+        File.WriteAllText(Path.Combine(markerWorkspace, "Package.swift"), "// swift-tools-version: 6.0\n");
+
+        using var document = JsonDocument.Parse("""
+            {
+              "name": "swift",
+              "platforms": ["macos", "linux", "windows"],
+              "detectFiles": ["Package.swift"],
+              "cacheRoots": ["${env.MAIEUTICS_TEST_SWIFTPM:-${var.cacheDir}/org.swift.swiftpm}", "${var.cacheDir}/missing-dir"],
+              "env": { "CLANG_MODULE_CACHE_PATH": "${var.tempDir}/clang-module-cache" }
+            }
+            """);
+        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
+        var variables = new VariableTable(
+            new NullVariableSource(),
+            new Dictionary<string, string> { ["cacheDir"] = cacheDir },
+            _ => null);
+
+        Assert.Null(SandboxProfileContributionKind.Resolve(declaration, variables, otherWorkspace));
+        var forced = SandboxProfileContributionKind.Resolve(declaration, variables, otherWorkspace, modeOverride: "on");
+        Assert.NotNull(forced);
+        Assert.Equal([swiftCache], forced.CacheRoots);
+
+        var detected = SandboxProfileContributionKind.Resolve(declaration, variables, markerWorkspace);
+        Assert.NotNull(detected);
+        Assert.Equal([swiftCache], detected.CacheRoots);
+        Assert.Null(SandboxProfileContributionKind.Resolve(declaration, variables, markerWorkspace, modeOverride: "off"));
+
+        var tempDir = Path.Combine(_workspace.Path, "launch-tmp");
+        var env = PolicyProcessSandboxPolicy.ResolveProfileEnvironment([detected], variables, tempDir);
+        Assert.NotNull(env);
+        Assert.Equal(Path.Combine(tempDir, "clang-module-cache"), Assert.Contains("CLANG_MODULE_CACHE_PATH", env));
+    }
+
+    [Fact]
+    public void SeatbeltScopesPrivateTempUnixSocketsWithoutExposingHostSockets()
+    {
+        var privateTemp = Path.Combine(_workspace.Path, "spawn-temp");
+        var profile = PolicyProcessSandboxPolicy.Classify(
+            Policy(null, writeAllow: _workspace.Path),
+            "git",
+            ["status"],
+            sandboxedTemporaryDirectory: privateTemp);
+        var sbpl = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile);
+        var escaped = privateTemp.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+        Assert.Contains("(deny network*)", sbpl, StringComparison.Ordinal);
+        Assert.Contains($"(allow network-bind (local unix-socket (subpath \"{escaped}\")))", sbpl, StringComparison.Ordinal);
+        Assert.Contains($"(allow network-outbound (remote unix-socket (subpath \"{escaped}\")))", sbpl, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task BuiltInSandboxProfilesPluginDetectsWorkspaceAndHonorsSettingsOverrides()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The simulated plugin host uses a Unix script.");
+        var token = TestContext.Current.CancellationToken;
+        await using var pluginsRoot = TempArea.Create("builtin-sandbox-plugins");
+        await using var approvals = TempArea.Create("builtin-sandbox-approvals");
+        var swiftWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "swift-ws")).FullName;
+        var emptyWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "empty-ws")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(swiftWorkspace, "Package.swift"), "// swift-tools-version: 6.0\n", token);
+
+        string? swiftMode = null;
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            pluginsRoot.Path,
+            token,
+            Path.Combine(approvals.Path, "approvals.json"),
+            includeBuiltInPlugins: true,
+            settingsResolver: id => id == "builtin:sandbox-profiles" && swiftMode is not null
+                ? JsonSerializer.SerializeToElement(new { swift = swiftMode })
+                : null);
+
+        Assert.Empty(harness.Manager.ForWorkspace(emptyWorkspace).SnapshotSandboxProfiles());
+        var detected = harness.Manager.ForWorkspace(swiftWorkspace).SnapshotSandboxProfiles();
+        var swift = Assert.Single(detected, static item => item.Name == "swift");
+        Assert.NotNull(swift.EnvironmentTemplates);
+        Assert.Equal("${var.tempDir}/clang-module-cache", swift.EnvironmentTemplates["CLANG_MODULE_CACHE_PATH"]);
+
+        swiftMode = "off";
+        Assert.DoesNotContain(
+            harness.Manager.ForWorkspace(swiftWorkspace).SnapshotSandboxProfiles(),
+            static item => item.Name == "swift");
+
+        swiftMode = "on";
+        Assert.Contains(
+            harness.Manager.ForWorkspace(emptyWorkspace).SnapshotSandboxProfiles(),
+            static item => item.Name == "swift");
     }
 
     // ---------- plan matrix ----------

@@ -29,6 +29,9 @@ internal interface IMaieuticsRuntimeConfiguration : IPromptConfigurationSource
     /// <summary>The preset bound from the active configuration generation.</summary>
     PermissionPreset ConfiguredPermissionPreset { get; }
 
+    /// <summary>Global custom permission variables from <c>Maieutics:Permissions:Variables</c>.</summary>
+    IReadOnlyDictionary<string, string> PermissionVariables { get; }
+
     AgentToolApprovalPolicy GetToolApprovalPolicy();
 
     TimeSpan ToolApprovalWaitTimeout { get; }

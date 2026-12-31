@@ -109,7 +109,7 @@ export async function runBrowserConformance(): Promise<string[]> {
     );
     await waitFor(
       () =>
-        !!find(root, ".math-inline svg") && !!find(root, ".mermaid-diagram") &&
+        !!find(root, ".math-inline math") && !!find(root, ".mermaid-diagram") &&
         !!find(root, ".language-ts .code-copy") && !!find(root, ".custom-block.tip"),
       "browser did not receive actual VitePress/math/Mermaid/fence SSR",
     ).catch(() => {
@@ -117,7 +117,7 @@ export async function runBrowserConformance(): Promise<string[]> {
         mechanism: "browser SSR",
         notices,
         engine: find(root, "[data-render-engine]")?.getAttribute("data-render-engine"),
-        math: !!find(root, ".math-inline svg"),
+        math: !!find(root, ".math-inline math"),
         mermaid: !!find(root, ".mermaid-diagram"),
         fence: !!find(root, ".code-copy"),
         container: !!find(root, ".custom-block.tip"),

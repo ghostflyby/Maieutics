@@ -119,14 +119,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             {
                 if (_views.TryGetValue(sessionId, out var existing)) return Reserve(existing);
                 if (!ReferenceEquals(before, CheckViewCanOpen(sessionId))) continue;
-                if (pending is not null && !pending.TryAttachView(candidate)) continue;
+                string? victimKey = null;
                 if (_views.Count >= 16)
                 {
                     var victim = _views.FirstOrDefault(pair => pair.Value.CanEvict);
                     if (victim.Value is null)
                         throw new FrontendFailureException("view_capacity", "All sixteen view projections are in use.");
-                    _views.Remove(victim.Key);
+                    victimKey = victim.Key;
                 }
+                if (pending is not null && !pending.TryAttachView(candidate)) continue;
+                if (victimKey is not null) _views.Remove(victimKey);
                 _views.Add(sessionId, candidate);
                 return Reserve(candidate);
             }
@@ -139,6 +141,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var latest = _runStreams.LatestFor(sessionId);
         if (_viewlessAdmissions.ContainsKey(sessionId))
             throw new FrontendFailureException("view_unavailable", "Turn admission is in progress. Retry opening the conversation.");
+        if (latest is not null && !latest.Settled.IsCompleted && !latest.HasPendingView)
+            throw new FrontendFailureException("view_unavailable", "The active run cannot attach a late view. Reopen after settlement.");
         if (_views.Count >= 16 && !_views.Values.Any(static view => view.CanEvict))
             throw new FrontendFailureException("view_capacity", "All sixteen view projections are in use.");
         return latest;

@@ -62,8 +62,10 @@ explicit capacity marker. The cache admits sixteen projections, evicting only id
 unreserved projections. Each session admits eight sockets with 256 queued transactions per socket;
 overflow closes that connection with code 1011 (`view_backpressure`) and requires a fresh snapshot.
 Saturated admission is `429 view_capacity`. Presentation cache admission never prevents an ordinary
-turn. If a turn started without a projection, opening its view mid-run returns
-`503 view_unavailable`. Reopen the conversation after the run finishes.
+turn. Turns defer projection creation until a view client opens the conversation; opening a view
+mid-run attaches atomically from the active run's replay buffer. If turn admission is still in
+progress, the replay buffer was truncated, or the active run has already detached/begun settling,
+opening its view returns `503 view_unavailable`. Reopen the conversation after the run finishes.
 
 Current bodies and display-only history are ephemeral. Eviction/process restart creates a new epoch
 seeded from committed transcript messages; cancelled partial output, permitted display-only

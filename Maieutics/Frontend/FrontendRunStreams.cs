@@ -21,6 +21,7 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
         lock (_gate)
         {
             var hub = HubFor(sessionId);
+            hub.Forgotten = false;
             hub.Latest = stream;
             signal = hub.Next;
             hub.Next = null;
@@ -42,9 +43,12 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
     {
         lock (_gate)
         {
-            if (_hubs.TryGetValue(sessionKey, out var hub) && hub.Waiters == 0 &&
-                hub.Latest is null or { Settled.IsCompleted: true })
-                _hubs.TryRemove(sessionKey, out _);
+            if (!_hubs.TryGetValue(sessionKey, out var hub)) return;
+            if (hub.Latest is null or { Settled.IsCompleted: true })
+            {
+                hub.Forgotten = true;
+                if (hub.Waiters == 0) _hubs.TryRemove(sessionKey, out _);
+            }
         }
     }
 
@@ -78,7 +82,8 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
         {
             lock (_gate)
             {
-                if (--hub.Waiters == 0 && hub.Latest is null)
+                if (--hub.Waiters == 0 &&
+                    (hub.Latest is null || (hub.Forgotten && hub.Latest.Settled.IsCompleted)))
                     _hubs.TryRemove(sessionId.Value.ToString("N"), out _);
             }
         }
@@ -94,5 +99,6 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
         public volatile FrontendRunStream? Latest;
         public TaskCompletionSource<FrontendRunStream>? Next;
         public int Waiters;
+        public bool Forgotten;
     }
 }

@@ -18,32 +18,37 @@ internal sealed class DenoModuleCache(
 
     private static string Extract(string directory, IBundledAssets assets)
     {
-        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var files = new Dictionary<string, Func<Stream>>(StringComparer.Ordinal);
         foreach (var name in assets.List("Deno/"))
         {
             var path = name["Deno/".Length..];
             if (path.Split('/')[0] is not ("maieutics-deno-repl" or "maieutics-plugin-host" or
                 "maieutics-plugin-sdk" or "maieutics-runtime" or "shared" or "maieutics-repl-client" or
                 "maieutics-builtin-plugins")) continue;
-            using var source = assets.OpenRead(name)
-                ?? throw new InvalidOperationException($"Missing resource '{name}'.");
-            using var buffer = new MemoryStream();
-            source.CopyTo(buffer);
-            files.Add(path, buffer.ToArray());
+            files.Add(path, () => assets.OpenRead(name)
+                ?? throw new InvalidOperationException($"Missing resource '{name}'."));
         }
         return Materialize(directory, files);
     }
 
-    internal static string Materialize(string directory, IReadOnlyDictionary<string, byte[]> files)
+    internal static string Materialize(string directory, IReadOnlyDictionary<string, byte[]> files) =>
+        Materialize(directory, files.ToDictionary(static pair => pair.Key,
+            static pair => (Func<Stream>)(() => new MemoryStream(pair.Value, writable: false)), StringComparer.Ordinal));
+
+    private static string Materialize(string directory, IReadOnlyDictionary<string, Func<Stream>> files)
     {
+        var digests = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var (path, bytes) in files.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        foreach (var (path, open) in files.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             if (Path.IsPathRooted(path) || path.Contains('\\') || path.Split('/').Any(p => p is "" or "." or ".."))
                 throw new InvalidDataException("Invalid module path.");
             hash.AppendData(Encoding.UTF8.GetBytes(path));
             hash.AppendData([0]);
-            hash.AppendData(SHA256.HashData(bytes));
+            using var source = open();
+            var digest = SHA256.HashData(source);
+            digests.Add(path, digest);
+            hash.AppendData(digest);
         }
         var key = Convert.ToHexString(hash.GetHashAndReset());
         var target = Path.Combine(directory, key);
@@ -68,17 +73,21 @@ internal sealed class DenoModuleCache(
             }
             if (Directory.Exists(target))
             {
-                if (IsComplete(target, files)) return target;
+                if (IsComplete(target, digests)) return target;
                 Directory.Move(target, $"{target}.tmp-{Guid.NewGuid():N}");
             }
             var staging = $"{target}.tmp-{Guid.NewGuid():N}";
             Directory.CreateDirectory(staging);
-            foreach (var (path, bytes) in files)
+            foreach (var (path, open) in files)
             {
                 var file = Path.Combine(staging, path);
                 Directory.CreateDirectory(Path.GetDirectoryName(file) ?? staging);
-                File.WriteAllBytes(file, bytes);
+                using var source = open();
+                using var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write);
+                source.CopyTo(output);
             }
+            if (!IsComplete(staging, digests))
+                throw new IOException("Deno module sources changed during extraction.");
             Directory.Move(staging, target);
             return target;
         }
@@ -88,7 +97,7 @@ internal sealed class DenoModuleCache(
         }
     }
 
-    private static bool IsComplete(string target, IReadOnlyDictionary<string, byte[]> files)
+    private static bool IsComplete(string target, IReadOnlyDictionary<string, byte[]> digests)
     {
         if (File.GetAttributes(target).HasFlag(FileAttributes.ReparsePoint)) return false;
         var pending = new Stack<string>();
@@ -106,11 +115,12 @@ internal sealed class DenoModuleCache(
                     continue;
                 }
                 var path = Path.GetRelativePath(target, entry).Replace('\\', '/');
-                if (!files.TryGetValue(path, out var expected) || new FileInfo(entry).Length != expected.Length ||
-                    !File.ReadAllBytes(entry).AsSpan().SequenceEqual(expected)) return false;
+                if (!digests.TryGetValue(path, out var expected)) return false;
+                using var source = File.OpenRead(entry);
+                if (!SHA256.HashData(source).AsSpan().SequenceEqual(expected)) return false;
                 count++;
             }
         }
-        return count == files.Count;
+        return count == digests.Count;
     }
 }

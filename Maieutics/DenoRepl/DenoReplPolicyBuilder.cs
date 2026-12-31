@@ -55,7 +55,7 @@ internal static class DenoReplPolicyBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(ipcAddress);
         ArgumentNullException.ThrowIfNull(logger);
         cancellationToken.ThrowIfCancellationRequested();
-        var key = new EsbuildResolution.Key(executable, workingDirectory, configFile, lockFile,
+        var key = new EsbuildResolution.Key(executable, configFile, lockFile,
             Environment.GetEnvironmentVariable("DENO_DIR"), Environment.GetEnvironmentVariable("PATH"),
             File.GetLastWriteTimeUtc(configFile), File.GetLastWriteTimeUtc(lockFile));
         var esbuildWasm = resolution?.Find(key);
@@ -385,7 +385,7 @@ internal static class DenoReplPolicyBuilder
 
 internal sealed class EsbuildResolution
 {
-    internal sealed record Key(string Executable, string WorkingDirectory, string ConfigFile, string LockFile,
+    internal sealed record Key(string Executable, string ConfigFile, string LockFile,
         string? DenoDirectory, string? SearchPath, DateTime ConfigTime, DateTime LockTime);
 
     private sealed record Entry(Key Key, string Path);

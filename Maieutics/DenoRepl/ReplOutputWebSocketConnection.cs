@@ -140,6 +140,7 @@ internal sealed class ReplOutputWebSocketConnection : IAsyncDisposable
             frame.ExecutionId,
             static _ => 1L,
             static (_, current) => current + 1);
+        if (frame is ReplOutputEndFrame) _lastSequences.TryRemove(frame.ExecutionId, out _);
         if (previous != frame.Seq)
             throw new ReplOutputProtocolException(
                 "sequence_mismatch",

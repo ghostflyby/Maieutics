@@ -185,6 +185,7 @@ export class ReplActor {
     }
     this.#disposed = true;
     this.#mailboxPort.onmessage = null;
+    this.#mailboxPort.close();
     await this.#actor.dispose();
   }
 }

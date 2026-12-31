@@ -27,6 +27,7 @@
  *   replaced by the placeholder `{"$buffer": <index>}` where index is the
  *   buffer's position in the trailing buffers section.
  * type 3 (clearOutput):  payload = [wait:1]
+ * type 4 (executionEnd): empty payload
  *
  * The 64 MiB frame ceiling is a safety guard for the binary buffers, not a
  * functional limit; the eval control endpoint keeps its own 1 MiB ceiling.
@@ -88,7 +89,8 @@ export type OutputFrame =
   | StdoutFrame
   | StderrFrame
   | DisplayFrame
-  | ClearOutputFrame;
+  | ClearOutputFrame
+  | { type: 4; seq: number; executionId: string };
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -173,6 +175,11 @@ export function encodeOutputFrame(frame: OutputFrame): Uint8Array {
       }
       return result;
     }
+    case 4: {
+      const result = new Uint8Array(HEADER_BYTES + executionId.length);
+      writeHeader(result, 4, frame.seq, executionId);
+      return result;
+    }
     case 3: {
       const total = HEADER_BYTES + executionId.length + 1;
       requireWithinLimit(total);
@@ -201,7 +208,7 @@ export function decodeOutputFrame(data: Uint8Array): OutputFrame {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let offset = 0;
   const type = data[offset++];
-  if (type > 3) {
+  if (type > 4) {
     throw new OutputProtocolError(
       "unknown_frame_type",
       `Unknown REPL output frame type '${type}'.`,
@@ -287,6 +294,12 @@ export function decodeOutputFrame(data: Uint8Array): OutputFrame {
         ...(displayId.length === 0 ? {} : { displayId }),
         isUpdate,
       };
+    }
+    case 4: {
+      if (offset !== data.length) {
+        throw new OutputProtocolError("invalid_frame", "Unexpected end frame payload.");
+      }
+      return { type: 4, seq, executionId };
     }
     case 3: {
       if (offset + 1 !== data.length) {

@@ -56,13 +56,17 @@ internal enum ReplOutputFrameType : byte
     Stdout = 0,
     Stderr = 1,
     Display = 2,
-    ClearOutput = 3
+    ClearOutput = 3,
+    ExecutionEnd = 4
 }
 
 /// <summary>Base type of every decoded REPL output frame. The frame type rides the
 /// output IPC wire; in-process dispatch happens on the decoded CLR type.</summary>
 // ReSharper disable once NotAccessedPositionalProperty.Global
 internal abstract record ReplOutputFrame(ReplOutputFrameType Type, long Seq, string ExecutionId);
+
+internal sealed record ReplOutputEndFrame(long Seq, string ExecutionId)
+    : ReplOutputFrame(ReplOutputFrameType.ExecutionEnd, Seq, ExecutionId);
 
 internal sealed record ReplOutputConsoleFrame(
     long Seq,
@@ -196,7 +200,7 @@ internal static class ReplOutputFrameReader
     {
         var source = data;
         var typeByte = ReadByte(ref source);
-        if (typeByte > (byte)ReplOutputFrameType.ClearOutput)
+        if (typeByte > (byte)ReplOutputFrameType.ExecutionEnd)
             throw new ReplOutputProtocolException(
                 "unknown_frame_type",
                 $"Unknown REPL output frame type '{typeByte}'.");
@@ -228,6 +232,9 @@ internal static class ReplOutputFrameReader
             case ReplOutputFrameType.Display:
                 return DecodeDisplay(seq, executionId, source);
 
+            case ReplOutputFrameType.ExecutionEnd:
+                if (!source.IsEmpty) throw new ReplOutputProtocolException("invalid_frame", "Unexpected end frame payload.");
+                return new ReplOutputEndFrame(seq, executionId);
             case ReplOutputFrameType.ClearOutput:
                 if (source.Length != 1)
                     throw new ReplOutputProtocolException(
@@ -282,8 +289,7 @@ internal static class ReplOutputFrameReader
     {
         try
         {
-            using var document = JsonDocument.Parse(bytes.ToArray());
-            return document.RootElement.Clone();
+            return JsonElement.Parse(bytes);
         }
         catch (JsonException exception)
         {
@@ -297,7 +303,7 @@ internal static class ReplOutputFrameReader
     private static IReadOnlyDictionary<string, JsonElement> ToDictionary(JsonElement element)
     {
         var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var property in element.EnumerateObject()) result[property.Name] = property.Value.Clone();
+        foreach (var property in element.EnumerateObject()) result[property.Name] = property.Value;
         return result;
     }
 

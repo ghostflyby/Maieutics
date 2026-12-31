@@ -105,6 +105,7 @@ The configuration is captured once when the Maieutics host builder is created:
 | Setting                                                |    Default |
 |--------------------------------------------------------|-----------:|
 | `Maieutics:DenoRepl:Executable`                        |     `deno` |
+| `Maieutics:DenoRepl:MaxSessions`                       |       `64` |
 | `Maieutics:DenoRepl:MaxSessionsPerAgent`               |        `4` |
 | `Maieutics:DenoRepl:StartupTimeout`                    | `00:00:30` |
 | `Maieutics:DenoRepl:ExecutionTimeout`                  | `00:02:00` |

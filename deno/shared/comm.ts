@@ -3,20 +3,20 @@
  *
  * Comm traffic between the kernel and this REPL child travels on its own WebSocket
  * (`/comm`), separate from the control bus, using the shared binary codec in
- * `../shared/comm_codec.ts`. Buffers are native bytes (no base64). The first frame
+ * `./comm_codec.ts`. Buffers are native bytes (no base64). The first frame
  * after connect is a JSON hello declaring the session id, verified by the host
  * against the peer process.
  */
 
-import { connectIpcWebSocket } from "../shared/ipc_websocket.ts";
+import { connectIpcWebSocket } from "./ipc_websocket.ts";
 import {
   type CommMessage,
   decodeCommMessage,
   encodeCommMessage,
   MAX_COMM_MESSAGE_BYTES,
-} from "../shared/comm_codec.ts";
+} from "./comm_codec.ts";
 
-export { CommKind, type CommMessage } from "../shared/comm_codec.ts";
+export { CommKind, type CommMessage } from "./comm_codec.ts";
 
 export interface CommClient {
   /** Sends a comm message to the kernel (relayed to the frontend). */

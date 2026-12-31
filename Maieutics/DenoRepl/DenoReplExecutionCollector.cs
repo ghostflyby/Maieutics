@@ -31,12 +31,6 @@ internal sealed class DenoReplExecutionCollector(
     private const int ModelItemOverheadBytes = 64;
     private const int DigestOverheadBytes = 64;
 
-    /// <summary>How long the collector keeps draining the output stream after the eval terminal
-    /// arrives. The TS client sends all output frames before the terminal, but the frames travel a
-    /// separate WebSocket, so this window absorbs the cross-socket race between the last frame and
-    /// the terminal at the host.</summary>
-    internal static readonly TimeSpan OutputTailDrainWindow = TimeSpan.FromMilliseconds(100);
-
     private readonly Dictionary<string, int> _digestIndexByDisplayId = new(StringComparer.Ordinal);
     private readonly List<DenoReplDisplayDigest> _digests = [];
     private readonly List<DenoReplOutputItem> _outputs = [];
@@ -89,58 +83,53 @@ internal sealed class DenoReplExecutionCollector(
             }
     }
 
-    /// <summary>
-    ///     Consumes binary output frames until the eval terminal arrives. The TS client sends every
-    ///     output frame over the output WebSocket before the terminal envelope over the eval channel
-    ///     (it awaits each frame send before sending the terminal), so the frames for this execution
-    ///     are in flight by the time the terminal is observable. The two WebSocket connections are
-    ///     independent, so the terminal can still beat the last frames into the host: after the
-    ///     terminal completes, a short drain window keeps reading so the buffered tail is consumed
-    ///     before the collector stops. The output connection is a session-lifetime stream, so the
-    ///     window expiry also ends the read instead of waiting for the next execution's frames.
-    /// </summary>
     private async Task ConsumeOutputAsync(
         ReplEvalExecution execution,
         IAsyncEnumerable<ReplOutputFrame> outputEvents,
         CancellationToken cancellationToken)
     {
-        using var drain = new CancellationTokenSource();
+        using var terminalGuard = new CancellationTokenSource();
         _ = execution.Completion.ContinueWith(
-            static (_, state) =>
+            static (completed, state) =>
             {
+                if (state is not CancellationTokenSource cts) return;
                 try
                 {
-                    ((CancellationTokenSource)state!).CancelAfter(OutputTailDrainWindow);
+                    if (completed.IsCompletedSuccessfully)
+                        cts.CancelAfter(TimeSpan.FromMilliseconds(250));
+                    else
+                        cts.Cancel();
                 }
                 catch (ObjectDisposedException)
                 {
-                    // The drain ended before the terminal; there is nothing to cancel.
+                    // Output already finished via ExecutionEnd before the eval terminal settled.
                 }
             },
-            drain,
+            terminalGuard,
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
 
         try
         {
-            await foreach (var frame in outputEvents.WithCancellation(drain.Token).ConfigureAwait(false))
+            await foreach (var frame in outputEvents.WithCancellation(terminalGuard.Token).ConfigureAwait(false))
             {
+                if (frame is ReplOutputEndFrame &&
+                    string.Equals(frame.ExecutionId, executionId, StringComparison.Ordinal))
+                    return;
                 try
                 {
                     await ObserveAsync(frame, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    // Cancellation targets the execution; keep presenting ordered output until the
-                    // eval terminal orders the tail.
+                    // Cancellation targets the execution; keep draining ordered output until ExecutionEnd.
                 }
             }
         }
-        catch (OperationCanceledException) when (drain.IsCancellationRequested)
+        catch (OperationCanceledException) when (terminalGuard.IsCancellationRequested)
         {
-            // The eval terminal arrived and the drain window elapsed: the frames that preceded
-            // it have been consumed and there is nothing left to drain.
+            // Eval terminal ended without a matching ExecutionEnd frame.
         }
     }
 

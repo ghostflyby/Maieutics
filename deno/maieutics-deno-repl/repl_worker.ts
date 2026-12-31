@@ -194,6 +194,12 @@ interface CommProxy {
     handler: (
       message: { commId: string; targetName?: string; data?: unknown; buffers: Uint8Array[] },
     ) => void,
+  ): () => void;
+  off(
+    event: "open" | "msg" | "close",
+    handler: (
+      message: { commId: string; targetName?: string; data?: unknown; buffers: Uint8Array[] },
+    ) => void,
   ): void;
 }
 
@@ -244,7 +250,21 @@ function createCommProxy(): CommProxy {
     msg: (commId, data, buffers) => sendEvent("commMsg", commId, undefined, data, buffers ?? []),
     close: (commId, data) => sendEvent("commClose", commId, undefined, data, []),
     on(event, handler) {
-      commHandlers[event].push(handler);
+      const listeners = commHandlers[event];
+      if (listeners.length >= 64) throw new RangeError("Too many comm listeners.");
+      listeners.push(handler);
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        const index = listeners.indexOf(handler);
+        if (index >= 0) listeners.splice(index, 1);
+      };
+    },
+    off(event, handler) {
+      const listeners = commHandlers[event];
+      const index = listeners.indexOf(handler);
+      if (index >= 0) listeners.splice(index, 1);
     },
   };
 }
@@ -253,7 +273,7 @@ function deliverCommToHandlers(
   kind: "open" | "msg" | "close",
   message: { commId: string; targetName?: string; data?: unknown; buffers: Uint8Array[] },
 ): void {
-  for (const handler of commHandlers[kind]) {
+  for (const handler of [...commHandlers[kind]]) {
     handler(message);
   }
 }

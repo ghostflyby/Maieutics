@@ -123,9 +123,14 @@ Deno.test("truncated frames fail with a typed length error", () => {
   }
 });
 
+Deno.test("execution end has no payload", () => {
+  const end = { type: 4, seq: 2, executionId: "run" } as const;
+  assertEquals(decodeOutputFrame(encodeOutputFrame(end)), end);
+});
+
 Deno.test("unknown frame types fail with a typed protocol error", () => {
   const frame = encodeOutputFrame({ type: 0, seq: 1, executionId: "e", text: "x" });
-  frame[0] = 4;
+  frame[0] = 5;
   const error = assertThrows(() => decodeOutputFrame(frame), OutputProtocolError);
   assertEquals(error.code, "unknown_frame_type");
 });

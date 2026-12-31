@@ -99,10 +99,7 @@ async function invokeReadTool<T>(
  * (the kernel normalizes); positions are LSP 0-based. A document nothing
  * hovered on still answers — as a typed failure, never a null. */
 export function hover(uri: string, position: LspPosition): Promise<unknown> {
-  return invokeReadTool(tools.invoke.bind(tools), "ide_hover", {
-    uri,
-    select: toSelector(position),
-  });
+  return ide.hover(uri, position);
 }
 
 /** Navigation: kind is one of definition, type_definition, declaration,
@@ -112,37 +109,27 @@ export function navigate(
   uri: string,
   position: LspPosition,
 ): Promise<unknown> {
-  return invokeReadTool(tools.invoke.bind(tools), "ide_navigate", {
-    kind,
-    uri,
-    select: toSelector(position),
-  }).then((result) => shiftPositions(result, -1) as unknown);
+  return ide.navigate(kind, uri, position);
 }
 
 export function documentSymbols(uri: string): Promise<unknown> {
-  return invokeReadTool(tools.invoke.bind(tools), "ide_document_symbols", { uri })
-    .then((result) => shiftPositions(result, -1) as unknown);
+  return ide.documentSymbols(uri);
 }
 
 export function workspaceSymbols(query: string): Promise<unknown> {
-  return invokeReadTool(tools.invoke.bind(tools), "ide_workspace_symbols", { query })
-    .then((result) => shiftPositions(result, -1) as unknown);
+  return ide.workspaceSymbols(query);
 }
 
 /** The workspace's Problems, aggregate view; drill into one file with
  * `documentDiagnostics`. An empty result means "nothing reported", not
  * "no problems". */
 export function diagnostics(): Promise<unknown> {
-  return invokeReadTool(tools.invoke.bind(tools), "ide_diagnostics", {});
+  return ide.diagnostics();
 }
 
 /** One file's diagnostics; positions are LSP 0-based. */
 export function documentDiagnostics(uri: string, minSeverity?: string): Promise<unknown> {
-  return invokeReadTool(
-    tools.invoke.bind(tools),
-    "ide_diagnostics",
-    minSeverity === undefined ? { uri } : { uri, minSeverity },
-  );
+  return ide.documentDiagnostics(uri, minSeverity);
 }
 
 /** Low-level escape hatch: one read-catalog method with LSP-shaped params.
@@ -150,14 +137,7 @@ export function documentDiagnostics(uri: string, minSeverity?: string): Promise<
  * `{line, character}` objects; bare-number fields (folding ranges) pass
  * through as provider values. */
 export function request(method: string, params: Record<string, unknown>): Promise<unknown> {
-  return invokeReadTool(
-    tools.invoke.bind(tools),
-    "ide_request",
-    shiftPositions({ method, parameters: params }, 0) as Record<
-      string,
-      unknown
-    >,
-  ).then((result) => shiftPositions(result, 0) as unknown);
+  return ide.request(method, params);
 }
 
 /** Creates the facade over an injected invoke — for tests and hosts that

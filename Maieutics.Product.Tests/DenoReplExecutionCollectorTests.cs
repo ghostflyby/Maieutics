@@ -539,6 +539,7 @@ public sealed class DenoReplExecutionCollectorTests
             [],
             "execution-1");
 
+        output.Publish(new ReplOutputEndFrame(1, "execution-1"));
         if (cancelled)
             execution.CompleteCancelled();
         else
@@ -622,6 +623,7 @@ public sealed class DenoReplExecutionCollectorTests
             [],
             "execution-1");
         execution.CompleteResult(JsonSerializer.SerializeToElement(new string('x', 1024)));
+        output.Publish(new ReplOutputEndFrame(1, "execution-1"));
 
         var result = await collector.ConsumeAsync(
             connection,

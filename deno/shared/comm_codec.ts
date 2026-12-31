@@ -13,6 +13,9 @@
  * resume with `sinceSeq` — see `encodeCommEnvelope` / `decodeCommEnvelope`.
  */
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
 export const MAX_COMM_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 export enum CommKind {
@@ -32,8 +35,8 @@ export interface CommMessage {
 }
 
 export function encodeCommMessage(message: CommMessage): Uint8Array {
-  const commId = new TextEncoder().encode(message.commId);
-  const targetName = new TextEncoder().encode(message.targetName ?? "");
+  const commId = encoder.encode(message.commId);
+  const targetName = encoder.encode(message.targetName ?? "");
   const data = message.data === undefined ? new Uint8Array() : encodeData(message.data);
   const metadata = message.metadata === undefined ? new Uint8Array() : encodeData(message.metadata);
   const buffers = message.buffers;
@@ -79,22 +82,25 @@ export function encodeCommMessage(message: CommMessage): Uint8Array {
 export function decodeCommMessage(frames: Uint8Array): CommMessage {
   const view = new DataView(frames.buffer, frames.byteOffset, frames.byteLength);
   let offset = 0;
+  if (frames.length > MAX_COMM_MESSAGE_BYTES || frames.length < 15 || frames[0] > CommKind.Close) {
+    throw new RangeError("Invalid comm frame.");
+  }
   const kind = frames[offset++] as CommKind;
   const commIdLength = view.getUint16(offset, false);
   offset += 2;
-  const commId = new TextDecoder().decode(frames.subarray(offset, offset + commIdLength));
+  const commId = decoder.decode(frames.subarray(offset, offset + commIdLength));
   offset += commIdLength;
   const targetNameLength = view.getUint16(offset, false);
   offset += 2;
   const targetName = targetNameLength === 0
     ? undefined
-    : new TextDecoder().decode(frames.subarray(offset, offset + targetNameLength));
+    : decoder.decode(frames.subarray(offset, offset + targetNameLength));
   offset += targetNameLength;
   const dataLength = view.getUint32(offset, false);
   offset += 4;
   let data: unknown;
   if (dataLength > 0) {
-    data = JSON.parse(new TextDecoder().decode(frames.subarray(offset, offset + dataLength)));
+    data = JSON.parse(decoder.decode(frames.subarray(offset, offset + dataLength)));
     offset += dataLength;
   }
   const metadataLength = view.getUint32(offset, false);
@@ -102,7 +108,7 @@ export function decodeCommMessage(frames: Uint8Array): CommMessage {
   let metadata: Record<string, unknown> | undefined;
   if (metadataLength > 0) {
     metadata = JSON.parse(
-      new TextDecoder().decode(frames.subarray(offset, offset + metadataLength)),
+      decoder.decode(frames.subarray(offset, offset + metadataLength)),
     );
     offset += metadataLength;
   }
@@ -112,9 +118,11 @@ export function decodeCommMessage(frames: Uint8Array): CommMessage {
   for (let index = 0; index < bufferCount; index++) {
     const bufferLength = view.getUint32(offset, false);
     offset += 4;
+    if (bufferLength > frames.length - offset) throw new RangeError("Truncated comm buffer.");
     buffers.push(frames.slice(offset, offset + bufferLength));
     offset += bufferLength;
   }
+  if (offset !== frames.length) throw new RangeError("Invalid comm frame length.");
   return { kind, commId, targetName, data, buffers, metadata };
 }
 
@@ -143,6 +151,7 @@ export function decodeCommEnvelope(payload: Uint8Array): {
   const sequence = Number(
     new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getBigUint64(0, false),
   );
+  if (!Number.isSafeInteger(sequence)) throw new RangeError("Invalid comm sequence.");
   return {
     sequence,
     message: decodeCommMessage(payload.subarray(COMM_ENVELOPE_SEQUENCE_BYTES)),
@@ -152,5 +161,5 @@ export function decodeCommEnvelope(payload: Uint8Array): {
 function encodeData(data: unknown): Uint8Array {
   const text = JSON.stringify(data);
   if (text === undefined) throw new TypeError("The comm data is not JSON serializable.");
-  return new TextEncoder().encode(text);
+  return encoder.encode(text);
 }

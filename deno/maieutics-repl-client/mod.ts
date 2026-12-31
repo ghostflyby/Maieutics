@@ -35,7 +35,7 @@ function deferred<T>(): Deferred<T> {
 
 import { type BusConnection, connectBus } from "../shared/bus.ts";
 import type { ReplEnvelope } from "../shared/protocol.ts";
-import { type CommClient, CommKind, connectComm } from "../maieutics-deno-repl/comm.ts";
+import { type CommClient, CommKind, connectComm } from "../shared/comm.ts";
 import { createResourceReader } from "../shared/resource_bridge.ts";
 
 export interface ReplClientOptions {
@@ -80,7 +80,8 @@ export interface ReplComm {
     handler: (
       message: { commId: string; targetName?: string; data?: unknown; buffers: Uint8Array[] },
     ) => void,
-  ): void;
+  ): () => void;
+  off(event: "open" | "msg" | "close", handler: Parameters<ReplComm["on"]>[1]): void;
 }
 
 /** One entry of the virtual resource catalog returned by `resources.list()`. */
@@ -114,7 +115,8 @@ export interface ReplResources {
   read(uri: string, options?: { signal?: AbortSignal }): Promise<Response>;
 }
 
-export interface ReplClient {
+export interface ReplClient extends Disposable {
+  dispose(): void;
   /** Unix-domain socket path or Windows loopback host:port of the control channel. */
   readonly address: string;
   /** Script tool invocation. */
@@ -762,12 +764,19 @@ function createTools(
   };
 }
 
-function createComm(bus: ReplBus): ReplComm {
+function createComm(bus: ReplBus): ReplComm & Disposable {
+  let disposed = false;
   const address = bus.address;
   let client: CommClient | undefined;
   let connecting: Promise<CommClient> | undefined;
 
+  type Handler = Parameters<ReplComm["on"]>[1];
+  const handlers = new Map<string, Set<Handler>>();
+  const off: ReplComm["off"] = (event, handler) => {
+    handlers.get(event)?.delete(handler);
+  };
   const connect = (): Promise<CommClient> => {
+    if (disposed) return Promise.reject(new Error("The REPL client is closed."));
     if (client !== undefined) return Promise.resolve(client);
     connecting ??= connectComm(
       address,
@@ -775,6 +784,21 @@ function createComm(bus: ReplBus): ReplComm {
       Deno.build.os === "windows" ? Deno.env.get(CREDENTIAL_ENV) : undefined,
     )
       .then((value) => {
+        if (disposed) {
+          value.close();
+          throw new Error("The REPL client is closed.");
+        }
+        value.onMessage = (message) => {
+          const kind = message.kind === CommKind.Open
+            ? "open"
+            : message.kind === CommKind.Close
+            ? "close"
+            : "msg";
+          for (const handler of handlers.get(kind) ?? []) handler(message);
+        };
+        value.onClose = () => {
+          if (client === value) client = undefined;
+        };
         client = value;
         connecting = undefined;
         return value;
@@ -800,30 +824,32 @@ function createComm(bus: ReplBus): ReplComm {
       await value.send({ kind: CommKind.Close, commId, data, buffers: [] });
     },
     on(event, handler) {
-      void connect().then((value) => {
-        value.onMessage = (message) => {
-          const kind = message.kind === CommKind.Open
-            ? "open"
-            : message.kind === CommKind.Close
-            ? "close"
-            : "msg";
-          if (kind === event) {
-            handler({
-              commId: message.commId,
-              targetName: message.targetName,
-              data: message.data,
-              buffers: message.buffers,
-            });
-          }
-        };
-      });
+      const listeners = handlers.get(event) ?? new Set<Handler>();
+      if (!listeners.has(handler) && listeners.size >= 64) {
+        throw new RangeError("Too many comm listeners.");
+      }
+      listeners.add(handler);
+      handlers.set(event, listeners);
+      void connect().catch(() => console.error("Could not open the comm channel."));
+      return () => off(event, handler);
+    },
+    off,
+    [Symbol.dispose]() {
+      disposed = true;
+      handlers.clear();
+      client?.close();
     },
   };
 }
 
-function createResources(address: string, tools: ReplTools): ReplResources {
+function createResources(
+  address: string,
+  tools: ReplTools,
+  client?: Deno.HttpClient,
+): ReplResources {
   const read = createResourceReader({
     address,
+    ...(client ? { client } : {}),
     ...(Deno.build.os === "windows"
       ? ((
         credential,
@@ -844,16 +870,11 @@ const MODEL_BASE_PATH = "/v1/model/subagents";
 
 /** A fetch transport over the control channel: unix-socket proxy on Unix, loopback plus
  * credential header on Windows — the same shape as the resource bridge. */
-function createControlTransport(address: string) {
+function createControlTransport(address: string, client?: Deno.HttpClient) {
   if (address.length === 0) {
     throw new TypeError("The control-channel address is required.");
   }
   const useUnixProxy = Deno.build.os !== "windows";
-  const client = useUnixProxy
-    ? Deno.createHttpClient({
-      proxy: { transport: "unix", path: address },
-    })
-    : undefined;
   const credential = Deno.build.os === "windows" ? Deno.env.get(CREDENTIAL_ENV) : undefined;
   const headers = credential === undefined || credential.length === 0
     ? undefined
@@ -1148,7 +1169,19 @@ function createTerminal(tools: ReplTools): ReplTerminal {
 function createClient(address: string, events: EventTarget): ReplClient {
   const bus = new ReplBus(address, events);
   const resolveSession = () => Deno.env.get(SESSION_ENV) ?? "";
-  const request = createControlTransport(address);
+  const client = Deno.build.os === "windows"
+    ? undefined
+    : Deno.createHttpClient({ proxy: { transport: "unix", path: address } });
+  const request = createControlTransport(address, client);
+  const comm = createComm(bus);
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    bus.close();
+    comm[Symbol.dispose]();
+    client?.close();
+  };
   const tools = createTools(bus, request);
   const tasks = createTasks(request, resolveSession);
   return {
@@ -1156,8 +1189,10 @@ function createClient(address: string, events: EventTarget): ReplClient {
     health: () => healthProbe(bus),
     tools,
     events,
-    comm: createComm(bus),
-    resources: createResources(address, tools),
+    comm,
+    dispose,
+    [Symbol.dispose]: dispose,
+    resources: createResources(address, tools, client),
     model: createModel(request, resolveSession, tasks),
     tasks,
     terminal: createTerminal(tools),
@@ -1215,6 +1250,7 @@ export const comm: ReplComm = {
   msg: (commId, data, buffers) => ensureDefaultClient().comm.msg(commId, data, buffers),
   close: (commId, data) => ensureDefaultClient().comm.close(commId, data),
   on: (event, handler) => ensureDefaultClient().comm.on(event, handler),
+  off: (event, handler) => ensureDefaultClient().comm.off(event, handler),
 };
 
 /** Virtual resource reads against the default client (ADR 0026). */

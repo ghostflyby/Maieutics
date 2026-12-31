@@ -54,9 +54,13 @@ A deno child's stderr and stdout are never silently dropped: the owning subsyste
 
 | Variable | Effect |
 |---|---|
-| `MAIEUTICS_LOG_DIR` | Opt-in file sink. When set to a writable directory, every enabled record is appended to `maieutics-{pid}.log` in that directory (`[yyyy-MM-dd HH:mm:ss.fff LEVEL] category: message` plus `Exception.ToString()` on its own line). An unusable directory is reported on stderr and disables the sink. Primarily the CI/diagnostic channel; production stays console-only unless set. |
+| `MAIEUTICS_LOG_DIR` | Opt-in file sink. When set to a writable directory, enabled records are queued for append to `maieutics-{pid}.log` in that directory (`[yyyy-MM-dd HH:mm:ss.fff LEVEL] category: message` plus `Exception.ToString()` on its own line). An unusable directory is reported on stderr and disables the sink. Primarily the CI/diagnostic channel; production stays console-only unless set. |
 | `MAIEUTICS_CONSOLE_LOG` | `1`/`true` re-enables the console provider in a supervised frontend child. |
 | `Logging__LogLevel__*` | Standard `Microsoft.Extensions.Logging` configuration binding (`Logging:LogLevel:{Category}`); environment variables use the double-underscore form and win over the file via the normal configuration layering. |
+
+The file sink drains up to 128 records per flush. It holds up to 2,048 pending records and
+counts new arrivals that exceed that capacity. The next flush reports that count at warning
+level. Disposing the host drains accepted records and closes the file.
 
 ## CI
 

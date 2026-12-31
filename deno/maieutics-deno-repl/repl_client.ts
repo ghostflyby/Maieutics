@@ -397,11 +397,16 @@ export class ReplClient {
     const endOutput = () => {
       if (ended) return;
       ended = true;
-      this.#sendOutputFrame({
-        type: 4,
-        seq: ++this.#outputSequence,
-        executionId: active.executionId,
-      });
+      if (!this.#outputSocket?.isOpen) return;
+      try {
+        this.#sendOutputFrame({
+          type: 4,
+          seq: ++this.#outputSequence,
+          executionId: active.executionId,
+        });
+      } catch {
+        // Output socket closed mid-execution; still deliver the eval terminal or error.
+      }
     };
     try {
       let result: ReplActorResult | undefined;

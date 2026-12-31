@@ -178,9 +178,6 @@ internal sealed partial class ReplControlHost : IDisposable
             application.MapPost("/v1/model/subagents", HandleSubagentSpawnAsync);
             application.MapGet("/v1/model/subagents/{runId}", HandleSubagentWaitAsync);
             application.MapPost("/v1/model/subagents/{runId}/cancel", HandleSubagentCancelAsync);
-        }
-        if (_orchestration is not null)
-        {
             application.MapGet("/v1/tasks", HandleTaskWaitAsync);
             application.MapPost("/v1/tasks/cancel", HandleTaskCancelAsync);
         }

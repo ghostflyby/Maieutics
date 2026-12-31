@@ -39,6 +39,8 @@ internal sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider,
 
     private Task Complete()
     {
+        Task drain;
+        TaskCompletionSource? closeSignal = null;
         lock (_gate)
         {
             if (!_disposed)
@@ -46,7 +48,42 @@ internal sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider,
                 _disposed = true;
                 _records.Writer.TryComplete();
             }
-            return _drain ??= _writer.DisposeAsync().AsTask();
+
+            if (_drain is { } existing)
+            {
+                drain = existing;
+            }
+            else
+            {
+                closeSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                drain = _drain = closeSignal.Task;
+            }
+        }
+
+        return closeSignal is not null ? DisposeDirectAsync(closeSignal) : drain;
+    }
+
+    private async Task DisposeDirectAsync(TaskCompletionSource signal)
+    {
+        try
+        {
+            await DisposeWriterQuietlyAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            signal.TrySetResult();
+        }
+    }
+
+    private async Task DisposeWriterQuietlyAsync()
+    {
+        try
+        {
+            await _writer.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Maieutics file logging close failed ({error.GetType().Name}).");
         }
     }
 
@@ -73,11 +110,10 @@ internal sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider,
         {
             _records.Writer.TryComplete(error);
             Console.Error.WriteLine($"Maieutics file logging failed ({error.GetType().Name}).");
-            throw;
         }
         finally
         {
-            await _writer.DisposeAsync().ConfigureAwait(false);
+            await DisposeWriterQuietlyAsync().ConfigureAwait(false);
         }
     }
 

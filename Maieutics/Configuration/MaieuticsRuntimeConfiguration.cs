@@ -76,12 +76,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         => CurrentSnapshot.Key.Preset;
 
     public AgentToolApprovalPolicy GetToolApprovalPolicy()
-    {
-        lock (_gate)
-        {
-            return CurrentSnapshot.ToolApprovalPolicy;
-        }
-    }
+        => CurrentSnapshot.ToolApprovalPolicy;
 
     public TimeSpan ToolApprovalWaitTimeout
         => CurrentSnapshot.ToolApprovalWaitTimeout;
@@ -95,63 +90,54 @@ internal sealed class MaieuticsRuntimeConfiguration(
     public PromptContributorConfig? ResolvePromptContributor(string contributorId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
-        lock (_gate)
+        var snapshot = CurrentSnapshot;
+        var contributors = snapshot.Options.Prompts.Contributors;
+        if (!contributors.TryGetValue(contributorId, out var configured))
         {
-            var snapshot = CurrentSnapshot;
-            var contributors = snapshot.Options.Prompts.Contributors;
-            if (!contributors.TryGetValue(contributorId, out var configured))
-            {
-                var key = contributors.Keys.FirstOrDefault(candidate =>
-                    string.Equals(candidate, contributorId, StringComparison.OrdinalIgnoreCase));
-                if (key is null) return null;
-                configured = contributors[key];
-            }
-
-            return new PromptContributorConfig
-            {
-                Enabled = configured.Enabled ?? true,
-                Phase = configured.Phase is { } phase && PromptPhases.TryParse(phase, out var parsed)
-                    ? parsed
-                    : null,
-                Priority = configured.Priority,
-                MaxCharacters = configured.MaxCharacters,
-                Options = configured.RawOptions
-            };
+            var key = contributors.Keys.FirstOrDefault(candidate =>
+                string.Equals(candidate, contributorId, StringComparison.OrdinalIgnoreCase));
+            if (key is null) return null;
+            configured = contributors[key];
         }
+
+        return new PromptContributorConfig
+        {
+            Enabled = configured.Enabled ?? true,
+            Phase = configured.Phase is { } phase && PromptPhases.TryParse(phase, out var parsed)
+                ? parsed
+                : null,
+            Priority = configured.Priority,
+            MaxCharacters = configured.MaxCharacters,
+            Options = configured.RawOptions
+        };
     }
 
     public IReadOnlyList<SubagentProfileOverride> SnapshotSubagentProfileOverrides()
     {
-        lock (_gate)
-        {
-            var snapshot = CurrentSnapshot;
-            return
-            [
-                .. snapshot.Options.Subagents.Profiles
-                    .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
-                    .Select(static pair => new SubagentProfileOverride(
-                        pair.Key,
-                        pair.Value.Enabled,
-                        pair.Value.Description,
-                        pair.Value.Instructions,
-                        pair.Value.Tools,
-                        pair.Value.ExcludeTools,
-                        pair.Value.MaxTurnDurationSeconds,
-                        pair.Value.MaxDepth))
-            ];
-        }
+        var snapshot = CurrentSnapshot;
+        return
+        [
+            .. snapshot.Options.Subagents.Profiles
+                .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                .Select(static pair => new SubagentProfileOverride(
+                    pair.Key,
+                    pair.Value.Enabled,
+                    pair.Value.Description,
+                    pair.Value.Instructions,
+                    pair.Value.Tools,
+                    pair.Value.ExcludeTools,
+                    pair.Value.MaxTurnDurationSeconds,
+                    pair.Value.MaxDepth))
+        ];
     }
 
     public PluginModelCompleteSettings GetPluginModelCompleteSettings()
     {
-        lock (_gate)
-        {
-            var options = CurrentSnapshot.Options.Plugins.ModelComplete;
-            return new PluginModelCompleteSettings(
-                options.MaxConcurrentPerPlugin,
-                options.MaxOutputTokens,
-                TimeSpan.FromSeconds(options.TimeoutSeconds));
-        }
+        var options = CurrentSnapshot.Options.Plugins.ModelComplete;
+        return new PluginModelCompleteSettings(
+            options.MaxConcurrentPerPlugin,
+            options.MaxOutputTokens,
+            TimeSpan.FromSeconds(options.TimeoutSeconds));
     }
 
     public int MaxInputCharacters
@@ -160,14 +146,11 @@ internal sealed class MaieuticsRuntimeConfiguration(
     public bool IsCompactionContributorEnabled(string contributorId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
-        lock (_gate)
-        {
-            var snapshot = CurrentSnapshot;
-            foreach (var (id, options) in snapshot.Options.Compaction.Contributors)
-                if (string.Equals(id, contributorId, StringComparison.OrdinalIgnoreCase))
-                    return options.Enabled ?? true;
-            return true;
-        }
+        var snapshot = CurrentSnapshot;
+        foreach (var (id, options) in snapshot.Options.Compaction.Contributors)
+            if (string.Equals(id, contributorId, StringComparison.OrdinalIgnoreCase))
+                return options.Enabled ?? true;
+        return true;
     }
 
     public bool IsPluginEnabled(string pluginId)
@@ -178,12 +161,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     }
 
     public string GetSessionTitleProviderId()
-    {
-        lock (_gate)
-        {
-            return CurrentSnapshot.Options.SessionTitle.Provider ?? "builtin:session-title";
-        }
-    }
+        => CurrentSnapshot.Options.SessionTitle.Provider ?? "builtin:session-title";
 
     public PromptContributorConfig? Resolve(string contributorId) => ResolvePromptContributor(contributorId);
 
@@ -197,12 +175,9 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     internal bool HasSameConfiguration(ConfigurationCandidate candidate)
     {
-        lock (_gate)
-        {
-            var snapshot = CurrentSnapshot;
-            return snapshot.Key == candidate.Key &&
-                   snapshot.CapabilityRegistry == candidate.CapabilityRegistry;
-        }
+        var snapshot = CurrentSnapshot;
+        return snapshot.Key == candidate.Key &&
+               snapshot.CapabilityRegistry == candidate.CapabilityRegistry;
     }
 
     internal ConfigurationSnapshot Commit(ConfigurationCandidate candidate, long version)
@@ -943,15 +918,11 @@ internal sealed class MaieuticsRuntimeConfiguration(
     public JsonElement? ResolvePluginSettings(string pluginId, PluginSettingsSchema? schema = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        JsonElement? effective;
         var diagnostics = new List<string>();
-        lock (_gate)
-        {
-            var snapshot = CurrentSnapshot;
-            var raw = FindRawPluginSettings(snapshot.Options.Plugins, pluginId);
-            effective = ResolvePluginSettingsLocked(
-                snapshot, pluginId, raw, schema, diagnostics, overrideDiagnostics: null);
-        }
+        var snapshot = CurrentSnapshot;
+        var raw = FindRawPluginSettings(snapshot.Options.Plugins, pluginId);
+        var effective = ResolvePluginSettingsLocked(
+            snapshot, pluginId, raw, schema, diagnostics, overrideDiagnostics: null);
 
         foreach (var diagnostic in diagnostics.Distinct(StringComparer.Ordinal))
             logger.LogWarning("Plugin settings diagnostic for {PluginId}: {Diagnostic}", pluginId, diagnostic);
@@ -968,10 +939,9 @@ internal sealed class MaieuticsRuntimeConfiguration(
         List<string> diagnostics)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        lock (_gate)
-            return ResolvePluginSettingsLocked(
-                       CurrentSnapshot, pluginId, raw, schema, diagnostics, new List<string>()) ??
-                   PluginSettingsSchema.ToElement(new JsonObject());
+        return ResolvePluginSettingsLocked(
+                   CurrentSnapshot, pluginId, raw, schema, diagnostics, new List<string>()) ??
+               PluginSettingsSchema.ToElement(new JsonObject());
     }
 
     private static JsonElement? ResolvePluginSettingsLocked(

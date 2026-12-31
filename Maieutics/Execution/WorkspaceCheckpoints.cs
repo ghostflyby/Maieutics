@@ -130,7 +130,7 @@ internal sealed class WorkspaceCheckpointStore(
                 builder.ByUri.TryGetValue(capture.Uri, out var modified);
                 PersistBeforeImageLocked(builder, modified);
                 PersistLocked(builder, modified, created);
-                if (databasePath is null) TrimLocked();
+                if (databasePath is null) TrimLocked(builder.Id);
             }
             catch (Exception exception) when (exception is SqliteException or IOException or
                                                   UnauthorizedAccessException or InvalidOperationException or
@@ -319,7 +319,7 @@ internal sealed class WorkspaceCheckpointStore(
             var connection = RequiredConnectionLocked();
             using var count = connection.CreateCommand();
             count.CommandText = "SELECT COUNT(*) FROM checkpoints;";
-            var excess = Convert.ToInt64(count.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) - MaximumCheckpoints;
+            var excess = Convert.ToInt64(count.ExecuteScalar(), CultureInfo.InvariantCulture) - MaximumCheckpoints;
             if (excess <= 0) return;
             var ids = new List<Guid>();
             using (var command = connection.CreateCommand())
@@ -346,13 +346,13 @@ internal sealed class WorkspaceCheckpointStore(
         }
     }
 
-    private void TrimLocked()
+    private void TrimLocked(Guid? preserve = null)
     {
         while (_active.Count > MaximumCheckpoints ||
                databasePath is null && _active.Values.Sum(static item => item.TotalBytes) > 64L * 1024 * 1024)
         {
             var oldest = _active.Values
-                .Where(item => !_pinned.Contains(item.Id))
+                .Where(item => !_pinned.Contains(item.Id) && item.Id != preserve)
                 .OrderBy(item => item.CreatedAt)
                 .FirstOrDefault();
             if (oldest is null) break;

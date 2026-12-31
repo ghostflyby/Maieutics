@@ -127,7 +127,7 @@ All capabilities are invoked via `capabilities.*` (or `callCapability`) from `@m
 | `ui.models` | `capabilities.ui.*` / `callCapability("ui.models", frame)` | Pushes versioned `maieutics.form` comm frames (`open` / `message` / `close`) into the active session comm plane. | `invalid_capability_invoke`, `ui_frame_rejected`, `capability_unavailable` |
 | `skills.publish` | `callCapability("skills.publish", skills)` | Atomically replaces the plugin's runtime-published skill entries (`{ name, description, body? }[]`). | `invalid_capability_invoke`, `capability_unavailable` |
 
-Common kernel/host capability error codes across all capabilities: `capability_unknown`, `capability_denied`, `capability_timeout`, `capability_unavailable`, `capability_failed`, `invalid_capability_invoke`.
+Common kernel/host capability error codes across all capabilities: `capability_unknown`, `capability_denied`, `capability_timeout`, `capability_unavailable`, `capability_overloaded`, `capability_failed`, `invalid_capability_invoke`.
 
 ---
 

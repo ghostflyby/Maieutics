@@ -16,28 +16,35 @@ internal sealed class ReplCommConnections : IFrontendCommUplink, IAsyncDisposabl
     internal async Task<Connection> RegisterAsync(string sessionId, WebSocket socket)
     {
         var connection = new Connection(socket);
-        if (_connections.TryGetValue(sessionId, out var previous) && previous.State == WebSocketState.Open)
+        connection.Start();
+        if (_connections.TryGetValue(sessionId, out var previous))
         {
-            using var replacementBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            try
+            if (previous.State == WebSocketState.Open)
             {
-                await previous
-                    .CloseAsync(WebSocketCloseStatus.NormalClosure, "replaced", replacementBudget.Token)
-                    .ConfigureAwait(false);
+                using var replacementBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await previous
+                        .CloseAsync(WebSocketCloseStatus.NormalClosure, "replaced", replacementBudget.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when
+                    (exception is OperationCanceledException or WebSocketException or InvalidOperationException)
+                {
+                }
             }
-            catch (Exception exception) when
-                (exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-            {
-            }
+
+            await previous.DisposeAsync().ConfigureAwait(false);
         }
 
         _connections[sessionId] = connection;
         return connection;
     }
 
-    internal void Unregister(string sessionId, Connection connection)
+    internal async ValueTask UnregisterAsync(string sessionId, Connection connection)
     {
         _connections.TryRemove(KeyValuePair.Create(sessionId, connection));
+        await connection.DisposeAsync().ConfigureAwait(false);
     }
 
     public async Task PushToReplAsync(
@@ -69,7 +76,8 @@ internal sealed class ReplCommConnections : IFrontendCommUplink, IAsyncDisposabl
         private readonly CancellationTokenSource _lifetime = new();
         private readonly Channel<OutgoingMessage> _outgoing;
         private readonly WebSocket _socket;
-        private readonly Task _writer;
+        private Task _writer = Task.CompletedTask;
+        private int _disposed;
 
         internal Connection(WebSocket socket)
         {
@@ -81,6 +89,10 @@ internal sealed class ReplCommConnections : IFrontendCommUplink, IAsyncDisposabl
                 SingleWriter = false,
                 FullMode = BoundedChannelFullMode.Wait
             });
+        }
+
+        internal void Start()
+        {
             _writer = RunWriterAsync();
         }
 
@@ -136,6 +148,12 @@ internal sealed class ReplCommConnections : IFrontendCommUplink, IAsyncDisposabl
 
         public async ValueTask DisposeAsync()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                await _completion.Task.ConfigureAwait(false);
+                return;
+            }
+
             await _lifetime.CancelAsync().ConfigureAwait(false);
             _outgoing.Writer.TryComplete();
             try

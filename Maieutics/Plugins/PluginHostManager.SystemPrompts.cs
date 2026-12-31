@@ -192,18 +192,19 @@ internal sealed partial class PluginHostManager
         }
         using var deadline = new CancellationTokenSource(SystemPromptContributionKind.CollectionWaitBudget, _timeProvider);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation, deadline.Token);
-        var result = new List<(PluginDescriptor Descriptor, IReadOnlyList<SystemPromptContribution> Entries)>();
-        foreach (var (descriptor, providers) in sources)
+
+        async Task<(PluginDescriptor Descriptor, IReadOnlyList<SystemPromptContribution> Entries)?> CollectPluginAsync(
+            PluginDescriptor descriptor,
+            SystemPromptProviderDeclaration[] providers)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (generation.IsCancellationRequested) break;
+            if (generation.IsCancellationRequested) return null;
             var entries = new List<SystemPromptContribution>();
-            var valid = true;
             var declarations = descriptor.Extensions.Where(entry => entry.Kind == ReplExtensionPointName.SystemPrompt).ToArray();
             if (declarations.Length > SystemPromptContributionKind.MaximumEntries)
             {
                 _logger.LogWarning("Plugin '{PluginId}' declares too many SystemPrompt entries.", descriptor.Id);
-                continue;
+                return null;
             }
             foreach (var declaration in declarations)
             {
@@ -213,46 +214,52 @@ internal sealed partial class PluginHostManager
                         descriptor.Workers.Any(worker => worker.ExportName == providerDeclaration.Export))
                         continue;
                     _logger.LogWarning("Plugin '{PluginId}' declares an invalid SystemPrompt provider export.", descriptor.Id);
-                    valid = false;
-                    break;
+                    return null;
                 }
                 if (!SystemPromptContributionKind.TryRead(declaration.Data, descriptor.Id, out var parsed,
                         out var error, PromptPhase.Capabilities, declaration: true))
                 {
                     _logger.LogWarning("Plugin '{PluginId}' SystemPrompt declaration rejected: {Reason}", descriptor.Id, error);
-                    valid = false;
-                    break;
+                    return null;
                 }
                 entries.AddRange(parsed);
             }
-            if (!valid) continue;
-            var request = JsonSerializer.SerializeToElement(
-                CreateSystemPromptPayload(context, ResolveOptions(descriptor.Id, optionsAccessor)),
-                ReplControlJsonContext.Default.SystemPromptInvokePayload);
-            var outcomes = await Task.WhenAll(providers.Select(provider =>
-                InvokeSystemPromptAsync(descriptor,
-                    new PluginRegistration(descriptor.Id, provider.Export, ReplExtensionPointName.SystemPrompt),
-                    request, budget.Token, cancellationToken))).ConfigureAwait(false);
-            for (var index = 0; index < providers.Length; index++)
+            if (providers.Length > 0)
             {
-                var providerDeclaration = providers[index];
-                var outcome = outcomes[index];
-                if (outcome?.Value is not { } value) continue;
-                if (SystemPromptContributionKind.TryRead(value, descriptor.Id, out var parsed, out var error,
-                        providerDeclaration.Phase, providerDeclaration.Priority, providerDeclaration.AppliesTo))
-                    entries.AddRange(parsed);
-                else
-                    _logger.LogWarning("Plugin '{PluginId}' SystemPrompt hook rejected: {Reason}", descriptor.Id, error);
+                var request = JsonSerializer.SerializeToElement(
+                    CreateSystemPromptPayload(context, ResolveOptions(descriptor.Id, optionsAccessor)),
+                    ReplControlJsonContext.Default.SystemPromptInvokePayload);
+                var outcomes = await Task.WhenAll(providers.Select(provider =>
+                    InvokeSystemPromptAsync(descriptor,
+                        new PluginRegistration(descriptor.Id, provider.Export, ReplExtensionPointName.SystemPrompt),
+                        request, budget.Token, cancellationToken))).ConfigureAwait(false);
+                for (var index = 0; index < providers.Length; index++)
+                {
+                    var providerDeclaration = providers[index];
+                    var outcome = outcomes[index];
+                    if (outcome?.Value is not { } value) continue;
+                    if (SystemPromptContributionKind.TryRead(value, descriptor.Id, out var parsed, out var error,
+                            providerDeclaration.Phase, providerDeclaration.Priority, providerDeclaration.AppliesTo))
+                        entries.AddRange(parsed);
+                    else
+                        _logger.LogWarning("Plugin '{PluginId}' SystemPrompt hook rejected: {Reason}", descriptor.Id, error);
+                }
             }
             if (entries.Count > SystemPromptContributionKind.MaximumEntries ||
                 entries.Sum(entry => (long)entry.Content.Length) > SystemPromptContributionKind.MaximumSourceCharacters ||
                 entries.Select(entry => entry.Name).Distinct(StringComparer.Ordinal).Count() != entries.Count)
             {
                 _logger.LogWarning("Plugin '{PluginId}' SystemPrompt entries exceed the source budget or repeat a name.", descriptor.Id);
-                continue;
+                return null;
             }
-            result.Add((descriptor, entries.ToArray()));
+            return (descriptor, entries.ToArray());
         }
+
+        var collected = await Task.WhenAll(
+            sources.Select(source => CollectPluginAsync(source.Descriptor, source.Providers))).ConfigureAwait(false);
+        var result = new List<(PluginDescriptor Descriptor, IReadOnlyList<SystemPromptContribution> Entries)>(collected.Length);
+        foreach (var item in collected)
+            if (item is { } value) result.Add(value);
         cancellationToken.ThrowIfCancellationRequested();
         var workspaceEntries = CollectWorkspaceSystemPrompts(context);
         // Linearize acquisition against approval, descriptor reload/removal and host stop.

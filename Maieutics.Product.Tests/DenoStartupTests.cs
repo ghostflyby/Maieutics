@@ -28,6 +28,8 @@ public sealed class DenoStartupTests
         Assert.False(Directory.Exists(stale));
         Assert.Equal(stamp, File.GetLastWriteTimeUtc(entry));
         File.WriteAllBytes(entry, [2, 1]);
+        Assert.Equal(root, Load());
+        Assert.Equal(files["pkg/main.ts"], File.ReadAllBytes(entry));
         File.Delete(sibling);
         Assert.Equal(root, Load());
         Assert.Equal(files["pkg/main.ts"], File.ReadAllBytes(entry));

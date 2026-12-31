@@ -25,9 +25,12 @@ public interface IAgentTranscriptStore
 
     /// <summary>Appends a turn with validated canonical UTF-8 bytes. Stores must treat the
     /// buffer as read-only and must not retain it beyond the call.</summary>
-    void AppendEncodedTurn(AgentSessionId sessionId, AgentTranscriptTurn turn,
-        IReadOnlyList<string> objectReferences, ReadOnlyMemory<byte> canonical) =>
+    ValueTask AppendEncodedTurnAsync(AgentSessionId sessionId, AgentTranscriptTurn turn,
+        IReadOnlyList<string> objectReferences, ReadOnlyMemory<byte> canonical)
+    {
         AppendTurn(sessionId, turn, objectReferences);
+        return ValueTask.CompletedTask;
+    }
 
     /// <summary>Loads the committed transcript of one stored session.</summary>
     /// <param name="sessionId">The session to load.</param>

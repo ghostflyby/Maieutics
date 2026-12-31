@@ -31,7 +31,7 @@ internal sealed record ActiveArtifactPresenter(
 internal sealed partial class PluginHostManager
 {
     internal static readonly TimeSpan PresentationInvokeTimeout = TimeSpan.FromSeconds(2);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _presenterDiagnosticsWarned = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Plugin, string Presenter), byte> _presenterDiagnosticsWarned = new();
 
     internal IReadOnlyList<ActiveToolPresenter> SnapshotToolPresenters() =>
         ForWorkspace(null).SnapshotToolPresenters();
@@ -64,7 +64,7 @@ internal sealed partial class PluginHostManager
                             coordinator?.HasOwnToolMatching(descriptor.Id, [pattern]) == true);
                         if (wildcard || !hasToolExports || known && !onlyOwn)
                         {
-                            if (_presenterDiagnosticsWarned.TryAdd($"{descriptor.Id}/{presenter.Name}", 0))
+                            if (_presenterDiagnosticsWarned.TryAdd((descriptor.Id, presenter.Name), 0))
                                 _logger.LogWarning(
                                     "ToolPresenter '{Presenter}' in plugin '{PluginId}' requires inspections.contentReadAll to read external tool results; the presenter is inactive.",
                                     presenter.Name, descriptor.Id);

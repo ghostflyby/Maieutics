@@ -58,6 +58,9 @@ internal sealed record SubagentUsagePayload(int? Input, int? Output, int? Total)
 [JsonSerializable(typeof(CapabilityInvokePayload))]
 [JsonSerializable(typeof(CapabilityResultPayload))]
 [JsonSerializable(typeof(ReplEnvelope))]
+[JsonSerializable(typeof(PluginEnvelope<HostInvokePayload>), TypeInfoPropertyName = "HostInvokeEnvelope")]
+[JsonSerializable(typeof(PluginEnvelope<HostInvokeCancelPayload>), TypeInfoPropertyName = "HostInvokeCancelEnvelope")]
+[JsonSerializable(typeof(PluginEnvelope<HostReplDerivePayload>), TypeInfoPropertyName = "HostReplDeriveEnvelope")]
 [JsonSerializable(typeof(BusCancelPayload))]
 [JsonSerializable(typeof(BusCommPayload))]
 [JsonSerializable(typeof(BusErrorPayload))]
@@ -166,6 +169,8 @@ internal sealed record ReplEnvelope(
     string Type,
     string? CorrelationId = null,
     JsonElement? Payload = null);
+
+internal sealed record PluginEnvelope<T>(int Version, string Type, string CorrelationId, T Payload);
 
 internal static class ReplMessageType
 {

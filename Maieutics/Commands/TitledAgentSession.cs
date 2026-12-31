@@ -76,6 +76,7 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
             }
             finally
             {
+                sessions.CompleteCheckpoint(SessionId, Id);
                 sessions.Titles.Abandon(Id);
                 try { if (namingLease is not null) await sessions.Titles.ReleaseNamingLeaseAsync(namingLease).ConfigureAwait(false); }
                 finally { Volatile.Write(ref owner._reserved, 0); }

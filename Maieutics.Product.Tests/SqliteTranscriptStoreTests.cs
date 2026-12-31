@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Maieutics.Agent;
+using Maieutics.Commands;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Persistence;
@@ -1010,6 +1011,49 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         }
         using var reopened = new SqliteTranscriptStore(_databasePath);
         Assert.Equal("settled", reopened.GetTitleState(id).Initial);
+    }
+
+    [Fact]
+    public void FamilyLookupIndexesColdForksAndPreservesLiveStoreIdentityAcrossEviction()
+    {
+        SqliteTranscriptStore Open(AgentSessionId id) =>
+            new(SqliteTranscriptStore.FamilyDatabasePath(_databaseDirectory, id));
+        var family = AgentSessionId.Create();
+        var fork = AgentSessionId.Create();
+        using (var store = Open(family))
+        {
+            store.SetTitle(family, "root");
+            store.CreateForkSession(fork, family, 0, "branch");
+        }
+
+        using var registry = new AgentSessionRegistry(_databaseDirectory, Open);
+        Assert.Null(registry.ResolveFamily(AgentSessionId.Create()));
+        Assert.Equal(family, registry.ResolveFamily(fork));
+        var retained = registry.RequiredStore(family);
+        for (var index = 0; index < AgentSessionRegistry.FamilyConnectionCapacity; index++)
+            Assert.Empty(registry.RequiredStore(AgentSessionId.Create()).ListSessions());
+        Assert.Same(retained, registry.RequiredStore(family));
+        Assert.True(retained.ContainsSession(fork));
+        Assert.Equal(AgentSessionRegistry.FamilyConnectionCapacity, registry.OpenFamilyConnections);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task EncodedAppendYieldsUntilConnectionCapacityReturns()
+    {
+        using var cache = new TranscriptConnectionCache(1);
+        using var store = new SqliteTranscriptStore(_databasePath);
+        store.UseCache(cache);
+        var id = AgentSessionId.Create();
+        var turn = new AgentTranscriptTurn(AgentRunId.Create(),
+            [new ChatMessage(ChatRole.User, "hello"), new ChatMessage(ChatRole.Assistant, "answer")]);
+        Task append;
+        using (await cache.ReserveAsync())
+        {
+            append = store.AppendEncodedTurnAsync(id, turn, [], AgentTranscriptEncoding.Encode(turn.Messages)).AsTask();
+            Assert.False(append.IsCompleted);
+        }
+        await append.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(turn.RunId, Assert.Single(Assert.IsType<AgentTranscript>(store.LoadTranscript(id)).Turns).RunId);
     }
 
     [Fact(Timeout = 10_000)]

@@ -1281,6 +1281,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private void BumpPluginLifecycleLock(string pluginId)
     {
         _pluginLifecycleVersions[pluginId] = ++_pluginLifecycleCounter;
+        foreach (var key in _presenterDiagnosticsWarned.Keys)
+            if (key.Plugin == pluginId) _presenterDiagnosticsWarned.TryRemove(key, out _);
         InvalidateRelaysForPlugin(pluginId, "plugin_lifecycle_changed");
     }
 
@@ -2211,7 +2213,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         var process = Volatile.Read(ref _process);
         await _connection.AttachAsync(socket, cancellationToken, generation,
             () => ReferenceEquals(Volatile.Read(ref _process), process),
-            HandleHostMessage, ReleaseHostReplRegistrations, HandleHostBinaryMessage).ConfigureAwait(false);
+            bytes => _connection.HandleMessage(bytes, DispatchHostMessage), ReleaseHostReplRegistrations, HandleHostBinaryMessage).ConfigureAwait(false);
     }
 
     private Task EnsureStoppedAsync()
@@ -2764,7 +2766,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
             : JsonSerializer.SerializeToElement([.. grant.Values], PluginHostJsonContext.Default.StringArray);
     }
 
-    internal void HandleHostMessage(string text) => _connection.HandleMessage(text, DispatchHostMessage);
+    internal void HandleHostMessage(string text) => _connection.HandleMessage(System.Text.Encoding.UTF8.GetBytes(text), DispatchHostMessage);
 
     internal void HandleHostBinaryMessage(byte[] bytes) => _connection.HandleBinaryMessage(bytes);
 

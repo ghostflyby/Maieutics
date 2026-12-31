@@ -50,7 +50,13 @@ internal sealed partial class ReplControlHost
             return;
         }
 
-        var connection = await _commConnections.RegisterAsync(sessionId, socket).ConfigureAwait(false);
+        var routingSessionId =
+            (peerProcessId > 0 && _registry.TryGetOwnerSession(peerProcessId, out var ownerSession)) ||
+            _registry.TryGetOwnerSessionByReplSession(sessionId, out ownerSession)
+                ? ownerSession
+                : sessionId;
+
+        var connection = await _commConnections.RegisterAsync(routingSessionId, socket).ConfigureAwait(false);
         try
         {
             await connection.SendTextAsync(
@@ -62,12 +68,12 @@ internal sealed partial class ReplControlHost
                 if (frames is null) break;
 
                 var message = ReplCommCodec.Decode(frames);
-                await RouteCommToFrontendAsync(sessionId, message, context.RequestAborted).ConfigureAwait(false);
+                await RouteCommToFrontendAsync(routingSessionId, message, context.RequestAborted).ConfigureAwait(false);
             }
         }
         finally
         {
-            _commConnections.Unregister(sessionId, connection);
+            await _commConnections.UnregisterAsync(routingSessionId, connection).ConfigureAwait(false);
         }
     }
 

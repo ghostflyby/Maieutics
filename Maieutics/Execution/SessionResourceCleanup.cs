@@ -27,8 +27,8 @@ internal sealed class SessionResourceCleanup(
         lock (_gate)
         {
             if (_stopped) return;
-            permissions.Clear(id);
-            _pending.RemoveAll(static task => task.IsCompletedSuccessfully);
+            if (deleted) permissions.Clear(id);
+            _pending.RemoveAll(static task => task.IsCompleted);
             _pending.Add(DisposeResourcesAsync(id, deleted));
         }
     }
@@ -45,10 +45,13 @@ internal sealed class SessionResourceCleanup(
     public Task StopAsync(CancellationToken cancellationToken)
     {
         sessions.SessionReleased -= Release;
+        Task[] pending;
         lock (_gate)
         {
             _stopped = true;
-            return Task.WhenAll(_pending);
+            pending = [.. _pending];
         }
+
+        return pending.Length == 0 ? Task.CompletedTask : Task.WhenAll(pending).WaitAsync(cancellationToken);
     }
 }

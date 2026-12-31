@@ -146,7 +146,7 @@ internal sealed class FrontendOutputRenderer(
         {
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
-                Generation? idleGeneration = null;
+                Generation idleGeneration;
                 lock (_stateGate)
                 {
                     if (_closed) return;

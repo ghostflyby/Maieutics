@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using Maieutics.Agent;
 
@@ -10,7 +9,7 @@ namespace Maieutics.Frontend;
 /// publish without depending on the session command layer.</summary>
 internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
 {
-    private readonly ConcurrentDictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
 
     private readonly Lock _gate = new();
 
@@ -20,7 +19,7 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
         TaskCompletionSource<FrontendRunStream>? signal;
         lock (_gate)
         {
-            var hub = HubFor(sessionId);
+            var hub = HubForLock(sessionId.Value.ToString("N"));
             hub.Forgotten = false;
             hub.Latest = stream;
             signal = hub.Next;
@@ -31,13 +30,17 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
 
     internal bool TryGetLatest(AgentSessionId sessionId, out FrontendRunStream? stream)
     {
-        var latest = _hubs.GetValueOrDefault(sessionId.Value.ToString("N"))?.Latest;
-        stream = latest;
-        return latest is not null;
+        stream = LatestFor(sessionId.Value.ToString("N"));
+        return stream is not null;
     }
 
-    internal FrontendRunStream? LatestFor(string sessionKey) =>
-        _hubs.GetValueOrDefault(sessionKey)?.Latest;
+    internal FrontendRunStream? LatestFor(string sessionKey)
+    {
+        lock (_gate)
+        {
+            return _hubs.GetValueOrDefault(sessionKey)?.Latest;
+        }
+    }
 
     internal void Forget(string sessionKey)
     {
@@ -47,14 +50,14 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
             if (hub.Latest is null or { Settled.IsCompleted: true })
             {
                 hub.Forgotten = true;
-                if (hub.Waiters == 0) _hubs.TryRemove(sessionKey, out _);
+                if (hub.Waiters == 0) _hubs.Remove(sessionKey);
             }
         }
     }
 
     public bool TryPublishPresentation(AgentSessionId sessionId, string type, JsonElement data)
     {
-        var stream = _hubs.GetValueOrDefault(sessionId.Value.ToString("N"))?.Latest;
+        var stream = LatestFor(sessionId.Value.ToString("N"));
         if (stream is null) return false;
 
         // The stream owns the terminal fence: once it published the run's terminal pair the
@@ -68,11 +71,12 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
         FrontendRunStream? previous,
         CancellationToken cancellationToken)
     {
+        var key = sessionId.Value.ToString("N");
         Task<FrontendRunStream> next;
         SessionRunHub hub;
         lock (_gate)
         {
-            hub = HubFor(sessionId);
+            hub = HubForLock(key);
             if (hub.Latest is { } latest && !ReferenceEquals(latest, previous)) return latest;
             next = (hub.Next ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             hub.Waiters++;
@@ -84,19 +88,24 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
             {
                 if (--hub.Waiters == 0 &&
                     (hub.Latest is null || (hub.Forgotten && hub.Latest.Settled.IsCompleted)))
-                    _hubs.TryRemove(sessionId.Value.ToString("N"), out _);
+                    _hubs.Remove(key);
             }
         }
     }
 
-    private SessionRunHub HubFor(AgentSessionId sessionId)
+    private SessionRunHub HubForLock(string sessionKey)
     {
-        return _hubs.GetOrAdd(sessionId.Value.ToString("N"), static _ => new SessionRunHub());
+        if (!_hubs.TryGetValue(sessionKey, out var hub))
+        {
+            hub = new SessionRunHub();
+            _hubs[sessionKey] = hub;
+        }
+        return hub;
     }
 
     private sealed class SessionRunHub
     {
-        public volatile FrontendRunStream? Latest;
+        public FrontendRunStream? Latest;
         public TaskCompletionSource<FrontendRunStream>? Next;
         public int Waiters;
         public bool Forgotten;

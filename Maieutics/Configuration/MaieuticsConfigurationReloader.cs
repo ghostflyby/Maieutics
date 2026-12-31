@@ -211,7 +211,6 @@ internal sealed class MaieuticsConfigurationReloader(
 
     private async Task<bool> ReloadAsync()
     {
-        runtimeConfiguration.ValidateReloadFile();
         var configCandidate = runtimeConfiguration.PrepareCandidate();
         var currentVersion = runtimeConfiguration.Version;
         var nextVersion = checked(currentVersion + 1);

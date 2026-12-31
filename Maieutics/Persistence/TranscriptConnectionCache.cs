@@ -11,8 +11,21 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
     private readonly Channel<bool> _slots = Channel.CreateBounded<bool>(capacity);
     private readonly LinkedList<SqliteConnection> _idle = [];
     private readonly Dictionary<SqliteConnection, LinkedListNode<SqliteConnection>> _nodes = [];
+    private readonly HashSet<string> _opened = new(StringComparer.Ordinal);
     private int _active;
     private bool _disposed;
+
+    // A wrapper can leave the LRU between an initial title request and its completion.
+    // Only the first open in this registry may recover pending titles from a previous host.
+    internal bool HasOpened(string path)
+    {
+        lock (_gate) return _opened.Contains(path);
+    }
+
+    internal void MarkOpened(string path)
+    {
+        lock (_gate) _opened.Add(path);
+    }
 
     internal int OpenCount
     {

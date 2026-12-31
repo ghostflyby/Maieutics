@@ -231,20 +231,27 @@ internal sealed class WebFetchClient : IDisposable
     {
         await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var body = new MemoryStream(Math.Min(maximumBytes, 64 * 1024));
-        var buffer = new byte[16 * 1024];
-        while (true)
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(16 * 1024);
+        try
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (read == 0) return (body.ToArray(), false);
-
-            var remaining = maximumBytes - (int)body.Length;
-            if (read > remaining)
+            while (true)
             {
-                body.Write(buffer, 0, remaining);
-                return (body.ToArray(), true);
-            }
+                var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (read == 0) return (body.ToArray(), false);
 
-            body.Write(buffer, 0, read);
+                var remaining = maximumBytes - (int)body.Length;
+                if (read > remaining)
+                {
+                    body.Write(buffer, 0, remaining);
+                    return (body.ToArray(), true);
+                }
+
+                body.Write(buffer, 0, read);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

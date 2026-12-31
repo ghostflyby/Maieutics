@@ -122,8 +122,7 @@ internal sealed partial class FrontendArtifactRenderer(
             var info = opening.Groups["info"].Value.Trim();
             var language = info.Split([' ', '\t', '{', '['], 2)[0].ToLowerInvariant();
             var end = index + 1;
-            var closingPattern = new Regex($"^ {{0,3}}{Regex.Escape(fence[..1])}{{{fence.Length},}}[ \\t]*$", RegexOptions.CultureInvariant);
-            while (end < lines.Length && !closingPattern.IsMatch(lines[end])) end++;
+            while (end < lines.Length && !ClosesFence(lines[end], fence)) end++;
             if (end >= lines.Length)
             {
                 for (var line = index; line < lines.Length; line++)
@@ -183,6 +182,14 @@ internal sealed partial class FrontendArtifactRenderer(
             Source = output.ToString(),
             Artifacts = [.. replacements.Select(item => new FrontendArtifactPlaceholder(item.Key, item.Html))]
         };
+    }
+
+    private static bool ClosesFence(ReadOnlySpan<char> line, ReadOnlySpan<char> fence)
+    {
+        var content = line.TrimStart(' ');
+        if (line.Length - content.Length > 3) return false;
+        var tail = content.TrimStart(fence[0]);
+        return content.Length - tail.Length >= fence.Length && tail.Trim(" \t").IsEmpty;
     }
 
     private PresenterRegistry ResolvePresenters(

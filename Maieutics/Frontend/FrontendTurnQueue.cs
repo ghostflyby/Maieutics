@@ -85,10 +85,11 @@ internal sealed class FrontendTurnQueue(
         var items = submissions
             .Select(submission => new QueuedItem(Guid.NewGuid().ToString("N"), submission, enqueuedAt))
             .ToArray();
-        var state = GetOrAdd(id);
+        var state = GetOrAdd(id, pin: true);
         List<FrontendQueueEnqueuedItem> response;
         lock (state.Gate)
         {
+            Interlocked.Decrement(ref state.Pins);
             // All-or-nothing: a batch that would exceed the capacity is rejected whole.
             if (state.Items.Count + items.Length > Capacity)
             {
@@ -218,22 +219,38 @@ internal sealed class FrontendTurnQueue(
         long observedVersion,
         CancellationToken cancellationToken)
     {
-        var state = GetOrAdd(ParseSessionId(sessionId));
-        Task wait;
-        lock (state.Gate)
+        var id = ParseSessionId(sessionId);
+        var state = GetOrAdd(id, pin: true);
+        try
         {
-            if (state.Version > observedVersion)
+            Task wait;
+            lock (state.Gate)
             {
-                return state.Version;
+                if (state.Version > observedVersion) return state.Version;
+                wait = state.Signal.Task;
             }
-
-            wait = state.Signal.Task.WaitAsync(cancellationToken);
+            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lock (state.Gate) return state.Version;
         }
+        finally
+        {
+            if (Interlocked.Decrement(ref state.Pins) == 0) Forget(id, emptyOnly: true);
+        }
+    }
 
-        await wait.ConfigureAwait(false);
+    internal void Forget(AgentSessionId id, bool emptyOnly = false)
+    {
+        SessionQueue? state;
+        lock (_gate) state = Sessions.GetValueOrDefault(id);
+        if (state is null) return;
         lock (state.Gate)
         {
-            return state.Version;
+            if (!IsIdleLocked(state) || (emptyOnly && state.Outcomes.Count != 0)) return;
+            lock (_gate)
+            {
+                if (Volatile.Read(ref state.Pins) == 0 && ReferenceEquals(Sessions.GetValueOrDefault(id), state))
+                    Sessions.Remove(id);
+            }
         }
     }
 
@@ -339,15 +356,14 @@ internal sealed class FrontendTurnQueue(
         return new AgentSessionId(parsed);
     }
 
-    private SessionQueue GetOrAdd(AgentSessionId sessionId)
+    private SessionQueue GetOrAdd(AgentSessionId sessionId, bool pin = false)
     {
         lock (_gate)
         {
-            if (Sessions.TryGetValue(sessionId, out var existing)) return existing;
-
-            var created = new SessionQueue();
-            Sessions[sessionId] = created;
-            return created;
+            if (!Sessions.TryGetValue(sessionId, out var state))
+                Sessions[sessionId] = state = new SessionQueue();
+            if (pin) Interlocked.Increment(ref state.Pins);
+            return state;
         }
     }
 
@@ -718,6 +734,7 @@ internal sealed class FrontendTurnQueue(
     /// Internal so the worker wakeup tests can read the worker's completion.</summary>
     internal sealed class SessionQueue
     {
+        public int Pins;
         public Lock Gate { get; } = new();
 
         /// <summary>An item has been dequeued but has not yet become Running (the submission

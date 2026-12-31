@@ -146,7 +146,8 @@ public static partial class MaieuticsHost
         {
             try
             {
-                builder.Logging.AddProvider(new FileLoggerProvider(logDirectory));
+                var fileLogs = new FileLoggerProvider(logDirectory);
+                builder.Services.AddSingleton<ILoggerProvider>(_ => fileLogs);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics;
@@ -6,13 +7,13 @@ namespace Maieutics;
 /// <summary>
 /// Opt-in file logging sink used by CI and local diagnostics. Production hosts stay console-only
 /// unless <c>MAIEUTICS_LOG_DIR</c> is set, in which case <see cref="MaieuticsHost"/> registers this
-/// provider and every record that passes the Microsoft.Extensions.Logging filter rules is appended
-/// to <c>maieutics-{pid}.log</c> in that directory. The provider never filters by level itself and
+/// provider and every record that passes the Microsoft.Extensions.Logging filter rules is queued for
+/// append to <c>maieutics-{pid}.log</c> in that directory. The provider never filters by level itself and
 /// does not rotate, truncate, or bound the file — retention is the operator's responsibility
 /// (CI deletes nothing; artifacts expire after their configured retention days).
 /// </summary>
 /// <param name="logDirectory">Directory that receives the log file; created on demand.</param>
-internal sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider
+internal sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider, IAsyncDisposable
 {
     // ReadWrite sharing lets multiple in-process hosts (test runs) and a concurrent reader
     // hold the same file; each handle appends, so writers must not truncate on open.
@@ -21,35 +22,99 @@ internal sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider
     private readonly Lock _gate = new();
     private readonly StreamWriter _writer = OpenWriter(logDirectory);
 
-    /// <summary>Read and written only under <see cref="_gate" />, so it cannot be observed as
-    /// stale against the writer it guards.</summary>
+    private readonly Channel<string> _records = Channel.CreateBounded<string>(new BoundedChannelOptions(2048)
+    {
+        SingleReader = true,
+        FullMode = BoundedChannelFullMode.Wait
+    });
+    private Task? _drain;
+    private long _dropped;
     private bool _disposed;
 
-    /// <inheritdoc />
     public ILogger CreateLogger(string categoryName) => new FileLogger(this, categoryName);
 
-    /// <inheritdoc />
-    public void Dispose()
+    public void Dispose() => Complete().GetAwaiter().GetResult();
+
+    public ValueTask DisposeAsync() => new(Complete());
+
+    private Task Complete()
     {
-        // Dispose under the same gate that serializes writes. Disposing the writer outside it
-        // let a record that had already entered `Write` — or that read `disposed` just before it
-        // was set — reach a disposed StreamWriter and throw ObjectDisposedException into the
-        // logging pipeline, the opposite of what `Write` promises. Holding the gate also makes
-        // concurrent disposers safe without a separate flag dance.
+        Task drain;
+        TaskCompletionSource? closeSignal = null;
         lock (_gate)
         {
-            if (_disposed) return;
-            _disposed = true;
-            _writer.Dispose();
+            if (!_disposed)
+            {
+                _disposed = true;
+                _records.Writer.TryComplete();
+            }
+
+            if (_drain is { } existing)
+            {
+                drain = existing;
+            }
+            else
+            {
+                closeSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                drain = _drain = closeSignal.Task;
+            }
+        }
+
+        return closeSignal is not null ? DisposeDirectAsync(closeSignal) : drain;
+    }
+
+    private async Task DisposeDirectAsync(TaskCompletionSource signal)
+    {
+        try
+        {
+            await DisposeWriterQuietlyAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            signal.TrySetResult();
         }
     }
 
-    /// <summary>Async disposal for <c>await using</c> consumers; the sink's teardown is
-    /// synchronous.</summary>
-    public ValueTask DisposeAsync()
+    private async Task DisposeWriterQuietlyAsync()
     {
-        Dispose();
-        return ValueTask.CompletedTask;
+        try
+        {
+            await _writer.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Maieutics file logging close failed ({error.GetType().Name}).");
+        }
+    }
+
+    private async Task DrainAsync()
+    {
+        try
+        {
+            while (await _records.Reader.WaitToReadAsync().ConfigureAwait(false))
+            {
+                for (var count = 0; count < 128 && _records.Reader.TryRead(out var record); count++)
+                    await _writer.WriteLineAsync(record).ConfigureAwait(false);
+                long dropped;
+                lock (_gate)
+                {
+                    dropped = _dropped;
+                    _dropped = 0;
+                }
+                if (dropped != 0)
+                    await _writer.WriteLineAsync($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} Warning] Maieutics.FileLogging: Dropped {dropped} records because the file queue was full.").ConfigureAwait(false);
+                await _writer.FlushAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            _records.Writer.TryComplete(error);
+            Console.Error.WriteLine($"Maieutics file logging failed ({error.GetType().Name}).");
+        }
+        finally
+        {
+            await DisposeWriterQuietlyAsync().ConfigureAwait(false);
+        }
     }
 
     private static StreamWriter OpenWriter(string logDirectory)
@@ -58,26 +123,18 @@ internal sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider
         var path = Path.Combine(logDirectory, $"maieutics-{Environment.ProcessId}.log");
         var stream = new FileStream(path, FileMode.Append, FileAccess.Write, SharedAccess);
         // No BOM: append mode would re-emit it at every reopen point in the middle of the file.
-        return new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
-        {
-            AutoFlush = true
-        };
+        return new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
     private void Write(LogLevel logLevel, string category, string message, Exception? exception)
     {
         var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {logLevel}] {category}: {message}";
+        if (exception is not null) line += Environment.NewLine + exception;
         lock (_gate)
         {
-            // A record racing disposal is dropped rather than thrown into the logging pipeline.
-            // The check is authoritative: disposal sets the flag and disposes the writer under
-            // this same gate, so a writer that is visible here is not yet disposed.
             if (_disposed) return;
-            _writer.WriteLine(line);
-            if (exception is not null)
-            {
-                _writer.WriteLine(exception.ToString());
-            }
+            _drain ??= Task.Run(DrainAsync);
+            if (!_records.Writer.TryWrite(line)) _dropped++;
         }
     }
 

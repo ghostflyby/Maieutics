@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using System.Threading.Channels;
 using Maieutics.Agent;
 
 namespace Maieutics.Frontend;
@@ -13,10 +12,21 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
 {
     private readonly ConcurrentDictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
 
+    private readonly Lock _gate = new();
+
     internal void Announce(AgentSessionId sessionId, FrontendRunStream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        HubFor(sessionId).Announce(stream);
+        TaskCompletionSource<FrontendRunStream>? signal;
+        lock (_gate)
+        {
+            var hub = HubFor(sessionId);
+            hub.Forgotten = false;
+            hub.Latest = stream;
+            signal = hub.Next;
+            hub.Next = null;
+        }
+        signal?.TrySetResult(stream);
     }
 
     internal bool TryGetLatest(AgentSessionId sessionId, out FrontendRunStream? stream)
@@ -31,8 +41,15 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
 
     internal void Forget(string sessionKey)
     {
-        if (_hubs.TryGetValue(sessionKey, out var hub) && hub.Latest is null or { Settled.IsCompleted: true })
-            _hubs.TryRemove(sessionKey, out _);
+        lock (_gate)
+        {
+            if (!_hubs.TryGetValue(sessionKey, out var hub)) return;
+            if (hub.Latest is null or { Settled.IsCompleted: true })
+            {
+                hub.Forgotten = true;
+                if (hub.Waiters == 0) _hubs.TryRemove(sessionKey, out _);
+            }
+        }
     }
 
     public bool TryPublishPresentation(AgentSessionId sessionId, string type, JsonElement data)
@@ -51,15 +68,25 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
         FrontendRunStream? previous,
         CancellationToken cancellationToken)
     {
-        var hub = HubFor(sessionId);
-        var latest = hub.Latest;
-        if (latest is not null && !ReferenceEquals(latest, previous))
+        Task<FrontendRunStream> next;
+        SessionRunHub hub;
+        lock (_gate)
         {
-            hub.Drain();
-            return latest;
+            hub = HubFor(sessionId);
+            if (hub.Latest is { } latest && !ReferenceEquals(latest, previous)) return latest;
+            next = (hub.Next ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            hub.Waiters++;
         }
-
-        return await hub.ReadAsync(cancellationToken).ConfigureAwait(false);
+        try { return await next.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        finally
+        {
+            lock (_gate)
+            {
+                if (--hub.Waiters == 0 &&
+                    (hub.Latest is null || (hub.Forgotten && hub.Latest.Settled.IsCompleted)))
+                    _hubs.TryRemove(sessionId.Value.ToString("N"), out _);
+            }
+        }
     }
 
     private SessionRunHub HubFor(AgentSessionId sessionId)
@@ -67,58 +94,11 @@ internal sealed class FrontendRunStreams : IFrontendSessionFramePublisher
         return _hubs.GetOrAdd(sessionId.Value.ToString("N"), static _ => new SessionRunHub());
     }
 
-    /// <summary>One session's run announcements: the latest stream for immediate
-    /// attachment and a small bounded buffer the events socket blocks on between runs.
-    /// The latest announcement supersedes older ones, so the buffer is drained on the
-    /// fast path and overflow drops the oldest entries instead of growing without
-    /// bound when no socket is listening.</summary>
     private sealed class SessionRunHub
     {
-        private readonly Lock _gate = new();
-
-        private readonly Channel<FrontendRunStream> _announcements =
-            Channel.CreateBounded<FrontendRunStream>(new BoundedChannelOptions(8)
-            {
-                SingleReader = false,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.DropOldest
-            });
-
-        private FrontendRunStream? _latest;
-
-        public FrontendRunStream? Latest
-        {
-            get
-            {
-                lock (_gate)
-                {
-                    return _latest;
-                }
-            }
-        }
-
-        public void Announce(FrontendRunStream stream)
-        {
-            lock (_gate)
-            {
-                _latest = stream;
-            }
-
-            _announcements.Writer.TryWrite(stream);
-        }
-
-        /// <summary>Drops every buffered announcement, so a waiter that takes
-        /// <see cref="Latest" /> directly does not observe superseded streams.</summary>
-        public void Drain()
-        {
-            while (_announcements.Reader.TryRead(out _)) { }
-        }
-
-        public async Task<FrontendRunStream> ReadAsync(CancellationToken cancellationToken)
-        {
-            var stream = await _announcements.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-            Drain();
-            return stream;
-        }
+        public volatile FrontendRunStream? Latest;
+        public TaskCompletionSource<FrontendRunStream>? Next;
+        public int Waiters;
+        public bool Forgotten;
     }
 }

@@ -14,6 +14,61 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendRunStreamTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task MetadataWaitersShareOnlyTheSameSessionAndRevision()
+    {
+        var changes = new FrontendMetadataUpdates();
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = TestContext.Current.CancellationToken;
+        Task<FrontendEventFrame> Wait(string id, long revision, CancellationToken cancellation) =>
+            changes.WaitAsync(id, false, revision, (_, _, ct) => signal.Task.WaitAsync(ct),
+                static _ => new FrontendEventFrame("session.updated"), cancellation);
+
+        var first = Wait("one", 2, token);
+        var second = Wait("one", 2, token);
+        var other = Wait("two", 2, token);
+        var next = Wait("one", 3, token);
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var abandoned = Wait("one", 2, cancelled.Token);
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+        signal.SetResult();
+        var snapshot = await first;
+        Assert.Same(snapshot, await second);
+        Assert.NotSame(snapshot, await other);
+        Assert.NotSame(snapshot, await next);
+        Assert.NotSame(snapshot, await Wait("one", 2, token));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AnnouncementsWakeEveryWaitingConnection()
+    {
+        var streams = new FrontendRunStreams();
+        var id = AgentSessionId.Create();
+        var token = TestContext.Current.CancellationToken;
+        var first = streams.WaitForRunAsync(id, null, token);
+        var second = streams.WaitForRunAsync(id, null, token);
+        var stream = FrontendRunStream.Create(id, new NeverCompletingRun(), null, NullLogger<FrontendRunStream>.Instance);
+        streams.Announce(id, stream);
+        Assert.Same(stream, await first);
+        Assert.Same(stream, await second);
+    }
+
+    [Fact]
+    public void LateProjectionReceivesReplayAndLiveFramesExactlyOnce()
+    {
+        var id = AgentSessionId.Create();
+        var stream = FrontendRunStream.Create(id, new NeverCompletingRun(), null, NullLogger<FrontendRunStream>.Instance);
+        var view = new FrontendConversationView(id.ToString());
+        stream.DeferView("prompt", null);
+        var data = JsonSerializer.SerializeToElement("display");
+        stream.PublishPresentation("repl.display", "first", data, TestContext.Current.CancellationToken);
+        Assert.True(stream.TryAttachView(view));
+        Assert.False(stream.TryAttachView(view));
+        stream.PublishPresentation("repl.display", "second", data, TestContext.Current.CancellationToken);
+        Assert.Equal(["input", "display", "display"], view.Page(null, 10, null).Entries.Select(entry => entry.Kind));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task InputRequestPresentationIsFlattenedOntoTheWireFrame()
     {
         var stream = FrontendRunStream.Create(

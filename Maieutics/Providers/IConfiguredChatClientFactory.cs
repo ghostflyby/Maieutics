@@ -11,8 +11,10 @@ internal interface IConfiguredChatClientFactory
     IConfiguredChatClientSource BindSource(string sourceId, IConfigurationSection configuration);
 }
 
-internal interface IConfiguredChatClientSource
+internal interface IConfiguredChatClientSource : IDisposable
 {
+    void IDisposable.Dispose() { }
+
     string ProviderName { get; }
 
     object ClientGenerationKey { get; }

@@ -15,6 +15,22 @@ namespace Maieutics.Product.Tests;
 public sealed class PluginModelProviderTests
 {
     [Fact(Timeout = 10_000)]
+    public void ProviderTransportRetirementWaitsForTheLastProfile()
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        using var source = new ProviderHttp.SourceClient();
+        using var first = source.Acquire(static () => new HttpClient(ProviderHttp.Shared, disposeHandler: false));
+        using var second = source.Acquire(static () => throw new InvalidOperationException());
+        Assert.Same(first.Client, second.Client);
+        source.Dispose();
+        first.Dispose();
+        first.Dispose();
+        second.Client.CancelPendingRequests();
+        second.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => second.Client.CancelPendingRequests());
+    }
+
+    [Fact(Timeout = 10_000)]
     public async Task RevokingNetworkAccessStopsAnExistingWorkerBeforeAnotherPull()
     {
         var token = TestContext.Current.CancellationToken;

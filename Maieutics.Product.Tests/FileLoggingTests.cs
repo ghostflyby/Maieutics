@@ -109,6 +109,18 @@ public sealed class FileLoggingTests : IAsyncDisposable
         Assert.True(content.IndexOf("first write", StringComparison.Ordinal) < content.IndexOf("second write", StringComparison.Ordinal));
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task ConcurrentDisposalDrainsMultipleBatchesInOrder()
+    {
+        var provider = new FileLoggerProvider(_logDirectory);
+        var logger = provider.CreateLogger("batch");
+        for (var index = 0; index < 512; index++) logger.LogInformation("record {Index}", index);
+        await Task.WhenAll(provider.DisposeAsync().AsTask(), provider.DisposeAsync().AsTask());
+        var lines = await File.ReadAllLinesAsync(LogFilePath, TestContext.Current.CancellationToken);
+        Assert.Equal(512, lines.Length);
+        for (var index = 0; index < lines.Length; index++) Assert.EndsWith($"record {index}", lines[index]);
+    }
+
     [Fact]
     public void DisposingTwiceIsIdempotent()
     {

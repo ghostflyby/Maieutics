@@ -131,7 +131,7 @@ Files under `TempRoot` are ephemeral and tied to an active process, launch, or r
 
 | Path | Narrow interface | Encapsulating service | Lifecycle |
 | --- | --- | --- | --- |
-| `<TempRoot>/rendering/` | `IOutputRendererStagingRootPath` | `FrontendOutputRenderer` | Process-private, rebuildable staging directory for extracted output renderer bundle (`service.js`). Protected from sandboxed subprocesses. |
+| `<TempRoot>/rendering/` | `IOutputRendererStagingRootPath` | `FrontendOutputRenderer` | Process-private, rebuildable staging directory for the extracted output renderer entry (`service.js`) and its code-split `chunk-*.js` modules. Protected from sandboxed subprocesses. |
 | `<TempRoot>/mc-repl-lock-<guid>/deno.lock` | `ITempRootPath` | `DenoReplModule` | Per-host mutable copy of the REPL lockfile so multiple hosts never contend on one lockfile; deleted on disposal. |
 | `<TempRoot>/mc-plugins-<guid>.json` | `ITempRootPath` | `PluginHostManager` | Ephemeral plugin host launch configuration file passed to `maieutics-plugin-host/mod.ts`; deleted after host stop/exit. |
 | `<TempRoot>/maieutics-spawn-<guid>/` | `ITempRootPath` | `PolicyProcessSandboxPolicy` | Launch-owned private temporary tree (`TMPDIR`/`TMP`/`TEMP`) for sandboxed terminal and REPL child commands; removed on exit or cancellation. |

@@ -73,9 +73,9 @@ export function installCodeFences(
   md: MarkdownIt,
   forFence: () => HighlighterCore,
   renderMermaid: typeof import("./mermaid.ts").renderMermaid,
+  highlights = new RenderCache(256),
+  diagrams = new RenderCache(64),
 ): void {
-  const highlights = new RenderCache(256);
-  const diagrams = new RenderCache(64);
   md.renderer.rules.fence = (tokens, index, _options, env) => {
     const token = tokens[index];
     const info = readFenceInfo(token.info);

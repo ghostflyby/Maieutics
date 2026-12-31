@@ -94,7 +94,7 @@ export function createFenceHighlighter(): HighlighterCore {
 export async function loadGrammars(core: HighlighterCore, source: string, signal: AbortSignal) {
   const requested = new Set<keyof typeof grammars>();
   const loaded = new Set(core.getLoadedLanguages());
-  for (const match of source.matchAll(/(?:~~~+|```+)[ \t]*([\w+-]+)/g)) {
+  for (const match of source.matchAll(/(?:~~~+|```+)[ \t]*(?:\[[^\]]*\][ \t]*)?([\w+#-]+)/g)) {
     const language = match[1].toLowerCase();
     const name = languages.get(language);
     if (name && !loaded.has(language)) requested.add(name);

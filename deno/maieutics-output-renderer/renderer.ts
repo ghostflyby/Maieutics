@@ -11,6 +11,7 @@ import type { ReplyOnceContext, SsrActorAccess, VueWorkerPool } from "./vueSsr.t
 import { installCodeFences } from "./codeFences.ts";
 import { installDiagnostics, type RenderDiagnostic } from "./diagnostics.ts";
 import { installMath } from "./math.ts";
+import { RenderCache } from "./renderCache.ts";
 import { installCodeGroups } from "./codeGroups.ts";
 import { installContentPlugins } from "./contentPlugins.ts";
 import { installInterpolation, type TemplateEnvironment } from "./interpolation.ts";
@@ -112,7 +113,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       compileMath = (await import("./mathCompiler.ts")).compileMath;
     }
     if (source.includes("```") || source.includes("~~~")) {
-      if (!diagram && /(?:```+|~~~+)[ \t]*mermaid\b/i.test(source)) {
+      if (!diagram && /(?:```+|~~~+)[ \t]*(?:\[[^\]]*\][ \t]*)?mermaid\b/i.test(source)) {
         diagram = (await import("./mermaid.ts")).renderMermaid;
       }
       const module = await import("./highlight.ts");
@@ -179,6 +180,9 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       env.excerpt = excerpt;
       return content;
     };
+    const highlightCache = new RenderCache(256);
+    const diagramCache = new RenderCache(64);
+    const mathCache = new RenderCache(512);
     const markdown = (html: boolean) => {
       const md = new MarkdownIt({
         html,
@@ -188,12 +192,18 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       md.render = (source, env = {}) => {
         return render(prepareMarkdown(source, env), env);
       };
-      installCodeFences(md, forFence, (source, env, cache) => diagram?.(source, env, cache));
+      installCodeFences(
+        md,
+        forFence,
+        (source, env, cache) => diagram?.(source, env, cache),
+        highlightCache,
+        diagramCache,
+      );
       installCodeGroups(md);
       installMath(md, (source, block) => {
         if (!compileMath) throw new Error("math_unavailable");
         return compileMath(source, block);
-      });
+      }, mathCache);
       installDiagnostics(md);
       const validateLink = md.validateLink;
       md.validateLink = (url) => {

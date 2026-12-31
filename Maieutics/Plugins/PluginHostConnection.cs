@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.WebSockets;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
@@ -96,9 +95,9 @@ internal sealed class PluginHostConnection(ILogger logger)
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ReplDeriveOutcome>> _pendingDerives =
         new(StringComparer.Ordinal);
 
-    private Action<ActorWireHeader, byte[]>? _relayFrameHandler;
+    private Action<ActorWireHeader, ReadOnlyMemory<byte>>? _relayFrameHandler;
 
-    internal void SetRelayFrameHandler(Action<ActorWireHeader, byte[]>? handler) =>
+    internal void SetRelayFrameHandler(Action<ActorWireHeader, ReadOnlyMemory<byte>>? handler) =>
         Volatile.Write(ref _relayFrameHandler, handler);
 
     private const int OutboundCapacity = 512;
@@ -152,19 +151,18 @@ internal sealed class PluginHostConnection(ILogger logger)
                 static state => (state as TaskCompletionSource<ExtensionCallOutcome>)?.TrySetCanceled(),
                 tcs);
             var payload = new HostInvokePayload(pluginId, exportName, extensionPoint, request);
-            var delivered = await PushAsync(
+            var delivered = await PushEnvelopeAsync(
                 socket ?? throw new InvalidOperationException("The plugin host is not connected."),
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostInvoke,
-                    correlationId,
-                    JsonSerializer.SerializeToElement(payload, ReplControlJsonContext.Default.HostInvokePayload)),
+                new PluginEnvelope<HostInvokePayload>(EnvelopeVersion, ReplMessageType.HostInvoke, correlationId, payload),
+                ReplControlJsonContext.Default.HostInvokeEnvelope,
                 budget.Token).ConfigureAwait(false);
             if (!delivered)
                 return ExtensionCallOutcome.Error(
                     "plugin_unavailable",
                     $"The plugin host connection is not available ({extensionPoint}).");
-            return await tcs.Task.WaitAsync(budget.Token).ConfigureAwait(false);
+            // The registration already races the reply on this completion source. A second
+            // cancellable wait could discard a reply accepted before the deadline.
+            return await tcs.Task.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
@@ -281,13 +279,10 @@ internal sealed class PluginHostConnection(ILogger logger)
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             budget.CancelAfter(CallCancellationBudget);
             var payload = new HostInvokeCancelPayload(pluginId, exportName, callId);
-            await PushAsync(
+            await PushEnvelopeAsync(
                 socket,
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostInvokeCancel,
-                    Guid.NewGuid().ToString("N"),
-                    JsonSerializer.SerializeToElement(payload, ReplControlJsonContext.Default.HostInvokeCancelPayload)),
+                new PluginEnvelope<HostInvokeCancelPayload>(EnvelopeVersion, ReplMessageType.HostInvokeCancel, Guid.NewGuid().ToString("N"), payload),
+                ReplControlJsonContext.Default.HostInvokeCancelEnvelope,
                 budget.Token).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException)
@@ -339,13 +334,10 @@ internal sealed class PluginHostConnection(ILogger logger)
             await using var registration = timeout.Token.Register(
                 static state => (state as TaskCompletionSource<ReplDeriveOutcome>)?.TrySetCanceled(),
                 tcs);
-            if (!await PushAsync(
+            if (!await PushEnvelopeAsync(
                 socket ?? throw new InvalidOperationException("The plugin host is not connected."),
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostReplDerive,
-                    Guid.NewGuid().ToString("N"),
-                    JsonSerializer.SerializeToElement(derive, ReplControlJsonContext.Default.HostReplDerivePayload)),
+                new PluginEnvelope<HostReplDerivePayload>(EnvelopeVersion, ReplMessageType.HostReplDerive, Guid.NewGuid().ToString("N"), derive),
+                ReplControlJsonContext.Default.HostReplDeriveEnvelope,
                 timeout.Token).ConfigureAwait(false))
                 return ReplDeriveOutcome.DeriveFailed("The plugin host connection closed.");
             return await tcs.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
@@ -370,7 +362,7 @@ internal sealed class PluginHostConnection(ILogger logger)
     }
 
     internal async Task AttachAsync(WebSocket socket, CancellationToken cancellationToken,
-        CancellationToken generation, Func<bool> isCurrent, Action<string> handle, Action release,
+        CancellationToken generation, Func<bool> isCurrent, Action<byte[]> handle, Action release,
         Action<byte[]>? handleBinary = null)
     {
         using var receive = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
@@ -430,7 +422,7 @@ internal sealed class PluginHostConnection(ILogger logger)
                 if (generation.IsCancellationRequested || !isCurrent()) break;
 
                 if (frame.Value.Type == WebSocketMessageType.Text)
-                    handle(Encoding.UTF8.GetString(frame.Value.Bytes));
+                    handle(frame.Value.Bytes);
                 else
                     handleBinary?.Invoke(frame.Value.Bytes);
             }
@@ -573,7 +565,7 @@ internal sealed class PluginHostConnection(ILogger logger)
             completion.TrySetResult(ReplDeriveOutcome.DeriveFailed(payload.Message));
     }
 
-    internal void HandleMessage(string text, Action<ReplEnvelope> dispatch)
+    internal void HandleMessage(ReadOnlySpan<byte> text, Action<ReplEnvelope> dispatch)
     {
         ReplEnvelope envelope;
         try
@@ -653,7 +645,7 @@ internal sealed class PluginHostConnection(ILogger logger)
 
     internal void HandleBinaryMessage(byte[] bytes)
     {
-        if (!ActorWireProtocol.TryDecode(bytes, out var header, out var payload) || header is null) return;
+        if (!ActorWireProtocol.TryDecodeView(bytes, out var header, out var payload) || header is null) return;
         if (header.Type is ActorWireProtocol.RelayFrameType or ActorWireProtocol.RelayCloseType)
         {
             Volatile.Read(ref _relayFrameHandler)?.Invoke(header, payload);
@@ -672,7 +664,7 @@ internal sealed class PluginHostConnection(ILogger logger)
         }
         if (header.Kind == "value" && payload.Length is > 0 and <= ActorWireProtocol.MaximumValueGraphBytes)
         {
-            completion.TrySetResult(ActorCallOutcome.Result("value", payload));
+            completion.TrySetResult(ActorCallOutcome.Result("value", payload.ToArray()));
             return;
         }
         completion.TrySetResult(ActorCallOutcome.Error(
@@ -685,7 +677,7 @@ internal sealed class PluginHostConnection(ILogger logger)
     {
         if (envelope.Payload is not { } payload) return null;
 
-        return (T?)JsonSerializer.Deserialize(payload.GetRawText(), JsonTypeInfoFor<T>());
+        return (T?)JsonSerializer.Deserialize(payload, JsonTypeInfoFor<T>());
     }
 
     private static JsonTypeInfo JsonTypeInfoFor<T>()
@@ -721,14 +713,13 @@ internal sealed class PluginHostConnection(ILogger logger)
     /// the connection generation that was live when its socket was captured, and a restart
     /// replaces both the socket and its queue — so a frame belonging to a retired generation
     /// is refused here instead of being written into the replacement host's queue.</summary>
-    internal async Task<bool> PushAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken cancellationToken)
-    {
-        var json = JsonSerializer.Serialize(envelope, ReplControlJsonContext.Default.ReplEnvelope);
-        return await EnqueueAsync(
-            socket,
-            new OutboundFrame(WebSocketMessageType.Text, Encoding.UTF8.GetBytes(json)),
-            cancellationToken).ConfigureAwait(false);
-    }
+    internal Task<bool> PushAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken cancellationToken) =>
+        PushEnvelopeAsync(socket, envelope, ReplControlJsonContext.Default.ReplEnvelope, cancellationToken);
+
+    private Task<bool> PushEnvelopeAsync<T>(WebSocket socket, T envelope, JsonTypeInfo<T> type,
+        CancellationToken cancellationToken) =>
+        EnqueueAsync(socket, new OutboundFrame(WebSocketMessageType.Text,
+            JsonSerializer.SerializeToUtf8Bytes(envelope, type)), cancellationToken);
 
     internal Task<bool> PushBinaryAsync(WebSocket socket, byte[] frame, CancellationToken cancellationToken)
     {

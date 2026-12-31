@@ -334,7 +334,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
 
     private async Task WriteOutboundAsync(
         WebSocket socket,
-        ChannelReader<byte[]> reader,
+        ChannelReader<ReadOnlyMemory<byte>> reader,
         Action<WebSocketCloseStatus, string, bool> triggerStop,
         CancellationToken cancellationToken)
     {
@@ -543,7 +543,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
     private sealed class RelaySessionControl : IDisposable
     {
         private readonly CancellationTokenSource _downlinkCts;
-        private readonly Channel<byte[]> _outbound;
+        private readonly Channel<ReadOnlyMemory<byte>> _outbound;
         private readonly int _maxFrameBytes;
         private readonly RelayCloseState _closeState = new();
         private readonly TaskCompletionSource _stopSignal =
@@ -563,7 +563,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
                 hostLifetime);
             // BoundedChannelFullMode.Wait makes non-blocking TryWrite return false on saturation
             // so protocol backpressure closes the connection with PolicyViolation instead of dropping frames.
-            _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(outboundQueueCapacity)
+            _outbound = Channel.CreateBounded<ReadOnlyMemory<byte>>(new BoundedChannelOptions(outboundQueueCapacity)
             {
                 SingleReader = true,
                 SingleWriter = false,
@@ -573,7 +573,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
         }
 
         internal CancellationToken DownlinkToken => _downlinkCts.Token;
-        internal ChannelReader<byte[]> OutboundReader => _outbound.Reader;
+        internal ChannelReader<ReadOnlyMemory<byte>> OutboundReader => _outbound.Reader;
         internal Task Stopped => _stopSignal.Task;
         internal WebSocketCloseStatus CloseStatus => _closeState.Status;
         internal string CloseReason => _closeState.Reason;
@@ -596,7 +596,7 @@ internal sealed class FrontendPluginActorRelay : IAsyncDisposable
             }
         }
 
-        internal void HandleHostFrame(ActorWireHeader header, byte[] payload)
+        internal void HandleHostFrame(ActorWireHeader header, ReadOnlyMemory<byte> payload)
         {
             if (header.Type == ActorWireProtocol.RelayCloseType)
             {

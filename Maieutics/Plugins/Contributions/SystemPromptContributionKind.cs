@@ -69,16 +69,20 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
     internal static bool TryRead(JsonElement value, string source,
         out IReadOnlyList<SystemPromptContribution> entries, out string? error,
         PromptPhase defaultPhase = PromptPhase.Session, int defaultPriority = 0,
-        PromptApplicability? defaultApplicability = null)
+        PromptApplicability? defaultApplicability = null, bool declaration = false)
     {
         entries = [];
         error = "Expected a bounded array of unique named system instructions with supported fields.";
-        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaximumEntries) return false;
+        if (!declaration && (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaximumEntries)) return false;
         var result = new List<SystemPromptContribution>();
         var names = new HashSet<string>(StringComparer.Ordinal);
         var characters = 0;
-        foreach (var entry in value.EnumerateArray())
+        var count = declaration ? 1 : value.GetArrayLength();
+        var collection = declaration ? default : value.EnumerateArray();
+        for (var index = 0; index < count; index++)
         {
+            if (!declaration && !collection.MoveNext()) return false;
+            var entry = declaration ? value : collection.Current;
             if (entry.ValueKind != JsonValueKind.Object ||
                 !entry.TryGetProperty("name", out var nameValue) || nameValue.ValueKind != JsonValueKind.String ||
                 nameValue.GetString() is not { Length: > 0 and <= 64 } name ||

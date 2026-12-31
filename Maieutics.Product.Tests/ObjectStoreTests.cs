@@ -156,14 +156,14 @@ public sealed class ObjectStoreTests : IAsyncDisposable
         Assert.Empty(Directory.GetFiles(Path.Combine(_objectsRoot, ".staging")));
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task FetchAsync_ReadsNonSeekableJsonIncrementallyWithoutOversizedAllocation()
     {
         var sha = new string('a', 64);
         var payload = "{\"ok\":true,\"value\":42}"u8.ToArray();
         var store = new NonSeekableObjectStore(() => new AsyncOnlyStream(payload));
 
-        var result = await AgentObjectFunctions.FetchAsync(store, sha, CancellationToken.None);
+        var result = await AgentObjectFunctions.FetchAsync(store, sha, TestContext.Current.CancellationToken);
 
         Assert.NotNull(result);
         Assert.True(result.Value.GetProperty("ok").GetBoolean());

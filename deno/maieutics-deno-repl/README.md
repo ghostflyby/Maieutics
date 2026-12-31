@@ -33,7 +33,8 @@ hooks inside evaluated cells.
 
 - `MAIEUTICS_REPL_IPC`: process-owned Unix-domain socket path on Unix, or the existing Kestrel
   `host:port` on Windows.
-- `MAIEUTICS_REPL_SESSION`: owning kernel session id.
+- `MAIEUTICS_REPL_SESSION`: unique internal REPL instance ID, independent of the per-owner logical
+  alias.
 - `MAIEUTICS_REPL_GENERATION`: non-negative actor generation.
 - `MAIEUTICS_REPL_CLIENT`: module URL for the process-bound Maieutics client namespace.
 - `MAIEUTICS_REPL_PIPE`: Windows-only named pipe used once to obtain the process-verified session
@@ -112,3 +113,9 @@ The kernel applies the same `Maieutics:ProcessSandbox:ReadMode` to captured comm
 sessions. The default `HostRead` enables broad host reads with protected paths while keeping writes
 and networking under the session policy. Set `Allowlist` to limit reads to granted and required
 system paths. This setting applies to subprocesses launched by the kernel.
+
+## Output completion
+
+The binary output socket ends each execution with type 4, the next positive sequence, the execution
+ID and no payload. The collector joins this marker with the eval terminal before exposing a result.
+Comm traffic does not consume output sequence numbers.

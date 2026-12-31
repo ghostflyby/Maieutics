@@ -6,6 +6,8 @@ internal sealed class DenoReplOptions
 
     public string Executable { get; set; } = "deno";
 
+    public int MaxSessions { get; set; } = 64;
+
     public int MaxSessionsPerAgent { get; set; } = 4;
 
     public TimeSpan StartupTimeout { get; set; } = TimeSpan.FromSeconds(30);
@@ -58,6 +60,7 @@ internal sealed class DenoReplOptions
     internal void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(Executable);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxSessions, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxSessionsPerAgent, 1);
         ValidatePositive(StartupTimeout, nameof(StartupTimeout));
         ValidatePositive(ExecutionTimeout, nameof(ExecutionTimeout));

@@ -30,6 +30,7 @@ const NON_VIRTUAL_SCHEMES = new Set([
 ]);
 
 export interface ResourceBridgeOptions {
+  client?: Deno.HttpClient;
   /** Control-channel address: a unix socket path or a Windows `host:port`. */
   address: string;
   /** Windows bearer credential issued during process bootstrap. */
@@ -67,7 +68,7 @@ export function createResourceReader(
   const useUnixProxy = options.transport === "unix" ||
     (options.transport === undefined && Deno.build.os !== "windows");
   const client = useUnixProxy
-    ? Deno.createHttpClient({
+    ? options.client ?? Deno.createHttpClient({
       proxy: { transport: "unix", path: options.address },
     })
     : undefined;

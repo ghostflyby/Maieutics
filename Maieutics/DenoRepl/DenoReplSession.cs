@@ -41,6 +41,8 @@ internal sealed class DenoReplSession(
     internal AgentSessionId OwnerSessionId { get; } = ownerSessionId;
 
     internal string SessionId { get; } = sessionId;
+    internal string InstanceId { get; } = Guid.NewGuid().ToString("N");
+    internal bool CanEvict => GetState() is DenoReplSessionState.Idle or DenoReplSessionState.Faulted;
 
     internal bool IsDefault { get; } = isDefault;
 
@@ -105,7 +107,7 @@ internal sealed class DenoReplSession(
             {
                 var started = await factory.StartAsync(
                     WorkingDirectory,
-                    SessionId,
+                    InstanceId,
                     OwnerSessionId,
                     GetGeneration(),
                     cancellationToken).ConfigureAwait(false);
@@ -235,7 +237,7 @@ internal sealed class DenoReplSession(
                 }
                 var started = await factory.StartAsync(
                     WorkingDirectory,
-                    SessionId,
+                    InstanceId,
                     OwnerSessionId,
                     GetGeneration(),
                     cancellationToken).ConfigureAwait(false);

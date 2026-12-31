@@ -1,5 +1,6 @@
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.DenoRepl;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -10,6 +11,7 @@ internal sealed class SessionResourceCleanup(
     MaieuticsAgentSessionManager sessions,
     PermissionOverrideRegistry permissions,
     TerminalRegistry terminals,
+    DenoReplRegistry repls,
     ILogger<SessionResourceCleanup> logger) : IHostedService
 {
     private readonly Lock _gate = new();
@@ -35,7 +37,7 @@ internal sealed class SessionResourceCleanup(
 
     private async Task DisposeResourcesAsync(AgentSessionId id, bool deleted)
     {
-        try { await terminals.ReleaseAsync(id, deleted).ConfigureAwait(false); }
+        try { await Task.WhenAll(terminals.ReleaseAsync(id, deleted), repls.ReleaseAsync(id, deleted)).ConfigureAwait(false); }
         catch (Exception error)
         {
             logger.LogWarning("Session resource cleanup failed for {SessionId} ({ErrorType}).", id, error.GetType().Name);

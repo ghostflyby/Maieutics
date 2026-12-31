@@ -1,6 +1,6 @@
 import { type Deferred, replEvalDeferred, ReplEvalQueue } from "./repl_eval_queue.ts";
 import { connectIpcWebSocket, type IpcWebSocket } from "../shared/ipc_websocket.ts";
-import { type CommClient, CommKind, type CommMessage, connectComm } from "./comm.ts";
+import { type CommClient, CommKind, type CommMessage, connectComm } from "../shared/comm.ts";
 import {
   decodeReplEvalEnvelope,
   encodeReplEvalEnvelope,
@@ -97,6 +97,7 @@ export class ReplClient {
   #actor: ReplActor | undefined;
   #active: ActiveExecution | undefined;
   #commClient: CommClient | undefined;
+  #outputSequence = 0;
   #shutdownTask: Promise<void> | undefined;
   #readyReceived = false;
   #closeExpected = false;
@@ -391,6 +392,17 @@ export class ReplClient {
 
   async #runExecution(active: ActiveExecution, code: string): Promise<void> {
     let fatal = false;
+    this.#outputSequence = 0;
+    let ended = false;
+    const endOutput = () => {
+      if (ended) return;
+      ended = true;
+      this.#sendOutputFrame({
+        type: 4,
+        seq: ++this.#outputSequence,
+        executionId: active.executionId,
+      });
+    };
     try {
       let result: ReplActorResult | undefined;
       for await (
@@ -418,8 +430,10 @@ export class ReplClient {
         throw new Error(`Execution '${active.executionId}' ended without a terminal event.`);
       }
       fatal = result.fatal === true;
+      endOutput();
       await this.#sendExecutionTerminal(active, result);
     } catch (error) {
+      endOutput();
       if (active.controller.signal.aborted) {
         await this.#send({
           type: ReplEvalMessageType.cancelled,
@@ -648,7 +662,7 @@ export class ReplClient {
         // A console event's stream selects the stdout or stderr frame type.
         return {
           type: event.stream === "stderr" ? 1 : 0,
-          seq: event.sequence,
+          seq: ++this.#outputSequence,
           executionId: event.executionId,
           text: event.text,
         };
@@ -656,7 +670,7 @@ export class ReplClient {
       case "updateDisplay":
         return {
           type: 2,
-          seq: event.sequence,
+          seq: ++this.#outputSequence,
           executionId: event.executionId,
           data: event.data,
           ...(event.metadata === undefined ? {} : { metadata: event.metadata }),
@@ -664,7 +678,12 @@ export class ReplClient {
           isUpdate: event.type === "updateDisplay",
         };
       case "clearOutput":
-        return { type: 3, seq: event.sequence, executionId: event.executionId, wait: event.wait };
+        return {
+          type: 3,
+          seq: ++this.#outputSequence,
+          executionId: event.executionId,
+          wait: event.wait,
+        };
       case "commOpen":
       case "commMsg":
       case "commClose":
@@ -782,6 +801,7 @@ export class ReplClient {
 
     this.#closeExpected = true;
     this.#socket?.close(1000, graceful ? "REPL disposed" : "REPL failed");
+    this.#commClient?.close(1000, "REPL closed");
     this.#outputSocket?.close(1000, graceful ? "REPL disposed" : "REPL failed");
     const closeReason = reason ?? new Error("The REPL actor is disposed.");
     this.#inbound.close(closeReason);

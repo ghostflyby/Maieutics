@@ -21,6 +21,7 @@ internal sealed class DenoReplRegistry(
 
     private readonly Lock _gate = new();
     private readonly Dictionary<AgentSessionId, Dictionary<string, DenoReplSession>> _sessions = [];
+    private readonly Dictionary<string, AgentSessionId> _ownerByInstanceId = new(StringComparer.Ordinal);
     private int _disposeState;
 
     public async ValueTask DisposeAsync()
@@ -37,6 +38,7 @@ internal sealed class DenoReplRegistry(
         {
             snapshot = _sessions.Values.SelectMany(static value => value.Values).ToArray();
             _sessions.Clear();
+            _ownerByInstanceId.Clear();
         }
 
         ownerPolicyCache.ClearAll();
@@ -98,12 +100,29 @@ internal sealed class DenoReplRegistry(
         ArgumentException.ThrowIfNullOrWhiteSpace(replSessionId);
         lock (_gate)
         {
-            foreach (var (owner, byId) in _sessions)
-                if (byId.ContainsKey(replSessionId))
-                    return owner;
+            return _ownerByInstanceId.TryGetValue(replSessionId, out var owner) ? owner : null;
         }
+    }
 
-        return null;
+    internal Task ReleaseAsync(AgentSessionId owner, bool deleted)
+    {
+        DenoReplSession[] snapshot;
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(owner, out var owned)) return Task.CompletedTask;
+            snapshot = [.. owned.Values.Where(session => deleted || session.CanEvict)];
+            foreach (var session in snapshot)
+            {
+                owned.Remove(session.SessionId);
+                _ownerByInstanceId.Remove(session.InstanceId);
+            }
+            if (owned.Count == 0)
+            {
+                _sessions.Remove(owner);
+                ownerPolicyCache.Clear(owner.Value.ToString("N"));
+            }
+        }
+        return Task.WhenAll(snapshot.Select(static session => session.DisposeAsync().AsTask()));
     }
 
     internal DenoReplListResult List(AgentSessionId ownerSessionId)
@@ -185,6 +204,9 @@ internal sealed class DenoReplRegistry(
         lock (_gate)
         {
             ThrowIfDisposed();
+            if (_ownerByInstanceId.Count >= options.MaxSessions &&
+                (!_sessions.TryGetValue(ownerSessionId, out var known) || !known.ContainsKey(sessionId)))
+                throw new AgentToolException("repl_session_limit", "The host REPL session limit was reached.");
             if (!_sessions.TryGetValue(ownerSessionId, out var owned))
             {
                 owned = new Dictionary<string, DenoReplSession>(StringComparer.Ordinal);
@@ -209,6 +231,7 @@ internal sealed class DenoReplRegistry(
                 logger,
                 displayObjectStore);
             owned.Add(sessionId, created);
+            _ownerByInstanceId.Add(created.InstanceId, ownerSessionId);
             return created;
         }
     }
@@ -240,6 +263,7 @@ internal sealed class DenoReplRegistry(
                 return;
 
             owned.Remove(sessionId);
+            _ownerByInstanceId.Remove(current.InstanceId);
             ownerHasNoSessions = owned.Count == 0;
             if (ownerHasNoSessions) _sessions.Remove(ownerSessionId);
         }

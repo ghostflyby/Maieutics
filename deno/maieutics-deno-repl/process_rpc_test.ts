@@ -333,11 +333,13 @@ Deno.test("host-derived REPL process runs the real REPL over the eval channel", 
         .filter((frame) => frame.type === 2 && JSON.stringify(frame.data).includes("widget-view"))
         .at(-1);
       assert(widgetDisplay !== undefined);
+      await kernel.waitForOutput((frame) =>
+        frame.type === 4 && frame.executionId === widgetDisplay.executionId
+      );
       const outputSequences = kernel.outputFrames
         .filter((frame) => frame.executionId === widgetDisplay.executionId)
         .map((frame) => frame.seq);
-      // console(1), display(2), display(3): comm events never appear on the output endpoint.
-      assertEquals(outputSequences, [1, 2, 3]);
+      assertEquals(outputSequences, [1, 2, 3, 4]);
       assertEquals(
         kernel.evalMessages.every((envelope) =>
           envelope.type === ReplEvalMessageType.hello ||

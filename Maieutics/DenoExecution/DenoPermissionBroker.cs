@@ -360,41 +360,37 @@ internal sealed partial class DenoPermissionBroker : IAsyncDisposable
         EffectivePolicy policy,
         CancellationToken cancellationToken)
     {
-        var buffer = new byte[ReadBufferBytes];
-        var pending = new List<byte>(ReadBufferBytes);
-        while (!cancellationToken.IsCancellationRequested)
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(MaximumRequestLineBytes + 1);
+        try
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (read == 0) return;
-
-            pending.AddRange(buffer.AsSpan(0, read).ToArray());
-            if (pending.Count > MaximumRequestLineBytes)
+            var count = 0;
+            while (!cancellationToken.IsCancellationRequested)
             {
-                // A request line that never terminates within the bound cannot be a valid
-                // permission request; drop the connection's buffered input.
-                pending.Clear();
-                continue;
+                var read = await stream.ReadAsync(buffer.AsMemory(count,
+                    Math.Min(ReadBufferBytes, MaximumRequestLineBytes + 1 - count)), cancellationToken).ConfigureAwait(false);
+                if (read == 0) return;
+                count += read;
+                var start = 0;
+                while (Array.IndexOf(buffer, (byte)'\n', start, count - start) is var end && end >= 0)
+                {
+                    await HandleRequestAsync(stream, buffer.AsMemory(start, end - start),
+                        processId, policy, cancellationToken).ConfigureAwait(false);
+                    start = end + 1;
+                }
+                count -= start;
+                if (count > MaximumRequestLineBytes) return;
+                if (start > 0) buffer.AsSpan(start, count).CopyTo(buffer);
             }
-
-            var start = 0;
-            while (true)
-            {
-                var newline = pending.IndexOf((byte)'\n', start);
-                if (newline < 0) break;
-
-                var line = pending.GetRange(start, newline - start);
-                start = newline + 1;
-                if (line.Count > 0)
-                    await HandleRequestAsync(stream, line.ToArray(), processId, policy, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (start > 0) pending.RemoveRange(0, start);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
     }
 
     private async Task HandleRequestAsync(
         Stream stream,
-        byte[] line,
+        ReadOnlyMemory<byte> line,
         int processId,
         EffectivePolicy policy,
         CancellationToken cancellationToken)
@@ -404,7 +400,7 @@ internal sealed partial class DenoPermissionBroker : IAsyncDisposable
         DenoBrokerRequest? request;
         try
         {
-            request = JsonSerializer.Deserialize(line, DenoBrokerJsonContext.Default.DenoBrokerRequest);
+            request = JsonSerializer.Deserialize(line.Span, DenoBrokerJsonContext.Default.DenoBrokerRequest);
         }
         catch (JsonException)
         {

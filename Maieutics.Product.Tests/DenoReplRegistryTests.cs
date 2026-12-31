@@ -10,6 +10,32 @@ namespace Maieutics.Product.Tests;
 public sealed class DenoReplRegistryTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task ConcurrentDefaultSessionsRouteByInstance()
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        var workspace = Workspace.Create(Directory.GetCurrentDirectory(), Directory.GetCurrentDirectory());
+        await using var registry = new DenoReplRegistry(
+            SessionWorkspaceRouter.Fixed(workspace),
+            new DenoReplOptions(),
+            new DenoReplSessionTests.ControlledFactory(),
+            new UnusedPresentationRouter(),
+            NullLogger<DenoReplSession>.Instance,
+            new ReplOwnerPolicyCache());
+
+        var first = await registry.EnsureDefaultAsync(AgentSessionId.Create(), TestContext.Current.CancellationToken);
+        var second = await registry.EnsureDefaultAsync(AgentSessionId.Create(), TestContext.Current.CancellationToken);
+        Assert.Equal("default", first.SessionId);
+        Assert.Equal(first.SessionId, second.SessionId);
+        Assert.NotEqual(first.InstanceId, second.InstanceId);
+        Assert.Equal(first.OwnerSessionId, registry.TryGetOwnerSessionId(first.InstanceId));
+        Assert.Equal(second.OwnerSessionId, registry.TryGetOwnerSessionId(second.InstanceId));
+        Assert.Null(registry.TryGetOwnerSessionId("default"));
+        await registry.ReleaseAsync(first.OwnerSessionId, deleted: true);
+        Assert.Null(registry.TryGetOwnerSessionId(first.InstanceId));
+        Assert.Equal(second.OwnerSessionId, registry.TryGetOwnerSessionId(second.InstanceId));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task FunctionsExposeFiveStrictReplSchemas()
     {
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
@@ -89,7 +115,8 @@ public sealed class DenoReplRegistryTests
             Assert.Equal("idle", restarted.State);
             Assert.Equal(3, factory.Generations.Count());
             Assert.Equal(1, factory.Generations[0].DisposeCount);
-            Assert.Equal((firstRoot, first.SessionId, 2), factory.Starts[^1]);
+            Assert.NotEqual(first.SessionId, factory.Starts[0].SessionId);
+            Assert.Equal((firstRoot, factory.Starts[0].SessionId, 2), factory.Starts[^1]);
 
             var closed = await registry.CloseAsync(
                 owner,

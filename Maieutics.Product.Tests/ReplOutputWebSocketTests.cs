@@ -120,7 +120,7 @@ public sealed class ReplOutputWebSocketTests
     public void UnknownFrameTypesFailWithATypedProtocolError()
     {
         var frame = Frame.Stdout(1, "e", "x");
-        frame[0] = 4;
+        frame[0] = 5;
         Assert.Equal("unknown_frame_type", Assert.ThrowsAny<ReplOutputProtocolException>(() => ReplOutputFrameReader.Decode(frame)).Code);
     }
 

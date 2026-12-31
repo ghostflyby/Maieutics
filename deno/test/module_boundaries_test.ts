@@ -25,7 +25,7 @@ const frontendAllowed = [
 
 for (
   const [entry, allowed] of [
-    [repl + "mod.ts", [repl, "shared/", "maieutics-deno-repl/comm.ts"]],
+    [repl + "mod.ts", [repl, "shared/"]],
     ["shared/bus.ts", ["shared/"]],
     ["maieutics-frontend/frontendHistory.ts", frontendAllowed],
     ["maieutics-frontend/frontendManagement.ts", frontendAllowed],

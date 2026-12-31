@@ -67,8 +67,18 @@ internal static class ActorWireProtocol
         out ActorWireHeader? header,
         out byte[] payload)
     {
+        var valid = TryDecodeView(bytes, out header, out var view);
+        payload = view.ToArray();
+        return valid;
+    }
+
+    internal static bool TryDecodeView(
+        byte[] bytes,
+        out ActorWireHeader? header,
+        out ReadOnlyMemory<byte> payload)
+    {
         header = null;
-        payload = [];
+        payload = default;
         if (bytes.Length < 4 || bytes.Length > MaximumFrameBytes) return false;
         var headerLength = BinaryPrimitives.ReadUInt32BigEndian(bytes);
         if (headerLength == 0 || headerLength > MaximumHeaderBytes ||
@@ -85,7 +95,7 @@ internal static class ActorWireProtocol
             return false;
         }
         if (header is null || header.Version != Version) return false;
-        payload = bytes[(4 + (int)headerLength)..];
+        payload = bytes.AsMemory(4 + (int)headerLength);
         return true;
     }
 }

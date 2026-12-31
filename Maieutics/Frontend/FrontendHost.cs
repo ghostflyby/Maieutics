@@ -306,6 +306,15 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         // group prefix keeps the mapped patterns identical to the documented wire paths.
         var frontend = endpoints.MapGroup(string.Empty);
         frontend.WithMetadata(FrontendRouteMetadata.Instance);
+        MapRenderingEndpoints(frontend);
+        MapSessionEndpoints(frontend, endpoints);
+        MapProviderEndpoints(frontend);
+        MapManagementEndpoints(frontend);
+        MapPluginEndpoints(frontend, endpoints);
+    }
+
+    private void MapRenderingEndpoints(RouteGroupBuilder frontend)
+    {
         frontend.MapGet("/v1/agent/capabilities", HandleCapabilities);
         frontend.MapGet("/v1/render/styles/{version}", (string version) =>
             _outputRenderer is not null && _outputRenderer.GetStyles(version) is { } styles
@@ -318,6 +327,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/render/ready", HandleRendererReady);
         frontend.MapGet("/v1/skills", HandleSkills);
         frontend.MapGet("/v1/prompts", HandlePrompts);
+    }
+
+    private void MapSessionEndpoints(RouteGroupBuilder frontend, IEndpointRouteBuilder endpoints)
+    {
         frontend.MapGet("/v1/agent/session", HandleSession);
         frontend.MapPost("/v1/agent/sessions", HandleNewSession);
         frontend.MapGet("/v1/agent/sessions", HandleListSessions);
@@ -430,6 +443,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/inputs/{requestId}", HandleInput);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/inputs/{requestId}", HandleScopedInput);
         frontend.MapPost("/v1/agent/ide/{requestId}", HandleIdeAnswer);
+    }
+
+    private void MapProviderEndpoints(RouteGroupBuilder frontend)
+    {
         frontend.MapGet("/v1/model/profiles", HandleModelProfiles);
         frontend.MapGet("/v1/model/sources", HandleModelSources);
         frontend.MapPost("/v1/model/sources/{sourceId}/discover", HandleDiscoverModels);
@@ -452,6 +469,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/commands", HandleCommand);
         frontend.MapPost("/v1/agent/complete", HandleComplete);
         frontend.MapGet("/v1/status", HandleStatus);
+    }
+
+    private void MapManagementEndpoints(RouteGroupBuilder frontend)
+    {
         if (_management is { } management)
         {
             frontend.MapGet("/v1/workspaces",
@@ -606,6 +627,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     Results.Json(await management.WorkspaceGitStatusAsync(sessionId, context.RequestAborted),
                         FrontendWorkspaceJsonContext.Default.FrontendGitStatus)));
         }
+    }
+
+    private void MapPluginEndpoints(RouteGroupBuilder frontend, IEndpointRouteBuilder endpoints)
+    {
         frontend.MapGet("/v1/plugins", HandlePlugins);
         frontend.MapPut("/v1/plugins/{pluginId}/settings", HandleUpdatePluginSettings);
         frontend.MapGet("/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}", HandlePluginSsrFragment);
@@ -3645,13 +3670,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 peer.Token)).ConfigureAwait(false);
             foreach (var record in initial)
             {
-                var payload = FrontendCommEnvelope.Encode(record.Sequence, record.Message);
+                var payload = record.Payload;
                 await SendAsync(() => SendBinaryFrameAsync(socket, payload, peer.Token)).ConfigureAwait(false);
             }
 
             await foreach (var record in channel.Reader.ReadAllAsync(peer.Token).ConfigureAwait(false))
             {
-                var framePayload = FrontendCommEnvelope.Encode(record.Sequence, record.Message);
+                var framePayload = record.Payload;
                 await SendAsync(() => SendBinaryFrameAsync(socket, framePayload, peer.Token)).ConfigureAwait(false);
             }
         }
@@ -3800,15 +3825,19 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         }
     }
 
-    private static async Task SendFrameAsync(
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrontendEventFrame, Lazy<byte[]>> _encodedFrames = new();
+
+    private async Task SendFrameAsync(
         WebSocket socket,
         FrontendEventFrame frame,
         CancellationToken cancellationToken)
     {
-        var wireFrame = frame.Type is "tool.finished" or "tool.presentation"
-            ? frame
-            : frame with { TranscriptCallId = null };
-        var payload = JsonSerializer.SerializeToUtf8Bytes(wireFrame, FrontendEventJsonContext.Default.FrontendEventFrame);
+        var payload = _encodedFrames.GetValue(frame, static item => new Lazy<byte[]>(() =>
+        {
+            var wire = item.TranscriptCallId is null || item.Type is "tool.finished" or "tool.presentation"
+                ? item : item with { TranscriptCallId = null };
+            return JsonSerializer.SerializeToUtf8Bytes(wire, FrontendEventJsonContext.Default.FrontendEventFrame);
+        })).Value;
         await socket
             .SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, cancellationToken)
             .ConfigureAwait(false);
@@ -4000,12 +4029,17 @@ internal sealed class FrontendHostedService(
     BrowserFrontend browser,
     FrontendHost host,
     IHostApplicationLifetime lifetime,
+    MaieuticsAgentSessionManager sessions,
+    FrontendSessionService service,
+    FrontendTurnQueue queue,
+    FrontendCommRouter comms,
     ILogger<FrontendHostedService> logger) : IHostedService
 {
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        sessions.SessionReleased += Release;
         lifetime.ApplicationStarted.Register(() => _started.TrySetResult());
         _ = PublishDiscoveryAsync();
         lifetime.ApplicationStopping.Register(() =>
@@ -4016,7 +4050,18 @@ internal sealed class FrontendHostedService(
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    private void Release(AgentSessionId id, bool deleted)
+    {
+        service.ForgetSessionState(id.ToString(), deleted);
+        queue.Forget(id);
+        if (deleted) comms.Forget(id.ToString());
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        sessions.SessionReleased -= Release;
+        return Task.CompletedTask;
+    }
 
     private async Task PublishDiscoveryAsync()
     {

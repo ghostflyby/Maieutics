@@ -29,6 +29,7 @@ internal sealed class FrontendConversationView(
     private long _revision;
     private int _retainedCharacters;
     private int _reservations;
+    private readonly List<Row> _activeRows = [];
     private string? _activeRunId;
     private bool _overflowed;
 
@@ -299,7 +300,7 @@ internal sealed class FrontendConversationView(
                     goto case "run.completed";
                 case "run.completed":
                     var terminalUsage = frame.Usage;
-                    var usageTarget = terminalUsage is null ? null : _rows.LastOrDefault(row =>
+                    var usageTarget = terminalUsage is null ? null : _activeRows.LastOrDefault(row =>
                         row.Entry.InteractionId == run && row.Entry.Kind == "message" && !row.Truncated);
                     var usagePublished = false;
                     if (target is not null && _byId.TryGetValue($"{run}:input", out var input) && input.Entry.Kind == "input")
@@ -307,9 +308,9 @@ internal sealed class FrontendConversationView(
                         input.Entry = input.Entry with { Branch = target };
                         operations.Add(FrontendViewOperation.Upsert(input.Entry));
                     }
-                    foreach (var row in _rows.Where(row => row.Entry.InteractionId == run &&
+                    foreach (var row in _activeRows.Where(row => row.Entry.InteractionId == run &&
                         (row.Entry.State == "open" ||
-                         frame is { Type: "run.completed", Truncated: not true } && row.Entry.Kind == "message" && !row.Truncated)).ToArray())
+                         frame is { Type: "run.completed", Truncated: not true } && row.Entry.Kind == "message" && !row.Truncated)))
                     {
                         // Failed, interrupted and truncated replies stay passive.
                         if (row.Entry.Kind == "message" && !row.Truncated && frame is { Type: "run.completed", Truncated: not true })
@@ -334,7 +335,7 @@ internal sealed class FrontendConversationView(
                         operations.Add(FrontendViewOperation.Upsert(usageTarget.Entry));
                     }
                     var owned = run == _activeRunId;
-                    if (owned) _activeRunId = null;
+                    if (owned) { _activeRunId = null; _activeRows.Clear(); }
                     // The run that owned the display just stopped: a detached child still
                     // running will not deliver its terminal frame to this view, so its row must
                     // not stay open forever. Seal it as interrupted, never as completed.
@@ -352,7 +353,7 @@ internal sealed class FrontendConversationView(
                         statusKey: displayText.Length == 0 ? "richContent" : null);
                     break;
                 case "repl.clear":
-                    foreach (var display in _rows.Where(row => row.Entry.InteractionId == run && row.Entry.Kind == "display").ToArray())
+                    foreach (var display in _activeRows.Where(row => row.Entry.InteractionId == run && row.Entry.Kind == "display"))
                         PutLocked(display.Entry.Id, run, "unavailable", "", "sealed", operations,
                             statusKey: "outputCleared");
                     break;
@@ -579,22 +580,11 @@ internal sealed class FrontendConversationView(
                     Presentation = updated,
                     ContentRevision = Revision(++_revision)
                 };
-                if (row.Presentation is { Kind: "tool", Value: { } value })
+                if (row.Tool is { } tool)
                 {
-                    try
-                    {
-                        var tool = value.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool);
-                        if (tool is not null)
-                        {
-                            tool = tool with { Presentation = updated };
-                            row.Presentation = new FrontendViewPresentation(1, "tool",
-                                JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool));
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        // Keep the stale compact payload only if it cannot be rewritten; the entry snapshot is authoritative.
-                    }
+                    row.Tool = tool with { Presentation = updated };
+                    row.Presentation = new FrontendViewPresentation(1, "tool",
+                        JsonSerializer.SerializeToElement(row.Tool, FrontendViewJsonContext.Default.FrontendViewTool));
                 }
                 operations.Add(FrontendViewOperation.Upsert(row.Entry));
             }
@@ -608,7 +598,7 @@ internal sealed class FrontendConversationView(
         var appendedLength = row.TextBuilder.Length + delta.Length;
         var available = MaximumRetainedCharacters - _retainedCharacters + row.Size;
         var limit = Math.Min(MaximumTextCharacters, available);
-        var presentationSize = row.Presentation?.Value?.GetRawText().Length ?? 0;
+        var presentationSize = row.Size - row.TextBuilder.Length;
         // Crossing either bound takes the replacement path so truncation and retention stay identical.
         if (appendedLength > limit || appendedLength + presentationSize > available) return false;
         var baseRevision = row.Entry.ContentRevision;
@@ -654,7 +644,7 @@ internal sealed class FrontendConversationView(
             kind == "tool" ? fetch : null,
             kind == "tool" ? toolPresentation : null);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
-        if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
+        if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); if (_activeRunId is not null) _activeRows.Add(row); }
         else { row.Entry = entry; row.TextBuilder = new StringBuilder(text); row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }
         operations.Add(FrontendViewOperation.Upsert(entry));
     }
@@ -688,7 +678,7 @@ internal sealed class FrontendConversationView(
         status.ValueKind == JsonValueKind.String && status.GetString() == "error" ? "error" : "ok";
 
     private FrontendViewTool ReadTool(string id) =>
-        _byId.GetValueOrDefault(id)?.Presentation?.Value?.Deserialize(FrontendViewJsonContext.Default.FrontendViewTool)
+        _byId.GetValueOrDefault(id)?.Tool
         ?? new FrontendViewTool(id, "tool", "running");
 
     private bool? ApproveComponent(FrontendViewToolPresentation? presentation) =>
@@ -730,6 +720,7 @@ internal sealed class FrontendConversationView(
             new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendViewJsonContext.Default.FrontendViewTool)),
             fetch: ReadFetchDiagnostics(tool),
             toolPresentation: tool.Presentation);
+        if (_byId.TryGetValue(id, out var stored)) stored.Tool = stored.Truncated ? null : tool;
     }
 
     private static FrontendFetchDiagnostics? ReadFetchDiagnostics(FrontendViewTool tool)
@@ -805,6 +796,7 @@ internal sealed class FrontendConversationView(
         internal StringBuilder TextBuilder = new(text);
         internal bool Truncated = truncated;
         internal FrontendViewPresentation? Presentation = presentation;
+        internal FrontendViewTool? Tool;
         internal int Size = size;
         internal int? TranscriptIndex;
         internal string? TranscriptCallId;

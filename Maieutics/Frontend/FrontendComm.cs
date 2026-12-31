@@ -31,7 +31,7 @@ internal sealed class FrontendCommStream
     internal const int SubscriberQueueCapacity = 1024;
 
     private readonly Lock _gate = new();
-    private readonly List<CommRecord> _replay = [];
+    private readonly Queue<CommRecord> _replay = new();
     private readonly List<Subscriber> _subscribers = [];
     private readonly Dictionary<string, string> _liveCommTargets = new(StringComparer.Ordinal);
     private readonly Queue<string> _liveCommOrder = [];
@@ -62,7 +62,10 @@ internal sealed class FrontendCommStream
 
     /// <summary>One replayed downlink frame with its session-local sequence and the
     /// encoded frame size the retention budget is accountable for.</summary>
-    internal sealed record CommRecord(long Sequence, ReplCommMessage Message, long PayloadBytes);
+    internal sealed record CommRecord(long Sequence, ReplCommMessage Message, byte[] Payload)
+    {
+        internal long PayloadBytes => Payload.LongLength - FrontendCommEnvelope.SequenceBytes;
+    }
 
     /// <summary>Accepts a downlink frame from the REPL, updates the registry for
     /// open/close, assigns the next sequence, and fans out to subscribers.</summary>
@@ -92,25 +95,19 @@ internal sealed class FrontendCommStream
             var record = new CommRecord(
                 _nextSequence,
                 message,
-                ReplCommCodec.Encode(message).LongLength);
-            _replay.Add(record);
+                FrontendCommEnvelope.Encode(_nextSequence, message));
+            _replay.Enqueue(record);
             _replayBytes += record.PayloadBytes;
             while (_replay.Count > ReplayRetentionFrames || _replayBytes > ReplayRetentionBytes)
             {
-                var oldest = _replay[0];
+                var oldest = _replay.Dequeue();
                 _replayBytes -= oldest.PayloadBytes;
-                _replay.RemoveAt(0);
             }
 
             foreach (var subscriber in _subscribers)
                 if (!subscriber.Channel.Writer.TryWrite(record))
                     subscriber.Faulted = true;
-        }
 
-        // Overflowing subscribers are completed with the marker outside the write lock,
-        // mirroring the run stream: backpressure disconnects instead of dropping frames.
-        lock (_gate)
-        {
             for (var index = _subscribers.Count - 1; index >= 0; index--)
                 if (_subscribers[index].Faulted)
                 {
@@ -148,7 +145,7 @@ internal sealed class FrontendCommStream
             var initial = sinceSequence <= 0
                 ? _replay.ToArray()
                 : _replay.Where(record => record.Sequence > sinceSequence).ToArray();
-            var earliestCursor = _replay.Count == 0 ? _nextSequence : _replay[0].Sequence - 1;
+            var earliestCursor = _replay.Count == 0 ? _nextSequence : _replay.Peek().Sequence - 1;
             return (initial, channel, sinceSequence < earliestCursor || sinceSequence > _nextSequence);
         }
     }
@@ -381,6 +378,21 @@ internal sealed class FrontendCommRouter(IFrontendCommUplink uplink)
             }
 
             return plane;
+        }
+    }
+
+    internal void Forget(string sessionId)
+    {
+        lock (_gate)
+        {
+            _planes.Remove(sessionId);
+            for (var count = _planeOrder.Count; count > 0; count--)
+            {
+                var key = _planeOrder.Dequeue();
+                if (key != sessionId) _planeOrder.Enqueue(key);
+            }
+            foreach (var key in _kernelOwners.Keys.Where(key => key.SessionId == sessionId).ToArray())
+                _kernelOwners.Remove(key);
         }
     }
 

@@ -83,7 +83,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 before = CheckViewCanOpen(sessionId);
             }
 
+            var pending = before is { HasPendingView: true } ? before : null;
             var snapshot = session.GetTranscriptSnapshot();
+            // Commit can precede the pump's terminal pair. Replay owns that turn until the fence.
+            if (pending is not null && snapshot.Turns.Length > 0 && snapshot.Turns[^1].RunId == pending.RunId)
+                snapshot = new AgentTranscript(session.Id, snapshot.Version, snapshot.Turns.RemoveAt(snapshot.Turns.Length - 1));
             var boundaries = _sessionManager.FindCommittedTurnBoundaries(
                 session.Id, snapshot.Turns.Select(static turn => turn.RunId).ToArray());
             var targets = new Dictionary<string, FrontendBranchTarget>(boundaries.Count, StringComparer.Ordinal);
@@ -115,6 +119,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             {
                 if (_views.TryGetValue(sessionId, out var existing)) return Reserve(existing);
                 if (!ReferenceEquals(before, CheckViewCanOpen(sessionId))) continue;
+                if (pending is not null && !pending.TryAttachView(candidate)) continue;
                 if (_views.Count >= 16)
                 {
                     var victim = _views.FirstOrDefault(pair => pair.Value.CanEvict);
@@ -132,8 +137,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private FrontendRunStream? CheckViewCanOpen(string sessionId)
     {
         var latest = _runStreams.LatestFor(sessionId);
-        if (_viewlessAdmissions.ContainsKey(sessionId) || latest is { Settled.IsCompleted: false })
-            throw new FrontendFailureException("view_unavailable", "This run started without a view projection. Reopen the conversation after the run finishes.");
+        if (_viewlessAdmissions.ContainsKey(sessionId))
+            throw new FrontendFailureException("view_unavailable", "Turn admission is in progress. Retry opening the conversation.");
         if (_views.Count >= 16 && !_views.Values.Any(static view => view.CanEvict))
             throw new FrontendFailureException("view_capacity", "All sixteen view projections are in use.");
         return latest;
@@ -543,10 +548,6 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         {
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
         }
-        catch (InvalidOperationException exception)
-        {
-            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
-        }
     }
 
     internal FrontendMemoryDeleteResponse DeleteMemory(string sessionId, string id, string? scopeText)
@@ -770,19 +771,18 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
         var key = id.Value.ToString("N");
         var replacement = wasForeground ? DescribeSession() : null;
-        ForgetSessionState(key);
+        ForgetSessionState(key, deleted: true);
         return new FrontendSessionDeleteResponse(key, replacement);
     }
 
     /// <summary>Drops one deleted session's cached projection and settled run hub so the bounded
     /// caches do not retain a session that can no longer be addressed. A view still holding
     /// reservations or subscribers is left for its own lifecycle.</summary>
-    private void ForgetSessionState(string key)
+    internal void ForgetSessionState(string key, bool deleted)
     {
         lock (_viewsGate)
         {
-            if (_views.TryGetValue(key, out var view) && (view.CanEvict || !_sessionManager.IsLive(
-                    new AgentSessionId(Guid.ParseExact(key, "N")))))
+            if (_views.TryGetValue(key, out var view) && (deleted || view.CanEvict))
                 _views.Remove(key);
         }
 
@@ -1424,16 +1424,19 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 "The session's previous turn is still settling; retry the submission.");
         }
 
+        var id = session.Id;
+        var runId = run.Id;
+        Func<FrontendBranchTarget?>? resolve = _sessionManager.PersistenceEnabled
+            ? () => FindBranchTarget(id, runId) : null;
         if (admission.Reservation is { View: var view })
         {
-            view.Start(run.Id.Value.ToString("N"), submission.Text);
+            view.Start(runId.Value.ToString("N"), submission.Text);
             stream.AttachViewPublisher(view.Publish);
-            if (_sessionManager.PersistenceEnabled)
-            {
-                var id = session.Id;
-                var runId = run.Id;
-                stream.AttachCommittedTarget(() => FindBranchTarget(id, runId), view.Publish);
-            }
+            if (resolve is not null) stream.AttachCommittedTarget(resolve, view.Publish);
+        }
+        else
+        {
+            stream.DeferView(submission.Text, resolve);
         }
 
         if (_subagentEvents is { } subagentEvents)
@@ -1968,18 +1971,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private ConversationAdmission ReserveConversationForRun(IAgentSession session)
     {
         var sessionId = session.Id.ToString();
-        try { return new ConversationAdmission(this, sessionId, OpenConversation(session)); }
-        catch (FrontendFailureException exception) when (exception.Code is "view_capacity" or "view_unavailable")
+        lock (_viewsGate)
         {
-            // Presentation cache admission must never prevent a notebook turn from running.
-            _logger.LogDebug("Conversation projection admission was deferred for session {SessionId}.", sessionId);
-            lock (_viewsGate)
-            {
-                if (_views.TryGetValue(sessionId, out var existing))
-                    return new ConversationAdmission(this, sessionId, Reserve(existing));
-                _viewlessAdmissions[sessionId] = _viewlessAdmissions.GetValueOrDefault(sessionId) + 1;
-                return new ConversationAdmission(this, sessionId, null);
-            }
+            if (_views.TryGetValue(sessionId, out var existing))
+                return new ConversationAdmission(this, sessionId, Reserve(existing));
+            _viewlessAdmissions[sessionId] = _viewlessAdmissions.GetValueOrDefault(sessionId) + 1;
+            return new ConversationAdmission(this, sessionId, null);
         }
     }
 

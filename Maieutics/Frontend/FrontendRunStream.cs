@@ -50,6 +50,34 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         _terminalViewPublisher = publisher;
     }
 
+    internal void DeferView(string input, Func<FrontendBranchTarget?>? target)
+    {
+        if (Volatile.Read(ref _startState) != 0) throw new InvalidOperationException("The run already started.");
+        _pendingInput = input;
+        _committedTarget = target;
+    }
+
+    internal bool HasPendingView
+    {
+        get { lock (_gate) return !_publishClosed && _pendingInput is not null; }
+    }
+
+    internal bool TryAttachView(FrontendConversationView view)
+    {
+        lock (_gate)
+        {
+            if (_publishClosed || _pendingInput is null) return false;
+            if (_replayTruncated)
+                throw new FrontendFailureException("view_unavailable", "The run replay is incomplete. Reopen after settlement.");
+            view.Start(_ownRunId, _pendingInput);
+            foreach (var frame in _replay) view.Publish(frame);
+            _viewPublisher = view.Publish;
+            if (_committedTarget is not null) _terminalViewPublisher = view.Publish;
+            _pendingInput = null;
+            return true;
+        }
+    }
+
     private Action? _settlementCallback;
 
     /// <summary>Installs a synchronous callback the pump invokes once its terminal frames are
@@ -65,7 +93,10 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     private Task _settlement = Task.CompletedTask;
     private readonly TaskCompletionSource _settlementBudgetRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _disposal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private TaskCompletionSource _replayAppended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource? _replayAppended;
+    private bool _replayTruncated;
+    private bool _evicted;
+    private string? _pendingInput;
 
     /// <summary>Internal test observability: completes on the next frame appended to the
     /// replay buffer. The completed source is swapped for a fresh one under the same lock
@@ -77,15 +108,15 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         {
             lock (_gate)
             {
-                return _replayAppended.Task;
+                return (_replayAppended ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
         }
     }
 
     private void ReplayAppendedLocked()
     {
-        _replayAppended.TrySetResult();
-        _replayAppended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _replayAppended?.TrySetResult();
+        _replayAppended = null;
     }
 
     private IAsyncDisposable? _presentationScope;
@@ -231,6 +262,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     /// <paramref name="sinceSequence" /> under the gate.</summary>
     private List<FrontendEventFrame> BuildSnapshot(long sinceSequence)
     {
+        if (_evicted) return [MissingFrame()];
         List<FrontendEventFrame> snapshot = [];
         // A resuming client whose next expected frame precedes the oldest retained sequence
         // cannot rebuild the run from the buffer; run.missing tells it to refetch from the
@@ -337,6 +369,11 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         }
         finally
         {
+            lock (_gate)
+            {
+                _evicted = true;
+                _replay.Clear();
+            }
             _lifetime.Dispose();
         }
     }
@@ -644,6 +681,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         {
             _completed = true;
             // Retained replay streams and session hubs must not retain an evicted view's bodies.
+            _pendingInput = null;
             _viewPublisher = null;
             _terminalViewPublisher = null;
             _committedTarget = null;
@@ -692,7 +730,9 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         lock (_gate)
         {
             if (_publishClosed) return;
-            resolve = _committedTarget;
+            // Once the committed snapshot is authoritative a late opener can seed directly.
+            _pendingInput = null;
+            resolve = _terminalViewPublisher is null ? null : _committedTarget;
         }
         FrontendBranchTarget? target = null;
         if (resolve is not null &&
@@ -752,6 +792,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         ReplayAppendedLocked();
         if (_replay.Count > ReplayRetention)
         {
+            _replayTruncated = true;
             var evicted = _replay.Dequeue();
             // Retention evicts from the front of the buffer, so the oldest retained
             // sequence must follow the eviction: if it kept the all-time minimum,

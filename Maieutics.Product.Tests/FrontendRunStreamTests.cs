@@ -14,6 +14,35 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendRunStreamTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task AnnouncementsWakeEveryWaitingConnection()
+    {
+        var streams = new FrontendRunStreams();
+        var id = AgentSessionId.Create();
+        var token = TestContext.Current.CancellationToken;
+        var first = streams.WaitForRunAsync(id, null, token);
+        var second = streams.WaitForRunAsync(id, null, token);
+        var stream = FrontendRunStream.Create(id, new NeverCompletingRun(), null, NullLogger<FrontendRunStream>.Instance);
+        streams.Announce(id, stream);
+        Assert.Same(stream, await first);
+        Assert.Same(stream, await second);
+    }
+
+    [Fact]
+    public void LateProjectionReceivesReplayAndLiveFramesExactlyOnce()
+    {
+        var id = AgentSessionId.Create();
+        var stream = FrontendRunStream.Create(id, new NeverCompletingRun(), null, NullLogger<FrontendRunStream>.Instance);
+        var view = new FrontendConversationView(id.ToString());
+        stream.DeferView("prompt", null);
+        var data = JsonSerializer.SerializeToElement("display");
+        stream.PublishPresentation("repl.display", "first", data, TestContext.Current.CancellationToken);
+        Assert.True(stream.TryAttachView(view));
+        Assert.False(stream.TryAttachView(view));
+        stream.PublishPresentation("repl.display", "second", data, TestContext.Current.CancellationToken);
+        Assert.Equal(["input", "display", "display"], view.Page(null, 10, null).Entries.Select(entry => entry.Kind));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task InputRequestPresentationIsFlattenedOntoTheWireFrame()
     {
         var stream = FrontendRunStream.Create(

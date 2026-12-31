@@ -1,4 +1,7 @@
 /// <reference path="../vue-shims.d.ts" />
+import { loadLocale } from "./localize.ts";
+
+await loadLocale("zh-CN");
 /** Independently mountable, side-effect-free browser regions. Styles are loaded once by the host. */
 export { default as BrowserShell } from "./components/BrowserShell.vue";
 export { default as AuthorizationView } from "./components/AuthorizationView.vue";

@@ -5,6 +5,8 @@ import type {
   ConversationLocalizer,
   TextContent,
 } from "../maieutics-frontend/conversationTypes.ts";
+import type { PresenterComponent } from "./presenter.ts";
+import { sanitizeSvg } from "./sanitize.ts";
 import { createFormRenderer, createOutputRenderer } from "./mod.ts";
 
 import type { ActorFormRenderer, OutputRendererOptions } from "./types.d.ts";
@@ -15,12 +17,7 @@ export interface ConversationSurfaceOptions {
   readonly mountVueIsland?: OutputRendererOptions["mountVueIsland"];
   readonly mountComponent?: (
     element: HTMLElement,
-    component: {
-      readonly presenter: string;
-      readonly pluginId?: string;
-      readonly commId?: string;
-      readonly props: Readonly<Record<string, unknown>>;
-    },
+    component: PresenterComponent,
     signal: AbortSignal,
   ) => Promise<(() => void) | void> | (() => void) | void;
   readonly forms?: ActorFormRenderer;
@@ -411,153 +408,4 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
-}
-
-const svgNamespace = "http://www.w3.org/2000/svg";
-const xlinkNamespace = "http://www.w3.org/1999/xlink";
-const allowedSvgTags = new Map<string, string>([
-  ["svg", "svg"],
-  ["g", "g"],
-  ["path", "path"],
-  ["circle", "circle"],
-  ["ellipse", "ellipse"],
-  ["line", "line"],
-  ["polygon", "polygon"],
-  ["polyline", "polyline"],
-  ["rect", "rect"],
-  ["text", "text"],
-  ["tspan", "tspan"],
-  ["defs", "defs"],
-  ["symbol", "symbol"],
-  ["use", "use"],
-  ["title", "title"],
-  ["desc", "desc"],
-  ["clippath", "clipPath"],
-  ["lineargradient", "linearGradient"],
-  ["radialgradient", "radialGradient"],
-  ["stop", "stop"],
-]);
-const allowedSvgAttributes = new Map<string, string>([
-  ["id", "id"],
-  ["class", "class"],
-  ["title", "title"],
-  ["role", "role"],
-  ["tabindex", "tabindex"],
-  ["aria-label", "aria-label"],
-  ["aria-hidden", "aria-hidden"],
-  ["width", "width"],
-  ["height", "height"],
-  ["viewbox", "viewBox"],
-  ["d", "d"],
-  ["x", "x"],
-  ["y", "y"],
-  ["x1", "x1"],
-  ["x2", "x2"],
-  ["y1", "y1"],
-  ["y2", "y2"],
-  ["cx", "cx"],
-  ["cy", "cy"],
-  ["r", "r"],
-  ["rx", "rx"],
-  ["ry", "ry"],
-  ["fill", "fill"],
-  ["fill-opacity", "fill-opacity"],
-  ["fill-rule", "fill-rule"],
-  ["stroke", "stroke"],
-  ["stroke-width", "stroke-width"],
-  ["stroke-linecap", "stroke-linecap"],
-  ["stroke-linejoin", "stroke-linejoin"],
-  ["stroke-dasharray", "stroke-dasharray"],
-  ["stroke-dashoffset", "stroke-dashoffset"],
-  ["stroke-opacity", "stroke-opacity"],
-  ["transform", "transform"],
-  ["points", "points"],
-  ["opacity", "opacity"],
-  ["offset", "offset"],
-  ["stop-color", "stop-color"],
-  ["clip-path", "clip-path"],
-  ["preserveaspectratio", "preserveAspectRatio"],
-  ["text-anchor", "text-anchor"],
-  ["dominant-baseline", "dominant-baseline"],
-  ["font-size", "font-size"],
-  ["font-family", "font-family"],
-  ["font-weight", "font-weight"],
-  ["dx", "dx"],
-  ["dy", "dy"],
-  ["rotate", "rotate"],
-  ["href", "href"],
-  ["xlink:href", "xlink:href"],
-]);
-const blockedSvgTags = new Set([
-  "script",
-  "style",
-  "foreignobject",
-  "iframe",
-  "object",
-  "embed",
-  "image",
-  "a",
-  "animate",
-  "animatemotion",
-  "animatetransform",
-  "set",
-]);
-
-function sanitizeSvg(value: string): SVGSVGElement | undefined {
-  if (value.length === 0 || value.length > 256_000) return undefined;
-  let parsed: Document;
-  try {
-    parsed = new DOMParser().parseFromString(value, "image/svg+xml");
-  } catch {
-    return undefined;
-  }
-  if (parsed.querySelector("parsererror")) return undefined;
-  const root = parsed.documentElement;
-  if (!root || root.localName.toLowerCase() !== "svg") return undefined;
-  let count = 0;
-  const copy = (node: Node, depth: number): Node | undefined => {
-    if (++count > 4096 || depth > 64) throw new Error("svg_limit");
-    if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent ?? "");
-    if (node.nodeType !== Node.ELEMENT_NODE) return undefined;
-    const element = node as Element;
-    const tag = element.localName.toLowerCase();
-    const canonicalTag = allowedSvgTags.get(tag);
-    if (blockedSvgTags.has(tag) || canonicalTag === undefined) return undefined;
-    const clean = document.createElementNS(svgNamespace, canonicalTag);
-    for (const attribute of element.attributes) {
-      const key = attribute.name.toLowerCase();
-      const canonicalAttribute = allowedSvgAttributes.get(key);
-      if (canonicalAttribute === undefined) continue;
-      const raw = attribute.value.trim();
-      if (key === "href" || key === "xlink:href") {
-        if (!/^#[A-Za-z0-9_.:-]+$/.test(raw)) continue;
-        if (key === "xlink:href") clean.setAttributeNS(xlinkNamespace, canonicalAttribute, raw);
-        else clean.setAttribute(canonicalAttribute, raw);
-        continue;
-      }
-      const compact = [...raw].filter((character) => {
-        const code = character.codePointAt(0) ?? 0;
-        return code > 0x20 && code !== 0x7f;
-      }).join("").toLowerCase();
-      if (
-        compact.includes("javascript:") || compact.includes("vbscript:") ||
-        compact.includes("data:") || compact.includes("expression(")
-      ) continue;
-      if (
-        compact.includes("url(") &&
-        !/^url\(\s*['"]?#[a-z0-9_.:-]+['"]?\s*\)$/.test(raw.toLowerCase())
-      ) continue;
-      clean.setAttribute(canonicalAttribute, raw);
-    }
-    for (const child of element.childNodes) {
-      const copied = copy(child, depth + 1);
-      if (copied !== undefined) clean.appendChild(copied);
-    }
-    return clean;
-  };
-  try {
-    return copy(root, 0) as SVGSVGElement | undefined;
-  } catch {
-    return undefined;
-  }
 }

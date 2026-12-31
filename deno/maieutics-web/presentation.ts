@@ -11,7 +11,10 @@ import {
 } from "../maieutics-ui/mod.ts";
 import { BrowserConnection } from "./transport.ts";
 import { ProtectedComponents } from "../maieutics-output-client/protectedComponent.ts";
-import { syncOutputStylesheet } from "../maieutics-output-client/renderDom.ts";
+import {
+  mountPresenterComponent,
+  type PresenterComponent,
+} from "../maieutics-output-client/presenter.ts";
 import { createHostStateStream } from "../maieutics-output-client/componentProtocol.ts";
 import { PresentationResources } from "../maieutics-output-client/resources.ts";
 
@@ -185,91 +188,35 @@ export class BrowserPresentation {
         this.mountPresenterComponent(element, component, signal),
     };
   }
-  async mountPresenterComponent(
+  mountPresenterComponent(
     mountRoot: HTMLElement,
-    component: {
-      readonly presenter: string;
-      readonly pluginId?: string;
-      readonly commId?: string;
-      readonly props: Readonly<Record<string, unknown>>;
-    },
+    component: PresenterComponent,
     signal: AbortSignal,
-  ): Promise<() => void> {
-    if (!this.connection || !component.pluginId) throw new Error("component_unavailable");
-    const compiled = await this.connection.request<{
-      version: number;
-      code: string;
-      css: string;
-      scopeId: string;
-    }>(
-      `/v1/plugins/${encodeURIComponent(component.pluginId)}/presenters/${
-        encodeURIComponent(component.presenter)
-      }/component`,
-      signal,
-    );
-    if (
-      compiled?.version !== 1 || typeof compiled.code !== "string" ||
-      compiled.code.length === 0 || compiled.code.length > 400_000 ||
-      typeof compiled.css !== "string" || compiled.css.length > 48_000
-    ) throw new Error("component_invalid");
-    const root = mountRoot.getRootNode();
-    if (root instanceof ShadowRoot) {
-      const sheet = syncOutputStylesheet(root, "/ui/output.css");
-      if (sheet && sheet.parentNode !== root) root.insertBefore(sheet, root.firstChild);
-    }
-    if (compiled.css.length > 0) {
-      const style = document.createElement("style");
-      style.textContent = compiled.css;
-      if (root instanceof ShadowRoot) root.append(style);
-      else mountRoot.append(style);
-    }
-    const context = Object.freeze({
-      presenter: component.presenter,
-      pluginId: component.pluginId,
-      commId: component.commId,
-      props: component.props,
-    });
-    const dispose = await this.components.mount(mountRoot, compiled.code, undefined, signal, {
+  ) {
+    return mountPresenterComponent(mountRoot, component, signal, {
       sessionId: this.sessionId,
-      theme: readBrowserTheme(),
-      subscribeState: (subSignal) =>
-        createHostStateStream(
-          () => ({ sessionId: this.sessionId, theme: readBrowserTheme() }),
-          observeBrowserTheme,
-          subSignal,
-        ),
-      context,
-      emitAction: async (actionName, payload) => {
-        const result = await this.connection.request<{
-          ok: boolean;
-          value?: unknown;
-          code?: string;
-          message?: string;
+      components: this.components,
+      stylesheet: "/ui/output.css",
+      readTheme: readBrowserTheme,
+      observeTheme: observeBrowserTheme,
+      load: (id, name, token) =>
+        this.connection.request<{
+          version: number;
+          code: string;
+          css: string;
+          scopeId: string;
         }>(
-          `/v1/agent/sessions/${encodeURIComponent(this.sessionId)}/plugin-actions`,
-          signal,
+          `/v1/plugins/${encodeURIComponent(id)}/presenters/${encodeURIComponent(name)}/component`,
+          token,
+        ),
+      action: (request, token) =>
+        this.connection.request(
+          "/v1/agent/sessions/" + encodeURIComponent(this.sessionId) + "/plugin-actions",
+          token,
           "POST",
-          {
-            pluginId: component.pluginId,
-            presenterName: component.presenter,
-            commId: component.commId,
-            transcriptCallId: typeof component.props.transcriptCallId === "string"
-              ? component.props.transcriptCallId
-              : undefined,
-            actionName,
-            payload: payload ?? null,
-          },
-        );
-        if (!result.ok) {
-          throw Object.assign(
-            new Error(result.message ?? result.code ?? "plugin_action_failed"),
-            { code: result.code ?? "plugin_action_failed" },
-          );
-        }
-        return result.value;
-      },
+          request,
+        ),
     });
-    return () => dispose();
   }
 
   dispose(): Promise<void> {

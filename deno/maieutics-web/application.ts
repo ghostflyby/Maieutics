@@ -12,6 +12,7 @@ import {
   type CommandCompletion,
   type ComposerContextCatalog,
   type ConversationFindRequest,
+  type ConversationHost,
   ConversationRuntime,
   type ConversationViewState,
   type PromptChoice,
@@ -24,6 +25,7 @@ import {
   createLocalizer,
   createSharedLocalizer,
   formatMessage,
+  loadLocale,
 } from "./localize.ts";
 import type {
   Capabilities,
@@ -286,9 +288,9 @@ export class BrowserApplication {
   private readonly narrow = matchMedia("(max-width:1279px)");
   private readonly mobile = matchMedia("(max-width:767px)");
   constructor(private readonly root: HTMLElement) {}
-  mount() {
+  mount(locale = preferredLocale()) {
+    this.locale.value = locale;
     try {
-      this.locale.value = localStorage.getItem("maieutics.locale") === "en" ? "en" : "zh-CN";
       const motion = localStorage.getItem("maieutics.motion");
       this.motion = motion === "reduce" || motion === "full" ? motion : "auto";
       this.theme = localStorage.getItem("maieutics.theme") === "dark" ? "dark" : "light";
@@ -1058,11 +1060,25 @@ export class BrowserApplication {
     this.applyTheme();
     this.changed();
   };
-  private setLocale = (locale: string) => {
-    this.locale.value = locale === "en" ? "en" : "zh-CN";
-    this.preference("locale", this.locale.value);
+  private localeRequest = 0;
+  private applyLocale(requested: "en" | "zh-CN") {
+    this.locale.value = requested;
+    this.preference("locale", requested);
     this.applyTheme();
-    this.changed();
+    if (this.viewModel) this.viewModel.value = this.buildViewModel();
+  }
+  private setLocale = (locale: string) => {
+    const requested = locale === "en" ? "en" : "zh-CN";
+    const request = ++this.localeRequest;
+    if (requested === "en") {
+      this.applyLocale(requested);
+      return;
+    }
+    this.act(async () => {
+      await loadLocale(requested);
+      if (request !== this.localeRequest || this.owner.signal.aborted) return;
+      this.applyLocale(requested);
+    });
   };
   private setMotion = (motion: string) => {
     this.motion = motion === "reduce" || motion === "full" ? motion : "auto";
@@ -1310,6 +1326,93 @@ export class BrowserApplication {
       if (file) this.act(() => callback(file));
     };
     input.click();
+  }
+  private historyHostCache?: {
+    session: BrowserSession | undefined;
+    host: BrowserSession["state"]["host"];
+    view: BrowserSession["state"]["view"];
+    connection: BrowserConnection | undefined;
+    hasFind: boolean;
+    disabled: boolean;
+    highlightHref: string | undefined;
+    value: ConversationHost;
+  };
+  private conversationHistoryHost(
+    current: BrowserSession | undefined,
+    state: BrowserSession["state"],
+    disabled: boolean,
+  ): ConversationHost {
+    const hasFind = this.capabilities?.history?.version === 1 && !!current && !!this.connection;
+    const highlightHref = hasFind
+      ? document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')?.href
+      : undefined;
+    const cached = this.historyHostCache;
+    if (
+      cached &&
+      cached.session === current &&
+      cached.host === state.host &&
+      cached.view === state.view &&
+      cached.connection === this.connection &&
+      cached.hasFind === hasFind &&
+      cached.disabled === disabled &&
+      cached.highlightHref === highlightHref
+    ) return cached.value;
+    const value: ConversationHost = {
+      ...state.host,
+      find: hasFind && current && this.connection
+        ? {
+          search: (query, cursor, signal) => {
+            const connection = this.connection;
+            if (!connection) return Promise.reject(new Error("disconnected"));
+            return readSearch(
+              (path, caller) => connection.request(path, caller),
+              current.state.info.id,
+              query,
+              signal,
+              cursor,
+            );
+          },
+          locate: (hit, signal) => {
+            const connection = this.connection;
+            if (!connection) return Promise.reject(new Error("disconnected"));
+            return locateHit(
+              (path, caller) => connection.request(path, caller),
+              current.state.info.id,
+              hit,
+              signal,
+            );
+          },
+          hostShortcuts: false,
+          highlightStylesheetUrl: highlightHref,
+          state: ({ open }) => {
+            this.findOpen = open;
+          },
+        }
+        : undefined,
+      openBranchActions: (target: BranchTarget) => {
+        if (current && state.view && !disabled) {
+          this.branchAction = { session: current, view: state.view, target };
+          this.changed();
+        }
+      },
+      switchBranch: (sessionId: string) => {
+        if (!disabled) void this.navigate(`/ui/sessions/${sessionId}`);
+      },
+      continueTurn: (runId: string) => {
+        if (!disabled) this.act(() => this.continueTurn(runId));
+      },
+    };
+    this.historyHostCache = {
+      session: current,
+      host: state.host,
+      view: state.view,
+      connection: this.connection,
+      hasFind,
+      disabled,
+      highlightHref,
+      value,
+    };
+    return value;
   }
   private buildViewModel(): BrowserAppModel {
     const chooseSnapshot = () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file));
@@ -1647,53 +1750,7 @@ export class BrowserApplication {
           ),
           findRequest: this.findRequest,
           blockCommitSequence: state.blockCommitSequence,
-          host: {
-            ...state.host,
-            find: this.capabilities?.history?.version === 1 && current && this.connection
-              ? {
-                search: (query, cursor, signal) => {
-                  const connection = this.connection;
-                  if (!connection) return Promise.reject(new Error("disconnected"));
-                  return readSearch(
-                    (path, caller) => connection.request(path, caller),
-                    current.state.info.id,
-                    query,
-                    signal,
-                    cursor,
-                  );
-                },
-                locate: (hit, signal) => {
-                  const connection = this.connection;
-                  if (!connection) return Promise.reject(new Error("disconnected"));
-                  return locateHit(
-                    (path, caller) => connection.request(path, caller),
-                    current.state.info.id,
-                    hit,
-                    signal,
-                  );
-                },
-                hostShortcuts: false,
-                highlightStylesheetUrl: document.querySelector<HTMLLinkElement>(
-                  'link[rel="stylesheet"]',
-                )?.href,
-                state: ({ open }) => {
-                  this.findOpen = open;
-                },
-              }
-              : undefined,
-            openBranchActions: (target: BranchTarget) => {
-              if (current && state.view && !disabled) {
-                this.branchAction = { session: current, view: state.view, target };
-                this.changed();
-              }
-            },
-            switchBranch: (sessionId: string) => {
-              if (!disabled) void this.navigate(`/ui/sessions/${sessionId}`);
-            },
-            continueTurn: (runId: string) => {
-              if (!disabled) this.act(() => this.continueTurn(runId));
-            },
-          },
+          host: this.conversationHistoryHost(current, state, disabled),
         }
         : undefined,
       pendingRequests: this.page === "conversation" && current
@@ -2125,5 +2182,13 @@ export class BrowserApplication {
     await this.snapshot?.runtime.dispose();
     await this.snapshot?.host.dispose();
     if (this.snapshot) URL.revokeObjectURL(this.snapshot.fileUrl);
+  }
+}
+
+export function preferredLocale() {
+  try {
+    return localStorage.getItem("maieutics.locale") === "en" ? "en" : "zh-CN";
+  } catch {
+    return "zh-CN";
   }
 }

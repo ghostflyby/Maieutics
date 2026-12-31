@@ -1,4 +1,6 @@
 import { assert, assertEquals, assertRejects, assertStrictEquals, assertThrows } from "@std/assert";
+import { mountPresenterComponent } from "../presenter.ts";
+import { safeHtml, sanitizeSvg } from "../sanitize.ts";
 import { OutputRenderingBridge } from "../bridge.ts";
 import messages from "../locales/en.json" with { type: "json" };
 
@@ -1594,10 +1596,79 @@ async function sealedModeKeepsContent(api: OutputClient): Promise<void> {
   }
 }
 
+async function checkPresenter(): Promise<void> {
+  const host = element();
+  const shadow = host.attachShadow({ mode: "open" });
+  const root = document.createElement("div");
+  shadow.append(root);
+  const controller = new AbortController();
+  const actions: unknown[] = [];
+  let disposed = false;
+  try {
+    const dispose = await mountPresenterComponent(
+      root,
+      {
+        presenter: "demo",
+        pluginId: "example",
+        props: { transcriptCallId: "call" },
+      },
+      controller.signal,
+      {
+        sessionId: "session",
+        stylesheet: "/fixture-output.css",
+        readTheme: () => "light",
+        observeTheme: () => () => {},
+        load: () =>
+          Promise.resolve({ version: 1, code: "fixture", css: ".example { color: red; }" }),
+        action: (action) => {
+          actions.push(action);
+          return Promise.resolve({ ok: true, value: 42 });
+        },
+        components: {
+          async mount(_root, code, _progressive, signal, grant) {
+            assertEquals(code, "fixture");
+            assertStrictEquals(signal, controller.signal);
+            assertEquals(await grant?.emitAction?.("submit", undefined), 42);
+            return () => {
+              disposed = true;
+            };
+          },
+        },
+      },
+    );
+    assertEquals(actions, [{
+      pluginId: "example",
+      presenterName: "demo",
+      transcriptCallId: "call",
+      actionName: "submit",
+      payload: null,
+    }]);
+    assert(shadow.querySelector("style"));
+    dispose();
+    assert(disposed);
+    assertEquals(shadow.querySelector("style"), null);
+    const svg = sanitizeSvg(
+      '<svg><use href="#icon"/><use href="https://example.invalid"/><script/></svg>',
+    );
+    assertEquals(svg?.querySelector("use")?.getAttribute("href"), "#icon");
+    assertEquals(svg?.querySelectorAll("[href]").length, 1);
+    assertEquals(svg?.querySelector("script"), null);
+    assertThrows(
+      () => safeHtml('<svg><use href="https://example.invalid"/></svg>'),
+      Error,
+      "component_url_policy",
+    );
+  } finally {
+    controller.abort();
+    host.remove();
+  }
+}
+
 /** Runs against the separately bundled shared client in Chromium. */
 export async function runBrowserConformance(): Promise<string[]> {
   const artifact = "/outputClient.js";
   const api = await import(artifact) as OutputClient;
+  await checkPresenter();
   await renderedOutput(api);
   await streamingRevisions(api);
   await pendingRender(api);

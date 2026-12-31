@@ -64,6 +64,7 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<IMaieuticsRunProfileProvider, MaieuticsRunProfileProvider>();
 
         builder.Services.AddSingleton<MaieuticsAgentSessionManager>();
+        builder.Services.AddHostedService<SessionResourceCleanup>();
         builder.Services.AddSingleton<MaieuticsStatusProvider>();
         builder.Services.AddSingleton<MaieuticsCommandExecutor>();
 

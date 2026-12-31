@@ -153,25 +153,32 @@ internal static class WorkspaceGitProbe
         CancellationToken cancellationToken)
     {
         var builder = new System.Text.StringBuilder(Math.Min(maximumBytes, 64 * 1024));
-        var buffer = new char[8192];
-        var total = 0;
-        var truncated = false;
-        while (true)
+        var buffer = System.Buffers.ArrayPool<char>.Shared.Rent(8192);
+        try
         {
-            var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (read == 0) break;
-            total += read;
-            if (total > maximumBytes)
+            var total = 0;
+            var truncated = false;
+            while (true)
             {
-                var room = Math.Max(0, maximumBytes - (total - read));
-                if (room > 0) builder.Append(buffer, 0, Math.Min(room, read));
-                truncated = true;
-                continue;
+                var read = await reader.ReadAsync(buffer.AsMemory(0, 8192), cancellationToken).ConfigureAwait(false);
+                if (read == 0) break;
+                total += read;
+                if (total > maximumBytes)
+                {
+                    var room = Math.Max(0, maximumBytes - (total - read));
+                    if (room > 0) builder.Append(buffer, 0, Math.Min(room, read));
+                    truncated = true;
+                    continue;
+                }
+                builder.Append(buffer, 0, read);
             }
-            builder.Append(buffer, 0, read);
-        }
 
-        return new BoundedText(builder.ToString(), truncated);
+            return new BoundedText(builder.ToString(), truncated);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<char>.Shared.Return(buffer);
+        }
     }
 
     private static void TryKill(Process process)

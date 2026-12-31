@@ -4,6 +4,15 @@ namespace Maieutics.Product.Tests;
 
 public sealed class McpResourceCatalogTests
 {
+    [Fact]
+    public void AdjacentReservedExpansionsRejectMissingSuffix()
+    {
+        var template = string.Concat(Enumerable.Repeat("{+segment}", 32)) + "/end";
+        var path = new string('a', 4096);
+        Assert.False(McpResourceTemplateMatcher.Matches(template, path));
+        Assert.True(McpResourceTemplateMatcher.Matches(template, path + "/end"));
+    }
+
     [Theory]
     [InlineData("postgres://db/{database}/{table}", "postgres://db/sales/orders", true)]
     [InlineData("postgres://db/{database}", "postgres://db/sales", true)]

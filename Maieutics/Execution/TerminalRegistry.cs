@@ -25,6 +25,19 @@ internal sealed class TerminalRegistry(
     private readonly Dictionary<AgentSessionId, Dictionary<string, TerminalSession>> _sessions = [];
     private int _disposeState;
 
+    internal Task ReleaseAsync(AgentSessionId owner, bool deleted)
+    {
+        TerminalSession[] snapshot;
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(owner, out var owned)) return Task.CompletedTask;
+            snapshot = [.. owned.Values.Where(session => deleted || session.HasExited)];
+            foreach (var session in snapshot) owned.Remove(session.SessionId);
+            if (owned.Count == 0) _sessions.Remove(owner);
+        }
+        return Task.WhenAll(snapshot.Select(static session => session.DisposeAsync().AsTask()));
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.CompareExchange(ref _disposeState, 1, 0) != 0)

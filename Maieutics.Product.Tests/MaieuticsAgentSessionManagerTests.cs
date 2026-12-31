@@ -378,7 +378,7 @@ public sealed class MaieuticsAgentSessionManagerTests : IAsyncDisposable
 
         using var manager = CreateManager();
         var released = new List<AgentSessionId>();
-        manager.SessionReleased += released.Add;
+        manager.SessionReleased += (id, _) => released.Add(id);
         manager.Resolve(stored);
 
         // Push the live set past its capacity with sessions that have no stored

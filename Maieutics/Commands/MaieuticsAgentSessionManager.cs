@@ -886,6 +886,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         return changed;
     }
 
+    internal void CompleteCheckpoint(AgentSessionId session, AgentRunId run) => _checkpoints?.CompleteRun(session, run);
+
     /// <summary>Gets the concrete runtime for the product's subagent composition.</summary>
     internal AgentSession? RuntimeSession(AgentSessionId id) => Resolve(id) switch
     {
@@ -1074,7 +1076,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         _sessionRegistry.ForgetWorkspaceRoot(sessionId);
         _sessionRegistry.RemoveFamilyOwner(sessionId);
-        NotifyReleased(sessionId);
+        NotifyReleased(sessionId, deleted: true);
         if (wasForeground) StartNew(replacementWorkspace);
         _workspaces?.ForgetSession(sessionId);
         _plans?.Forget(sessionId);
@@ -1461,14 +1463,14 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         }
     }
 
-    internal event Action<AgentSessionId>? SessionReleased;
+    internal event Action<AgentSessionId, bool>? SessionReleased;
 
-    private void NotifyReleased(AgentSessionId id)
+    private void NotifyReleased(AgentSessionId id, bool deleted)
     {
         if (SessionReleased is not { } listeners) return;
         foreach (var listener in Delegate.EnumerateInvocationList(listeners))
         {
-            try { listener(id); }
+            try { listener(id, deleted); }
             catch (Exception error)
             {
                 _logger.LogWarning("Session cleanup failed for {SessionId} ({ErrorType}).", id, error.GetType().Name);
@@ -1572,7 +1574,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
             if (evicted)
             {
-                NotifyReleased(id);
+                NotifyReleased(id, deleted: false);
                 PromptReports.Remove(id);
                 _logger.LogInformation(
                     "Evicted session {SessionId} from the live set (last touched at {TouchedAt}).",

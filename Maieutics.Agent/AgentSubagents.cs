@@ -946,8 +946,10 @@ internal sealed class AgentSubagentHost(
         /// detached (session-scoped) child.</summary>
         public AgentRunId? OwnerRunId { get; } = owner.RunId;
 
+        private AgentSession? _childSession = childSession;
+
         /// <summary>Gets the child session that hosts any children this child spawns in turn.</summary>
-        public AgentSession? ChildSession { get; private set; } = childSession;
+        public AgentSession? ChildSession => Volatile.Read(ref _childSession);
 
         public AgentSessionId SessionId { get; } = childSession.Id;
 
@@ -983,7 +985,7 @@ internal sealed class AgentSubagentHost(
             {
                 if (detached)
                 {
-                    ChildSession = null;
+                    Volatile.Write(ref _childSession, null);
                     Volatile.Write(ref _activeRun, null);
                     LinkedCts.Dispose();
                 }

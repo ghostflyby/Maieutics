@@ -679,7 +679,7 @@ public sealed class AgentSession : IAgentSession
             summaryCoverage: coverage);
         AgentTranscriptState committed;
         if (_transcriptStore is not null)
-            _transcriptStore.AppendEncodedTurn(
+            await _transcriptStore.AppendEncodedTurnAsync(
                 Id,
                 new AgentTranscriptTurn(
                     summaryTurn.RunId,
@@ -691,7 +691,7 @@ public sealed class AgentSession : IAgentSession
                     SummaryRetainedTurns = summaryTurn.SummaryRetainedTurns,
                     SummaryCoverage = coverage
                 },
-                AgentTranscriptCodec.CollectObjectReferences(summaryMessages), summaryTurn.CanonicalBytes);
+                AgentTranscriptCodec.CollectObjectReferences(summaryMessages), summaryTurn.CanonicalBytes).ConfigureAwait(false);
 
         lock (_transcriptGate)
         {
@@ -1058,7 +1058,7 @@ public sealed class AgentSession : IAgentSession
         return builder.ToString().Trim();
     }
 
-    private CommitOutcome CommitTurn(
+    private async ValueTask<CommitOutcome> CommitTurnAsync(
         AgentRunId runId,
         IReadOnlyList<ChatMessage> turnMessages,
         AgentSessionOptions options,
@@ -1076,7 +1076,7 @@ public sealed class AgentSession : IAgentSession
         // The durable store commits before the in-memory state changes, so a store failure
         // rolls the turn back instead of leaving memory ahead of persisted history.
         if (_transcriptStore is not null)
-            _transcriptStore.AppendEncodedTurn(
+            await _transcriptStore.AppendEncodedTurnAsync(
                 Id,
                 new AgentTranscriptTurn(runId, turnMessages, modelIdentity, truncated, usage: usage)
                 {
@@ -1084,7 +1084,7 @@ public sealed class AgentSession : IAgentSession
                     ChildReports = childReports.IsDefault ? [] : childReports,
                     ToolPresentations = toolPresentations.IsDefault ? [] : toolPresentations
                 },
-                AgentTranscriptCodec.CollectObjectReferences(turnMessages), detachedTurn.CanonicalBytes);
+                AgentTranscriptCodec.CollectObjectReferences(turnMessages), detachedTurn.CanonicalBytes).ConfigureAwait(false);
 
         lock (_transcriptGate)
         {
@@ -1163,12 +1163,12 @@ public sealed class AgentSession : IAgentSession
     }
 
 
-    private AgentRunResult CommitRun(AgentRun run, PreparedRunResult prepared)
+    private async ValueTask<AgentRunResult> CommitRunAsync(AgentRun run, PreparedRunResult prepared)
     {
         var modelIdentity = run.Profile.ModelIdentity;
         var userMessage = AgentTranscriptCodec.CreatePublicMessage(run.UserMessage);
         var assistantMessage = AgentTranscriptCodec.CreatePublicMessage(prepared.AssistantMessage);
-        var commit = CommitTurn(
+        var commit = await CommitTurnAsync(
             run.Id,
             prepared.TurnMessages,
             run.Profile.Options,
@@ -1177,7 +1177,7 @@ public sealed class AgentSession : IAgentSession
             run.AuthoredInput,
             AgentTurnUsage.FromDetails(prepared.Usage),
             run.GetChildReports(),
-            prepared.ToolPresentations);
+            prepared.ToolPresentations).ConfigureAwait(false);
         PublishTrimEvent(commit);
         return new AgentRunResult(
             run.Id,
@@ -2659,10 +2659,10 @@ public sealed class AgentSession : IAgentSession
                 if (failure is null && !canceled)
                     try
                     {
-                        result = owner.CommitRun(
+                        result = await owner.CommitRunAsync(
                             this,
                             prepared ?? throw new InvalidOperationException(
-                                "The Agent run completed without a prepared result."));
+                                "The Agent run completed without a prepared result.")).ConfigureAwait(false);
                     }
                     catch (Exception exception)
                     {
@@ -2672,10 +2672,10 @@ public sealed class AgentSession : IAgentSession
                 if (failure is null && canceled)
                     try
                     {
-                        var commit = owner.CommitTurn(Id, InterruptedTurnMessages, Profile.Options,
+                        var commit = await owner.CommitTurnAsync(Id, InterruptedTurnMessages, Profile.Options,
                             Profile.ModelIdentity, truncated: true, AuthoredInput,
                             AgentTurnUsage.FromDetails(InterruptedUsage), GetChildReports(),
-                            InterruptedToolPresentations);
+                            InterruptedToolPresentations).ConfigureAwait(false);
                         owner.PublishTrimEvent(commit);
                     }
                     catch (Exception exception)

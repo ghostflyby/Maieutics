@@ -40,9 +40,14 @@ internal sealed class ChatGptAuthTransportHandler(
     private readonly string _account = ChatGptAuthService.NormalizeAccount(account);
     private readonly string? _workspaceId = string.IsNullOrWhiteSpace(workspaceId) ? null : workspaceId.Trim();
     private readonly string _originator = string.IsNullOrWhiteSpace(originator) ? ChatGptProtocol.DefaultOriginator : originator.Trim();
-    private ChatGptResolvedToken? _lastResolvedToken;
+    internal static readonly HttpRequestOptionsKey<(string? Revision, long? UpdatedAt)> DiscoveryRevision =
+        new("Maieutics.ChatGpt.DiscoveryRevision");
 
-    internal ChatGptResolvedToken? LastResolvedToken => Volatile.Read(ref _lastResolvedToken);
+    private static void SetDiscoveryRevision(HttpRequestMessage request, ChatGptResolvedToken token)
+    {
+        if (request.Method == HttpMethod.Get)
+            request.Options.Set(DiscoveryRevision, (token.CredentialRevision, token.MetadataUpdatedAtUnixSeconds));
+    }
 
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
@@ -67,7 +72,7 @@ internal sealed class ChatGptAuthTransportHandler(
 
         var token = await auth.AcquireAccessTokenAsync(_account, failedGeneration: null, cancellationToken)
             .ConfigureAwait(false);
-        Volatile.Write(ref _lastResolvedToken, token);
+        SetDiscoveryRevision(request, token);
         using var firstAttempt = CloneRequest(request, bufferedBody, contentType, isResponsesPost, token);
         var response = await base.SendAsync(firstAttempt, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.Unauthorized)
@@ -79,7 +84,7 @@ internal sealed class ChatGptAuthTransportHandler(
                 failedGeneration: token.Generation,
                 cancellationToken)
             .ConfigureAwait(false);
-        Volatile.Write(ref _lastResolvedToken, refreshed);
+        SetDiscoveryRevision(request, refreshed);
         using var retryAttempt = CloneRequest(request, bufferedBody, contentType, isResponsesPost, refreshed);
         var retryResponse = await base.SendAsync(retryAttempt, cancellationToken).ConfigureAwait(false);
         return await FinalizeResponseAsync(retryResponse, isResponsesPost, cancellationToken).ConfigureAwait(false);

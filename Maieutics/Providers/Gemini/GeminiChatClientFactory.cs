@@ -103,8 +103,9 @@ internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
         Action<string>? diagnostic)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource
     {
-        private readonly Lazy<HttpClient> _httpClient =
-            new(() => GeminiChatClient.CreatePooledHttpClient(options.ApiKey, options.Endpoint));
+        private readonly ProviderHttp.SourceClient _transport = new();
+
+        public void Dispose() => _transport.Dispose();
 
         public string ProviderName => "Google";
 
@@ -147,19 +148,29 @@ internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
             if (probes?.IsNegative(endpointKey, model, "Reasoning") == true)
                 effective = effective with { ReasoningEffort = "none" };
             var chatSettings = options.ResolveSettings(effective.MaxOutputTokens, effective.ReasoningEffort);
-            var client = GeminiChatClientFactory.Create(model, _httpClient.Value, chatSettings);
-            return new CapabilityDegradationChatClient(
-                client,
-                probes,
-                endpointKey,
-                model,
-                wireFlavor: null,
-                applyPatchEnabled: false,
-                reasoningEnabled: chatSettings.ThinkingEnabled,
-                promptCachingEnabled: false,
-                fallbackOptions: null,
-                flavorFallback: null,
-                diagnostic);
+            var lease = _transport.Acquire(() => GeminiChatClient.CreatePooledHttpClient(options.ApiKey, options.Endpoint));
+            try
+            {
+                var client = new Plugins.OwnedHttpClientChatClient(
+                    GeminiChatClientFactory.Create(model, lease.Client, chatSettings), lease);
+                return new CapabilityDegradationChatClient(
+                    client,
+                    probes,
+                    endpointKey,
+                    model,
+                    wireFlavor: null,
+                    applyPatchEnabled: false,
+                    reasoningEnabled: chatSettings.ThinkingEnabled,
+                    promptCachingEnabled: false,
+                    fallbackOptions: null,
+                    flavorFallback: null,
+                    diagnostic);
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
         }
 
         public Uri ProbeEndpointUri => options.Endpoint ?? GeminiChatClient.DefaultEndpoint;

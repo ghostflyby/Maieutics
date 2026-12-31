@@ -364,9 +364,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
         lock (_gate)
         {
             var snapshot = GetCurrent();
-            foreach (var key in snapshot.Profiles.Keys)
-                if (string.Equals(key, profileId, StringComparison.OrdinalIgnoreCase))
-                    return snapshot.Profiles[key].ContextWindow;
+            if (snapshot.Profiles.TryGetValue(profileId, out var profile)) return profile.ContextWindow;
 
             if (_sessionOverride is AutomaticProfileOverride selected &&
                 string.Equals(selected.Selector, profileId, StringComparison.OrdinalIgnoreCase))
@@ -622,11 +620,13 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
         }
 
         var now = DateTime.UtcNow;
-        var results = new List<DiscoveredModelGroup>(targets.Count);
-        foreach (var (sid, provider, source, version) in targets)
-        {
-            if (source is not IModelDiscoverySource discovery) continue;
+        return await Task.WhenAll(targets.Where(static item => item.source is IModelDiscoverySource)
+            .Select(item => DiscoverAsync(item.sourceId, item.provider, item.source, item.version))).ConfigureAwait(false);
 
+        async Task<DiscoveredModelGroup> DiscoverAsync(string sid, string provider,
+            IConfiguredChatClientSource source, long version)
+        {
+            var discovery = (IModelDiscoverySource)source;
             var startRevision = GetSourceCredentialRevision(source);
             if (!refresh && _discoveryCache.TryGetValue(sid, out var cached) &&
                 now - cached.CachedAt < DiscoveryCacheTtl &&
@@ -634,8 +634,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                 Equals(cached.ClientGenerationKey, source.ClientGenerationKey) &&
                 string.Equals(cached.CredentialRevision, startRevision, StringComparison.Ordinal))
             {
-                results.Add(cached.Result);
-                continue;
+                return cached.Result;
             }
 
             try
@@ -661,7 +660,7 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                     }
                 }
 
-                results.Add(group);
+                return group;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -674,11 +673,10 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
                     "Model discovery failed for source '{SourceId}' using provider '{Provider}'.",
                     sid,
                     provider);
-                results.Add(new DiscoveredModelGroup(sid, provider, ModelDiscoveryFailureKind.ProviderError, []));
+                return new DiscoveredModelGroup(sid, provider, ModelDiscoveryFailureKind.ProviderError, []);
             }
         }
 
-        return results;
     }
 
     public async ValueTask<EndpointProbeEntry> ProbeEndpointAsync(
@@ -1369,11 +1367,8 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
 
     private RuntimeProfileSelection? SelectNamedRuntimeProfileLocked(ModelSnapshot snapshot, string profileId)
     {
-        foreach (var key in snapshot.Profiles.Keys)
+        if (snapshot.Profiles.TryGetValue(profileId, out var entry))
         {
-            if (!string.Equals(key, profileId, StringComparison.OrdinalIgnoreCase)) continue;
-
-            var entry = snapshot.Profiles[key];
             return new RuntimeProfileSelection(
                 snapshot,
                 entry.Generation,

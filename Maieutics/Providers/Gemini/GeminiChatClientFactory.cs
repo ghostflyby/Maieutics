@@ -103,7 +103,6 @@ internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
         Action<string>? diagnostic)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource
     {
-        private static readonly HttpClient DiscoveryHttpClient = new();
         private readonly Lazy<HttpClient> _httpClient =
             new(() => GeminiChatClient.CreatePooledHttpClient(options.ApiKey, options.Endpoint));
 
@@ -275,7 +274,7 @@ internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
                     HttpMethod.Get,
                     GeminiChatClient.BuildVersionedUri(baseEndpoint, relative));
                 request.Headers.Add("x-goog-api-key", options.ApiKey);
-                using var response = await DiscoveryHttpClient.SendAsync(request, cancellationToken)
+                using var response = await ProviderHttp.Discovery.SendAsync(request, cancellationToken)
                     .ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
                 var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);

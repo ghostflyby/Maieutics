@@ -113,7 +113,6 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
         Action<string>? diagnostic)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource
     {
-        private static readonly HttpClient DiscoveryHttpClient = new();
         private readonly Lazy<HttpClient> _httpClient =
             new(() => AnthropicMessagesChatClient.CreatePooledHttpClient(options.ApiKey, options.Endpoint));
 
@@ -293,7 +292,7 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
             request.Headers.Add("x-api-key", options.ApiKey);
             request.Headers.Add("anthropic-version", "2023-06-01");
 
-            using var response = await DiscoveryHttpClient.SendAsync(request, cancellationToken)
+            using var response = await ProviderHttp.Discovery.SendAsync(request, cancellationToken)
                 .ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
 

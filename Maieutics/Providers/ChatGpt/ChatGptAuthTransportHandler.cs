@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text;
+using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
@@ -18,7 +18,7 @@ internal sealed class ChatGptAuthTransportHandler(
     string? workspaceId,
     string originator,
     HttpMessageHandler? innerHandler = null,
-    ILogger? logger = null) : DelegatingHandler(innerHandler ?? new HttpClientHandler())
+    ILogger? logger = null) : DelegatingHandler(innerHandler ?? new ProviderHttp.PooledTransport())
 {
     private static readonly string[] UnsupportedResponsesFields =
     [
@@ -50,7 +50,7 @@ internal sealed class ChatGptAuthTransportHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        byte[]? bufferedBody = null;
+        ReadOnlyMemory<byte>? bufferedBody = null;
         string? contentType = null;
         var isResponsesPost = request.Method == HttpMethod.Post &&
                               request.RequestUri?.AbsolutePath.EndsWith("/responses", StringComparison.OrdinalIgnoreCase) == true;
@@ -58,9 +58,9 @@ internal sealed class ChatGptAuthTransportHandler(
         {
             contentType = request.Content.Headers.ContentType?.ToString();
             bufferedBody = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            if (isResponsesPost && bufferedBody.Length > 0)
+            if (isResponsesPost && bufferedBody.Value.Length > 0)
             {
-                bufferedBody = NormalizeResponsesPayload(bufferedBody);
+                bufferedBody = NormalizeResponsesPayload(bufferedBody.Value);
                 contentType = "application/json";
             }
         }
@@ -104,7 +104,7 @@ internal sealed class ChatGptAuthTransportHandler(
 
     private HttpRequestMessage CloneRequest(
         HttpRequestMessage template,
-        byte[]? body,
+        ReadOnlyMemory<byte>? body,
         string? contentType,
         bool isResponsesPost,
         ChatGptResolvedToken token)
@@ -142,7 +142,7 @@ internal sealed class ChatGptAuthTransportHandler(
 
         if (body is not null)
         {
-            var content = new ByteArrayContent(body);
+            var content = new ReadOnlyMemoryContent(body.Value);
             if (!string.IsNullOrWhiteSpace(contentType) &&
                 MediaTypeHeaderValue.TryParse(contentType, out var parsedType))
             {
@@ -159,37 +159,57 @@ internal sealed class ChatGptAuthTransportHandler(
         return clone;
     }
 
-    internal static byte[] NormalizeResponsesPayload(byte[] payload)
+    internal static ReadOnlyMemory<byte> NormalizeResponsesPayload(ReadOnlyMemory<byte> payload)
     {
-        JsonNode? parsed;
-        try
+        JsonDocument document;
+        try { document = JsonDocument.Parse(payload); }
+        catch (JsonException) { return payload; }
+        using (document)
         {
-            parsed = JsonNode.Parse(payload);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return payload;
+            var buffer = new ArrayBufferWriter<byte>(payload.Length);
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                var options = new JsonObject { ["store"] = false, ["stream"] = true };
+                var instructions = ChatGptProtocol.DefaultFallbackInstructions;
+                foreach (var field in document.RootElement.EnumerateObject())
+                {
+                    if (UnsupportedResponsesFields.Contains(field.Name)) continue;
+                    switch (field.Name)
+                    {
+                        case "store" or "stream": break;
+                        case "instructions":
+                            if (field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is { } text &&
+                                !string.IsNullOrWhiteSpace(text)) instructions = text;
+                            break;
+                        case "reasoning" or "tools" or "tool_choice" or "include":
+                            options[field.Name] = field.Value.ValueKind switch
+                            {
+                                JsonValueKind.Array => JsonArray.Create(field.Value),
+                                JsonValueKind.Object => JsonObject.Create(field.Value),
+                                _ => JsonValue.Create(field.Value)
+                            };
+                            break;
+                        default:
+                            field.WriteTo(writer);
+                            break;
+                    }
+                }
+                options["instructions"] = instructions;
+                NormalizeReasoning(options);
+                NormalizeTools(options);
+                EnsureIncludeEncryptedReasoning(options);
+                foreach (var (name, node) in options)
+                {
+                    writer.WritePropertyName(name);
+                    if (node is null) writer.WriteNullValue();
+                    else node.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+            return buffer.WrittenMemory;
         }
-        catch (JsonException)
-        {
-            return payload;
-        }
-
-        if (parsed is not JsonObject root) return payload;
-
-        root["store"] = false;
-        root["stream"] = true;
-
-        foreach (var field in UnsupportedResponsesFields)
-            root.Remove(field);
-
-        if (root["instructions"] is not JsonValue instructionsValue ||
-            !instructionsValue.TryGetValue<string>(out var instructionsText) ||
-            string.IsNullOrWhiteSpace(instructionsText))
-        {
-            root["instructions"] = ChatGptProtocol.DefaultFallbackInstructions;
-        }
-
-        NormalizeReasoning(root);
-        NormalizeTools(root);
-        EnsureIncludeEncryptedReasoning(root);
-        return Encoding.UTF8.GetBytes(root.ToJsonString());
     }
 
     private static void NormalizeReasoning(JsonObject root)

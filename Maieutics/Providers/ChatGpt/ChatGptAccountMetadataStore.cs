@@ -47,7 +47,7 @@ internal sealed class ChatGptAccountMetadataStore
     {
         lock (_gate)
         {
-            return ReadFromDisk()
+            return ReadCached()
                 .Values
                 .OrderBy(static item => item.Account, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -59,7 +59,7 @@ internal sealed class ChatGptAccountMetadataStore
         var normalized = ChatGptAuthService.NormalizeAccount(account);
         lock (_gate)
         {
-            return ReadFromDisk().GetValueOrDefault(normalized);
+            return ReadCached().GetValueOrDefault(normalized);
         }
     }
 
@@ -94,6 +94,7 @@ internal sealed class ChatGptAccountMetadataStore
         {
             var map = ReadFromDisk();
             map[normalized] = normalizedRecord;
+            _cached = null;
             SaveLocked(map);
         }
     }
@@ -106,9 +107,29 @@ internal sealed class ChatGptAccountMetadataStore
             var map = ReadFromDisk();
             if (!map.Remove(normalized)) return false;
 
+            _cached = null;
             SaveLocked(map);
             return true;
         }
+    }
+
+    private Dictionary<string, ChatGptAccountRecord>? _cached;
+    private (long Modified, long Length) _stamp;
+
+    private Dictionary<string, ChatGptAccountRecord> ReadCached()
+    {
+        var file = new FileInfo(_path);
+        if (!file.Exists)
+        {
+            _cached = null;
+            return new(StringComparer.OrdinalIgnoreCase);
+        }
+        var stamp = (file.LastWriteTimeUtc.Ticks, file.Length);
+        if (_cached is not null && stamp == _stamp) return _cached;
+        var records = ReadFromDisk();
+        _stamp = stamp;
+        _cached = records.Count == 0 ? null : records;
+        return records;
     }
 
     private Dictionary<string, ChatGptAccountRecord> ReadFromDisk()

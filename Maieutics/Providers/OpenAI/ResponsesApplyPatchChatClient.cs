@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ClientModel.Primitives;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -198,17 +199,14 @@ internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
         List<AIContent>? converted = null;
         for (var index = 0; index < contents.Count; index++)
         {
-            if (!IsApplyPatchCall(contents[index])) continue;
-
+            if (!IsApplyPatchCall(contents[index]))
+            {
+                converted?.Add(contents[index]);
+                continue;
+            }
             converted ??= [.. contents.Take(index)];
             converted.Add(ConvertInboundCall(contents[index]));
         }
-
-        if (converted is null) return null;
-
-        for (var index = contents.Count - converted.Count; index < contents.Count; index++)
-            converted.Add(contents[index]);
-
         return converted;
     }
 
@@ -219,21 +217,21 @@ internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
 
     private FunctionCallContent ConvertInboundCall(AIContent content)
     {
-        var item = (ApplyPatchCallItem)content.RawRepresentation!;
+        if (content.RawRepresentation is not ApplyPatchCallItem { Operation: { } operation } item)
+            throw new InvalidOperationException("Expected a patch operation.");
+        using var document = JsonDocument.Parse(ModelReaderWriter.Write(operation, JsonFormat, ModelContext).ToMemory());
         var callId = item.CallId ?? item.Id ?? string.Empty;
         var call = new FunctionCallContent(
             callId,
             _toolName,
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["patch"] = ApplyPatchText.Render(item.Operation!)
+                ["patch"] = ApplyPatchText.Render(operation)
             })
         {
             AdditionalProperties = new AdditionalPropertiesDictionary
             {
-                [OperationProperty] = JsonDocument
-                    .Parse(ModelReaderWriter.Write(item.Operation!, JsonFormat, ModelContext).ToString())
-                    .RootElement.Clone()
+                [OperationProperty] = document.RootElement.Clone()
             }
         };
         return call;
@@ -303,28 +301,20 @@ internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
 
     private static ApplyPatchCallItem? ReadCallItem(string callId, JsonElement operationJson)
     {
-        var wrapper = new Dictionary<string, object?>(StringComparer.Ordinal)
-        {
-            ["type"] = "apply_patch_call",
-            ["call_id"] = callId,
-            ["status"] = "completed",
-            ["operation"] = JsonDocument.Parse(operationJson.GetRawText()).RootElement.Clone()
-        };
-        using var buffer = new MemoryStream();
+        var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            foreach (var (name, value) in wrapper)
-            {
-                writer.WritePropertyName(name);
-                WriteValue(writer, value);
-            }
-
+            writer.WriteString("type", "apply_patch_call");
+            writer.WriteString("call_id", callId);
+            writer.WriteString("status", "completed");
+            writer.WritePropertyName("operation");
+            operationJson.WriteTo(writer);
             writer.WriteEndObject();
         }
 
         return ModelReaderWriter.Read<ApplyPatchCallItem>(
-            BinaryData.FromBytes(buffer.ToArray()),
+            BinaryData.FromBytes(buffer.WrittenMemory),
             JsonFormat,
             ModelContext);
     }
@@ -341,28 +331,19 @@ internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
             var value => value.ToString() ?? string.Empty
         };
         var failed = !Succeeded(output);
-        var wrapper = new Dictionary<string, object?>(StringComparer.Ordinal)
-        {
-            ["type"] = "apply_patch_call_output",
-            ["call_id"] = result.CallId,
-            ["status"] = failed ? "failed" : "completed",
-            ["output"] = output
-        };
-        using var buffer = new MemoryStream();
+        var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            foreach (var (name, value) in wrapper)
-            {
-                writer.WritePropertyName(name);
-                WriteValue(writer, value);
-            }
-
+            writer.WriteString("type", "apply_patch_call_output");
+            writer.WriteString("call_id", result.CallId);
+            writer.WriteString("status", failed ? "failed" : "completed");
+            writer.WriteString("output", output);
             writer.WriteEndObject();
         }
 
         var item = ModelReaderWriter.Read<ApplyPatchCallOutputItem>(
-            BinaryData.FromBytes(buffer.ToArray()),
+            BinaryData.FromBytes(buffer.WrittenMemory),
             JsonFormat,
             ModelContext);
         if (item is null) return result;
@@ -373,25 +354,6 @@ internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
         };
         if (result.Exception is not null) restored.Exception = result.Exception;
         return restored;
-    }
-
-    private static void WriteValue(Utf8JsonWriter writer, object? value)
-    {
-        switch (value)
-        {
-            case null:
-                writer.WriteNullValue();
-                break;
-            case JsonElement element:
-                element.WriteTo(writer);
-                break;
-            case string text:
-                writer.WriteStringValue(text);
-                break;
-            default:
-                writer.WriteStringValue(value.ToString());
-                break;
-        }
     }
 
     private static bool Succeeded(string output)

@@ -9,7 +9,7 @@ namespace Maieutics.Providers.OpenAI;
 /// </summary>
 internal sealed class AzureOpenAiAuthHandler(
     OpenAiSourceOptions options,
-    IAzureOpenAiTokenProvider? tokens) : DelegatingHandler(new HttpClientHandler())
+    IAzureOpenAiTokenProvider? tokens) : DelegatingHandler(new ProviderHttp.PooledTransport())
 {
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,

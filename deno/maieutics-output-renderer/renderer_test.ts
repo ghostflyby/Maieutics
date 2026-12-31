@@ -777,6 +777,18 @@ Deno.test("progressive templates reuse a sealed setup scope and never SSR subseq
     { compileOnly: true },
   );
   assertEquals(partial.renderedSource, source);
+  const extended = await renderer.renderAssistant(
+    "progressive",
+    source + "\n\n<section><p>{{ doubled\n\n<p>More text</p>",
+    undefined,
+    { compileOnly: true },
+  );
+  assertEquals(extended.renderedSource, source);
+  const sealed = source + "\n\n<section><p>{{ doubled }}</p></section>";
+  const complete = await renderer.renderAssistant("progressive", sealed, undefined, {
+    compileOnly: true,
+  });
+  assertEquals(complete.renderedSource, sealed);
   const unresolved = await renderer.renderAssistant(
     "progressive",
     source + "\n\n{{ notDeclaredYet }}",

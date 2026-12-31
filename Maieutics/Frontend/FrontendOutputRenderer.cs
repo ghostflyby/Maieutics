@@ -34,7 +34,8 @@ internal sealed class FrontendOutputRenderer(
     IBundledAssets assets,
     PermissionPolicyAcquirer policies,
     ILogger<FrontendOutputRenderer> logger,
-    FrontendArtifactRenderer? artifactRenderer = null) : IAsyncDisposable
+    FrontendArtifactRenderer? artifactRenderer = null,
+    TimeProvider? timeProvider = null) : IAsyncDisposable
 {
     private readonly Lock _disposeGate = new();
     private readonly Lock _stateGate = new();
@@ -52,6 +53,9 @@ internal sealed class FrontendOutputRenderer(
     private Generation? _generation;
     private Task? _disposing;
     private Task? _shutdown;
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private Task? _idleMonitor;
+    private long _idleSince;
     private int _queued;
     private bool _closed;
     private readonly ReplyOnceLedger _replyOnceLedger = new();
@@ -119,6 +123,44 @@ internal sealed class FrontendOutputRenderer(
             _queued++;
             return _lifetime.Token;
         }
+    }
+
+    private void ReleaseRequest()
+    {
+        lock (_stateGate)
+        {
+            if (--_queued != 0) return;
+            if (_closed) _drained.TrySetResult();
+            else if (_generation is not null)
+            {
+                _idleSince = _clock.GetTimestamp();
+                _idleMonitor ??= MonitorIdleAsync(_lifetime.Token);
+            }
+        }
+    }
+
+    private async Task MonitorIdleAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1), _clock);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
+                Task retirement;
+                lock (_stateGate)
+                {
+                    if (_closed || _queued != 0 || _generation is not { Stopping: false } generation ||
+                        _clock.GetElapsedTime(_idleSince) < TimeSpan.FromMinutes(5)) continue;
+                    retirement = RetireAsync(generation);
+                }
+                try { await retirement.ConfigureAwait(false); }
+                catch (Exception exception)
+                {
+                    logger.LogWarning("Idle renderer retirement failed with {FailureType}.", exception.GetType().Name);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     internal async Task<FrontendRenderedMarkdown> RenderAsync(
@@ -304,10 +346,7 @@ internal sealed class FrontendOutputRenderer(
         {
             if (entered) _requests.Release();
             replyLease?.Dispose();
-            lock (_stateGate)
-            {
-                if (--_queued == 0 && _closed) _drained.TrySetResult();
-            }
+            ReleaseRequest();
         }
     }
 
@@ -491,10 +530,7 @@ internal sealed class FrontendOutputRenderer(
         finally
         {
             if (entered) _requests.Release();
-            lock (_stateGate)
-            {
-                if (--_queued == 0 && _closed) _drained.TrySetResult();
-            }
+            ReleaseRequest();
         }
     }
 
@@ -731,6 +767,7 @@ internal sealed class FrontendOutputRenderer(
         await _drained.Task.ConfigureAwait(false);
         try
         {
+            if (_idleMonitor is { } monitor) await monitor.ConfigureAwait(false);
             await RetireCurrentAsync().ConfigureAwait(false);
         }
         finally

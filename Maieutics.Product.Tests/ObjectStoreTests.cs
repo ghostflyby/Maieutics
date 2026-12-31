@@ -23,7 +23,7 @@ public sealed class ObjectStoreTests : IAsyncDisposable
 
     private ObjectStore CreateStore() => new(_objectsRoot);
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task FetchRejectsOversizedObjectsBeforeParsing()
     {
         var store = CreateStore();

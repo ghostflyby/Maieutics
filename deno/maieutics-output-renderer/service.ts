@@ -1,4 +1,4 @@
-import { VueComponentError } from "./vueComponent.ts";
+import { VueComponentError } from "./vueError.ts";
 import { captureTemplate, TemplateInputError } from "./template.ts";
 import { timingSafeEqual } from "node:crypto";
 import { type OutputRenderer, OutputRenderingError } from "./mod.ts";

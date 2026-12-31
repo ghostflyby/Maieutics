@@ -520,9 +520,20 @@ internal sealed class FrontendOutputRenderer(
             ApplicationPaths.EnsureOwnerOnlyDirectory(stagingRoot.OutputRendererStagingRoot, "--temp-dir or MAIEUTICS_TEMP_DIR");
             ApplicationPaths.EnsureOwnerOnlyDirectory(_directory, "--temp-dir or MAIEUTICS_TEMP_DIR");
             var entry = Path.Combine(_directory, "service.js");
-            await using (var source = OpenResource("service.js"))
-            await using (var target = File.Create(entry))
+            const string prefix = "Deno/maieutics-output-renderer/";
+            var stagedEntry = false;
+            foreach (var resource in assets.List(prefix))
+            {
+                if (!resource.EndsWith(".js.gz", StringComparison.Ordinal)) continue;
+                var name = resource[prefix.Length..^3];
+                if (name.Length <= 3 || name[..^3].Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
+                    throw Unavailable();
+                await using var source = OpenResource(name);
+                await using var target = File.Create(Path.Combine(_directory, name));
                 await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
+                stagedEntry |= name == "service.js";
+            }
+            if (!stagedEntry) throw Unavailable();
             var policy = policies.Acquire(PermissionBaseline.ForOutputRendererLayer(frontend.Port));
             var environment = new Dictionary<string, string>
             {

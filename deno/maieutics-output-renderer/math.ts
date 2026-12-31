@@ -1,17 +1,15 @@
 // @deno-types="@types/markdown-it"
 import type MarkdownIt from "markdown-it";
-import { TeX } from "mathjax-full/js/input/tex.js";
-import { SVG } from "mathjax-full/js/output/svg.js";
-import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
-import { HTMLDocument } from "mathjax-full/js/handlers/html/HTMLDocument.js";
-import "mathjax-full/js/input/tex/base/BaseConfiguration.js";
-import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
-import "mathjax-full/js/input/tex/newcommand/NewcommandConfiguration.js";
+import { RenderCache } from "./renderCache.ts";
 import { reportDiagnostic } from "./diagnostics.ts";
 import { installMathSyntax } from "./vendor/markdown-it-mathjax3/syntax.ts";
 
-/** Offline SVG math; every formula owns fresh macro and document state. */
-export function installMath(md: MarkdownIt): void {
+/** Install the delimiter rules without loading the compiler for plain text. */
+export function installMath(
+  md: MarkdownIt,
+  compile: (source: string, display: boolean) => string,
+): void {
+  const cache = new RenderCache(512);
   installMathSyntax(md);
   md.core.ruler.after("inline", "maieutics_math_locations", (state) => {
     for (const token of state.tokens) {
@@ -48,19 +46,11 @@ export function installMath(md: MarkdownIt): void {
         return fallback();
       }
       try {
-        const adaptor = liteAdaptor();
-        // No global handler registry, shared macros, autoload, URLs, HTML or resource packages.
-        const document = new HTMLDocument(adaptor.parse("", "text/html"), adaptor, {
-          InputJax: new TeX({
-            packages: ["base", "ams", "newcommand"],
-            maxBuffer: 4096,
-            maxMacros: 1000,
-          }),
-          OutputJax: new SVG({ fontCache: "none" }),
-        });
-        const html = adaptor.outerHTML(document.convert(token.content, { display: block }));
-        if (html.length > 200_000 || html.includes("data-mjx-error=")) {
-          throw new Error("invalid_math");
+        const key = (block ? "B:" : "I:") + token.content;
+        let html = cache.get(key);
+        if (html === undefined) {
+          html = compile(token.content, block);
+          cache.set(key, html);
         }
         return wrap(html);
       } catch {

@@ -71,7 +71,7 @@ public sealed class FrontendOutputRendererTests
             using var missing = await harness.Client.GetAsync(path + "unknown", budget.Token);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
             var math = await RenderAsync(harness, "$x^2$\n\n~~~py\nprint(42)\n~~~\n\n~~~md\nunclosed", budget.Token);
-            Assert.Contains("<svg ", math.Html);
+            Assert.Contains("<math ", math.Html);
             Assert.Contains("code-copy", math.Html);
             Assert.Contains("--shiki-light", math.Html);
             var diagnostic = Assert.Single(Assert.IsType<FrontendRenderDiagnostic[]>(math.Diagnostics));

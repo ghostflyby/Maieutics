@@ -110,6 +110,13 @@ export function reconcileChildren(
 ): void {
   const next = [...incoming];
   const previous = [...parent.childNodes].filter((child) => !protectedNodes?.has(child));
+  if (
+    previous.length === 1 && next.length === 1 && previous[0] instanceof Element &&
+    previous[0].classList.contains("maieutics-output") && compatibleNodes(previous[0], next[0])
+  ) {
+    patchNode(previous[0], next[0]);
+    return;
+  }
   let prefix = 0;
   while (
     prefix < previous.length && prefix < next.length &&
@@ -118,6 +125,7 @@ export function reconcileChildren(
   let suffix = 0;
   while (
     previous.length - suffix > prefix && next.length - suffix > prefix &&
+    (previous.length !== next.length || previous.length - suffix > prefix + 1) &&
     previous[previous.length - 1 - suffix].isEqualNode(next[next.length - 1 - suffix])
   ) suffix++;
   const oldMiddle = previous.slice(prefix, previous.length - suffix);

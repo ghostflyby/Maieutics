@@ -1,5 +1,6 @@
 import { clientOnlyFactory } from "./dist/build/vitepress.js";
-import type { RenderDiagnostic } from "./diagnostics.ts";
+import { VueComponentError } from "./vueError.ts";
+export { VueComponentError } from "./vueError.ts";
 // @deno-types="npm:@vue/compiler-sfc@3.5.13/dist/compiler-sfc.d.ts"
 import { compileScript, compileStyle, compileTemplate, parse as parseSfc } from "@vue/compiler-sfc";
 import { type Node, parse } from "acorn";
@@ -15,22 +16,6 @@ export interface CompiledVueComponent {
   readonly scopeId: string;
   readonly setupKey?: string;
   readonly renderCode?: string;
-}
-
-/** Fixed diagnostics never include source text, values or compiler exception details. */
-export class VueComponentError extends Error {
-  constructor(
-    readonly code:
-      | "invalid_component"
-      | "unsupported_import"
-      | "component_failed"
-      | "component_timeout",
-    readonly diagnostics?: readonly RenderDiagnostic[],
-    readonly replyOnceExecuted?: readonly string[],
-  ) {
-    super(code);
-    this.name = "VueComponentError";
-  }
 }
 
 function moduleBody(source: string, ssr = false): string {

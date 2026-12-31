@@ -123,10 +123,10 @@ const math = await renderer.render(
   "$x^2$\n\n~~~py\nprint(42)\n~~~\n\n~~~md\nunclosed",
 );
 if (
-  !math.html.includes("<svg ") || !math.html.includes('class="code-copy"') ||
+  !math.html.includes("<math ") || !math.html.includes('class="code-copy"') ||
   math.diagnostics?.[0]?.line !== 7
 ) throw new Error("Offline math/code/diagnostic contract failed.");
-console.log("Offline SVG math, multilingual code and source diagnostics passed.");
+console.log("Offline MathML, multilingual code and source diagnostics passed.");
 
 const diagram = await renderer.render(
   "mermaidoffline",

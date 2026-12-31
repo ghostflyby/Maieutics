@@ -32,7 +32,7 @@ public sealed class ObjectStoreTests : IAsyncDisposable
         var path = Path.Combine(_objectsRoot, "ba");
         Directory.CreateDirectory(path);
         using (var file = File.Create(Path.Combine(path, AbcDigest))) file.SetLength(16 * 1024 * 1024 + 1);
-        var error = await Assert.ThrowsAsync<Agent.AgentToolException>(() =>
+        var error = await Assert.ThrowsAsync<AgentToolException>(() =>
             AgentObjectFunctions.FetchAsync(store, AbcDigest, TestContext.Current.CancellationToken));
         Assert.Equal("object_too_large", error.Code);
     }
@@ -174,7 +174,6 @@ public sealed class ObjectStoreTests : IAsyncDisposable
     {
         public AgentObjectDescriptor Ingest(Stream content) => throw new NotSupportedException();
         public Stream Open(string sha256) => open();
-        public bool Exists(string sha256) => true;
     }
 
     private sealed class AsyncOnlyStream(byte[] payload) : Stream

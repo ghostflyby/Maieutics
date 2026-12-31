@@ -23,7 +23,7 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedReportStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 15;
+    private const int CurrentSchemaVersion = 16;
     private const string ChildReportSchema = """
         CREATE TABLE IF NOT EXISTS turn_child_reports (
             session_id TEXT NOT NULL,
@@ -170,8 +170,15 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
     {
         ArgumentNullException.ThrowIfNull(turn);
         ArgumentNullException.ThrowIfNull(objectReferences);
+        AppendEncodedTurn(sessionId, turn, objectReferences, AgentTranscriptEncoding.Encode(turn.Messages));
+    }
+
+    public void AppendEncodedTurn(AgentSessionId sessionId, AgentTranscriptTurn turn,
+        IReadOnlyList<string> objectReferences, ReadOnlyMemory<byte> canonical)
+    {
+        var messages = System.Runtime.InteropServices.MemoryMarshal.TryGetArray(canonical, out var segment) &&
+                    segment.Array is { } array && array.Length == canonical.Length ? array : canonical.ToArray();
         var now = DateTimeOffset.UtcNow.ToString("O");
-        var messages = AgentTranscriptEncoding.Encode(turn.Messages);
         var authoredInput = turn.AuthoredInput is { } input
             ? JsonSerializer.SerializeToUtf8Bytes(input, AuthoredInputJsonContext.Default.AgentAuthoredInput)
             : null;
@@ -196,7 +203,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         {
             using var lease = Enter();
             using var transaction = _connection.BeginTransaction();
-            var session = _connection.CreateCommand();
+            using var session = _connection.CreateCommand();
             session.Transaction = transaction;
             // Rows that already exist (fork heads, sessions named before their first commit)
             // keep every stored column and only gain the still-missing preview from their
@@ -214,7 +221,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             session.Parameters.AddWithValue("$workspace", (object?)_workspaceRootResolver?.Invoke(sessionId) ?? DBNull.Value);
             session.ExecuteNonQuery();
 
-            var append = _connection.CreateCommand();
+            using var append = _connection.CreateCommand();
             append.Transaction = transaction;
             append.CommandText = """
                 INSERT INTO turns(session_id, seq, run_id, truncated, profile_id, model_provider,
@@ -235,7 +242,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                     $summary,
                     $usage,
                     $summaryRetainedTurns,
-                    $summaryCoverage);
+                    $summaryCoverage) RETURNING seq;
                 UPDATE sessions
                 SET last_activity_at = $now, turn_count = turn_count + 1
                 WHERE id = $id;
@@ -256,67 +263,63 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             append.Parameters.AddWithValue("$summaryCoverage", turn.SummaryCoverage is { } coverage
                 ? JsonSerializer.Serialize(coverage, SummaryCoverageJsonContext.Default.AgentSummaryCoverage)
                 : DBNull.Value);
-            append.ExecuteNonQuery();
+            if (append.ExecuteScalar() is not long turnSeq)
+                throw new InvalidOperationException("The transcript insert did not return a sequence number.");
 
             if (objectReferences.Count > 0 || !turn.ChildReports.IsDefaultOrEmpty || presentations.Count > 0)
             {
-                var seq = _connection.CreateCommand();
-                seq.Transaction = transaction;
-                seq.CommandText = "SELECT COALESCE(MAX(seq), -1) FROM turns WHERE session_id = $id;";
-                seq.Parameters.AddWithValue("$id", familyId);
-                if (seq.ExecuteScalar() is not { } rawTurnSeq)
-                    throw new InvalidOperationException(
-                        $"The turn sequence lookup for session '{familyId}' returned no row.");
-
-                var turnSeq = Convert.ToInt64(rawTurnSeq);
-
                 var referencedObjects = objectReferences
                     .Concat(presentations.Select(static item => item.ObjectSha).OfType<string>())
                     .Distinct(StringComparer.Ordinal);
+                using var reference = _connection.CreateCommand();
+                reference.Transaction = transaction;
+                reference.CommandText = """
+                    INSERT OR IGNORE INTO blob_refs(session_id, seq, sha256)
+                    VALUES($id, $seq, $sha256);
+                    """;
+                reference.Parameters.AddWithValue("$id", familyId);
+                reference.Parameters.AddWithValue("$seq", turnSeq);
+                reference.Parameters.Add("$sha256", SqliteType.Text);
                 foreach (var sha256 in referencedObjects)
                 {
-                    var reference = _connection.CreateCommand();
-                    reference.Transaction = transaction;
-                    reference.CommandText = """
-                        INSERT OR IGNORE INTO blob_refs(session_id, seq, sha256)
-                        VALUES($id, $seq, $sha256);
-                        """;
-                    reference.Parameters.AddWithValue("$id", familyId);
-                    reference.Parameters.AddWithValue("$seq", turnSeq);
-                    reference.Parameters.AddWithValue("$sha256", sha256);
+                    reference.Parameters["$sha256"].Value = sha256;
                     reference.ExecuteNonQuery();
                 }
 
+                using var save = _connection.CreateCommand();
+                save.Transaction = transaction;
+                save.CommandText = """
+                    INSERT INTO turn_child_reports(session_id, turn_seq, ordinal, child_run_id, report)
+                    VALUES($id, $seq, $ordinal, $run, $report);
+                    """;
+                save.Parameters.AddWithValue("$id", familyId);
+                save.Parameters.AddWithValue("$seq", turnSeq);
+                save.Parameters.Add("$ordinal", SqliteType.Integer);
+                save.Parameters.Add("$run", SqliteType.Text);
+                save.Parameters.Add("$report", SqliteType.Text);
                 for (var index = 0; index < turn.ChildReports.Length; index++)
                 {
                     var report = turn.ChildReports[index];
-                    using var save = _connection.CreateCommand();
-                    save.Transaction = transaction;
-                    save.CommandText = """
-                        INSERT INTO turn_child_reports(session_id, turn_seq, ordinal, child_run_id, report)
-                        VALUES($id, $seq, $ordinal, $run, $report);
-                        """;
-                    save.Parameters.AddWithValue("$id", familyId);
-                    save.Parameters.AddWithValue("$seq", turnSeq);
-                    save.Parameters.AddWithValue("$ordinal", index);
-                    save.Parameters.AddWithValue("$run", report.RunId.ToString("N"));
-                    save.Parameters.AddWithValue("$report",
-                        JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport));
+                    save.Parameters["$ordinal"].Value = index;
+                    save.Parameters["$run"].Value = report.RunId.ToString("N");
+                    save.Parameters["$report"].Value = JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport);
                     save.ExecuteNonQuery();
                 }
 
+                using var insert = _connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = """
+                    INSERT INTO turn_tool_presentations(session_id, turn_seq, transcript_call_id, snapshot)
+                    VALUES($id, $seq, $callId, $snapshot);
+                    """;
+                insert.Parameters.AddWithValue("$id", familyId);
+                insert.Parameters.AddWithValue("$seq", turnSeq);
+                insert.Parameters.Add("$callId", SqliteType.Text);
+                insert.Parameters.Add("$snapshot", SqliteType.Text);
                 foreach (var presentation in presentations)
                 {
-                    using var insert = _connection.CreateCommand();
-                    insert.Transaction = transaction;
-                    insert.CommandText = """
-                        INSERT INTO turn_tool_presentations(session_id, turn_seq, transcript_call_id, snapshot)
-                        VALUES($id, $seq, $callId, $snapshot);
-                        """;
-                    insert.Parameters.AddWithValue("$id", familyId);
-                    insert.Parameters.AddWithValue("$seq", turnSeq);
-                    insert.Parameters.AddWithValue("$callId", presentation.CallId);
-                    insert.Parameters.AddWithValue("$snapshot", presentation.Snapshot);
+                    insert.Parameters["$callId"].Value = presentation.CallId;
+                    insert.Parameters["$snapshot"].Value = presentation.Snapshot;
                     insert.ExecuteNonQuery();
                 }
             }
@@ -337,7 +340,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
         {
             using var lease = Enter();
             using var transaction = _connection.BeginTransaction();
-            var command = _connection.CreateCommand();
+            using var command = _connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = """
                 INSERT INTO sessions(id, created_at, last_activity_at, turn_count, title, preview, workspace_root, title_manual, title_source, title_initial, title_revision, title_control)
@@ -450,7 +453,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             }
 
             using var transaction = _connection.BeginTransaction();
-            var command = _connection.CreateCommand();
+            using var command = _connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = """
                 INSERT INTO sessions(
@@ -625,6 +628,55 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             for (var index = Math.Max(0, builder.Count - 2048); index < builder.Count; index++)
                 RememberBoundary(sessionId, builder[index].RunId, index + 1);
             return new AgentTranscript(sessionId, builder.Count, builder.ToImmutable());
+        }
+    }
+
+    public AgentTranscript? LoadResumableTranscript(AgentSessionId sessionId)
+    {
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            if (ReadLineage(sessionId.ToString()) is not { } segments) return null;
+            var builder = ImmutableArray.CreateBuilder<AgentTranscriptTurn>();
+            var version = segments.Sum(static segment => segment.Count);
+            var start = 0;
+            var first = 0L;
+            for (var i = segments.Count - 1; i >= 0; i--)
+            {
+                using var query = _connection.CreateCommand();
+                query.CommandText = """
+                    SELECT seq, summary_coverage FROM turns
+                    WHERE session_id = $id AND seq < $end AND summary = 1 ORDER BY seq DESC LIMIT 1;
+                    """;
+                query.Parameters.AddWithValue("$id", segments[i].Id);
+                query.Parameters.AddWithValue("$end", segments[i].Count);
+                using var reader = query.ExecuteReader();
+                if (!reader.Read()) continue;
+                // Legacy summaries rely on relative positions in the original prefix.
+                if (ReadSummaryCoverage(reader, 1) is not { } coverage) break;
+                start = i;
+                first = reader.GetInt64(0);
+                reader.Close();
+                var retained = coverage.RetainedRunIds.ToHashSet();
+                for (var j = 0; j <= i && retained.Count > 0; j++)
+                {
+                    var (id, count) = segments[j];
+                    using var lookup = _connection.CreateCommand();
+                    lookup.CommandText = "SELECT seq, run_id FROM turns WHERE session_id = $id AND seq < $end ORDER BY seq;";
+                    lookup.Parameters.AddWithValue("$id", id);
+                    lookup.Parameters.AddWithValue("$end", j == i ? first : count);
+                    var matches = new List<long>();
+                    using (var rows = lookup.ExecuteReader())
+                        while (rows.Read())
+                            if (retained.Remove(Guid.ParseExact(rows.GetString(1), "N"))) matches.Add(rows.GetInt64(0));
+                    foreach (var seq in matches) AppendTurns(id, seq, seq + 1, builder);
+                }
+                break;
+            }
+            for (var i = start; i < segments.Count; i++)
+                AppendTurns(segments[i].Id, i == start ? first : 0, segments[i].Count, builder);
+            return new AgentTranscript(sessionId, version, builder.ToImmutable());
         }
     }
 
@@ -954,16 +1006,17 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 {
                     var sha = snapshot["object://".Length..];
                     using var stream = _objectStore.Open(sha);
-                    var buffer = new byte[131_073];
-                    var total = 0;
-                    while (total < buffer.Length)
+                    var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(131_073);
+                    try
                     {
-                        var read = stream.Read(buffer, total, buffer.Length - total);
-                        if (read == 0) break;
-                        total += read;
+                        var total = stream.ReadAtLeast(buffer.AsSpan(0, 131_073), 131_073, false);
+                        if (total > 131_072) continue;
+                        raw = Encoding.UTF8.GetString(buffer, 0, total);
                     }
-                    if (total > 131_072) continue;
-                    raw = Encoding.UTF8.GetString(buffer, 0, total);
+                    finally
+                    {
+                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+                    }
                 }
                 else raw = snapshot;
                 using var document = JsonDocument.Parse(raw);
@@ -1311,7 +1364,9 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             if (current == CurrentSchemaVersion)
             {
                 using var recover = _connection.CreateCommand();
-                recover.CommandText = ChildReportSchema + """
+                recover.CommandText = "SELECT EXISTS(SELECT 1 FROM sessions WHERE title_initial = 'pending');";
+                if (recover.ExecuteScalar() is not 1L) return;
+                recover.CommandText = """
                     UPDATE sessions SET title_initial = 'settled', title_revision = title_revision + 1,
                         title_control = title_control + 1 WHERE title_initial = 'pending';
                     """;
@@ -1320,7 +1375,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             }
 
             using var transaction = _connection.BeginTransaction();
-            var migrate = _connection.CreateCommand();
+            using var migrate = _connection.CreateCommand();
             migrate.Transaction = transaction;
             // The table script is idempotent (IF NOT EXISTS), so a fresh database and any
             // older version converge here. The ALTER steps are not idempotent, so each is
@@ -1447,6 +1502,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 script += "ALTER TABLE sessions ADD COLUMN workspace_label TEXT;\n";
             script += "CREATE INDEX IF NOT EXISTS sessions_by_workspace ON sessions(workspace_id);\n";
 
+            script += """
+                CREATE INDEX IF NOT EXISTS sessions_by_parent ON sessions(parent_session_id);
+                CREATE INDEX IF NOT EXISTS sessions_by_activity ON sessions(deleted_at, pinned DESC, last_activity_at DESC);
+                """;
             script += ChildReportSchema;
             script += $"PRAGMA user_version={CurrentSchemaVersion};";
             migrate.CommandText = script;

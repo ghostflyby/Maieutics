@@ -448,7 +448,7 @@ internal sealed class AgentSubagentHost(
             _detached.Add(record);
         }
 
-        record.Start(eventSink);
+        record.Start(eventSink, detached: true);
         await NotifyObservationAsync(
             baseOptions.Lifecycle,
             new AgentLifecycleEvent(
@@ -517,7 +517,7 @@ internal sealed class AgentSubagentHost(
         var record = FindDetached(childRunId) ??
                      throw new AgentSubagentNotFoundException(childRunId);
         if (!record.Completion.IsCompleted)
-            await record.Run.CancelAsync(cancellationToken).ConfigureAwait(false);
+            await record.CancelAsync(cancellationToken).ConfigureAwait(false);
         return await record.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -557,7 +557,7 @@ internal sealed class AgentSubagentHost(
         var record = FindChild(childRunId) ??
                      throw new AgentSubagentNotFoundException(childRunId);
         if (!record.Completion.IsCompleted)
-            await record.Run.CancelAsync(cancellationToken).ConfigureAwait(false);
+            await record.CancelAsync(cancellationToken).ConfigureAwait(false);
         return await record.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -593,37 +593,11 @@ internal sealed class AgentSubagentHost(
         return resolved;
     }
 
-    private static IReadOnlyList<AIFunction> ApplyToolFilters(
-        IReadOnlyList<AIFunction> tools,
-        AgentSubagentSpec spec)
+    private static IReadOnlyList<T> ApplyToolFilters<T>(
+        IReadOnlyList<T> tools,
+        AgentSubagentSpec spec) where T : AITool
     {
-        IReadOnlyList<AIFunction> result = tools;
-        if (spec.Tools is { } callerAllowed)
-        {
-            var names = callerAllowed.ToHashSet(StringComparer.Ordinal);
-            result = [.. result.Where(tool => names.Contains(tool.Name))];
-        }
-
-        if (spec.AllowedTools is { } allowed)
-        {
-            var names = allowed.ToHashSet(StringComparer.Ordinal);
-            result = [.. result.Where(tool => names.Contains(tool.Name))];
-        }
-
-        if (spec.ExcludeTools is { } excluded)
-        {
-            var names = excluded.ToHashSet(StringComparer.Ordinal);
-            result = [.. result.Where(tool => !names.Contains(tool.Name))];
-        }
-
-        return result;
-    }
-
-    private static IReadOnlyList<AITool> ApplyHostedToolFilters(
-        IReadOnlyList<AITool> tools,
-        AgentSubagentSpec spec)
-    {
-        IReadOnlyList<AITool> result = tools;
+        IReadOnlyList<T> result = tools;
         if (spec.Tools is { } callerAllowed)
         {
             var names = callerAllowed.ToHashSet(StringComparer.Ordinal);
@@ -701,7 +675,8 @@ internal sealed class AgentSubagentHost(
         while (pending.TryPop(out var record))
         {
             yield return record;
-            foreach (var nested in record.ChildSession.SubagentHost.ListChildren().Reverse())
+            if (record.ChildSession is not { } child) continue;
+            foreach (var nested in child.SubagentHost.ListChildren().Reverse())
                 pending.Push(nested);
         }
     }
@@ -746,7 +721,7 @@ internal sealed class AgentSubagentHost(
         {
             if (record.Completion.IsCompleted)
                 continue;
-            await record.Run.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+            await record.CancelAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
         foreach (var record in records)
@@ -916,7 +891,7 @@ internal sealed class AgentSubagentHost(
             var record = host.FindChild(parentRunId, childRunId) ??
                          throw new AgentSubagentNotFoundException(childRunId);
             if (!record.Completion.IsCompleted)
-                await record.Run.CancelAsync(cancellationToken).ConfigureAwait(false);
+                await record.CancelAsync(cancellationToken).ConfigureAwait(false);
             return await record.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -972,13 +947,15 @@ internal sealed class AgentSubagentHost(
         public AgentRunId? OwnerRunId { get; } = owner.RunId;
 
         /// <summary>Gets the child session that hosts any children this child spawns in turn.</summary>
-        public AgentSession ChildSession { get; } = childSession;
+        public AgentSession? ChildSession { get; private set; } = childSession;
 
         public AgentSessionId SessionId { get; } = childSession.Id;
 
         public AgentRunId RunId { get; } = run.Id;
 
-        public IAgentRun Run { get; } = run;
+        private IAgentRun? _activeRun = run;
+        public Task CancelAsync(CancellationToken token) =>
+            Volatile.Read(ref _activeRun)?.CancelAsync(token) ?? Task.CompletedTask;
 
         public CancellationTokenSource LinkedCts { get; } = linkedCts;
 
@@ -986,20 +963,39 @@ internal sealed class AgentSubagentHost(
 
         public Task PumpTask { get; private set; } = Task.CompletedTask;
 
-        public void Start(IAgentSubagentEventSink sink)
+        public void Start(IAgentSubagentEventSink sink, bool detached = false)
         {
-            // The mapper settles the child's completion mapping internally (its outcome is
-            // the completion source); no external observation point observes the task itself.
-            _ = MapCompletionAsync();
-            PumpTask = PumpEventsAsync(sink);
+            var active = _activeRun ?? throw new InvalidOperationException("The child run has settled.");
+            PumpTask = ObserveAsync(active, sink, detached);
         }
 
-        private async Task MapCompletionAsync()
+        private async Task ObserveAsync(IAgentRun active, IAgentSubagentEventSink sink, bool detached)
+        {
+            try
+            {
+                await Task.WhenAll(MapCompletionAsync(active), PumpEventsAsync(active, sink)).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (detached)
+            {
+                System.Diagnostics.Trace.TraceWarning("Detached child observer failed ({0}).", exception.GetType().Name);
+            }
+            finally
+            {
+                if (detached)
+                {
+                    ChildSession = null;
+                    Volatile.Write(ref _activeRun, null);
+                    LinkedCts.Dispose();
+                }
+            }
+        }
+
+        private async Task MapCompletionAsync(IAgentRun active)
         {
             AgentSubagentResult result;
             try
             {
-                var runResult = await Run.Completion.ConfigureAwait(false);
+                var runResult = await active.Completion.ConfigureAwait(false);
                 result = new AgentSubagentResult(
                     SessionId,
                     RunId,
@@ -1024,7 +1020,7 @@ internal sealed class AgentSubagentHost(
             _completionSource.TrySetResult(result);
         }
 
-        private async Task PumpEventsAsync(IAgentSubagentEventSink sink)
+        private async Task PumpEventsAsync(IAgentRun active, IAgentSubagentEventSink sink)
         {
             var lifecycle = sink as IAgentSubagentLifecycleSink;
             try
@@ -1034,7 +1030,7 @@ internal sealed class AgentSubagentHost(
                         .OnSubagentStartedAsync(OwnerSessionId, OwnerRunId, SessionId, RunId, LinkedCts.Token)
                         .ConfigureAwait(false);
 
-                await foreach (var agentEvent in Run.Events
+                await foreach (var agentEvent in active.Events
                                    .WithCancellation(LinkedCts.Token)
                                    .ConfigureAwait(false))
                 {
@@ -1047,14 +1043,14 @@ internal sealed class AgentSubagentHost(
                 // The host is the child run's only event consumer: a failing sink would stall
                 // the child at channel capacity, so its failure terminates the child run. The
                 // mapped result surfaces the cancellation to the spawning tool.
-                await Run.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                await active.CancelAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!Run.Completion.IsCompleted)
+            catch (OperationCanceledException) when (!active.Completion.IsCompleted)
             {
                 // The linked lifetime fired while the child was still running — the spawning
                 // tool call's budget or cancellation. A run never terminates from a caller
                 // token alone, so the pump cancels the child run explicitly.
-                await Run.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                await active.CancelAsync(CancellationToken.None).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -1130,7 +1126,7 @@ internal sealed class AgentSubagentHost(
                 };
                 var adjusted = new AgentRunProfile(profile.ChatClient, options, profile.ModelIdentity,
                     profile.Capabilities, profile.HostedCapabilities, tools,
-                    ApplyHostedToolFilters(profile.HostedTools, spec),
+                    ApplyToolFilters(profile.HostedTools, spec),
                     profile.ContextWindow);
                 return new ChildLease(lease, adjusted);
             }

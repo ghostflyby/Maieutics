@@ -35,14 +35,19 @@ internal sealed class AgentObjectFunctions(IAgentObjectStore store)
         string sha256,
         CancellationToken cancellationToken)
     {
+        static AgentToolException TooLarge() => new("object_too_large", "JSON objects cannot exceed 16 MiB.");
         ObjectStore.ValidateId(sha256);
-        byte[] bytes;
+        const int maximumBytes = 16 * 1024 * 1024;
+        ReadOnlyMemory<byte> bytes;
         try
         {
             await using var stream = store.Open(sha256);
-            using var buffer = new MemoryStream();
-            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
-            bytes = buffer.ToArray();
+            var size = stream.CanSeek ? stream.Length : maximumBytes;
+            if (size > maximumBytes) throw TooLarge();
+            var buffer = new byte[checked((int)size + 1)];
+            var read = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, cancellationToken).ConfigureAwait(false);
+            if (read > size) throw TooLarge();
+            bytes = buffer.AsMemory(0, read);
         }
         catch (FileNotFoundException exception)
         {

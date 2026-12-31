@@ -380,7 +380,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(15, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(16, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Fact]
@@ -411,7 +411,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal(1L, Convert.ToInt64(query.ExecuteScalar()));
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(15, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(16, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Theory]

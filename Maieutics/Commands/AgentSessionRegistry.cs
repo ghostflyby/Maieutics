@@ -245,6 +245,7 @@ internal sealed class AgentSessionRegistry : IDisposable
             if (_familyOwners.TryGetValue(sessionId, out var owner) &&
                 File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner)))
                 return owner;
+            if (_liveSessions.ContainsKey(sessionId)) return null;
         }
 
         if (Directory.Exists(_familiesRoot))

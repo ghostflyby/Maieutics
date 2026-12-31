@@ -39,8 +39,7 @@ internal sealed record MemoryWriteOutcome(MemoryNote? Note, MemoryWriteStatus St
 ///     Owns the structured, user-inspectable memory layer: user-scoped notes and notes scoped
 ///     to the active workspace. The store persists one atomic JSON document under the Agent
 ///     data root; every mutation rewrites it, which is acceptable because notes are few and
-///     small. Reads and writes are serialized behind one lock; no lock is held across I/O
-///     initiated by another owner.
+///     small. Writers serialize publication while reads can continue during file replacement.
 /// </summary>
 internal sealed class MemoryStore
 {
@@ -48,6 +47,7 @@ internal sealed class MemoryStore
     internal const int MaximumNoteCharacters = 4_000;
     internal const int MaximumPromptCharacters = 8_000;
 
+    private readonly Lock _writes = new();
     private readonly Lock _gate = new();
     private readonly string _path;
     private readonly Func<AgentSessionId?, string?> _projectAccessor;
@@ -129,35 +129,40 @@ internal sealed class MemoryStore
         string? workspaceRoot = null)
     {
         var trimmed = Normalize(text);
-        lock (_gate)
+        lock (_writes)
         {
-            EnsureLoaded();
-            if (TryKey(scope, sessionId, workspaceRoot) is not { } key)
-                throw new ArgumentException(
-                    "Project memory requires a session bound to an active workspace.",
-                    nameof(scope));
-            if (!_scopes.TryGetValue(key, out var notes))
-                _scopes[key] = notes = [];
-
-            var now = DateTimeOffset.UtcNow;
             MemoryNote note;
-            if (id is null)
+            byte[] bytes;
+            lock (_gate)
             {
-                if (notes.Count >= MaximumNotesPerScope)
-                    return new MemoryWriteOutcome(null, MemoryWriteStatus.LimitReached);
-                note = new MemoryNote(Guid.NewGuid().ToString("N"), trimmed, now, now);
-                notes.Add(note);
-            }
-            else
-            {
-                var index = notes.FindIndex(existing => string.Equals(existing.Id, id, StringComparison.Ordinal));
-                if (index < 0)
-                    return new MemoryWriteOutcome(null, MemoryWriteStatus.NotFound);
-                note = notes[index] with { Text = trimmed, UpdatedAt = now };
-                notes[index] = note;
-            }
+                EnsureLoaded();
+                if (TryKey(scope, sessionId, workspaceRoot) is not { } key)
+                    throw new ArgumentException(
+                        "Project memory requires a session bound to an active workspace.",
+                        nameof(scope));
+                if (!_scopes.TryGetValue(key, out var notes))
+                    _scopes[key] = notes = [];
 
-            Persist();
+                var now = DateTimeOffset.UtcNow;
+                if (id is null)
+                {
+                    if (notes.Count >= MaximumNotesPerScope)
+                        return new MemoryWriteOutcome(null, MemoryWriteStatus.LimitReached);
+                    note = new MemoryNote(Guid.NewGuid().ToString("N"), trimmed, now, now);
+                    notes.Add(note);
+                }
+                else
+                {
+                    var index = notes.FindIndex(existing => string.Equals(existing.Id, id, StringComparison.Ordinal));
+                    if (index < 0)
+                        return new MemoryWriteOutcome(null, MemoryWriteStatus.NotFound);
+                    note = notes[index] with { Text = trimmed, UpdatedAt = now };
+                    notes[index] = note;
+                }
+
+                bytes = Serialize();
+            }
+            Persist(bytes);
             return new MemoryWriteOutcome(note, MemoryWriteStatus.Stored);
         }
     }
@@ -169,15 +174,21 @@ internal sealed class MemoryStore
         AgentSessionId? sessionId = null,
         string? workspaceRoot = null)
     {
-        lock (_gate)
+        lock (_writes)
         {
-            EnsureLoaded();
-            if (TryKey(scope, sessionId, workspaceRoot) is not { } key ||
-                !_scopes.TryGetValue(key, out var notes))
-                return false;
-            var removed = notes.RemoveAll(note => string.Equals(note.Id, id, StringComparison.Ordinal)) > 0;
-            if (removed) Persist();
-            return removed;
+            byte[] bytes;
+            lock (_gate)
+            {
+                EnsureLoaded();
+                if (TryKey(scope, sessionId, workspaceRoot) is not { } key ||
+                    !_scopes.TryGetValue(key, out var notes))
+                    return false;
+                var removed = notes.RemoveAll(note => string.Equals(note.Id, id, StringComparison.Ordinal)) > 0;
+                if (!removed) return false;
+                bytes = Serialize();
+            }
+            Persist(bytes);
+            return true;
         }
     }
 
@@ -274,15 +285,13 @@ internal sealed class MemoryStore
         }
     }
 
-    private void Persist()
+    private byte[] Serialize() =>
+        JsonSerializer.SerializeToUtf8Bytes(new MemoryState(_scopes), MemoryJsonContext.Default.MemoryState);
+
+    private void Persist(byte[] bytes)
     {
         var directory = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-        var state = new MemoryState(_scopes.ToDictionary(
-            static entry => entry.Key,
-            static entry => entry.Value,
-            StringComparer.Ordinal));
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(state, MemoryJsonContext.Default.MemoryState);
         var temporary = _path + ".tmp";
         File.WriteAllBytes(temporary, bytes);
         File.Move(temporary, _path, overwrite: true);

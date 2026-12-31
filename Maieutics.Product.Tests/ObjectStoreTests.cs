@@ -24,6 +24,19 @@ public sealed class ObjectStoreTests : IAsyncDisposable
     private ObjectStore CreateStore() => new(_objectsRoot);
 
     [Fact]
+    public async Task FetchRejectsOversizedObjectsBeforeParsing()
+    {
+        var store = CreateStore();
+        Assert.False(Directory.Exists(_objectsRoot));
+        var path = Path.Combine(_objectsRoot, "ba");
+        Directory.CreateDirectory(path);
+        using (var file = File.Create(Path.Combine(path, AbcDigest))) file.SetLength(16 * 1024 * 1024 + 1);
+        var error = await Assert.ThrowsAsync<Agent.AgentToolException>(() =>
+            AgentObjectFunctions.FetchAsync(store, AbcDigest, TestContext.Current.CancellationToken));
+        Assert.Equal("object_too_large", error.Code);
+    }
+
+    [Fact]
     public void IngestPublishesTheObjectAtItsHashAddress()
     {
         var store = CreateStore();
@@ -82,6 +95,7 @@ public sealed class ObjectStoreTests : IAsyncDisposable
     {
         var store = CreateStore();
         var staging = Path.Combine(_objectsRoot, ".staging");
+        Directory.CreateDirectory(staging);
         var stale = Path.Combine(staging, "00000000000000000000000000000000.tmp");
         var fresh = Path.Combine(staging, "11111111111111111111111111111111.tmp");
         File.WriteAllBytes(stale, [1]);

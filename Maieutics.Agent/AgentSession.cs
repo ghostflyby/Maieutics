@@ -156,7 +156,7 @@ public sealed class AgentSession : IAgentSession
         ArgumentNullException.ThrowIfNull(profileProvider);
         ArgumentNullException.ThrowIfNull(transcriptStore);
 
-        var transcript = transcriptStore.LoadTranscript(sessionId) ??
+        var transcript = transcriptStore.LoadResumableTranscript(sessionId) ??
                          throw new AgentSessionNotFoundException(sessionId);
 
         var restored = new AgentSession(
@@ -433,9 +433,7 @@ public sealed class AgentSession : IAgentSession
             snapshot = _canonicalState;
         }
 
-        long bytes = 0;
-        foreach (var turn in snapshot.Turns) bytes += turn.RetainedByteCount;
-        return new AgentContextUsage(EstimateTokens(bytes), capacityTokens, snapshot.Turns.Length);
+        return new AgentContextUsage(EstimateTokens(snapshot.RetainedBytes), capacityTokens, snapshot.Turns.Length);
     }
 
     /// <inheritdoc />
@@ -680,27 +678,27 @@ public sealed class AgentSession : IAgentSession
             summaryRetainedTurns: coverage.RetainedRunIds.Length,
             summaryCoverage: coverage);
         AgentTranscriptState committed;
+        if (_transcriptStore is not null)
+            _transcriptStore.AppendEncodedTurn(
+                Id,
+                new AgentTranscriptTurn(
+                    summaryTurn.RunId,
+                    summaryMessages,
+                    profile.ModelIdentity,
+                    summary: true,
+                    usage: summaryUsage)
+                {
+                    SummaryRetainedTurns = summaryTurn.SummaryRetainedTurns,
+                    SummaryCoverage = coverage
+                },
+                AgentTranscriptCodec.CollectObjectReferences(summaryMessages), summaryTurn.CanonicalBytes);
+
         lock (_transcriptGate)
         {
             // The run reservation excludes concurrent mutation; this guard protects an
             // implementation change that would break that invariant.
             if (_canonicalState.Version != snapshot.Version)
                 throw new InvalidOperationException("The Agent history changed during compaction.");
-
-            if (_transcriptStore is not null)
-                _transcriptStore.AppendTurn(
-                    Id,
-                    new AgentTranscriptTurn(
-                        summaryTurn.RunId,
-                        summaryTurn.Messages,
-                        profile.ModelIdentity,
-                        summary: true,
-                        usage: summaryUsage)
-                    {
-                        SummaryRetainedTurns = summaryTurn.SummaryRetainedTurns,
-                        SummaryCoverage = coverage
-                    },
-                    AgentTranscriptCodec.CollectObjectReferences(summaryTurn.Messages));
 
             var builder = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(
                 snapshot.Turns.Length - cutoff + 1);
@@ -745,7 +743,7 @@ public sealed class AgentSession : IAgentSession
         var builder = new StringBuilder(Math.Min(maximumCharacters, 16_384));
         for (var index = 0; index < cutoff; index++)
         {
-            foreach (var message in turns[index].Messages)
+            foreach (var message in AgentTranscriptCodec.DeserializeMessages(turns[index].CanonicalBytes))
             {
                 var role = message.Role == ChatRole.User
                     ? "User"
@@ -1075,21 +1073,21 @@ public sealed class AgentSession : IAgentSession
             authoredInput, usage: usage, toolPresentations: toolPresentations);
         AgentTranscriptState committed;
         int evictedTurns;
+        // The durable store commits before the in-memory state changes, so a store failure
+        // rolls the turn back instead of leaving memory ahead of persisted history.
+        if (_transcriptStore is not null)
+            _transcriptStore.AppendEncodedTurn(
+                Id,
+                new AgentTranscriptTurn(runId, turnMessages, modelIdentity, truncated, usage: usage)
+                {
+                    AuthoredInput = authoredInput,
+                    ChildReports = childReports.IsDefault ? [] : childReports,
+                    ToolPresentations = toolPresentations.IsDefault ? [] : toolPresentations
+                },
+                AgentTranscriptCodec.CollectObjectReferences(turnMessages), detachedTurn.CanonicalBytes);
+
         lock (_transcriptGate)
         {
-            // The durable store commits before the in-memory state changes, so a store failure
-            // rolls the turn back instead of leaving memory ahead of persisted history.
-            if (_transcriptStore is not null)
-                _transcriptStore.AppendTurn(
-                    Id,
-                    new AgentTranscriptTurn(runId, detachedTurn.Messages, modelIdentity, truncated, usage: usage)
-                    {
-                        AuthoredInput = authoredInput,
-                        ChildReports = childReports.IsDefault ? [] : childReports,
-                        ToolPresentations = toolPresentations.IsDefault ? [] : toolPresentations
-                    },
-                    AgentTranscriptCodec.CollectObjectReferences(detachedTurn.Messages));
-
             if (!childReports.IsDefaultOrEmpty)
                 foreach (var report in childReports)
                 {
@@ -1119,7 +1117,7 @@ public sealed class AgentSession : IAgentSession
         }
 
         return new CommitOutcome(
-            AgentTranscriptCodec.CreatePublicTranscript(committed),
+            committed,
             evictedTurns,
             committed.Turns.Length);
     }
@@ -1127,9 +1125,9 @@ public sealed class AgentSession : IAgentSession
     private void RecordDetachedResult(AgentSubagentResult result)
     {
         var report = AgentChildRunReport.FromResult(result);
+        if (_transcriptStore is IDetachedReportStore store) store.SaveDetachedReport(Id, report);
         lock (_transcriptGate)
         {
-            if (_transcriptStore is IDetachedReportStore store) store.SaveDetachedReport(Id, report);
             _childReports.Enqueue((null, report));
             if (_childReports.Count > AgentChildRunReport.MaximumSessionReports) _childReports.Dequeue();
         }
@@ -1151,14 +1149,14 @@ public sealed class AgentSession : IAgentSession
         lock (_transcriptGate) return [.. _childReports.Reverse().Select(static item => item.Report)];
     }
 
-    private sealed record CommitOutcome(AgentTranscript Transcript, int EvictedTurns, int RetainedTurns);
+    private sealed record CommitOutcome(AgentTranscriptState State, int EvictedTurns, int RetainedTurns);
 
     private void PublishTrimEvent(CommitOutcome commit)
     {
         if (commit.EvictedTurns == 0) return;
         PublishHistoryEvent(new AgentHistoryTrimmed(
             Id,
-            commit.Transcript.Version,
+            commit.State.Version,
             commit.EvictedTurns,
             commit.RetainedTurns,
             "evicted"));
@@ -1185,7 +1183,7 @@ public sealed class AgentSession : IAgentSession
             run.Id,
             userMessage,
             assistantMessage,
-            commit.Transcript,
+            AgentTranscriptCodec.CreatePublicTranscript(commit.State),
             modelIdentity,
             prepared.Truncated,
             prepared.Usage)
@@ -2282,6 +2280,7 @@ public sealed class AgentSession : IAgentSession
         private readonly AgentBuiltinToolBudget _hostedBudget = new(maxBuiltinToolCalls);
         private readonly Lock _gate = new();
         private readonly List<RecordedIteration> _iterations = [];
+        private readonly AgentMedia.MediaCache _media = new();
         private int _iterationCount;
         private Func<int, ChatResponseUpdate, CancellationToken, ValueTask>? _updateObserver;
 
@@ -2291,14 +2290,14 @@ public sealed class AgentSession : IAgentSession
             CancellationToken cancellationToken = default)
         {
             var iteration = Interlocked.Increment(ref _iterationCount);
-            var request = messages.Select(static message => message.Clone()).ToArray();
+            var request = messages as IReadOnlyList<ChatMessage> ?? messages.ToArray();
             var response = await innerClient
-                .GetResponseAsync(await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken)
+                .GetResponseAsync(await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken, _media)
                     .ConfigureAwait(false), options, cancellationToken)
                 .ConfigureAwait(false);
             ValidateConversationId(response.ConversationId);
             _hostedBudget.Observe(response.Messages.SelectMany(static message => message.Contents), iteration);
-            AddIteration(iteration, request, response.Messages);
+            AddIteration(iteration, response.Messages);
             return response;
         }
 
@@ -2309,7 +2308,7 @@ public sealed class AgentSession : IAgentSession
         {
             return RecordStreamingAsync(
                 Interlocked.Increment(ref _iterationCount),
-                messages.Select(static message => message.Clone()).ToArray(),
+                messages as IReadOnlyList<ChatMessage> ?? messages.ToArray(),
                 options,
                 cancellationToken);
         }
@@ -2369,7 +2368,7 @@ public sealed class AgentSession : IAgentSession
             var recorded = false;
             try
             {
-                var projected = await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken)
+                var projected = await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken, _media)
                     .ConfigureAwait(false);
                 await foreach (var update in innerClient
                                    .GetStreamingResponseAsync(projected, options, cancellationToken)
@@ -2390,13 +2389,13 @@ public sealed class AgentSession : IAgentSession
                 // Keep received deltas for the interrupted turn without publishing more events.
                 if (cancellationToken.IsCancellationRequested && updates.Count > 0)
                 {
-                    AddIteration(iteration, request, updates.ToChatResponse().Messages);
+                    AddIteration(iteration, updates.ToChatResponse().Messages);
                     recorded = true;
                 }
             }
 
             if (!recorded)
-                AddIteration(iteration, request, updates.ToChatResponse().Messages);
+                AddIteration(iteration, updates.ToChatResponse().Messages);
         }
 
         private static void ValidateConversationId(string? conversationId)
@@ -2408,11 +2407,9 @@ public sealed class AgentSession : IAgentSession
 
         private void AddIteration(
             int iteration,
-            IReadOnlyList<ChatMessage> requestMessages,
             IEnumerable<ChatMessage> responseMessages)
         {
             var iterationRecord = new RecordedIteration(
-                requestMessages.Select(static message => message.Clone()).ToArray(),
                 responseMessages.Select(static message => message.Clone()).ToArray());
             lock (_gate)
             {
@@ -2429,11 +2426,7 @@ public sealed class AgentSession : IAgentSession
             }
         }
 
-        // Both sides of every iteration are retained whole: the transcript assertions read
-        // the responses, and the requests are kept for the recording's debugging fidelity.
-        // ReSharper disable once NotAccessedPositionalProperty.Local
         internal sealed record RecordedIteration(
-            IReadOnlyList<ChatMessage> RequestMessages,
             IReadOnlyList<ChatMessage> ResponseMessages);
     }
 

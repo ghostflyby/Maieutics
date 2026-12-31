@@ -143,9 +143,15 @@ public sealed class AgentToolObjectStoreTests
                 [new FunctionResultContent($"call-{index}", AgentMedia.AddReferences(envelope.RootElement, [image]))]));
         }
 
+        var cache = new AgentMedia.MediaCache();
+        var text = new[] { new ChatMessage(ChatRole.User, "text") };
+        Assert.Same(text, await AgentMedia.ProjectAsync(text, store, true, false,
+            TestContext.Current.CancellationToken, cache));
+        await AgentMedia.ProjectAsync(messages, store, true, false, TestContext.Current.CancellationToken, cache);
+        store.Objects.Clear();
         var projected = await AgentMedia.ProjectAsync(
             messages, store, supportsImages: true, supportsDocuments: false,
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken, cache);
 
         Assert.Equal(digests, projected.Take(5).SelectMany(AgentMedia.References).Select(image => image.Sha256));
         var attachmentMessage = Assert.Single(projected.Skip(5));

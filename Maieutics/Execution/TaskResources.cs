@@ -631,7 +631,7 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
         if (FindRecord(target) is not { } record)
             return FindReport(target) ?? throw MissingTask(target);
         if (!record.Completion.IsCompleted)
-            await record.Run.CancelAsync(cancellationToken).ConfigureAwait(false);
+            await record.CancelAsync(cancellationToken).ConfigureAwait(false);
         await record.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         return ToSnapshot(target.sessionId, record);
     }

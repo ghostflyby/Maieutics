@@ -23,11 +23,21 @@ public interface IAgentTranscriptStore
     /// <exception cref="InvalidOperationException">The turn could not be committed durably.</exception>
     void AppendTurn(AgentSessionId sessionId, AgentTranscriptTurn turn, IReadOnlyList<string> objectReferences);
 
+    /// <summary>Appends a turn with validated canonical UTF-8 bytes. Stores must treat the
+    /// buffer as read-only and must not retain it beyond the call.</summary>
+    void AppendEncodedTurn(AgentSessionId sessionId, AgentTranscriptTurn turn,
+        IReadOnlyList<string> objectReferences, ReadOnlyMemory<byte> canonical) =>
+        AppendTurn(sessionId, turn, objectReferences);
+
     /// <summary>Loads the committed transcript of one stored session.</summary>
     /// <param name="sessionId">The session to load.</param>
     /// <returns>The stored transcript, or <see langword="null" /> when the store holds no such session.</returns>
     /// <exception cref="InvalidOperationException">The stored transcript exists but cannot be reconstructed.</exception>
     AgentTranscript? LoadTranscript(AgentSessionId sessionId);
+
+    /// <summary>Loads history needed for replay, including any retained pre-summary turns
+    /// and the original full transcript version.</summary>
+    AgentTranscript? LoadResumableTranscript(AgentSessionId sessionId) => LoadTranscript(sessionId);
 
     /// <summary>Lists the stored sessions, most recently active first, for recovery and inspection.
     /// Sessions marked deleted are omitted.</summary>

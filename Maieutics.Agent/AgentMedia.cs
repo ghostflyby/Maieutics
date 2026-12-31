@@ -87,10 +87,38 @@ internal static class AgentMedia
         }
     }
 
+    internal sealed class MediaCache
+    {
+        private readonly Dictionary<string, byte[]> _bytes = new(StringComparer.Ordinal);
+        private int _remaining = MaximumRequestBytes;
+
+        internal byte[]? Get(string hash) => _bytes.GetValueOrDefault(hash);
+
+        internal void Remember(string hash, byte[] bytes)
+        {
+            if (bytes.Length <= _remaining && _bytes.TryAdd(hash, bytes)) _remaining -= bytes.Length;
+        }
+    }
+
+    private static bool ContainsMedia(IReadOnlyList<ChatMessage> messages)
+    {
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var contents = messages[i].Contents;
+            for (var j = 0; j < contents.Count; j++)
+                if (contents[j] is DataContent data &&
+                    string.Equals(data.MediaType, AgentBlobContent.MediaType, StringComparison.OrdinalIgnoreCase) ||
+                    contents[j] is FunctionResultContent { Result: JsonElement { ValueKind: JsonValueKind.Object } value } &&
+                    value.TryGetProperty("images", out _)) return true;
+        }
+        return false;
+    }
+
     internal static async ValueTask<IReadOnlyList<ChatMessage>> ProjectAsync(
         IReadOnlyList<ChatMessage> messages, IAgentObjectStore? store, bool supportsImages,
-        bool supportsDocuments, CancellationToken cancellationToken)
+        bool supportsDocuments, CancellationToken cancellationToken, MediaCache? cache = null)
     {
+        if (!ContainsMedia(messages)) return messages;
         var projected = new ChatMessage[messages.Count];
         var imagesByMessage = new Dictionary<int, List<AIContent>>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -101,17 +129,21 @@ internal static class AgentMedia
         for (var position = messages.Count - 1; position >= 0; position--)
         {
             var message = messages[position];
-            var copy = message.Clone();
-            copy.Contents = [.. message.Contents];
-            for (var index = 0; index < copy.Contents.Count; index++)
+            ChatMessage? copy = null;
+            for (var index = 0; index < message.Contents.Count; index++)
             {
-                if (!AgentBlobContent.TryParse(copy.Contents[index], out var blob)) continue;
+                if (!AgentBlobContent.TryParse(message.Contents[index], out var blob)) continue;
+                if (copy is null)
+                {
+                    copy = message.Clone();
+                    copy.Contents = [.. message.Contents];
+                }
                 var native = message.Role == ChatRole.User
                     ? await OpenAsync(blob, supportsImages, supportsDocuments).ConfigureAwait(false)
                     : null;
                 copy.Contents[index] = native ?? (AIContent)new TextContent($"Attachment: objects://{blob.Sha256}");
             }
-            projected[position] = copy;
+            projected[position] = copy ?? message;
             if (message.Role != ChatRole.Tool) continue;
 
             foreach (var reference in References(message))
@@ -158,16 +190,19 @@ internal static class AgentMedia
 
             try
             {
-                await using var stream = store.Open(reference.Sha256);
                 remaining -= checked((int)reference.Size);
-                var bytes = new byte[checked((int)reference.Size)];
-                await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
-                var extra = new byte[1];
-                var matches = isImage
-                    ? DetectImage(bytes) == mediaType
-                    : DetectDocument(bytes) is not null;
-                if (await stream.ReadAsync(extra, cancellationToken).ConfigureAwait(false) != 0 || !matches)
-                    return null;
+                var bytes = cache?.Get(reference.Sha256);
+                if (bytes is null)
+                {
+                    await using var stream = store.Open(reference.Sha256);
+                    bytes = new byte[checked((int)reference.Size)];
+                    await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+                    if (await stream.ReadAsync(new byte[1], cancellationToken).ConfigureAwait(false) != 0)
+                        return null;
+                }
+                if (bytes.Length != reference.Size ||
+                    (isImage ? DetectImage(bytes) != mediaType : DetectDocument(bytes) is null)) return null;
+                cache?.Remember(reference.Sha256, bytes);
                 seen.Add(reference.Sha256);
                 if (isImage) images++;
                 else documents++;

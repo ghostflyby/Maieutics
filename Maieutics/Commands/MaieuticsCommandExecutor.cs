@@ -326,6 +326,7 @@ internal sealed class MaieuticsCommandExecutor(
         if (plugins.Count == 0) return "### Plugins\n\nNo plugins are discovered.";
 
         var output = new StringBuilder("### Plugins\n\n");
+        var recommendations = scoped.GetPluginRecommendations();
         foreach (var plugin in plugins)
         {
             output.Append("- ")
@@ -361,7 +362,7 @@ internal sealed class MaieuticsCommandExecutor(
                         .Append(MarkdownText.PlainText(diagnostic.Value ?? diagnostic.Name))
                         .AppendLine();
             }
-            if (scoped.GetPluginRecommendations() is { Count: > 0 } recommendations)
+            if (recommendations is { Count: > 0 })
             {
                 foreach (var recommendation in recommendations)
                     output.Append("  - recommended: ")
@@ -871,16 +872,8 @@ internal sealed class MaieuticsCommandExecutor(
                 MaieuticsCommandException.CommandError,
                 "The fork point must be a turn number or a run id.");
 
-        var transcript = manager.LoadStoredTranscript(sessionId);
-        if (transcript is null)
-            throw new MaieuticsCommandException(
-                MaieuticsCommandException.CommandError, $"No stored session matches '{sessionId.Value.ToString("N")[..12]}'.");
-
-        var runId = new AgentRunId(runGuid);
-        for (var index = 0; index < transcript.Turns.Length; index++)
-        {
-            if (transcript.Turns[index].RunId == runId) return index;
-        }
+        if (manager.FindCommittedTurn(sessionId, new AgentRunId(runGuid)) is { } boundary)
+            return boundary.KeepCount - 1;
 
         throw new MaieuticsCommandException(
             MaieuticsCommandException.CommandError,
@@ -907,7 +900,7 @@ internal sealed class MaieuticsCommandExecutor(
 
     private static string RenderSession(MaieuticsAgentSessionManager manager)
     {
-        var turns = manager.GetTranscriptSnapshot().Turns.Length;
+        var turns = manager.GetContextUsage(null).RetainedTurns;
         var persistence = manager.PersistenceEnabled ? "enabled" : "disabled";
         return $"**Session** `{manager.Id.Value.ToString("N")}` — {turns} turn(s) in memory · persistence {persistence}.";
     }
@@ -917,7 +910,7 @@ internal sealed class MaieuticsCommandExecutor(
     /// foreground.</summary>
     private string RenderSessionFor(MaieuticsAgentSessionManager manager, AgentSessionId addressed)
     {
-        var turns = manager.Resolve(addressed).GetTranscriptSnapshot().Turns.Length;
+        var turns = manager.Resolve(addressed).GetContextUsage(null).RetainedTurns;
         var persistence = manager.PersistenceEnabled ? "enabled" : "disabled";
         var suffix = manager.GetProfileOverride(addressed) is { } profile
             ? $" · model override `{profile}`"

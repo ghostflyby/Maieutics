@@ -25,6 +25,30 @@ internal sealed class MaieuticsRunProfileProvider(
     IAgentToolApprovalGate toolApprovalGate,
     AgentToolApprovalMemory toolApprovalMemory) : IMaieuticsRunProfileProvider
 {
+    internal async Task<IAgentRunProfileLease> AcquireTitleAsync(string? profileId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var model = (profileId is null ? null : modelCatalog.AcquireModelProfile(profileId)) ?? modelCatalog.AcquireModel();
+        try
+        {
+            return new TitleLease(model, new AgentRunProfile(model.ChatClient,
+                new AgentSessionOptions { SystemPrompt = model.Options.SystemPrompt },
+                model.Identity, model.Capabilities, contextWindow: model.ContextWindow));
+        }
+        catch
+        {
+            await model.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private sealed class TitleLease(MaieuticsModelCatalog.ModelClientLease model, AgentRunProfile profile)
+        : IAgentRunProfileLease
+    {
+        public AgentRunProfile Profile => profile;
+        public ValueTask DisposeAsync() => model.DisposeAsync();
+    }
+
     private const string TerminalShellCapability = "Shell";
 
     public Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default) =>

@@ -34,32 +34,16 @@ internal sealed class MaieuticsRuntimeConfiguration(
     private ConfigurationSnapshot? _updated;
     private MaieuticsConfigurationReloadInfo? _lastReload;
 
-    private ConfigurationSnapshot CurrentLocked => _updated ?? _initial;
+    private ConfigurationSnapshot CurrentSnapshot => Volatile.Read(ref _updated) ?? _initial;
 
     private bool StartupNativeRunEnabled =>
         _initial.Options.ProcessSandbox.Mode == MaieuticsProcessSandboxMode.Off;
 
     internal ConfigurationSnapshot Snapshot
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked;
-            }
-        }
-    }
+        => CurrentSnapshot;
 
     public long Version
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.Version;
-            }
-        }
-    }
+        => CurrentSnapshot.Version;
 
     public MaieuticsConfigurationReloadInfo LastReload
     {
@@ -67,7 +51,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         {
             lock (_gate)
             {
-                var snapshot = CurrentLocked;
+                var snapshot = CurrentSnapshot;
                 return _lastReload ?? new MaieuticsConfigurationReloadInfo(
                     0,
                     MaieuticsConfigurationReloadOutcome.NotAttempted,
@@ -77,107 +61,43 @@ internal sealed class MaieuticsRuntimeConfiguration(
     }
 
     public MaieuticsOptions CurrentOptions
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.Options;
-            }
-        }
-    }
+        => CurrentSnapshot.Options;
 
     public CapabilityRegistry CapabilityRegistry
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.CapabilityRegistry;
-            }
-        }
-    }
+        => CurrentSnapshot.CapabilityRegistry;
 
     public PermissionLayer? AppPermissionsDefaults
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.AppPermissionsDefaults;
-            }
-        }
-    }
+        => CurrentSnapshot.AppPermissionsDefaults;
 
     public PermissionLayer? WorkspacePermissionsProfile
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.WorkspacePermissionsProfile;
-            }
-        }
-    }
+        => CurrentSnapshot.WorkspacePermissionsProfile;
 
     public PermissionPreset ConfiguredPermissionPreset
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.Key.Preset;
-            }
-        }
-    }
+        => CurrentSnapshot.Key.Preset;
 
     public AgentToolApprovalPolicy GetToolApprovalPolicy()
     {
         lock (_gate)
         {
-            return CurrentLocked.ToolApprovalPolicy;
+            return CurrentSnapshot.ToolApprovalPolicy;
         }
     }
 
     public TimeSpan ToolApprovalWaitTimeout
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.ToolApprovalWaitTimeout;
-            }
-        }
-    }
+        => CurrentSnapshot.ToolApprovalWaitTimeout;
 
     public MaieuticsProcessSandboxOptions ProcessSandboxOptions
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.Options.ProcessSandbox;
-            }
-        }
-    }
+        => CurrentSnapshot.Options.ProcessSandbox;
 
     public MaieuticsCompatibilityOptions CompatibilityOptions
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.Options.Compatibility;
-            }
-        }
-    }
+        => CurrentSnapshot.Options.Compatibility;
 
     public PromptContributorConfig? ResolvePromptContributor(string contributorId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
         lock (_gate)
         {
-            var snapshot = CurrentLocked;
+            var snapshot = CurrentSnapshot;
             var contributors = snapshot.Options.Prompts.Contributors;
             if (!contributors.TryGetValue(contributorId, out var configured))
             {
@@ -204,7 +124,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         lock (_gate)
         {
-            var snapshot = CurrentLocked;
+            var snapshot = CurrentSnapshot;
             return
             [
                 .. snapshot.Options.Subagents.Profiles
@@ -226,7 +146,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         lock (_gate)
         {
-            var options = CurrentLocked.Options.Plugins.ModelComplete;
+            var options = CurrentSnapshot.Options.Plugins.ModelComplete;
             return new PluginModelCompleteSettings(
                 options.MaxConcurrentPerPlugin,
                 options.MaxOutputTokens,
@@ -235,22 +155,14 @@ internal sealed class MaieuticsRuntimeConfiguration(
     }
 
     public int MaxInputCharacters
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return CurrentLocked.Options.Agent.MaxInputCharacters;
-            }
-        }
-    }
+        => CurrentSnapshot.Options.Agent.MaxInputCharacters;
 
     public bool IsCompactionContributorEnabled(string contributorId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
         lock (_gate)
         {
-            var snapshot = CurrentLocked;
+            var snapshot = CurrentSnapshot;
             foreach (var (id, options) in snapshot.Options.Compaction.Contributors)
                 if (string.Equals(id, contributorId, StringComparison.OrdinalIgnoreCase))
                     return options.Enabled ?? true;
@@ -269,7 +181,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         lock (_gate)
         {
-            return CurrentLocked.Options.SessionTitle.Provider ?? "builtin:session-title";
+            return CurrentSnapshot.Options.SessionTitle.Provider ?? "builtin:session-title";
         }
     }
 
@@ -297,7 +209,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         lock (_gate)
         {
-            var snapshot = CurrentLocked;
+            var snapshot = CurrentSnapshot;
             return snapshot.Key == candidate.Key &&
                    snapshot.CapabilityRegistry == candidate.CapabilityRegistry;
         }
@@ -306,10 +218,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     internal ConfigurationSnapshot Commit(ConfigurationCandidate candidate, long version)
     {
         var snapshot = candidate.ToSnapshot(version);
-        lock (_gate)
-        {
-            _updated = snapshot;
-        }
+        Volatile.Write(ref _updated, snapshot);
 
         return snapshot;
     }
@@ -1049,7 +958,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         var diagnostics = new List<string>();
         lock (_gate)
         {
-            var snapshot = CurrentLocked;
+            var snapshot = CurrentSnapshot;
             var raw = FindRawPluginSettings(snapshot.Options.Plugins, pluginId);
             effective = ResolvePluginSettingsLocked(
                 snapshot, pluginId, raw, schema, diagnostics, overrideDiagnostics: null);
@@ -1072,7 +981,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         lock (_gate)
             return ResolvePluginSettingsLocked(
-                       CurrentLocked, pluginId, raw, schema, diagnostics, new List<string>()) ??
+                       CurrentSnapshot, pluginId, raw, schema, diagnostics, new List<string>()) ??
                    PluginSettingsSchema.ToElement(new JsonObject());
     }
 

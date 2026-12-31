@@ -192,6 +192,7 @@ internal sealed partial class PluginHostManager
         }
         using var deadline = new CancellationTokenSource(SystemPromptContributionKind.CollectionWaitBudget, _timeProvider);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation, deadline.Token);
+        var budgetToken = budget.Token;
 
         async Task<(PluginDescriptor Descriptor, IReadOnlyList<SystemPromptContribution> Entries)?> CollectPluginAsync(
             PluginDescriptor descriptor,
@@ -232,7 +233,7 @@ internal sealed partial class PluginHostManager
                 var outcomes = await Task.WhenAll(providers.Select(provider =>
                     InvokeSystemPromptAsync(descriptor,
                         new PluginRegistration(descriptor.Id, provider.Export, ReplExtensionPointName.SystemPrompt),
-                        request, budget.Token, cancellationToken))).ConfigureAwait(false);
+                        request, budgetToken, cancellationToken))).ConfigureAwait(false);
                 for (var index = 0; index < providers.Length; index++)
                 {
                     var providerDeclaration = providers[index];

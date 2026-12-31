@@ -123,7 +123,10 @@ function collectText(root: Node): { text: string; segments: TextSegment[] } {
     const tag = element.tagName;
     if (skippedTags.has(tag)) return;
     if (element.hasAttribute("hidden") || element.getAttribute("aria-hidden") === "true") return;
-    const style = globalThis.getComputedStyle?.(element);
+    const token = tag === "SPAN" && !element.hasAttribute("style") &&
+      !element.hasAttribute("class") &&
+      element.closest("pre.shiki code");
+    const style = token ? undefined : globalThis.getComputedStyle?.(element);
     if (style && (style.display === "none" || style.visibility === "hidden")) return;
     if (tag === "BR") {
       separator();

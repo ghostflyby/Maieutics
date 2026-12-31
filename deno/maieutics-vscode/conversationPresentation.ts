@@ -1,8 +1,8 @@
 import type { FrontendClient } from "./client.ts";
-import { OutputRenderingBridge } from "./outputRendering.ts";
+import { OutputRenderingBridge } from "../maieutics-output-client/bridge.ts";
 import { AttachmentUploads } from "./attachmentUploads.ts";
 import type { WebviewActorServer } from "./webviewActorServer.ts";
-import { UiBridgeViews } from "./uiBridge.ts";
+import { UiBridgeViews } from "../maieutics-output-client/formBridge.ts";
 import { waitForStartup } from "./startupWait.ts";
 import type { FormRendererMessage } from "../maieutics-output-client/formBridge.ts";
 import type { OutputResponse } from "../maieutics-output-client/types.d.ts";

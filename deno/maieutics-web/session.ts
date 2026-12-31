@@ -64,6 +64,7 @@ export class BrowserSession {
     localizeShared?: ConversationLocalizer,
     readonly recovery = new QueueDraftRecovery(),
     private readonly onProfileChanged?: () => void,
+    private readonly observingCommits: () => boolean = () => true,
   ) {
     this.presentation = new BrowserPresentation(
       connection,
@@ -76,7 +77,7 @@ export class BrowserSession {
       localizeShared,
       () => {
         this.state.blockCommitSequence++;
-        this.changed();
+        if (this.observingCommits()) this.changed();
       },
     );
     this.state = {
@@ -97,6 +98,18 @@ export class BrowserSession {
       terminals: [],
     };
   }
+  get evictable(): boolean {
+    const state = this.state;
+    if (
+      this.connectionAttempt || this.initialDraft || state.pendingAdmission ||
+      state.admissionUnknown ||
+      state.uploading || state.requests.length || state.tasksBusy || state.terminals.length ||
+      !["idle", "completed", "cancelled", "failed"].includes(state.run.state)
+    ) return false;
+    const draft = state.view?.input.snapshot();
+    return !!draft && !draft.text && !draft.items.length;
+  }
+
   connect(): Promise<void> {
     if (this.closed) return Promise.reject(new Error("session_closed"));
     if (this.connectionAttempt) return this.connectionAttempt;
@@ -195,8 +208,9 @@ export class BrowserSession {
         }
         if (frame.type !== "view.change") continue;
         runtime.apply(frame.change);
+        const prior = this.state.run;
         if (frame.activeRunId) this.active(frame.activeRunId);
-        this.changed();
+        if (this.state.run !== prior) this.changed();
       }
     } finally {
       await stream.return(undefined);
@@ -267,6 +281,9 @@ export class BrowserSession {
         this.changed();
         continue;
       }
+      if (
+        (frame.type === "text.delta" || frame.type === "reasoning.delta") && !frame.images?.length
+      ) continue;
       if (frame.type === "hello") {
         if (frame.session) {
           this.state.info = frame.session;

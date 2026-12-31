@@ -4,7 +4,7 @@ import type {
   ConversationEntry,
   ConversationLocalizer,
   TextContent,
-} from "../maieutics-ui/mod.ts";
+} from "../maieutics-frontend/conversationTypes.ts";
 import { createFormRenderer, createOutputRenderer } from "./mod.ts";
 
 import type { ActorFormRenderer, OutputRendererOptions } from "./types.d.ts";

@@ -1,8 +1,5 @@
-/** Host translation service. Message sources live in locales/en.json. */
-export type ConversationLocalizer = (
-  message: string,
-  ...args: readonly (string | number)[]
-) => string;
+import type { ConversationLocalizer } from "../maieutics-frontend/conversationTypes.ts";
+export type { ConversationLocalizer } from "../maieutics-frontend/conversationTypes.ts";
 
 /** English fallback and positional formatting; locale and number formatting belong to the host. */
 export const formatConversationMessage: ConversationLocalizer = (message, ...args) =>

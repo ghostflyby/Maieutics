@@ -106,7 +106,7 @@ public sealed class BrowserFrontendTests
             });
         using var client = new HttpClient();
         client.BaseAddress = new Uri(harness.Url);
-        foreach (var path in new[] { "/ui/", "/ui/app.js", "/ui/components.js", "/ui/styles.css", "/ui/conversation.css", "/ui/output.css", "/ui/sessions/example" })
+        foreach (var path in new[] { "/ui/", "/ui/app.js", "/ui/styles.css", "/ui/conversation.css", "/ui/output.css", "/ui/sessions/example" })
         {
             using var asset = await client.GetAsync(path, budget.Token);
             Assert.Equal(HttpStatusCode.OK, asset.StatusCode);
@@ -116,6 +116,8 @@ public sealed class BrowserFrontendTests
             Assert.NotEmpty(content);
             Assert.DoesNotContain(harness.Token, Encoding.UTF8.GetString(content));
         }
+        using var testEntry = await client.GetAsync("/ui/components.js", budget.Token);
+        Assert.Equal(HttpStatusCode.NotFound, testEntry.StatusCode);
         var html = await client.GetStringAsync("/ui/", budget.Token);
         var versioned = Assert.Single(html.Split('"'), part => part.StartsWith("/ui/app.js?v=", StringComparison.Ordinal));
         using (var rejected = new HttpRequestMessage(HttpMethod.Get, versioned))

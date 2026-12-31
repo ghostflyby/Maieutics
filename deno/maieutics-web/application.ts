@@ -37,6 +37,7 @@ import type {
   WorkspaceInfo,
   WorkspaceList,
 } from "../maieutics-frontend/frontendProtocol.ts";
+import { contextUsageIndicator } from "../maieutics-frontend/usageDetails.ts";
 import { usageIndicator } from "../maieutics-frontend/usage.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import {
@@ -319,8 +320,16 @@ export class BrowserApplication {
     this.tasks.add(task);
     return task;
   }
+  private updatePending = false;
   private changed = () => {
-    if (this.viewModel) this.viewModel.value = this.buildViewModel();
+    if (this.updatePending || !this.viewModel) return;
+    this.updatePending = true;
+    queueMicrotask(() => {
+      this.updatePending = false;
+      if (!this.owner.signal.aborted && this.viewModel) {
+        this.viewModel.value = this.buildViewModel();
+      }
+    });
   };
   async authorize(grant: string) {
     this.authorizationBusy = true;
@@ -400,18 +409,20 @@ export class BrowserApplication {
     }
     let session = this.sessions.get(id);
     if (!session) {
-      if (this.sessions.size >= 8) {
-        throw new BrowserError(
-          "view_capacity",
-          { key: "sessionObserversRetained" },
-        );
-      }
       const info = await this.connection.request<SessionInfo>(
         `/v1/agent/sessions/${id}`,
         this.owner.signal,
       );
       this.owner.signal.throwIfAborted();
       if (generation !== this.navGeneration) return;
+      if (this.sessions.size >= 8) {
+        const victim = this.idleSession();
+        if (!victim) throw new BrowserError("view_capacity", { key: "sessionObserversRetained" });
+        this.sessions.delete(victim[0]);
+        await victim[1].dispose();
+        if (generation !== this.navGeneration) return;
+        this.owner.signal.throwIfAborted();
+      }
       session = new BrowserSession(
         this.connection,
         info,
@@ -420,6 +431,7 @@ export class BrowserApplication {
         this.localizeShared,
         this.recovery,
         () => void this.refreshProfiles(),
+        () => this.findOpen && this.selected === id,
       );
       session.structured = this.capabilities?.structuredInput?.version === 1;
       session.typedProfile = this.capabilities?.sessionProfile?.version === 1;
@@ -431,6 +443,8 @@ export class BrowserApplication {
     }
     if (generation !== this.navGeneration) return;
     this.owner.signal.throwIfAborted();
+    this.sessions.delete(id);
+    this.sessions.set(id, session);
     this.selected = id;
     this.page = settings ? "settings" : "conversation";
     this.navigation = false;
@@ -810,9 +824,14 @@ export class BrowserApplication {
     await this.refreshWorkspaces();
     this.changed();
   }
+  private idleSession() {
+    for (const pair of this.sessions) {
+      if (pair[0] !== this.selected && pair[1].evictable) return pair;
+    }
+  }
   private async createSession() {
     if (!this.connection || this.creating || this.creationUnknown) return;
-    if (this.sessions.size >= 8) {
+    if (this.sessions.size >= 8 && !this.idleSession()) {
       throw new BrowserError("view_capacity", { key: "sessionObserverCapacity" });
     }
     this.creating = true;
@@ -955,7 +974,7 @@ export class BrowserApplication {
       !connection || this.creating || this.creationUnknown || this.current() !== action.session ||
       action.session.state.view !== action.view || action.view.signal.aborted
     ) return;
-    if (this.sessions.size >= 8) {
+    if (this.sessions.size >= 8 && !this.idleSession()) {
       throw new BrowserError("view_capacity", { key: "sessionObserverCapacity" });
     }
     const path = `/v1/agent/sessions/${action.session.state.info.id}`;
@@ -1924,22 +1943,13 @@ export class BrowserApplication {
   private contextHeader(
     context?: import("../maieutics-frontend/frontendProtocol.ts").ContextUsage,
   ): { contextText?: string; contextTitle?: string } {
-    if (!context) return {};
-    const compact = (value: number) =>
-      value >= 1_000_000
-        ? `${Math.round(value / 100_000) / 10}m`
-        : value >= 1_000
-        ? `${Math.round(value / 100) / 10}k`
-        : String(value);
-    const text = context.capacityTokens
-      ? this.localize(
-        "contextUsage",
-        compact(context.usedTokens),
-        compact(context.capacityTokens),
-        Math.round((context.ratio ?? 0) * 100),
-      )
-      : this.localize("contextUsageNoCapacity", compact(context.usedTokens));
-    return { contextText: text, contextTitle: this.localize("contextUsageTitle") };
+    const indicator = contextUsageIndicator(context, (used, capacity, percent) => ({
+      text: capacity === undefined
+        ? this.localize("contextUsageNoCapacity", used)
+        : this.localize("contextUsage", used, capacity, percent ?? 0),
+      title: this.localize("contextUsageTitle"),
+    }));
+    return indicator ? { contextText: indicator.text, contextTitle: indicator.title } : {};
   }
 
   /** Session-total token, cache, and estimated-cost indicator for the conversation header. */

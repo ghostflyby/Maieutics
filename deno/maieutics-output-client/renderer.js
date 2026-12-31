@@ -1,3 +1,5 @@
+import { compactTokens as formatTokens, formatCost } from "../maieutics-frontend/usage.ts";
+import { diffBodyLines } from "../maieutics-frontend/turnView.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { formatOutputMessage } from "./localization.ts";
 import { mountVueIsland } from "./vueIslands.ts";
@@ -79,21 +81,6 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function formatTokens(value) {
-  if (typeof value !== "number") return "";
-  if (value < 1000) return String(value);
-  if (value < 1000000) return `${(value / 1000).toFixed(1)}k`;
-  return `${(value / 1000000).toFixed(1)}M`;
-}
-
-/** Sub-cent estimates need more precision than a two-decimal currency format. */
-function formatCost(value) {
-  if (typeof value !== "number" || value < 0) return "";
-  if (value === 0) return "0";
-  if (value >= 0.01) return value.toFixed(2);
-  return value.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
-}
-
 /** Compact token, cache, and cost metadata shared by turn headers and receipts. */
 function usageMeta(usage, t) {
   if (!usage || typeof usage !== "object") return [];
@@ -119,24 +106,6 @@ function formatDuration(ms) {
   return `${minutes}m ${Math.round(seconds - minutes * 60)}s`;
 }
 
-// ---- edit diffs (same fence shape as turnView.ts fencedDiffLines) ----
-
-/** Diff body lines rendered per tool; the server already bounds the text,
- * this only caps the visible preview. */
-const MaximumDiffPreviewLines = 40;
-
-function diffBodyLines(diff, t) {
-  const unified = typeof diff.unified === "string" ? diff.unified : "";
-  const body = unified.length > 0 && unified.endsWith("\n")
-    ? unified.slice(0, -1).split("\n")
-    : unified.split("\n");
-  const lines = body.slice(0, MaximumDiffPreviewLines);
-  if (body.length > MaximumDiffPreviewLines || diff.truncated === true) {
-    lines.push(t(messages.diffTruncated));
-  }
-  return lines;
-}
-
 function diffLineClass(line) {
   if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@")) return "hunk";
   if (line.startsWith("+")) return "add";
@@ -147,7 +116,10 @@ function diffLineClass(line) {
 /** A snapshot diff as a colorized <pre>; the unified text is raw here and is
  * escaped line by line. */
 function diffHtml(diff, t) {
-  const rows = diffBodyLines(diff, t)
+  const rows = diffBodyLines({
+    unified: typeof diff.unified === "string" ? diff.unified : "",
+    truncated: diff.truncated === true,
+  }, t(messages.diffTruncated))
     .map((line) => `<div class="diffline ${diffLineClass(line)}">${escapeHtml(line)}</div>`)
     .join("");
   return `<pre class="diff">${rows}</pre>`;
@@ -847,13 +819,7 @@ export function createRenderer(
       ) return;
       request = {
         ...stream.request,
-        key: JSON.stringify([
-          message.renderedSource,
-          undefined,
-          undefined,
-          stream.request.assistant,
-          true,
-        ]),
+        key: { text: message.renderedSource, options: stream.request.key.options },
       };
       progress = { stream, revision };
     }
@@ -915,7 +881,11 @@ export function createRenderer(
         diagnostics.set(request.node, note);
       }
     };
-    const fallback = () => {
+    const fallback = async () => {
+      if (request.prepareFallback) {
+        await request.prepareFallback();
+        if (!current(request.outputId, state, request.revision, request.signal)) return;
+      }
       releaseRegion(state.regions.get(request.node));
       state.regions.delete(request.node);
       const oldRoot = request.node.shadowRoot ?? request.node;
@@ -983,7 +953,7 @@ export function createRenderer(
         acknowledge("vue");
         return;
       }
-      fallback();
+      await fallback();
       return;
     }
     if (
@@ -1164,7 +1134,7 @@ export function createRenderer(
           return;
         }
         interactions.abort();
-        fallback();
+        await fallback();
         return;
       }
     }
@@ -1275,10 +1245,14 @@ export function createRenderer(
           }
           if (hidden) continue;
           const index = Number(node.getAttribute("data-markdown-index"));
-          const key = JSON.stringify([blocks[index], template, vue, assistant, streaming]);
+          const key = {
+            text: blocks[index],
+            options: JSON.stringify([template, vue, assistant, streaming]),
+          };
           const previous = regions.get(node);
           if (
-            previous?.ready && previous.mode === mode && previous.key === key && !previous.fallback
+            previous?.ready && previous.mode === mode && previous.key?.text === key.text &&
+            previous.key.options === key.options && !previous.fallback
           ) continue;
           if (previous?.requestRevision === revision || previous?.preparingRevision === revision) {
             continue;
@@ -1295,23 +1269,27 @@ export function createRenderer(
           regions.set(node, preparing);
           const fallback = document.createElement("div");
           fallback.dataset.markdownIndex = String(index);
-          try {
-            await renderMarkdown(blocks[index], fallback, {
-              outputId: output.id,
-              index,
-              metadata: output.metadata,
-              signal,
-            });
-          } catch (error) {
-            // A failed native renderer may already have attached a shadow root.
-            (fallback.shadowRoot ?? fallback).replaceChildren(
-              document.createTextNode(blocks[index]),
-            );
-            fallback.style.whiteSpace = "pre-wrap";
-            fallback.dataset.nativeRenderError = error instanceof Error ? error.name : "Error";
-          }
-          if (!current(output.id, state, revision, signal)) return;
           const reply = !offline && node.closest(".assistant-reply");
+          const prepareFallback = async () => {
+            try {
+              await renderMarkdown(blocks[index], fallback, {
+                outputId: output.id,
+                index,
+                metadata: output.metadata,
+                signal,
+              });
+            } catch (error) {
+              // A failed native renderer may already have attached a shadow root.
+              (fallback.shadowRoot ?? fallback).replaceChildren(
+                document.createTextNode(blocks[index]),
+              );
+              fallback.style.whiteSpace = "pre-wrap";
+              fallback.dataset.nativeRenderError = error instanceof Error ? error.name : "Error";
+            }
+          };
+          const deferFallback = reply && previous?.ready && !previous.fallback;
+          if (!deferFallback) await prepareFallback();
+          if (!current(output.id, state, revision, signal)) return;
           let target = node;
           const keepMount = previous?.mounting && assistant && previous.mode === mode &&
             blocks[index].startsWith(previous.text);
@@ -1350,6 +1328,7 @@ export function createRenderer(
             key,
             signal,
             fallback,
+            prepareFallback: deferFallback ? prepareFallback : undefined,
             outputId: output.id,
             replyId,
             documentId,

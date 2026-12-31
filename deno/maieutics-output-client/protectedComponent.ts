@@ -65,6 +65,45 @@ const events = new Set(
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
+/** Check the batch before applying mutations, without allocating a second copy of its text. */
+function withinCommandLimit(commands: readonly ComponentDomCommand[]): boolean {
+  let remaining = 512_000;
+  function count(value: unknown, depth: number): boolean {
+    if (depth > 32 || remaining < 0) return false;
+    if (typeof value === "string") {
+      remaining -= 2 + value.length;
+      if (remaining < 0) return false;
+      for (const char of value) {
+        const code = char.charCodeAt(0);
+        if (code === 34 || code === 92) remaining--;
+        else if (code < 32) remaining -= "\b\f\n\r\t".includes(char) ? 1 : 5;
+        else if (char.length === 1 && code >= 0xd800 && code <= 0xdfff) remaining -= 5;
+        if (remaining < 0) return false;
+      }
+    } else if (Array.isArray(value)) {
+      remaining -= 2 + Math.max(0, value.length - 1);
+      for (const item of value) if (!count(item, depth + 1)) return false;
+    } else if (value && typeof value === "object") {
+      if (
+        Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null
+      ) return false;
+      remaining -= 2;
+      let first = true;
+      for (const [key, entry] of Object.entries(value)) {
+        remaining -= first ? 1 : 2;
+        first = false;
+        if (!count(key, depth + 1) || !count(entry, depth + 1)) return false;
+      }
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      remaining -= String(value).length;
+    } else if (typeof value === "boolean") remaining -= value ? 4 : 5;
+    else if (value == null) remaining -= 4;
+    else return false;
+    return remaining >= 0;
+  }
+  return count(commands, 0);
+}
+
 function captureStyle(element: HTMLElement, keys: readonly string[]) {
   return new Map(keys.map((key) => [key, {
     value: element.style.getPropertyValue(key),
@@ -362,7 +401,7 @@ export class ProtectedComponents {
         if (joined.aborted || current !== generation) return;
         if (
           ++messageCount > 128 || !Array.isArray(commands) || commands.length > 1024 ||
-          JSON.stringify(commands).length > 512_000
+          !withinCommandLimit(commands)
         ) throw new Error("component_message_limit");
         for (const raw of commands) {
           if (!Array.isArray(raw) || raw.length > 5) {
@@ -392,9 +431,11 @@ export class ProtectedComponents {
                 ? document.createElementNS("http://www.w3.org/2000/svg", a)
                 : document.createElement(a);
             }
-            const walker = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
             let cost = 1;
-            while (walker.nextNode()) cost++;
+            if (node.hasChildNodes()) {
+              const walker = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
+              while (walker.nextNode()) cost++;
+            }
             allocatedNodes += cost;
             if (allocatedNodes > 4096) throw new Error("component_node_limit");
             accountText(id, c);

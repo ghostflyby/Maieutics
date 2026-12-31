@@ -1,31 +1,15 @@
-import { PresentationError as FrontendError, type RenderDiagnostic } from "./renderProtocol.ts";
-/** Explicit, versioned data snapshot from a template rich display. */
-export interface TemplateContext {
-  version: 1;
-  bindings: readonly {
-    name: string;
-    state: "pending" | "ready" | "failed" | "cancelled";
-    value?: unknown;
-    undefined?: boolean;
-  }[];
-  sourceSealed?: boolean;
-}
-
-export interface VueRequest {
-  version: 1;
-  format: "markdown" | "sfc";
-}
-
-/** Stateless SSR snapshots returned by the optional kernel presentation service. */
-export interface RenderedMarkdown {
-  version: 1;
-  documentId: string;
-  html: string;
-  css: string;
-  renderedSource?: string;
-  diagnostics?: RenderDiagnostic[];
-  vue?: { version: 1; code: string; scopeId: string; setupKey?: string; renderCode?: string };
-}
+import { PresentationError as FrontendError } from "../maieutics-frontend/renderProtocol.ts";
+import type {
+  RenderDiagnostic,
+  RenderedMarkdown,
+  TemplateContext,
+  VueRequest,
+} from "../maieutics-frontend/renderProtocol.ts";
+export type {
+  RenderedMarkdown,
+  TemplateContext,
+  VueRequest,
+} from "../maieutics-frontend/renderProtocol.ts";
 
 interface RenderRequest {
   source: "maieutics-output";

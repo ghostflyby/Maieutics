@@ -142,6 +142,7 @@ interface ConversationCommandState {
 /** Editor-area host; browser code receives only addressed capabilities, never kernel credentials. */
 export class ConversationPanels implements vscode.Disposable {
   readonly activity = new SessionActivity();
+  private workerSource?: Promise<string>;
   private readonly panels = new Set<ConversationPanel>();
   private readonly interactions = new Map<string, ConversationInteractions>();
   private readonly closing = new Set<Promise<void>>();
@@ -403,6 +404,13 @@ export class ConversationPanels implements vscode.Disposable {
       this.showFileDiff,
       () => this.refreshContext(),
       () => this.sessionsChanged(),
+      () =>
+        this.workerSource ??= Promise.resolve(vscode.workspace.fs.readFile(
+          vscode.Uri.joinPath(this.root, "dist", "webview", "component-worker.js"),
+        )).then((bytes) => new TextDecoder().decode(bytes)).catch((error) => {
+          this.workerSource = undefined;
+          throw error;
+        }),
     );
     this.panels.add(view);
     this.refreshContext();
@@ -506,6 +514,7 @@ export class ConversationPanel {
     private readonly showFileDiff?: (review: FileReview) => Promise<void>,
     private readonly contextChanged: () => void = () => {},
     private readonly branchCreated?: () => void,
+    private readonly readWorker?: () => Promise<string>,
   ) {
     if (draft) this.draft = draft;
     this.address = this.newAddress();
@@ -2426,16 +2435,20 @@ export class ConversationPanel {
           }
         }
         if (this.owner.signal.aborted || address.generation !== this.address.generation) return;
-        let source: Uint8Array | undefined;
+        let source = "";
         try {
-          source = await vscode.workspace.fs.readFile(
-            vscode.Uri.joinPath(this.root, "dist", "webview", "component-worker.js"),
-          );
+          if (this.isLive) {
+            source = this.readWorker ? await this.readWorker() : new TextDecoder().decode(
+              await vscode.workspace.fs.readFile(
+                vscode.Uri.joinPath(this.root, "dist", "webview", "component-worker.js"),
+              ),
+            );
+          }
         } catch {
           this.log("Component worker unavailable. Retaining static previews.");
         }
         if (this.owner.signal.aborted || address.generation !== this.address.generation) return;
-        this.renderDocument(uploadSource, new TextDecoder().decode(source));
+        this.renderDocument(uploadSource, source);
       })(),
       address,
     );
@@ -2478,9 +2491,13 @@ export class ConversationPanel {
           pendingInput: vscode.l10n.t("Pending input"),
         })
       }
-<script id="component-source" nonce="${nonce}" type="application/json">${
-        JSON.stringify(workerSource).replaceAll("<", "\\u003c")
-      }</script>
+${
+        this.isLive
+          ? `<script id="component-source" nonce="${nonce}" type="application/json">${
+            JSON.stringify(workerSource).replaceAll("<", "\\u003c")
+          }</script>`
+          : ""
+      }
 <script id="localization" nonce="${nonce}" type="application/json">${localization}</script>
 <script id="configuration" nonce="${nonce}" type="application/json">${config}</script><script type="module" nonce="${nonce}" src="${
         uri("conversation.js")

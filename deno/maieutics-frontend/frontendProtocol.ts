@@ -1,10 +1,7 @@
-import {
-  PresentationError,
-  type RenderDiagnostic,
-} from "../maieutics-output-client/renderProtocol.ts";
+import { PresentationError, type RenderDiagnostic } from "./renderProtocol.ts";
 import type { PromptChoice } from "./frontendInput.ts";
-export { readRenderDiagnostics } from "../maieutics-output-client/renderProtocol.ts";
-export type { RenderDiagnostic } from "../maieutics-output-client/renderProtocol.ts";
+export { readRenderDiagnostics } from "./renderProtocol.ts";
+export type { RenderDiagnostic } from "./renderProtocol.ts";
 /**
  * Frontend protocol v1 wire types shared by the Maieutics frontend hosts
  * (docs/contracts/web-frontend-protocol.md). Frames are a flat versioned record: only
@@ -814,11 +811,7 @@ export interface EventFrame {
  * one import surface (ADR 0024). */
 export { CommKind, type CommMessage } from "../shared/comm_codec.ts";
 
-export type {
-  CommDescriptor,
-  CommFrame,
-  CommHello,
-} from "../maieutics-output-client/commTransport.ts";
+export type { CommDescriptor, CommFrame, CommHello } from "./commTransport.ts";
 
 /** One declarative form field of a plugin's `ui` data entry (ADR 0038 stage 4). */
 export interface PluginFormField {

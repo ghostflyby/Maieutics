@@ -76,6 +76,7 @@ class RemoteNode {
   readonly id: number;
   parent: RemoteNode | null = null;
   children: RemoteNode[] = [];
+  model?: { binding: Vue.DirectiveBinding; vnode: Vue.VNode };
   listeners = new Map<string, Handler[]>();
   props: Record<string, unknown> = {};
   constructor(readonly tag: string, namespace?: string, text?: string) {
@@ -118,7 +119,10 @@ function assign(vnode: Vue.VNode, value: unknown) {
 }
 const textModel = {
   created(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.model = { binding, vnode };
     el.addEventListener(binding.modifiers.lazy ? "change" : "input", (event) => {
+      if (!el.model) return;
+      const { binding, vnode } = el.model;
       if (event.isComposing) return;
       let value: unknown = (event.target as Record<string, unknown>).value;
       if (binding.modifiers.trim && typeof value === "string") value = value.trim();
@@ -133,19 +137,21 @@ const textModel = {
     el.patch("value", binding.value ?? "");
   },
   beforeUpdate(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
-    el.listeners.delete(binding.modifiers.lazy ? "event:change" : "event:input");
-    textModel.created(el, binding, vnode);
+    el.model = { binding, vnode };
     el.patch("value", binding.value ?? "");
   },
 };
 const selectModel = {
-  created(el: RemoteNode, _binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+  created(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.model = { binding, vnode };
     el.addEventListener("change", (event) => {
+      if (!el.model) return;
+      const { binding, vnode } = el.model;
       const target = event.target as { values: string[]; multiple: boolean; value: string };
       assign(
         vnode,
         target.multiple
-          ? _binding.value instanceof Set ? new Set(target.values) : target.values
+          ? binding.value instanceof Set ? new Set(target.values) : target.values
           : target.value,
       );
     });
@@ -161,15 +167,17 @@ const selectModel = {
     );
   },
   updated(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
-    el.listeners.delete("event:change");
-    selectModel.created(el, binding, vnode);
+    el.model = { binding, vnode };
     selectModel.mounted(el, binding);
   },
 };
 const equivalent = (a: unknown, b: unknown) => String(a) === String(b);
 const checkModel = {
   created(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.model = { binding, vnode };
     el.addEventListener("change", (event) => {
+      if (!el.model) return;
+      const { binding, vnode } = el.model;
       const checked = (event.target as { checked: boolean }).checked;
       const value = vnode.props?.value ?? "on";
       const model = binding.value;
@@ -203,21 +211,22 @@ const checkModel = {
     );
   },
   updated(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
-    el.listeners.delete("event:change");
-    checkModel.created(el, binding, vnode);
+    el.model = { binding, vnode };
     checkModel.mounted(el, binding, vnode);
   },
 };
 const radioModel = {
-  created(el: RemoteNode, _binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
-    el.addEventListener("change", () => assign(vnode, vnode.props?.value));
+  created(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.model = { binding, vnode };
+    el.addEventListener("change", () => {
+      if (el.model) assign(el.model.vnode, el.model.vnode.props?.value);
+    });
   },
   mounted(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
     el.patch("checked", equivalent(binding.value, vnode.props?.value));
   },
   updated(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
-    el.listeners.delete("event:change");
-    radioModel.created(el, binding, vnode);
+    el.model = { binding, vnode };
     radioModel.mounted(el, binding, vnode);
   },
 };
@@ -496,14 +505,14 @@ const workerApi: ComponentWorkerRpc["worker"] = {
     setupKey = nextSetupKey;
     render = Vue.shallowRef(component.render);
     component.render = function (...args: unknown[]) {
-      if (Array.isArray(args[1])) args[1].length = 0;
+      if (nextSetupKey !== undefined && Array.isArray(args[1])) args[1].length = 0;
       const node = render?.value.apply(this, args);
       const deopt = (item: unknown) => {
         if (!Vue.isVNode(item)) return;
         item.patchFlag = -2;
         if (Array.isArray(item.children)) { for (const child of item.children) deopt(child); }
       };
-      deopt(node);
+      if (nextSetupKey !== undefined) deopt(node);
       return node;
     };
     app = host.createApp(component, presenterProps);

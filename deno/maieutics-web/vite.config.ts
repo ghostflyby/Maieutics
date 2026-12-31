@@ -3,7 +3,7 @@ import { assetOutput, browserConfig, buildModule } from "../vite.ts";
 const directory = new URL("./", import.meta.url);
 const config = browserConfig(directory);
 
-export default {
+export default ({ mode }: import("vite").ConfigEnv) => ({
   ...config,
   base: "/ui/",
   build: {
@@ -11,7 +11,7 @@ export default {
     rolldownOptions: {
       preserveEntrySignatures: "strict",
       input: {
-        components: "mod.ts",
+        ...(mode === "components" ? { components: "mod.ts" } : {}),
         app: "index.html",
         conversation: "conversation.css",
         styles: "styles.css",
@@ -30,4 +30,4 @@ export default {
       );
     },
   },
-} satisfies import("vite").UserConfig;
+} satisfies import("vite").UserConfig);

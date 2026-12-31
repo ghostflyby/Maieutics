@@ -2,13 +2,13 @@ import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
 import type { CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
 import { memoryClient } from "../maieutics-frontend/frontendMemory.ts";
-import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
+import { openCommSocket } from "../maieutics-frontend/commTransport.ts";
 import {
   connectRelayedPluginActor,
   type PluginActorRelayOptions,
   type RelayedPluginActorClient,
 } from "../maieutics-output-client/pluginActorRelay.ts";
-import { readRenderedMarkdown, RenderStyles } from "../maieutics-output-client/renderProtocol.ts";
+import { renderMarkdownWithStyles, RenderStyles } from "../maieutics-frontend/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
 import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts";
 import type { WorkspaceAssociation } from "./workspaceIdentity.ts";
@@ -62,7 +62,11 @@ import type {
 } from "./protocol.ts";
 import { FrontendError, ProtocolVersion } from "./protocol.ts";
 import { IdeCapabilityVersion, IdeRequestOwner } from "./ide.ts";
-import type { RenderedMarkdown, TemplateContext, VueRequest } from "./outputRendering.ts";
+import type {
+  RenderedMarkdown,
+  TemplateContext,
+  VueRequest,
+} from "../maieutics-output-client/bridge.ts";
 
 export interface DiscoveryFile {
   version: number;
@@ -267,40 +271,12 @@ export class FrontendClient {
       readonly theme?: string;
     },
   ): Promise<RenderedMarkdown> {
-    const body = await this.post<unknown>(
-      assistant
-        ? "/v1/render/assistant"
-        : vue
-        ? "/v1/render/vue"
-        : template
-        ? "/v1/render/template"
-        : "/v1/render/markdown",
-      {
-        version: 1,
-        externalStyles: true,
-        documentId,
-        source,
-        ...(template ? { template } : {}),
-        ...(vue ? { vue } : {}),
-        ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
-        ...(replyId ? { replyId } : {}),
-        ...(attribution?.sessionId ? { sessionId: attribution.sessionId } : {}),
-        ...(attribution?.interactionId ? { interactionId: attribution.interactionId } : {}),
-        ...(attribution?.messageId ? { messageId: attribution.messageId } : {}),
-        ...(attribution?.theme ? { theme: attribution.theme } : {}),
-      },
-      signal,
-    );
-    return readRenderedMarkdown(
-      await this.#styles.expand(body, (path, token) => this.get(path, token), signal),
-      documentId,
-      source,
-      {
-        vue: vue !== undefined,
-        assistant,
-        progressive: progressive !== undefined,
-      },
+    return await renderMarkdownWithStyles(
+      this.#styles,
+      (path, body) => this.post(path, body, signal),
+      (path, token) => this.get(path, token),
       (message) => new FrontendError("protocol_error", 0, message),
+      { documentId, source, signal, template, vue, assistant, progressive, replyId, attribution },
     );
   }
 

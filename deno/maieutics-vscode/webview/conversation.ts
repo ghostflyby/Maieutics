@@ -19,7 +19,7 @@ import { ProtectedComponents } from "../../maieutics-output-client/protectedComp
 import { syncOutputStylesheet } from "../../maieutics-output-client/renderDom.ts";
 import { createHostStateStream } from "../../maieutics-output-client/componentProtocol.ts";
 import { componentChannel } from "./componentChannel.ts";
-import { createConversationSurfaces } from "./presentation.ts";
+import { createConversationSurfaces } from "../../maieutics-output-client/conversation.ts";
 import { createActorConnection, messageTransport } from "@maieutics/plugin-sdk/actor/browser";
 import {
   ACTOR_ENVELOPE,

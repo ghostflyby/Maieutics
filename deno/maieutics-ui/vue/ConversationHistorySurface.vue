@@ -535,7 +535,13 @@ const isHistorySnapshotExpired = (error: unknown): boolean =>
   typeof error === "object" && error !== null && "code" in error &&
   error.code === "history_snapshot_expired";
 
+let findTimer: ReturnType<typeof setTimeout> | undefined;
+const cancelFindTimer = () => {
+  clearTimeout(findTimer);
+  findTimer = undefined;
+};
 const searchFind = async (retryExpired = true): Promise<void> => {
+  cancelFindTimer();
   const find = props.host.find;
   const query = findQuery.value;
   findSearch?.abort();
@@ -648,6 +654,7 @@ const openFind = (): void => {
 };
 
 const closeFind = (restoreFocus = false): void => {
+  cancelFindTimer();
   if (!findOpen.value) return;
   findSearch?.abort();
   findLocate?.abort();
@@ -680,7 +687,10 @@ const closeFind = (restoreFocus = false): void => {
 
 const onFindInput = (event: Event): void => {
   findQuery.value = (event.target as HTMLInputElement).value;
-  void searchFind();
+  cancelFindTimer();
+  findSearch?.abort();
+  findLocate?.abort();
+  findTimer = setTimeout(() => void searchFind(), 120);
 };
 
 const onFindKeydown = (event: KeyboardEvent): void => {
@@ -693,11 +703,13 @@ const onFindKeydown = (event: KeyboardEvent): void => {
   } else if (event.key === "Enter") {
     event.preventDefault();
     event.stopPropagation();
-    stepFind(event.shiftKey ? -1 : 1);
+    if (findTimer !== undefined) void searchFind();
+    else stepFind(event.shiftKey ? -1 : 1);
   } else if (event.key === "F3" && props.host.find?.hostShortcuts !== true) {
     event.preventDefault();
     event.stopPropagation();
-    stepFind(event.shiftKey ? -1 : 1);
+    if (findTimer !== undefined) void searchFind();
+    else stepFind(event.shiftKey ? -1 : 1);
   }
 };
 
@@ -706,6 +718,7 @@ const onRowRendered = (_entryId: string): void => {
 };
 
 const disposeFind = (): void => {
+  cancelFindTimer();
   if (findDisposed) return;
   findDisposed = true;
   findSearch?.abort();
@@ -1289,6 +1302,7 @@ watch(viewport, async (element) => {
 }, { flush: "post", once: true });
 
 onScopeDispose(() => {
+  cancelFindTimer();
   lifetime.abort(new DOMException("History unmounted", "AbortError"));
   disposeFind();
   revealFocus.value = undefined;

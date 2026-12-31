@@ -1,7 +1,7 @@
 import { assertEquals, assertRejects } from "@std/assert";
-import { openCommSocket } from "../../maieutics-output-client/commTransport.ts";
+import { openCommSocket } from "../../maieutics-frontend/commTransport.ts";
 import { UiBridge } from "../../maieutics-output-client/formBridge.ts";
-import { PresentationError } from "../../maieutics-output-client/renderProtocol.ts";
+import { PresentationError } from "../../maieutics-frontend/renderProtocol.ts";
 import { encodeCommEnvelope } from "../../shared/comm_codec.ts";
 
 function fixture(send: (socket: WebSocket) => void) {

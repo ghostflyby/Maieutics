@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /// <reference lib="es2024.promise" />
 import { assert, assertEquals } from "@std/assert";
-import { OutputRenderingBridge, type RenderedMarkdown } from "./outputRendering.ts";
+import { OutputRenderingBridge, type RenderedMarkdown } from "../maieutics-output-client/bridge.ts";
 
 const request = (revision: number, text = String(revision)) => ({
   source: "maieutics-output",
@@ -257,7 +257,9 @@ Deno.test("streaming requests cannot select template or executable evaluation", 
 });
 
 Deno.test("template binding updates keep the source identity and discard an older binding snapshot", async () => {
-  const first = Promise.withResolvers<import("./outputRendering.ts").RenderedMarkdown>();
+  const first = Promise.withResolvers<
+    import("../maieutics-output-client/bridge.ts").RenderedMarkdown
+  >();
   const started = Promise.withResolvers<void>();
   const received: unknown[] = [];
   const posted: unknown[] = [];

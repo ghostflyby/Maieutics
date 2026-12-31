@@ -18,15 +18,14 @@ const workerDependencies = [
 const frontendAllowed = [
   "maieutics-frontend/",
   "shared/comm_codec.ts",
-  "maieutics-output-client/commTransport.ts",
-  "maieutics-output-client/bridge.ts",
-  "maieutics-output-client/renderProtocol.ts",
 ];
 
 for (
   const [entry, allowed] of [
     [repl + "mod.ts", [repl, "shared/"]],
     ["shared/bus.ts", ["shared/"]],
+    ["maieutics-frontend/frontendProtocol.ts", frontendAllowed],
+    ["maieutics-frontend/conversationTypes.ts", frontendAllowed],
     ["maieutics-frontend/frontendHistory.ts", frontendAllowed],
     ["maieutics-frontend/frontendManagement.ts", frontendAllowed],
     [host + "worker_entry.ts", [host + "worker_entry.ts", ...workerDependencies]],

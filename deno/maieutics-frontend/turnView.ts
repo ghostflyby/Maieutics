@@ -65,17 +65,26 @@ export interface EditDiffSummary {
  * this only caps the visible preview. */
 export const MaximumDiffPreviewLines = 40;
 
-/** Renders one diff as a ```diff fence, capped, with a note when the body
- * was cut (locally or by the server bound). */
-export function fencedDiffLines(diff: EditDiffSummary): string[] {
+/** Bounded body shared by Markdown and passive HTML previews. */
+export function diffBodyLines(
+  diff: Pick<EditDiffSummary, "unified" | "truncated">,
+  truncated: string,
+): string[] {
   const body = diff.unified.length > 0 && diff.unified.endsWith("\n")
     ? diff.unified.slice(0, -1).split("\n")
     : diff.unified.split("\n");
   const lines = body.slice(0, MaximumDiffPreviewLines);
   if (body.length > MaximumDiffPreviewLines || diff.truncated) {
-    lines.push("… diff preview truncated");
+    lines.push(truncated);
   }
 
+  return lines;
+}
+
+/** Renders one diff as a ```diff fence, capped, with a note when the body
+ * was cut (locally or by the server bound). */
+export function fencedDiffLines(diff: EditDiffSummary): string[] {
+  const lines = diffBodyLines(diff, "… diff preview truncated");
   return ["```diff", ...lines, "```"];
 }
 

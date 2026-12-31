@@ -187,16 +187,6 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     public PromptContributorConfig? Resolve(string contributorId) => ResolvePromptContributor(contributorId);
 
-    internal void ValidateReloadFile()
-    {
-        if (configurationFile is { Required: true, Path: { } requiredPath } &&
-            !File.Exists(requiredPath))
-            throw new FileNotFoundException("The selected Maieutics configuration file no longer exists.",
-                requiredPath);
-
-        ValidateConfigurationFileSyntax();
-    }
-
     internal ConfigurationCandidate PrepareCandidate()
     {
         var candidate = CreateCandidate(configuration, configurationFile);
@@ -251,14 +241,16 @@ internal sealed class MaieuticsRuntimeConfiguration(
         var root = configuration.GetSection(MaieuticsOptions.SectionName);
         var options = new MaieuticsOptions();
         root.Bind(options);
-        var rawPluginSettings = LoadRawPluginSettings(configurationFile);
+        using var document = ReadRawConfiguration(configurationFile);
+        var raw = document?.RootElement ?? default;
+        var rawPluginSettings = LoadRawPluginSettings(raw);
         options.Plugins.Settings = rawPluginSettings;
         options.Plugins.ConfigurationOverrides = LoadPluginSettingOverrides(configuration, rawPluginSettings);
         var legacyOverrideKeys = LoadConfigurationOverrideKeys(
             configuration, root.GetSection("Prompts:Contributors"));
         BindPromptContributorOptions(
             root.GetSection("Prompts:Contributors"), options.Prompts.Contributors, legacyOverrideKeys);
-        LoadRawPromptContributorOptions(configurationFile, options.Prompts.Contributors);
+        LoadRawPromptContributorOptions(raw, options.Prompts.Contributors);
         BindCompactionContributorOptions(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
         BindExplicitEmptySubagentToolArrays(root, options);
@@ -762,22 +754,23 @@ internal sealed class MaieuticsRuntimeConfiguration(
         return index == value.Length;
     }
 
-    private void ValidateConfigurationFileSyntax()
+    private static JsonDocument? ReadRawConfiguration(MaieuticsConfigurationFile file)
     {
-        if (configurationFile.Path is not { } path || !File.Exists(path)) return;
-
-        using var stream = OpenConfigurationRead(path);
-        using var _ = JsonDocument.Parse(stream);
+        if (file.Path is not { } path) return null;
+        try
+        {
+            using var stream = OpenConfigurationRead(path);
+            return JsonDocument.Parse(stream);
+        }
+        catch (Exception error) when (!file.Required && error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
-    private static Dictionary<string, JsonElement> LoadRawPluginSettings(
-        MaieuticsConfigurationFile configurationFile)
+    private static Dictionary<string, JsonElement> LoadRawPluginSettings(JsonElement root)
     {
         var settings = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        if (configurationFile.Path is not { } path || !File.Exists(path)) return settings;
-        using var stream = OpenConfigurationRead(path);
-        using var document = JsonDocument.Parse(stream);
-        var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return settings;
         if (!TryGetPropertyIgnoreCase(root, MaieuticsOptions.SectionName, out var maieutics) ||
             maieutics.ValueKind != JsonValueKind.Object) return settings;
@@ -869,13 +862,9 @@ internal sealed class MaieuticsRuntimeConfiguration(
     }
 
     private static void LoadRawPromptContributorOptions(
-        MaieuticsConfigurationFile configurationFile,
+        JsonElement root,
         Dictionary<string, MaieuticsPromptContributorOptions> contributors)
     {
-        if (configurationFile.Path is not { } path || !File.Exists(path)) return;
-        using var stream = OpenConfigurationRead(path);
-        using var document = JsonDocument.Parse(stream);
-        var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object ||
             !TryGetPropertyIgnoreCase(root, MaieuticsOptions.SectionName, out var maieutics) ||
             maieutics.ValueKind != JsonValueKind.Object ||

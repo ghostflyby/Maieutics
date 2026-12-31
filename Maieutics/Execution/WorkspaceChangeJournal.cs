@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Maieutics.Agent;
 using Microsoft.Extensions.AI;
@@ -19,15 +18,13 @@ internal sealed class WorkspaceChangeJournal(WorkspaceCheckpointStore? checkpoin
 {
     private const int MaximumEntries = 256;
     private const int MaximumBytes = 16 * 1024 * 1024;
-    private const int PreviewCharacters = 8192;
     private readonly Lock _gate = new();
     private readonly LinkedList<WorkspaceChange> _entries = [];
     private int _bytes;
 
     internal WorkspaceCheckpointStore Checkpoints { get; } = checkpoints ?? new WorkspaceCheckpointStore(null, null);
 
-    internal static string Revision(byte[]? bytes) =>
-        bytes is null ? "missing" : Convert.ToHexStringLower(SHA256.HashData(bytes));
+    internal static string Revision(byte[]? bytes) => WorkspaceCheckpointStore.Revision(bytes);
 
     internal void Record(AIFunctionArguments arguments, WorkspaceSnapshot workspace, string uri,
         string path, IReadOnlyList<string> segments, byte[]? before, byte[]? after,
@@ -35,16 +32,16 @@ internal sealed class WorkspaceChangeJournal(WorkspaceCheckpointStore? checkpoin
     {
         if (arguments.Context?.TryGetValue(typeof(AgentToolContext), out var value) != true ||
             value is not AgentToolContext context) return;
-        var beforeText = Preview(before, out var beforeTruncated);
-        var afterText = Preview(after, out var afterTruncated);
+        var mutation = WorkspaceMutationSnapshot.Create(before, after, diff);
         var physicalPath = workspace.ToPhysicalPath(segments);
         var change = new WorkspaceChange(Guid.NewGuid(), context.SessionId, context.RunId, uri, path,
             physicalPath, workspace.Version, bridged, reversible ? before : null,
-            reversible ? Revision(before) : "unavailable", Revision(after), diff, beforeText, afterText,
-            beforeTruncated || afterTruncated, reversible);
+            reversible ? mutation.BeforeRevision : "unavailable", mutation.AfterRevision, diff,
+            mutation.BeforePreview, mutation.AfterPreview,
+            mutation.BeforeTruncated || mutation.AfterTruncated, reversible);
         Checkpoints.Capture(context.SessionId, context.RunId,
             new WorkspaceCheckpointCapture(uri, path, physicalPath, workspace.Version, bridged,
-                before, after, reversible));
+                before, after, reversible, mutation));
         lock (_gate)
         {
             _entries.AddLast(change);
@@ -95,6 +92,28 @@ internal sealed class WorkspaceChangeJournal(WorkspaceCheckpointStore? checkpoin
                 node.Value = node.Value with { Before = null, Reverted = true };
             }
         }
+    }
+}
+
+internal sealed record WorkspaceMutationSnapshot(
+    string BeforeRevision, string AfterRevision, string BeforePreview, string AfterPreview,
+    bool BeforeTruncated, bool AfterTruncated, WorkspaceEditDiff? InitialDiff)
+{
+    private const int PreviewCharacters = 8192;
+
+    internal static WorkspaceMutationSnapshot Create(byte[]? before, byte[]? after, WorkspaceEditDiff? diff)
+    {
+        var beforeText = Preview(before, out var beforeTruncated);
+        var afterText = Preview(after, out var afterTruncated);
+        // Edited text can omit a leading BOM that is present in the captured bytes.
+        if (diff is not null && (diff.Truncated ||
+            Encoding.UTF8.GetByteCount(diff.Unified) > WorkspaceCheckpointStore.MaximumDiffBytes ||
+            diff.Unified.AsSpan().Count('\n') >= WorkspaceCheckpointStore.MaximumDiffLines ||
+            before.AsSpan().StartsWith(Encoding.UTF8.Preamble) || after.AsSpan().StartsWith(Encoding.UTF8.Preamble)))
+            diff = null;
+        return new WorkspaceMutationSnapshot(
+            WorkspaceCheckpointStore.Revision(before), WorkspaceCheckpointStore.Revision(after),
+            beforeText, afterText, beforeTruncated, afterTruncated, diff);
     }
 
     private static string Preview(byte[]? bytes, out bool truncated)

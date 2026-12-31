@@ -745,3 +745,10 @@ Manual names are locked in every mode. Clearing releases the lock and resets eli
 title. Automatic titles are capped at 80 UTF-16 units and manual names at 200. See
 [ADR 0046](architecture/decisions/0046-automatic-session-titles.md) for schema-v6 migration,
 job ownership, and revision rules.
+
+## Native plugin Markdown compatibility
+
+When `Maieutics:Compatibility:MarkdownAssets` is enabled, a native plugin without a declared
+Skills extension can expose skill roots from `skills/` and `.claude/skills/`. The generated extension
+participates in the plugin declaration fingerprint. Disabling the option limits native skill
+discovery to roots explicitly declared in `maieutics.json`.

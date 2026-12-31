@@ -143,8 +143,7 @@ internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry 
 
     public bool IsActive(PromptComposeContext context, PromptContributorConfig? config)
     {
-        return context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal) &&
-               profiles.Snapshot(context.WorkspaceRoot).Any(static profile => profile.Enabled);
+        return context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal);
     }
 
     public Task<IReadOnlyList<PromptSegmentCandidate>> CollectAsync(

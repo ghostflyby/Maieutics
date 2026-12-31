@@ -94,6 +94,10 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
         Func<HttpMessageHandler>? innerHandlerFactory)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource, IChatGptModelSource
     {
+        private readonly ProviderHttp.SourceClient _transport = new();
+        private HttpClient CreateRequestClient() => CreateTransportHttpClient(TimeSpan.FromSeconds(30));
+        public void Dispose() => _transport.Dispose();
+
         public string ProviderName => ChatGptProtocol.ProviderName;
 
         public string Account => options.NormalizedAccount;
@@ -207,8 +211,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
         public async ValueTask<IReadOnlyList<AgentModelDescriptor>> GetAvailableModelsAsync(
             CancellationToken cancellationToken = default)
         {
-            var handler = CreateTransportHandler();
-            using var invoker = new HttpMessageInvoker(handler, disposeHandler: true);
+            using var lease = _transport.Acquire(CreateRequestClient);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
             var uri = new Uri(
@@ -220,7 +223,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             HttpResponseMessage response;
             try
             {
-                response = await invoker.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+                response = await lease.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
             }
             catch (AgentProviderException)
             {
@@ -271,12 +274,12 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                 var parsed = ChatGptModelsParser.ParseDescriptors(body);
                 if (parsed.Count > 0)
                 {
-                    var resolvedToken = handler.LastResolvedToken;
+                    request.Options.TryGetValue(ChatGptAuthTransportHandler.DiscoveryRevision, out var revision);
                     var recorded = await auth.RecordDiscoveredModelsAsync(
                             options.NormalizedAccount,
                             ChatGptModelsParser.ToCachedModels(parsed),
-                            resolvedToken?.CredentialRevision,
-                            resolvedToken?.MetadataUpdatedAtUnixSeconds,
+                            revision.Revision,
+                            revision.UpdatedAt,
                             cancellationToken)
                         .ConfigureAwait(false);
                     if (recorded)
@@ -318,7 +321,8 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(model);
-            using var client = CreateTransportHttpClient(TimeSpan.FromSeconds(30));
+            using var lease = _transport.Acquire(CreateRequestClient);
+            var client = lease.Client;
             var uri = new Uri(ProbeEndpointUri, "responses");
 
             try

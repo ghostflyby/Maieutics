@@ -886,6 +886,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         return changed;
     }
 
+    internal void CompleteCheckpoint(AgentSessionId session, AgentRunId run) => _checkpoints?.CompleteRun(session, run);
+
     /// <summary>Gets the concrete runtime for the product's subagent composition.</summary>
     internal AgentSession? RuntimeSession(AgentSessionId id) => Resolve(id) switch
     {

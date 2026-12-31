@@ -289,8 +289,7 @@ internal static class ReplOutputFrameReader
     {
         try
         {
-            using var document = JsonDocument.Parse(bytes.ToArray());
-            return document.RootElement.Clone();
+            return JsonElement.Parse(bytes);
         }
         catch (JsonException exception)
         {
@@ -304,7 +303,7 @@ internal static class ReplOutputFrameReader
     private static IReadOnlyDictionary<string, JsonElement> ToDictionary(JsonElement element)
     {
         var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var property in element.EnumerateObject()) result[property.Name] = property.Value.Clone();
+        foreach (var property in element.EnumerateObject()) result[property.Name] = property.Value;
         return result;
     }
 

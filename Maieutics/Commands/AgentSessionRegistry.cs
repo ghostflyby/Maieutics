@@ -18,7 +18,11 @@ internal sealed class AgentSessionRegistry : IDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<AgentSessionId, AgentSession> _liveSessions = [];
     private readonly TranscriptConnectionCache _connections = new(FamilyConnectionCapacity);
-    private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
+    private readonly Dictionary<AgentSessionId, WeakReference<SqliteTranscriptStore>> _stores = [];
+    private readonly LinkedList<SqliteTranscriptStore> _recentStores = [];
+    private readonly HashSet<AgentSessionId> _indexedFamilies = [];
+    private DateTime? _indexedAt;
+    private readonly Lock _indexGate = new();
     private readonly Dictionary<AgentSessionId, AgentSessionId> _familyOwners = [];
     private readonly Dictionary<AgentSessionId, string> _sessionWorkspaceRoots = [];
     private bool _disposed;
@@ -138,14 +142,12 @@ internal sealed class AgentSessionRegistry : IDisposable
         if (_familiesRoot is null) return null;
         if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, sessionId))) return sessionId;
 
+        AgentSessionId owner;
         lock (_gate)
         {
-            if (_familyOwners.TryGetValue(sessionId, out var owner) &&
-                File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner)))
-                return owner;
+            if (!_familyOwners.TryGetValue(sessionId, out owner)) return null;
         }
-
-        return null;
+        return File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner)) ? owner : null;
     }
 
     internal void ForgetWorkspaceRoot(AgentSessionId sessionId)
@@ -211,7 +213,11 @@ internal sealed class AgentSessionRegistry : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_stores.TryGetValue(familyId.Value.ToString("N"), out var existing)) return existing;
+            if (_stores.TryGetValue(familyId, out var reference) && reference.TryGetTarget(out var existing))
+            {
+                _recentStores.Remove(existing);
+                return RememberStore(existing);
+            }
 
             var store = _storeFactory(familyId);
             try
@@ -224,9 +230,18 @@ internal sealed class AgentSessionRegistry : IDisposable
                 throw;
             }
 
-            _stores[familyId.Value.ToString("N")] = store;
-            return store;
+            _stores[familyId] = new WeakReference<SqliteTranscriptStore>(store);
+            return RememberStore(store);
         }
+    }
+
+    // Live sessions may still own a store after its last cache hit. Preserve the identity
+    // of that wrapper without pinning every family's boundary table in the registry.
+    private SqliteTranscriptStore RememberStore(SqliteTranscriptStore store)
+    {
+        _recentStores.AddLast(store);
+        if (_recentStores.Count > FamilyConnectionCapacity) _recentStores.RemoveFirst();
+        return store;
     }
 
     internal SqliteTranscriptStore RequiredStore(AgentSessionId familyId)
@@ -238,32 +253,39 @@ internal sealed class AgentSessionRegistry : IDisposable
     internal AgentSessionId? ResolveFamily(AgentSessionId sessionId)
     {
         if (_familiesRoot is null) return null;
-        if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, sessionId))) return sessionId;
-
+        if (TryResolveKnownFamily(sessionId) is { } known) return known;
         lock (_gate)
         {
-            if (_familyOwners.TryGetValue(sessionId, out var owner) &&
-                File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner)))
-                return owner;
             if (_liveSessions.ContainsKey(sessionId)) return null;
         }
 
-        if (Directory.Exists(_familiesRoot))
+        // Locally created forks register their owner directly. Unknown ids share a single
+        // directory refresh, and new families need only a narrow membership query.
+        lock (_indexGate)
         {
-            foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
+            var stamp = Directory.GetLastWriteTimeUtc(_familiesRoot);
+            if (stamp != _indexedAt && Directory.Exists(_familiesRoot))
             {
-                if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
-                var family = new AgentSessionId(familyId);
-                if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family)) &&
-                    RequiredStore(family).ContainsSession(sessionId))
+                var present = new HashSet<AgentSessionId>();
+                foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
                 {
-                    lock (_gate) _familyOwners[sessionId] = family;
-                    return family;
+                    if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId) || familyId == Guid.Empty) continue;
+                    var family = new AgentSessionId(familyId);
+                    if (!File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family))) continue;
+                    present.Add(family);
+                    if (_indexedFamilies.Contains(family)) continue;
+                    var members = RequiredStore(family).ReadFamilyMembers();
+                    lock (_gate)
+                    {
+                        foreach (var member in members) _familyOwners.TryAdd(member, family);
+                    }
+                    _indexedFamilies.Add(family);
                 }
+                _indexedFamilies.IntersectWith(present);
+                _indexedAt = stamp;
             }
         }
-
-        return null;
+        return TryResolveKnownFamily(sessionId);
     }
 
     internal AgentSessionDescriptor? FindSessionDescriptor(AgentSessionId sessionId)
@@ -292,17 +314,17 @@ internal sealed class AgentSessionRegistry : IDisposable
 
     public void Dispose()
     {
+        WeakReference<SqliteTranscriptStore>[] stores;
         lock (_gate)
         {
             if (_disposed) return;
-            foreach (var store in _stores.Values)
-            {
-                store.Dispose();
-            }
-
             _disposed = true;
+            stores = [.. _stores.Values];
             _stores.Clear();
-            _connections.Dispose();
+            _recentStores.Clear();
         }
+        _connections.Dispose();
+        foreach (var reference in stores)
+            if (reference.TryGetTarget(out var store)) store.Dispose();
     }
 }

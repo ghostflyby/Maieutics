@@ -1351,8 +1351,6 @@ internal static class PluginManifest
         {
             if (profileElement.ValueKind != JsonValueKind.Object)
                 throw new JsonException($"The 'extensions.{declaredKindName}' entries must be objects or relative JSON file paths.");
-            if (entries.Count(item => item.Kind == canonicalKind) >= 16)
-                throw new JsonException("A plugin can declare up to 16 sandbox profiles.");
             _ = Contributions.SandboxProfileContributionKind.ParseDeclaration(profileElement);
             entries.Add(new PluginExtensionEntry(canonicalKind, profileElement.Clone()));
         }
@@ -1456,8 +1454,8 @@ internal static class PluginManifest
         if (document.RootElement.ValueKind == JsonValueKind.Array)
         {
             var count = document.RootElement.GetArrayLength();
-            if (count is 0 or > 16)
-                throw new JsonException($"The SandboxProfile file '{expandedPath}' must contain 1 to 16 profile objects.");
+            if (count == 0)
+                throw new JsonException($"The SandboxProfile file '{expandedPath}' must contain at least one profile object.");
             var results = new List<JsonElement>(count);
             foreach (var item in document.RootElement.EnumerateArray())
             {

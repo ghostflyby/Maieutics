@@ -73,7 +73,7 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
     public override bool HasPublishForm => false;
     public override string? PublishCapability => null;
     public override bool HasDeclarativeRegistrations => false;
-    public override ContributionKindMetadata Metadata { get; } = new(16, null, false, false, null, true);
+    public override ContributionKindMetadata Metadata { get; } = new(null, null, false, false, null, true);
 
     internal static SandboxProfileDeclaration ParseDeclaration(JsonElement entry)
     {
@@ -257,8 +257,8 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
     private static string[] ParseDetectFiles(JsonElement entry)
     {
         if (!entry.TryGetProperty("detectFiles", out var array)) return [];
-        if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() > 16)
-            throw new JsonException("SandboxProfile accepts up to 16 detectFiles patterns.");
+        if (array.ValueKind != JsonValueKind.Array)
+            throw new JsonException("SandboxProfile detectFiles must be an array.");
         var result = new List<string>();
         foreach (var item in array.EnumerateArray())
         {
@@ -278,8 +278,8 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
     private static string[] ParseRoots(JsonElement entry, string key, bool hasPlatformFilter)
     {
         if (!entry.TryGetProperty(key, out var array)) return [];
-        if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() > 16)
-            throw new JsonException("SandboxProfile accepts up to 16 roots per access mode.");
+        if (array.ValueKind != JsonValueKind.Array)
+            throw new JsonException($"SandboxProfile {key} must be an array.");
         var roots = new List<string>();
         foreach (var item in array.EnumerateArray())
         {
@@ -324,8 +324,6 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var property in obj.EnumerateObject())
         {
-            if (result.Count >= 16)
-                throw new JsonException("SandboxProfile accepts up to 16 environment entries.");
             var name = property.Name;
             if (!IsValidEnvironmentName(name) || IsBlockedEnvironmentName(name))
                 throw new JsonException($"SandboxProfile environment variable '{name}' is invalid or disallowed.");

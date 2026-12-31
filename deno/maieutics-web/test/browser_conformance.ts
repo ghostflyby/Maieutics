@@ -1,4 +1,4 @@
-import { createLocalizer, defaultLocalizer, formatMessage } from "../localize.ts";
+import { createLocalizer, defaultLocalizer, formatMessage, loadLocale } from "../localize.ts";
 import { assert, equal, guarded, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
 import { BrowserApplication } from "../application.ts";
 import { BrowserConnection } from "../transport.ts";
@@ -14,6 +14,7 @@ const button = (root: HTMLElement, label: string) => {
   return found;
 };
 export async function runBrowserConformance(): Promise<string[]> {
+  await loadLocale("zh-CN");
   const passed: string[] = [];
   const page = document.createElement("iframe");
   const loaded = new Promise<void>((resolve) =>

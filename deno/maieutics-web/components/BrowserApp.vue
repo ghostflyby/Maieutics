@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, defineAsyncComponent } from "vue";
 import {
-  ApiManagementView,
   ConversationComposer,
   ConversationContextPicker,
   ConversationDock,
@@ -12,22 +11,26 @@ import type { BrowserAppModel } from "../appModel.ts";
 import type { Localizer } from "../localize.ts";
 import AppearanceSettings from "./AppearanceSettings.vue";
 import AuthorizationView from "./AuthorizationView.vue";
-import BranchActionDialog from "./BranchActionDialog.vue";
 import BrowserShell from "./BrowserShell.vue";
 import ChatGptAuthCard from "./ChatGptAuthCard.vue";
 import ComposerActions from "./ComposerActions.vue";
 import ConnectionInfo from "./ConnectionInfo.vue";
 import ConnectionNotice from "./ConnectionNotice.vue";
 import ConversationHeader from "./ConversationHeader.vue";
-import FileReviewDialog from "./FileReviewDialog.vue";
-import HistorySearchDialog from "./HistorySearchDialog.vue";
-import InspectorDrawer from "./InspectorDrawer.vue";
-import ManagementPanel from "./ManagementPanel.vue";
 import ModelProfileSelect from "./ModelProfileSelect.vue";
 import PendingRequestList from "./PendingRequestList.vue";
 import SessionSettings from "./SessionSettings.vue";
-import SnapshotReader from "./SnapshotReader.vue";
 import WorkspaceSidebar from "./WorkspaceSidebar.vue";
+
+const ApiManagementView = defineAsyncComponent(() =>
+  import("../../maieutics-ui/vue/ApiManagementView.vue")
+);
+const BranchActionDialog = defineAsyncComponent(() => import("./BranchActionDialog.vue"));
+const FileReviewDialog = defineAsyncComponent(() => import("./FileReviewDialog.vue"));
+const HistorySearchDialog = defineAsyncComponent(() => import("./HistorySearchDialog.vue"));
+const InspectorDrawer = defineAsyncComponent(() => import("./InspectorDrawer.vue"));
+const ManagementPanel = defineAsyncComponent(() => import("./ManagementPanel.vue"));
+const SnapshotReader = defineAsyncComponent(() => import("./SnapshotReader.vue"));
 
 const props = defineProps<{
   read: () => BrowserAppModel;

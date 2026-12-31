@@ -39,24 +39,23 @@ export default ({ mode }: ConfigEnv): UserConfig => {
       rolldownOptions: {
         input: {
           webview: "webview/conversation.ts",
+          sessions: "webview/sessions.ts",
+          providers: "webview/providers.ts",
+          pluginSettings: "webview/pluginSettings.ts",
           conversation: "../maieutics-ui/styles.css",
           conversationTheme: "webview/theme.css",
           conversationOutput: "webview/output.css",
         },
-        output: { ...assetOutput, entryFileNames: "conversation.js" },
+        output: {
+          ...assetOutput,
+          entryFileNames: (chunk) => chunk.name === "webview" ? "conversation.js" : "[name].js",
+          chunkFileNames: "shared-[hash].js",
+        },
       },
     },
     builder: {
       async buildApp(builder) {
         await builder.build(builder.environments.client);
-        await buildModule(directory, "webview/sessions.ts", "sessions", "dist/webview");
-        await buildModule(directory, "webview/providers.ts", "providers", "dist/webview");
-        await buildModule(
-          directory,
-          "webview/pluginSettings.ts",
-          "pluginSettings",
-          "dist/webview",
-        );
         await buildModule(
           directory,
           "../maieutics-output-client/componentWorker.ts",

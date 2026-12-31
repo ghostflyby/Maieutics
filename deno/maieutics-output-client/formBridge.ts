@@ -1,5 +1,5 @@
 /** Connects the shared Vue form client to the session's generic comm transport. */
-import type { CommFrame } from "./commTransport.ts";
+import type { CommFrame } from "../maieutics-frontend/commTransport.ts";
 import type { CommMessage } from "../shared/comm_codec.ts";
 export interface UiCommSocket {
   send(message: CommMessage): void;

@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
+import { htmlTags, safeHtml, setProp, svgTags } from "./sanitize.ts";
 import { serveComponentFetch } from "./componentFetch.ts";
 import { createComponentTrafficBudget } from "./componentTraffic.ts";
 import {
@@ -46,25 +47,48 @@ export interface ComponentActorAccess {
   call(request: ActorCallRequest, signal?: AbortSignal): Promise<ActorResultGraph>;
 }
 
-const htmlTags = new Set(
-  "a abbr article aside b blockquote br button caption code col colgroup dd del details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img input kbd label legend li main mark nav ol option optgroup p pre progress s section select small span strong sub summary sup table tbody td textarea th thead time tr u ul"
-    .split(" "),
-);
-const svgTags = new Set(
-  "svg g path circle ellipse line polygon polyline rect text tspan defs symbol use title desc clipPath linearGradient radialGradient stop"
-    .toLowerCase().split(" "),
-);
-const attributes = new Set(
-  "id class title role tabindex disabled checked selected multiple value type name placeholder readonly required min max step rows cols width height alt open colspan rowspan scope for autocomplete viewbox d x y x1 x2 y1 y2 cx cy r rx ry fill stroke stroke-width stroke-linecap stroke-linejoin transform points opacity offset stop-color clip-path preserveaspectratio xmlns focusable xmlns:xlink hidden"
-    .split(" "),
-);
 const events = new Set(
   "click input change keydown keyup focus blur compositionstart compositionend submit pointerdown pointerup mouseenter mouseleave"
     .split(" "),
 );
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+function withinCommandLimit(commands: readonly ComponentDomCommand[]): boolean {
+  let remaining = 512_000;
+  function count(value: unknown, depth: number): boolean {
+    if (depth > 32 || remaining < 0) return false;
+    if (typeof value === "string") {
+      remaining -= 2 + value.length;
+      if (remaining < 0) return false;
+      for (const char of value) {
+        const code = char.charCodeAt(0);
+        if (code === 34 || code === 92) remaining--;
+        else if (code < 32) remaining -= "\b\f\n\r\t".includes(char) ? 1 : 5;
+        else if (char.length === 1 && code >= 0xd800 && code <= 0xdfff) remaining -= 5;
+        if (remaining < 0) return false;
+      }
+    } else if (Array.isArray(value)) {
+      remaining -= 2 + Math.max(0, value.length - 1);
+      for (const item of value) if (!count(item, depth + 1)) return false;
+    } else if (value && typeof value === "object") {
+      if (
+        Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null
+      ) return false;
+      remaining -= 2;
+      let first = true;
+      for (const [key, entry] of Object.entries(value)) {
+        remaining -= first ? 1 : 2;
+        first = false;
+        if (!count(key, depth + 1) || !count(entry, depth + 1)) return false;
+      }
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      remaining -= String(value).length;
+    } else if (typeof value === "boolean") remaining -= value ? 4 : 5;
+    else if (value == null) remaining -= 4;
+    else return false;
+    return remaining >= 0;
+  }
+  return count(commands, 0);
 }
+
 function captureStyle(element: HTMLElement, keys: readonly string[]) {
   return new Map(keys.map((key) => [key, {
     value: element.style.getPropertyValue(key),
@@ -77,118 +101,6 @@ function restoreStyle(element: HTMLElement, styles: ReturnType<typeof captureSty
     else element.style.removeProperty(key);
   }
 }
-function safeUrl(value: string, image = false) {
-  return image
-    ? /^(blob:|data:image\/(?:png|jpeg|webp|gif)[;,])/.test(value)
-    : value.startsWith("#") || /^(https?:)\/\//i.test(value);
-}
-function setProp(node: Element, key: string, value: unknown) {
-  key = key.replace(/^[.^]/, "");
-  if (key === "selectedValues" && node instanceof HTMLSelectElement && Array.isArray(value)) {
-    const selected = new Set(value.map(String));
-    for (const option of node.options) option.selected = selected.has(option.value);
-    return;
-  }
-  if (key === "textContent") {
-    node.textContent = String(value ?? "");
-    return;
-  }
-  if (key === "innerHTML") {
-    if (typeof value !== "string" || value.length > 256_000) {
-      throw new Error("component_html_limit");
-    }
-    node.replaceChildren(safeHtml(value, node.namespaceURI === "http://www.w3.org/2000/svg"));
-    return;
-  }
-  if (key === "style") {
-    const style = typeof value === "string"
-      ? value
-      : record(value)
-      ? Object.entries(value).map(([name, item]) =>
-        `${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:${
-          Array.isArray(item) ? item.at(-1) : item
-        }`
-      ).join(";")
-      : "";
-    if (style.length > 16_000 || /url\s*\(|@import|expression\s*\(/i.test(style)) {
-      throw new Error("component_style_policy");
-    }
-    node.setAttribute("style", style);
-    return;
-  }
-  if (key === "href" || key === "src" || key === "xlink:href") {
-    if (value == null || value === false) {
-      node.removeAttribute(key);
-      return;
-    }
-    if (typeof value !== "string" || value.length > 256_000 || !safeUrl(value, key === "src")) {
-      throw new Error("component_url_policy");
-    }
-    if (node.namespaceURI === "http://www.w3.org/2000/svg") {
-      if (!value.startsWith("#")) throw new Error("component_url_policy");
-      if (key === "xlink:href") node.setAttributeNS("http://www.w3.org/1999/xlink", key, value);
-      else node.setAttribute(key, value);
-    } else node.setAttribute(key, value);
-    return;
-  }
-  const lower = key.toLowerCase();
-  if (
-    ["fill", "stroke", "clip-path"].includes(lower) && typeof value === "string" &&
-    /url\s*\(/i.test(value) && !/^url\(#[a-zA-Z0-9_-]+\)$/.test(value)
-  ) throw new Error("component_url_policy");
-  if (!attributes.has(lower) && !/^(aria|data)-[a-z\d_-]+$/i.test(key)) {
-    throw new Error("component_attribute_policy");
-  }
-  if (
-    typeof value === "function" || value && typeof value === "object" ||
-    String(value ?? "").length > 64_000
-  ) throw new Error("component_attribute_limit");
-  if (
-    node instanceof HTMLInputElement && lower === "type" &&
-    ["file", "image"].includes(String(value))
-  ) throw new Error("component_input_policy");
-  if (
-    lower === "value" &&
-    (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ||
-      node instanceof HTMLSelectElement)
-  ) {
-    const next = String(value ?? "");
-    if (node.value !== next) node.value = next;
-    return;
-  }
-  if (lower === "checked" && node instanceof HTMLInputElement) node.checked = value === true;
-  if (lower === "disabled" && "disabled" in node) {
-    (node as HTMLButtonElement).disabled = value === true;
-  }
-  if (value == null || value === false) node.removeAttribute(key);
-  else node.setAttribute(key, value === true ? "" : String(value));
-}
-function safeHtml(html: string, svg = false): DocumentFragment {
-  const parsed = new DOMParser().parseFromString(svg ? `<svg>${html}</svg>` : html, "text/html");
-  let count = 0;
-  const copy = (node: Node): Node => {
-    if (++count > 4096) throw new Error("component_node_limit");
-    if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent ?? "");
-    if (node.nodeType === Node.COMMENT_NODE) return document.createComment("");
-    if (!(node instanceof Element)) throw new Error("component_node_policy");
-    const isSvg = node.namespaceURI === "http://www.w3.org/2000/svg";
-    if (!(isSvg ? svgTags : htmlTags).has(node.localName.toLowerCase())) {
-      throw new Error("component_element_policy");
-    }
-    const next = isSvg
-      ? document.createElementNS(node.namespaceURI, node.localName)
-      : document.createElement(node.localName);
-    for (const attribute of node.attributes) setProp(next, attribute.name, attribute.value);
-    for (const child of node.childNodes) next.appendChild(copy(child));
-    return next;
-  };
-  const fragment = document.createDocumentFragment();
-  for (
-    const child of (svg ? parsed.body.firstElementChild?.childNodes ?? [] : parsed.body.childNodes)
-  ) fragment.appendChild(copy(child));
-  return fragment;
-}
-
 /** Compiled authored logic never enters the page realm, DOM, credential store or network. */
 export class ProtectedComponents {
   constructor(
@@ -362,7 +274,7 @@ export class ProtectedComponents {
         if (joined.aborted || current !== generation) return;
         if (
           ++messageCount > 128 || !Array.isArray(commands) || commands.length > 1024 ||
-          JSON.stringify(commands).length > 512_000
+          !withinCommandLimit(commands)
         ) throw new Error("component_message_limit");
         for (const raw of commands) {
           if (!Array.isArray(raw) || raw.length > 5) {
@@ -392,9 +304,11 @@ export class ProtectedComponents {
                 ? document.createElementNS("http://www.w3.org/2000/svg", a)
                 : document.createElement(a);
             }
-            const walker = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
             let cost = 1;
-            while (walker.nextNode()) cost++;
+            if (node.hasChildNodes()) {
+              const walker = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
+              while (walker.nextNode()) cost++;
+            }
             allocatedNodes += cost;
             if (allocatedNodes > 4096) throw new Error("component_node_limit");
             accountText(id, c);

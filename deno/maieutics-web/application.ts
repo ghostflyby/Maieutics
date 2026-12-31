@@ -12,6 +12,7 @@ import {
   type CommandCompletion,
   type ComposerContextCatalog,
   type ConversationFindRequest,
+  type ConversationHost,
   ConversationRuntime,
   type ConversationViewState,
   type PromptChoice,
@@ -24,6 +25,7 @@ import {
   createLocalizer,
   createSharedLocalizer,
   formatMessage,
+  loadLocale,
 } from "./localize.ts";
 import type {
   Capabilities,
@@ -37,6 +39,7 @@ import type {
   WorkspaceInfo,
   WorkspaceList,
 } from "../maieutics-frontend/frontendProtocol.ts";
+import { contextUsageIndicator } from "../maieutics-frontend/usageDetails.ts";
 import { usageIndicator } from "../maieutics-frontend/usage.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import {
@@ -285,9 +288,9 @@ export class BrowserApplication {
   private readonly narrow = matchMedia("(max-width:1279px)");
   private readonly mobile = matchMedia("(max-width:767px)");
   constructor(private readonly root: HTMLElement) {}
-  mount() {
+  mount(locale = preferredLocale()) {
+    this.locale.value = locale;
     try {
-      this.locale.value = localStorage.getItem("maieutics.locale") === "en" ? "en" : "zh-CN";
       const motion = localStorage.getItem("maieutics.motion");
       this.motion = motion === "reduce" || motion === "full" ? motion : "auto";
       this.theme = localStorage.getItem("maieutics.theme") === "dark" ? "dark" : "light";
@@ -319,8 +322,16 @@ export class BrowserApplication {
     this.tasks.add(task);
     return task;
   }
+  private updatePending = false;
   private changed = () => {
-    if (this.viewModel) this.viewModel.value = this.buildViewModel();
+    if (this.updatePending || !this.viewModel) return;
+    this.updatePending = true;
+    queueMicrotask(() => {
+      this.updatePending = false;
+      if (!this.owner.signal.aborted && this.viewModel) {
+        this.viewModel.value = this.buildViewModel();
+      }
+    });
   };
   async authorize(grant: string) {
     this.authorizationBusy = true;
@@ -400,18 +411,20 @@ export class BrowserApplication {
     }
     let session = this.sessions.get(id);
     if (!session) {
-      if (this.sessions.size >= 8) {
-        throw new BrowserError(
-          "view_capacity",
-          { key: "sessionObserversRetained" },
-        );
-      }
       const info = await this.connection.request<SessionInfo>(
         `/v1/agent/sessions/${id}`,
         this.owner.signal,
       );
       this.owner.signal.throwIfAborted();
       if (generation !== this.navGeneration) return;
+      if (this.sessions.size >= 8) {
+        const victim = this.idleSession();
+        if (!victim) throw new BrowserError("view_capacity", { key: "sessionObserversRetained" });
+        this.sessions.delete(victim[0]);
+        await victim[1].dispose();
+        if (generation !== this.navGeneration) return;
+        this.owner.signal.throwIfAborted();
+      }
       session = new BrowserSession(
         this.connection,
         info,
@@ -420,6 +433,7 @@ export class BrowserApplication {
         this.localizeShared,
         this.recovery,
         () => void this.refreshProfiles(),
+        () => this.findOpen && this.selected === id,
       );
       session.structured = this.capabilities?.structuredInput?.version === 1;
       session.typedProfile = this.capabilities?.sessionProfile?.version === 1;
@@ -431,6 +445,8 @@ export class BrowserApplication {
     }
     if (generation !== this.navGeneration) return;
     this.owner.signal.throwIfAborted();
+    this.sessions.delete(id);
+    this.sessions.set(id, session);
     this.selected = id;
     this.page = settings ? "settings" : "conversation";
     this.navigation = false;
@@ -810,9 +826,14 @@ export class BrowserApplication {
     await this.refreshWorkspaces();
     this.changed();
   }
+  private idleSession() {
+    for (const pair of this.sessions) {
+      if (pair[0] !== this.selected && pair[1].evictable) return pair;
+    }
+  }
   private async createSession() {
     if (!this.connection || this.creating || this.creationUnknown) return;
-    if (this.sessions.size >= 8) {
+    if (this.sessions.size >= 8 && !this.idleSession()) {
       throw new BrowserError("view_capacity", { key: "sessionObserverCapacity" });
     }
     this.creating = true;
@@ -955,7 +976,7 @@ export class BrowserApplication {
       !connection || this.creating || this.creationUnknown || this.current() !== action.session ||
       action.session.state.view !== action.view || action.view.signal.aborted
     ) return;
-    if (this.sessions.size >= 8) {
+    if (this.sessions.size >= 8 && !this.idleSession()) {
       throw new BrowserError("view_capacity", { key: "sessionObserverCapacity" });
     }
     const path = `/v1/agent/sessions/${action.session.state.info.id}`;
@@ -1039,11 +1060,25 @@ export class BrowserApplication {
     this.applyTheme();
     this.changed();
   };
-  private setLocale = (locale: string) => {
-    this.locale.value = locale === "en" ? "en" : "zh-CN";
-    this.preference("locale", this.locale.value);
+  private localeRequest = 0;
+  private applyLocale(requested: "en" | "zh-CN") {
+    this.locale.value = requested;
+    this.preference("locale", requested);
     this.applyTheme();
-    this.changed();
+    if (this.viewModel) this.viewModel.value = this.buildViewModel();
+  }
+  private setLocale = (locale: string) => {
+    const requested = locale === "en" ? "en" : "zh-CN";
+    const request = ++this.localeRequest;
+    if (requested === "en") {
+      this.applyLocale(requested);
+      return;
+    }
+    this.act(async () => {
+      await loadLocale(requested);
+      if (request !== this.localeRequest || this.owner.signal.aborted) return;
+      this.applyLocale(requested);
+    });
   };
   private setMotion = (motion: string) => {
     this.motion = motion === "reduce" || motion === "full" ? motion : "auto";
@@ -1291,6 +1326,93 @@ export class BrowserApplication {
       if (file) this.act(() => callback(file));
     };
     input.click();
+  }
+  private historyHostCache?: {
+    session: BrowserSession | undefined;
+    host: BrowserSession["state"]["host"];
+    view: BrowserSession["state"]["view"];
+    connection: BrowserConnection | undefined;
+    hasFind: boolean;
+    disabled: boolean;
+    highlightHref: string | undefined;
+    value: ConversationHost;
+  };
+  private conversationHistoryHost(
+    current: BrowserSession | undefined,
+    state: BrowserSession["state"],
+    disabled: boolean,
+  ): ConversationHost {
+    const hasFind = this.capabilities?.history?.version === 1 && !!current && !!this.connection;
+    const highlightHref = hasFind
+      ? document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')?.href
+      : undefined;
+    const cached = this.historyHostCache;
+    if (
+      cached &&
+      cached.session === current &&
+      cached.host === state.host &&
+      cached.view === state.view &&
+      cached.connection === this.connection &&
+      cached.hasFind === hasFind &&
+      cached.disabled === disabled &&
+      cached.highlightHref === highlightHref
+    ) return cached.value;
+    const value: ConversationHost = {
+      ...state.host,
+      find: hasFind && current && this.connection
+        ? {
+          search: (query, cursor, signal) => {
+            const connection = this.connection;
+            if (!connection) return Promise.reject(new Error("disconnected"));
+            return readSearch(
+              (path, caller) => connection.request(path, caller),
+              current.state.info.id,
+              query,
+              signal,
+              cursor,
+            );
+          },
+          locate: (hit, signal) => {
+            const connection = this.connection;
+            if (!connection) return Promise.reject(new Error("disconnected"));
+            return locateHit(
+              (path, caller) => connection.request(path, caller),
+              current.state.info.id,
+              hit,
+              signal,
+            );
+          },
+          hostShortcuts: false,
+          highlightStylesheetUrl: highlightHref,
+          state: ({ open }) => {
+            this.findOpen = open;
+          },
+        }
+        : undefined,
+      openBranchActions: (target: BranchTarget) => {
+        if (current && state.view && !disabled) {
+          this.branchAction = { session: current, view: state.view, target };
+          this.changed();
+        }
+      },
+      switchBranch: (sessionId: string) => {
+        if (!disabled) void this.navigate(`/ui/sessions/${sessionId}`);
+      },
+      continueTurn: (runId: string) => {
+        if (!disabled) this.act(() => this.continueTurn(runId));
+      },
+    };
+    this.historyHostCache = {
+      session: current,
+      host: state.host,
+      view: state.view,
+      connection: this.connection,
+      hasFind,
+      disabled,
+      highlightHref,
+      value,
+    };
+    return value;
   }
   private buildViewModel(): BrowserAppModel {
     const chooseSnapshot = () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file));
@@ -1628,53 +1750,7 @@ export class BrowserApplication {
           ),
           findRequest: this.findRequest,
           blockCommitSequence: state.blockCommitSequence,
-          host: {
-            ...state.host,
-            find: this.capabilities?.history?.version === 1 && current && this.connection
-              ? {
-                search: (query, cursor, signal) => {
-                  const connection = this.connection;
-                  if (!connection) return Promise.reject(new Error("disconnected"));
-                  return readSearch(
-                    (path, caller) => connection.request(path, caller),
-                    current.state.info.id,
-                    query,
-                    signal,
-                    cursor,
-                  );
-                },
-                locate: (hit, signal) => {
-                  const connection = this.connection;
-                  if (!connection) return Promise.reject(new Error("disconnected"));
-                  return locateHit(
-                    (path, caller) => connection.request(path, caller),
-                    current.state.info.id,
-                    hit,
-                    signal,
-                  );
-                },
-                hostShortcuts: false,
-                highlightStylesheetUrl: document.querySelector<HTMLLinkElement>(
-                  'link[rel="stylesheet"]',
-                )?.href,
-                state: ({ open }) => {
-                  this.findOpen = open;
-                },
-              }
-              : undefined,
-            openBranchActions: (target: BranchTarget) => {
-              if (current && state.view && !disabled) {
-                this.branchAction = { session: current, view: state.view, target };
-                this.changed();
-              }
-            },
-            switchBranch: (sessionId: string) => {
-              if (!disabled) void this.navigate(`/ui/sessions/${sessionId}`);
-            },
-            continueTurn: (runId: string) => {
-              if (!disabled) this.act(() => this.continueTurn(runId));
-            },
-          },
+          host: this.conversationHistoryHost(current, state, disabled),
         }
         : undefined,
       pendingRequests: this.page === "conversation" && current
@@ -1924,22 +2000,13 @@ export class BrowserApplication {
   private contextHeader(
     context?: import("../maieutics-frontend/frontendProtocol.ts").ContextUsage,
   ): { contextText?: string; contextTitle?: string } {
-    if (!context) return {};
-    const compact = (value: number) =>
-      value >= 1_000_000
-        ? `${Math.round(value / 100_000) / 10}m`
-        : value >= 1_000
-        ? `${Math.round(value / 100) / 10}k`
-        : String(value);
-    const text = context.capacityTokens
-      ? this.localize(
-        "contextUsage",
-        compact(context.usedTokens),
-        compact(context.capacityTokens),
-        Math.round((context.ratio ?? 0) * 100),
-      )
-      : this.localize("contextUsageNoCapacity", compact(context.usedTokens));
-    return { contextText: text, contextTitle: this.localize("contextUsageTitle") };
+    const indicator = contextUsageIndicator(context, (used, capacity, percent) => ({
+      text: capacity === undefined
+        ? this.localize("contextUsageNoCapacity", used)
+        : this.localize("contextUsage", used, capacity, percent ?? 0),
+      title: this.localize("contextUsageTitle"),
+    }));
+    return indicator ? { contextText: indicator.text, contextTitle: indicator.title } : {};
   }
 
   /** Session-total token, cache, and estimated-cost indicator for the conversation header. */
@@ -2115,5 +2182,13 @@ export class BrowserApplication {
     await this.snapshot?.runtime.dispose();
     await this.snapshot?.host.dispose();
     if (this.snapshot) URL.revokeObjectURL(this.snapshot.fileUrl);
+  }
+}
+
+export function preferredLocale() {
+  try {
+    return localStorage.getItem("maieutics.locale") === "en" ? "en" : "zh-CN";
+  } catch {
+    return "zh-CN";
   }
 }

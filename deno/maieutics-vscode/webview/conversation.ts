@@ -16,10 +16,13 @@ import {
 import { type OutputMessage, renderMarkdownPreview } from "../../maieutics-output-client/mod.ts";
 import type { ViewAddress, ViewFrame, ViewPage } from "../conversationProtocol.ts";
 import { ProtectedComponents } from "../../maieutics-output-client/protectedComponent.ts";
-import { syncOutputStylesheet } from "../../maieutics-output-client/renderDom.ts";
+import {
+  mountPresenterComponent as mountPresenter,
+  type PresenterComponent,
+} from "../../maieutics-output-client/presenter.ts";
 import { createHostStateStream } from "../../maieutics-output-client/componentProtocol.ts";
 import { componentChannel } from "./componentChannel.ts";
-import { createConversationSurfaces } from "./presentation.ts";
+import { createConversationSurfaces } from "../../maieutics-output-client/conversation.ts";
 import { createActorConnection, messageTransport } from "@maieutics/plugin-sdk/actor/browser";
 import {
   ACTOR_ENVELOPE,
@@ -119,81 +122,20 @@ function observeVscodeTheme(notify: () => void): () => void {
   return () => observer.disconnect();
 }
 
-async function mountPresenterComponent(
+function mountPresenterComponent(
   mountRoot: HTMLElement,
-  component: {
-    readonly presenter: string;
-    readonly pluginId?: string;
-    readonly commId?: string;
-    readonly props: Readonly<Record<string, unknown>>;
-  },
+  component: PresenterComponent,
   signal: AbortSignal,
-): Promise<() => void> {
-  if (!component.pluginId) throw new Error("component_unavailable");
-  const compiled = await session.presenterComponent(
-    component.pluginId,
-    component.presenter,
-    signal,
-  );
-  if (
-    compiled?.version !== 1 || typeof compiled.code !== "string" ||
-    compiled.code.length === 0 || compiled.code.length > 400_000 ||
-    typeof compiled.css !== "string" || compiled.css.length > 48_000
-  ) throw new Error("component_invalid");
-  const root = mountRoot.getRootNode();
-  if (root instanceof ShadowRoot) {
-    const sheet = syncOutputStylesheet(root, outputThemeHref);
-    if (sheet && sheet.parentNode !== root) root.insertBefore(sheet, root.firstChild);
-  }
-  if (compiled.css.length > 0) {
-    const style = document.createElement("style");
-    style.textContent = compiled.css;
-    if (root instanceof ShadowRoot) root.append(style);
-    else mountRoot.append(style);
-  }
-  const context = Object.freeze({
-    presenter: component.presenter,
-    pluginId: component.pluginId,
-    commId: component.commId,
-    props: component.props,
+) {
+  return mountPresenter(mountRoot, component, signal, {
+    sessionId: config.sessionId,
+    components,
+    stylesheet: outputThemeHref,
+    readTheme: readVscodeTheme,
+    observeTheme: observeVscodeTheme,
+    load: async (id, name, token) => await session.presenterComponent(id, name, token),
+    action: async (request, token) => await session.pluginAction(request, token),
   });
-  const dispose = await components.mount(
-    mountRoot,
-    compiled.code,
-    undefined,
-    signal,
-    {
-      sessionId: config.sessionId,
-      theme: readVscodeTheme(),
-      subscribeState: (subSignal) =>
-        createHostStateStream(
-          () => ({ sessionId: config.sessionId, theme: readVscodeTheme() }),
-          observeVscodeTheme,
-          subSignal,
-        ),
-      context,
-      emitAction: async (actionName, payload) => {
-        const result = await session.pluginAction({
-          pluginId: component.pluginId ?? "",
-          presenterName: component.presenter,
-          ...(component.commId === undefined ? {} : { commId: component.commId }),
-          ...(typeof component.props.transcriptCallId === "string"
-            ? { transcriptCallId: component.props.transcriptCallId }
-            : {}),
-          actionName,
-          payload: payload ?? null,
-        }, signal);
-        if (!result.ok) {
-          throw Object.assign(
-            new Error(result.message ?? result.code ?? "plugin_action_failed"),
-            { code: result.code ?? "plugin_action_failed" },
-          );
-        }
-        return result.value;
-      },
-    },
-  );
-  return () => dispose();
 }
 
 const surfaces = createConversationSurfaces(

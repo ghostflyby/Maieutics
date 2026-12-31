@@ -8,14 +8,14 @@ import {
   PresentationError,
   readRenderDiagnostics,
   type RenderDiagnostic,
-} from "../maieutics-output-client/renderProtocol.ts";
-import { readRenderedMarkdown, RenderStyles } from "../maieutics-output-client/renderProtocol.ts";
+} from "../maieutics-frontend/renderProtocol.ts";
+import { renderMarkdownWithStyles, RenderStyles } from "../maieutics-frontend/renderProtocol.ts";
 import type {
   RenderedMarkdown,
   TemplateContext,
   VueRequest,
 } from "../maieutics-output-client/bridge.ts";
-import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
+import { openCommSocket } from "../maieutics-frontend/commTransport.ts";
 import {
   connectRelayedPluginActor,
   type PluginActorRelayOptions,
@@ -103,31 +103,12 @@ export class BrowserConnection {
       readonly theme?: string;
     },
   ): Promise<RenderedMarkdown> {
-    const endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
-    const body = await this.request(`/v1/render/${endpoint}`, signal, "POST", {
-      version: 1,
-      externalStyles: true,
-      documentId,
-      source,
-      ...(template ? { template } : {}),
-      ...(vue ? { vue } : {}),
-      ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
-      ...(replyId ? { replyId } : {}),
-      ...(attribution?.sessionId ? { sessionId: attribution.sessionId } : {}),
-      ...(attribution?.interactionId ? { interactionId: attribution.interactionId } : {}),
-      ...(attribution?.messageId ? { messageId: attribution.messageId } : {}),
-      ...(attribution?.theme ? { theme: attribution.theme } : {}),
-    });
-    return readRenderedMarkdown(
-      await this.#styles.expand(body, (path, token) => this.request(path, token), signal),
-      documentId,
-      source,
-      {
-        vue: vue !== undefined,
-        assistant,
-        progressive: progressive !== undefined,
-      },
+    return await renderMarkdownWithStyles(
+      this.#styles,
+      (path, body) => this.request(path, signal, "POST", body),
+      (path, token) => this.request(path, token),
       () => new BrowserError("protocol_error", { key: "invalidCompilerResponse" }),
+      { documentId, source, signal, template, vue, assistant, progressive, replyId, attribution },
     );
   }
   async fetch(

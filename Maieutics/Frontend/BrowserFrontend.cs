@@ -108,7 +108,7 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider cloc
         var type = name switch
         {
             "index.html" => "text/html; charset=utf-8",
-            "app.js" or "components.js" or "component-worker.js" => "text/javascript; charset=utf-8",
+            "app.js" or "component-worker.js" => "text/javascript; charset=utf-8",
             "styles.css" or "conversation.css" or "output.css" => "text/css; charset=utf-8",
             _ when chunk => "text/javascript; charset=utf-8",
             _ => null

@@ -1,5 +1,5 @@
 import { PresentationResources } from "../../maieutics-output-client/resources.ts";
-import { defaultLocalizer, formatMessage } from "../localize.ts";
+import { defaultLocalizer, formatMessage, loadLocale } from "../localize.ts";
 import { BrowserPresentation, passiveHost } from "../presentation.ts";
 import { BrowserConnection } from "../transport.ts";
 import type { ConversationEntry, TextContent } from "../../maieutics-ui/mod.ts";
@@ -55,6 +55,7 @@ function find(root: Node, selector: string): Element | undefined {
   }
 }
 export async function runBrowserConformance(): Promise<string[]> {
+  await loadLocale("zh-CN");
   const passed: string[] = [];
   const notices: string[] = [];
   const presentation = new BrowserPresentation(

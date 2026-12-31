@@ -1,3 +1,31 @@
+/** Explicit, versioned data snapshot from a template rich display. */
+export interface TemplateContext {
+  version: 1;
+  bindings: readonly {
+    name: string;
+    state: "pending" | "ready" | "failed" | "cancelled";
+    value?: unknown;
+    undefined?: boolean;
+  }[];
+  sourceSealed?: boolean;
+}
+
+export interface VueRequest {
+  version: 1;
+  format: "markdown" | "sfc";
+}
+
+/** Stateless SSR snapshots returned by the optional kernel presentation service. */
+export interface RenderedMarkdown {
+  version: 1;
+  documentId: string;
+  html: string;
+  css: string;
+  renderedSource?: string;
+  diagnostics?: RenderDiagnostic[];
+  vue?: { version: 1; code: string; scopeId: string; setupKey?: string; renderCode?: string };
+}
+
 /** Fixed rendering codes and one-based coordinates; no source snippets. */
 export interface RenderDiagnostic {
   code: "unclosed_code_fence" | "component_compile_failed" | "math_invalid" | "math_limit";
@@ -42,9 +70,9 @@ export function readRenderedMarkdown(
   options: { vue?: boolean; assistant?: boolean; progressive?: boolean } = {},
   failure: (message: string) => Error = (message) =>
     new PresentationError("protocol_error", 0, message),
-): import("./bridge.ts").RenderedMarkdown {
+): RenderedMarkdown {
   if (!body || typeof body !== "object") throw failure("The renderer returned no snapshot.");
-  const result = body as Partial<import("./bridge.ts").RenderedMarkdown>;
+  const result = body as Partial<RenderedMarkdown>;
   if (
     result.version !== 1 || result.documentId !== documentId || typeof result.html !== "string" ||
     result.html.length > 4_000_000 || typeof result.css !== "string" || result.css.length > 96_000
@@ -131,4 +159,55 @@ export class RenderStyles {
       }
     }
   }
+}
+
+/** Shape the render request and validate the styled response identically in both hosts. */
+export async function renderMarkdownWithStyles(
+  styles: RenderStyles,
+  post: (path: string, body: unknown) => Promise<unknown>,
+  fetchStyles: (path: string, signal: AbortSignal) => Promise<unknown>,
+  failure: (message: string) => Error,
+  { documentId, source, signal, template, vue, assistant, progressive, replyId, attribution }: {
+    documentId: string;
+    source: string;
+    signal?: AbortSignal;
+    template?: TemplateContext;
+    vue?: VueRequest;
+    assistant: boolean;
+    progressive?: { compileOnly: boolean };
+    replyId?: string;
+    attribution?: {
+      sessionId?: string;
+      interactionId?: string;
+      messageId?: string;
+      theme?: string;
+    };
+  },
+): Promise<RenderedMarkdown> {
+  const endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
+  const body = await post(`/v1/render/${endpoint}`, {
+    version: 1,
+    externalStyles: true,
+    documentId,
+    source,
+    ...(template ? { template } : {}),
+    ...(vue ? { vue } : {}),
+    ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
+    ...(replyId ? { replyId } : {}),
+    ...(attribution?.sessionId ? { sessionId: attribution.sessionId } : {}),
+    ...(attribution?.interactionId ? { interactionId: attribution.interactionId } : {}),
+    ...(attribution?.messageId ? { messageId: attribution.messageId } : {}),
+    ...(attribution?.theme ? { theme: attribution.theme } : {}),
+  });
+  return readRenderedMarkdown(
+    await styles.expand(body, fetchStyles, signal),
+    documentId,
+    source,
+    {
+      vue: vue !== undefined,
+      assistant,
+      progressive: progressive !== undefined,
+    },
+    failure,
+  );
 }

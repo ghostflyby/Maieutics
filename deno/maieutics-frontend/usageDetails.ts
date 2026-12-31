@@ -55,6 +55,7 @@ function formatPercent(ratio: number): string {
 /** Builds the compact composer indicator, or undefined without context data. */
 export function contextUsageIndicator(
   context: ContextUsage | null | undefined,
+  localize?: (used: string, capacity?: string, percent?: number) => ContextUsageIndicator,
 ): ContextUsageIndicator | undefined {
   if (!context || !validCount(context.usedTokens)) return undefined;
   const used = context.usedTokens;
@@ -62,12 +63,16 @@ export function contextUsageIndicator(
     ? context.capacityTokens
     : undefined;
   if (capacity === undefined) {
+    if (localize) return localize(compactTokens(used));
     return {
       text: `${compactTokens(used)} tokens`,
       title: `Current context: ${formatTokenCount(used)} tokens (capacity unavailable)`,
     };
   }
   const ratio = validCount(context.ratio) ? context.ratio : used / capacity;
+  if (localize) {
+    return localize(compactTokens(used), compactTokens(capacity), Math.round(ratio * 100));
+  }
   const percent = formatPercent(ratio);
   return {
     text: `${compactTokens(used)} / ${compactTokens(capacity)} (${percent})`,

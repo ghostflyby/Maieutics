@@ -2,7 +2,12 @@
 /// <reference lib="es2024.promise" />
 import { assertEquals } from "@std/assert";
 import type { CommFrame, CommMessage } from "./protocol.ts";
-import { UiBridge, UiBridgeRegistry, UiBridgeViews, type UiCommSocket } from "./uiBridge.ts";
+import {
+  UiBridge,
+  UiBridgeRegistry,
+  UiBridgeViews,
+  type UiCommSocket,
+} from "../maieutics-output-client/formBridge.ts";
 
 function fixture() {
   const sent: CommMessage[] = [], posted: unknown[] = [];

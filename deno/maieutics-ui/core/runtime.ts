@@ -129,7 +129,7 @@ export class ConversationRuntime {
   }
   #remember(key: string, text: string, presentation?: TextContent["presentation"]): boolean {
     try {
-      this.#cache.put(key, text, this.#contentPins(), presentation);
+      this.#cache.put(key, text, () => this.#contentPins(), presentation);
       return true;
     } catch (error) {
       // Admission is optional; mounted readers still receive exact text when pins fill the cache.
@@ -169,15 +169,23 @@ export class ConversationRuntime {
       cached === undefined ||
       cached.text.length + operation.text.length > this.limits.contentCharacters
     ) return false;
-    if (
-      !this.#admit(
-        operation.id,
-        operation.revision,
-        cached.text + operation.text,
-        cached.presentation,
-      )
-    ) return false;
-    this.#cache.delete(baseKey);
+    try {
+      if (
+        !this.#cache.append(
+          baseKey,
+          contentKey(operation.id, operation.revision),
+          operation.text,
+          () => this.#contentPins(),
+        )
+      ) return false;
+    } catch (error) {
+      if (error instanceof ConversationError && error.code === "content_capacity") return false;
+      throw error;
+    }
+    const latest = this.#latest.get(operation.id);
+    if (latest === undefined || compareRevision(operation.revision, latest) > 0) {
+      this.#latest.set(operation.id, operation.revision);
+    }
     return true;
   }
   #discardAppends(id: string): void {

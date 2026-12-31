@@ -1,4 +1,3 @@
-import type { ToolPresentation } from "../../maieutics-frontend/frontendConversation.ts";
 export type {
   ToolComponentRef,
   ToolPresentation,
@@ -6,36 +5,12 @@ export type {
   ToolPresentationBlock,
 } from "../../maieutics-frontend/frontendConversation.ts";
 
-/** Display kinds understood by the initial passive conversation host. */
-export type EntryKind =
-  | "input"
-  | "message"
-  | "tool"
-  | "reasoning-summary"
-  | "display"
-  | "child-run"
-  | "continuation"
-  | "diagnostic"
-  | "unavailable";
-
-/** An immutable catalog entry. Ordinals are navigation coordinates, never view identities. */
-export interface ConversationEntry {
-  readonly id: string;
-  readonly ordinal: number;
-  readonly interactionId: string;
-  readonly kind: EntryKind;
-  readonly contentRevision: string;
-  readonly preview: string;
-  readonly state: "open" | "sealed";
-  readonly statusKey?: string;
-  readonly truncated?: boolean;
-  readonly fetch?: import("../../maieutics-frontend/frontendConversation.ts").FetchDiagnostics;
-  readonly presentation?: ToolPresentation;
-  readonly branch?: import("../../maieutics-frontend/frontendConversation.ts").BranchTarget;
-  /** The settled turn's usage, when the server attached it to this row. */
-  readonly usage?: import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary;
-}
-
+import type { ConversationEntry, TextContent } from "../../maieutics-frontend/conversationTypes.ts";
+export type {
+  ConversationEntry,
+  EntryKind,
+  TextContent,
+} from "../../maieutics-frontend/conversationTypes.ts";
 /** An internal source port snapshot, independent of any future HTTP wire schema. */
 export interface ConversationPage {
   readonly sessionId: string;
@@ -49,16 +24,6 @@ export interface ConversationPage {
 export type PageLoadProgress =
   | { readonly phase: "reading" }
   | { readonly phase: "waiting-for-stream"; readonly revision: string };
-
-/** Exact content reads must reject unavailable revisions rather than substituting unrelated text;
- * an append-only live block may answer with its newer revision. */
-export interface TextContent {
-  readonly entryId: string;
-  readonly revision: string;
-  readonly text: string;
-  /** Host-selected presentation data. The core never interprets or executes it. */
-  readonly presentation?: { readonly version: 1; readonly kind: string; readonly value?: unknown };
-}
 
 /** The shell owns this source; a runtime owns only its outstanding requests. */
 export interface ConversationSource {
@@ -152,9 +117,14 @@ export function compareRevision(a: string, b: string): number {
   return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 }
 
+const utf8Encoder = new TextEncoder();
+export function utf8Bytes(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
+
 /** Count retained string storage conservatively, including UTF-16 browser strings. */
 export function textBytes(text: string): number {
-  return Math.max(text.length * 2, new TextEncoder().encode(text).byteLength);
+  return Math.max(text.length * 2, utf8Bytes(text));
 }
 
 /** A stable point into a particular text representation and content revision. */

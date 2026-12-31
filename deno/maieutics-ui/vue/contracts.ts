@@ -1,4 +1,3 @@
-import type { ConversationEntry, TextContent } from "../core/types.ts";
 import type {
   HistoryHit,
   HistoryLocation,
@@ -12,11 +11,8 @@ import type {
 import type { ComposerContextCatalog } from "../core/completion.ts";
 import type { IconName } from "./icons.ts";
 
-/** A host-owned surface survives revisions, and is released with its virtual row. */
-export interface ConversationBlockSurface {
-  render(entry: ConversationEntry, content: TextContent, signal: AbortSignal): Promise<void>;
-  dispose(): void;
-}
+import type { ConversationBlockSurface } from "../../maieutics-frontend/conversationTypes.ts";
+export type { ConversationBlockSurface } from "../../maieutics-frontend/conversationTypes.ts";
 
 /** Browser-only host capabilities. Credentials and native handles stay outside the component. */
 export interface ConversationHost {

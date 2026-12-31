@@ -1,4 +1,4 @@
-import { RenderStyles } from "../../maieutics-output-client/renderProtocol.ts";
+import { RenderStyles } from "../../maieutics-frontend/renderProtocol.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
 import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "../transport.ts";
 import { attachmentMarker } from "../attachments.ts";

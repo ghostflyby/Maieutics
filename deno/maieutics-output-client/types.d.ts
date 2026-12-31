@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import type { RenderDiagnostic } from "./renderProtocol.ts";
+import type { RenderDiagnostic } from "../maieutics-frontend/renderProtocol.ts";
 
 /** Selecting assistant/vue is an explicit host execution decision, never a persisted trust flag. */
 export interface Output {

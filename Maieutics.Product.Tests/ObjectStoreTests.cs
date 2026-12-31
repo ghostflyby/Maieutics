@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Maieutics.Agent;
 using Maieutics.Persistence;
 
 namespace Maieutics.Product.Tests;
@@ -153,6 +154,27 @@ public sealed class ObjectStoreTests : IAsyncDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => store.IngestAsync(failing, cts.Token));
         Assert.Empty(Directory.GetFiles(Path.Combine(_objectsRoot, ".staging")));
+    }
+
+    [Fact]
+    public async Task FetchAsync_ReadsNonSeekableJsonIncrementallyWithoutOversizedAllocation()
+    {
+        var sha = new string('a', 64);
+        var payload = "{\"ok\":true,\"value\":42}"u8.ToArray();
+        var store = new NonSeekableObjectStore(() => new AsyncOnlyStream(payload));
+
+        var result = await AgentObjectFunctions.FetchAsync(store, sha, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.True(result.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal(42, result.Value.GetProperty("value").GetInt32());
+    }
+
+    private sealed class NonSeekableObjectStore(Func<Stream> open) : IAgentObjectStore
+    {
+        public AgentObjectDescriptor Ingest(Stream content) => throw new NotSupportedException();
+        public Stream Open(string sha256) => open();
+        public bool Exists(string sha256) => true;
     }
 
     private sealed class AsyncOnlyStream(byte[] payload) : Stream

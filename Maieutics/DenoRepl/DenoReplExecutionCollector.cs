@@ -58,7 +58,7 @@ internal sealed class DenoReplExecutionCollector(
         CancellationToken cancellationToken)
     {
         var eval = ConsumeEvalAsync(connection, execution, cancellationToken);
-        var output = ConsumeOutputAsync(outputEvents, cancellationToken);
+        var output = ConsumeOutputAsync(execution, outputEvents, cancellationToken);
         await Task.WhenAll(eval, output).ConfigureAwait(false);
 
         var terminal = await execution.Completion.ConfigureAwait(false);
@@ -84,13 +84,52 @@ internal sealed class DenoReplExecutionCollector(
     }
 
     private async Task ConsumeOutputAsync(
+        ReplEvalExecution execution,
         IAsyncEnumerable<ReplOutputFrame> outputEvents,
         CancellationToken cancellationToken)
     {
-        await foreach (var frame in outputEvents.WithCancellation(cancellationToken).ConfigureAwait(false))
+        using var terminalGuard = new CancellationTokenSource();
+        _ = execution.Completion.ContinueWith(
+            static (completed, state) =>
+            {
+                if (state is not CancellationTokenSource cts) return;
+                try
+                {
+                    if (completed.IsCompletedSuccessfully)
+                        cts.CancelAfter(TimeSpan.FromMilliseconds(250));
+                    else
+                        cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Output already finished via ExecutionEnd before the eval terminal settled.
+                }
+            },
+            terminalGuard,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        try
         {
-            if (frame is ReplOutputEndFrame && frame.ExecutionId == executionId) return;
-            await ObserveAsync(frame, cancellationToken).ConfigureAwait(false);
+            await foreach (var frame in outputEvents.WithCancellation(terminalGuard.Token).ConfigureAwait(false))
+            {
+                if (frame is ReplOutputEndFrame &&
+                    string.Equals(frame.ExecutionId, executionId, StringComparison.Ordinal))
+                    return;
+                try
+                {
+                    await ObserveAsync(frame, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Cancellation targets the execution; keep draining ordered output until ExecutionEnd.
+                }
+            }
+        }
+        catch (OperationCanceledException) when (terminalGuard.IsCancellationRequested)
+        {
+            // Eval terminal ended without a matching ExecutionEnd frame.
         }
     }
 

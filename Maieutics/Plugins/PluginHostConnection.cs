@@ -164,7 +164,9 @@ internal sealed class PluginHostConnection(ILogger logger)
                 return ExtensionCallOutcome.Error(
                     "plugin_unavailable",
                     $"The plugin host connection is not available ({extensionPoint}).");
-            return await tcs.Task.WaitAsync(budget.Token).ConfigureAwait(false);
+            // The registration already races the reply on this completion source. A second
+            // cancellable wait could discard a reply accepted before the deadline.
+            return await tcs.Task.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {

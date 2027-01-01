@@ -455,7 +455,8 @@ public sealed class FrontendProcessSmokeTests
             Assert.Equal("修复工作区诊断", metadata.GetProperty("title").GetString());
             var transcript = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{id}/transcript", budget.Token);
             var turn = Assert.Single(transcript.GetProperty("turns").EnumerateArray());
-            Assert.Equal(2, turn.GetProperty("messages").GetArrayLength());
+            Assert.Equal(["user", "runtime", "assistant"], turn.GetProperty("messages").EnumerateArray()
+                .Select(message => message.GetProperty("role").GetString()));
         }
         finally { socket.Abort(); }
     }

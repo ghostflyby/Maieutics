@@ -53,10 +53,8 @@ internal sealed class AgentRuntimeNotifications
         {
             cancellationToken.ThrowIfCancellationRequested();
             var previous = _revisions.GetValueOrDefault(source.Name);
-            var state = source.Capture(_sessionId, previous);
+            var state = Capture(source, previous, cancellationToken);
             if (state is null || state.Revision == previous) continue;
-            if (state.Revision.Length is 0 or > 1024 || state.Text.Length is 0 or > 4096)
-                throw new InvalidOperationException("Invalid runtime notification length.");
             var message = new ChatMessage(ChatRole.User, $"[Runtime notification: {source.Name}]\n{state.Text}")
             {
                 AdditionalProperties = new AdditionalPropertiesDictionary
@@ -87,6 +85,24 @@ internal sealed class AgentRuntimeNotifications
         {
             // Private revision metadata is never sent to a provider.
             result.Add(SourceOf(item) is null ? item : new ChatMessage(ChatRole.User, item.Text));
+        }
+    }
+
+    private AgentRuntimeState? Capture(IAgentRuntimeStateSource source, string? previous, CancellationToken cancellationToken)
+    {
+        // An empty checkpoint marks a failed sample. Resample from scratch on recovery.
+        try
+        {
+            var state = source.Capture(_sessionId, previous == string.Empty ? null : previous);
+            if (state is not null && (state.Revision.Length is 0 or > 1024 || state.Text.Length is 0 or > 4096))
+                throw new InvalidOperationException("Invalid runtime notification length.");
+            return state;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            System.Diagnostics.Trace.TraceWarning("Runtime state source {0} failed ({1}).",
+                source.Name, exception.GetType().Name);
+            return new AgentRuntimeState(string.Empty, "Current state unavailable. Disregard earlier state from this source.");
         }
     }
 }

@@ -1979,7 +1979,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         string? workspaceRoot,
         WorkspaceSnapshot? snapshot)
     {
-        (string PluginId, PluginExtensionEntry[] Entries)[] candidates;
+        (string PluginId, SandboxProfileDeclaration[] Profiles)[] candidates;
         lock (_gate)
         {
             if (!IsContributionsEnabledLock(workspaceRoot) || _lifetime.IsCancellationRequested) return [];
@@ -1988,7 +1988,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                 .Select(descriptor => (
                     descriptor.Id,
                     descriptor.Extensions
-                        .Where(static item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
+                        .Select(static item => item.SandboxProfile)
+                        .OfType<SandboxProfileDeclaration>()
                         .ToArray()))
                 .Where(static pair => pair.Item2.Length > 0)
                 .ToArray();
@@ -2001,12 +2002,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         var projectRoots = snapshot is null ? null : WorkspacePermissionSurface.MountedProjectRoots(snapshot);
 
         var resolved = new List<SandboxRoots>();
-        foreach (var (pluginId, entries) in candidates)
+        foreach (var (pluginId, profiles) in candidates)
         {
             var options = ResolveOptions(pluginId);
-            foreach (var entry in entries)
+            foreach (var declaration in profiles)
             {
-                var declaration = SandboxProfileContributionKind.ParseDeclaration(entry.Data);
                 var modeOverride = ReadSandboxProfileModeOverride(options, declaration.Name);
                 if (SandboxProfileContributionKind.Resolve(
                         declaration, variables, workspaceRoot, projectRoots, modeOverride) is { } active)

@@ -123,10 +123,17 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             .ToArray() ?? []);
     }
 
+    private string? ResolveLauncher(Settings settings) => OperatingSystem.IsMacOS() ? _locateSeatbelt() :
+        OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
+
     public SandboxSnapshot CaptureSnapshot(EffectivePolicy policy, AgentSessionId sessionId)
     {
         var settings = CurrentSettings();
         if (settings.Mode == ProcessSandboxMode.Off) return SandboxSnapshot.Disabled;
+        if (ResolveLauncher(settings) is null)
+            return new SandboxSnapshot($"unavailable-{settings.Mode}",
+                DescribeLauncher(settings.Mode, null, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
+                    OperatingSystem.IsWindows(), ReadKernelSetting), [], CanCompareTerminals: false);
         if (policy.For(PermissionKind.Read).DenyAll) return SandboxSnapshot.Blocked;
         return SandboxSnapshot.Capture(settings, policy, Profiles(sessionId));
     }
@@ -134,8 +141,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     public ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null, string? workspaceRoot = null)
     {
         var settings = CurrentSettings();
-        var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
+        var launcher = ResolveLauncher(settings);
         var detail = DescribeLauncher(settings.Mode, launcher, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
             OperatingSystem.IsWindows(), ReadKernelSetting);
         var writableRoots = new List<string>();
@@ -240,8 +246,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             return RequestBypass(policy, executable, arguments, workingDirectory,
                 "The caller requested execution outside the process sandbox.");
 
-        var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
+        var launcher = ResolveLauncher(settings);
         if (launcher is null)
         {
             var reason = DescribeLauncher(settings.Mode, null, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),

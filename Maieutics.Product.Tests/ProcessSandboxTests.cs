@@ -78,6 +78,10 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Contains(cache, writable.WritablePaths);
         Assert.Contains(sdk, writable.ReadDeniedPaths);
         Assert.DoesNotContain(cache, writable.TrustedPaths);
+        Directory.Delete(cache);
+        Assert.Throws<PermissionException>(() => host.SnapshotSandboxProfiles());
+        Directory.CreateDirectory(cache);
+        Assert.Contains(cache, Assert.Single(host.SnapshotSandboxProfiles()).WritePaths);
         await host.RevokeAsync(id, token);
         Assert.Empty(host.SnapshotSandboxProfiles());
     }
@@ -142,7 +146,7 @@ public sealed class ProcessSandboxTests : IDisposable
 
         var tempDir = Path.Combine(_workspace.Path, "launch-tmp");
         var env = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, tempDir, profiles: [detected]);
-        Assert.Equal(Path.Combine(tempDir, "clang-module-cache"), Assert.Contains("CLANG_MODULE_CACHE_PATH", env));
+        Assert.Equal($"{tempDir}/clang-module-cache", Assert.Contains("CLANG_MODULE_CACHE_PATH", env));
     }
 
     [Fact]
@@ -198,6 +202,26 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Contains(
             harness.Manager.ForWorkspace(emptyWorkspace).SnapshotSandboxProfiles(),
             static item => item.Name == "swift");
+    }
+
+    [Fact]
+    public void SandboxProfileLimitCountsInlineEntriesAndRepeatedFileContentsTogether()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_workspace.Path, "limited-plugin")).FullName;
+        File.WriteAllText(Path.Combine(root, "deno.json"), """{"name":"@test/limit","version":"1.0.0"}""");
+        var item = new { name = "example", env = new { EXAMPLE = "allowed" } };
+        var manifest = Path.Combine(root, "maieutics.json");
+        var file = Path.Combine(root, "profiles.json");
+        File.WriteAllText(file, JsonSerializer.Serialize(Enumerable.Repeat(item, 7)));
+        var entries = new List<object> { item, "profiles.json", item, "profiles.json" };
+        File.WriteAllText(manifest, JsonSerializer.Serialize(new { extensions = new { SandboxProfile = entries } }));
+        Assert.True(PluginManifest.TryLoad(root, out var descriptor, out var error), error);
+        Assert.NotNull(descriptor);
+        Assert.Equal(16, descriptor.Extensions.Count);
+        entries.Insert(0, item);
+        File.WriteAllText(manifest, JsonSerializer.Serialize(new { extensions = new { SandboxProfile = entries } }));
+        Assert.False(PluginManifest.TryLoad(root, out _, out var overLimit));
+        Assert.Contains("16 sandbox profiles", overLimit);
     }
 
     [Fact]
@@ -474,6 +498,70 @@ public sealed class ProcessSandboxTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task InvalidActiveLiteralBlocksLaunchButCanBeDisabledAndRestored()
+    {
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
+            Assert.Skip("Only macOS and Linux have sandbox launchers.");
+        var root = _workspace.Path;
+        var token = TestContext.Current.CancellationToken;
+        var path = Path.Combine(root, "toolchain.json");
+        await File.WriteAllTextAsync(path, "{}", token);
+        var declaration = SandboxProfileContributionKind.ParseDeclaration(
+            JsonSerializer.SerializeToElement(new { name = "example", read = new[] { path } }));
+        var mode = "on";
+        var variables = new VariableTable(new NullVariableSource());
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+            locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
+            tempRoot: TestApplicationPaths.Default,
+            profiles: () => SandboxProfileContributionKind.Resolve(declaration, variables, modeOverride: mode) is { } profile
+                ? [profile] : []);
+        var workspaces = SessionWorkspaceRouter.Fixed(Workspace.Create(root, root));
+        var acquirer = TestPermissionPolicies.Unconfigured();
+        await using var registry = new TerminalRegistry(workspaces, new TerminalOptions(),
+            new FakeTerminalProcessFactory(new FakeTerminalProcess()), NullLogger<TerminalSession>.Instance, acquirer,
+            new ProcessExecution(sandbox));
+        var source = new SandboxRuntimeStateSource(workspaces, acquirer, sandbox, registry);
+        var owner = AgentSessionId.Create();
+        var initial = Assert.IsType<AgentRuntimeState>(source.Capture(owner, null));
+        File.Delete(path);
+        var blocked = Assert.IsType<AgentRuntimeState>(source.Capture(owner, initial.Revision));
+        Assert.Contains("blocked", blocked.Text);
+        Assert.DoesNotContain(path, blocked.Text);
+        Assert.IsType<ProcessLaunchPlan.DeniedPlan>(sandbox.Plan(Policy(null), "sh", []));
+        mode = "off";
+        var disabled = Assert.IsType<AgentRuntimeState>(source.Capture(owner, blocked.Revision));
+        Assert.DoesNotContain("blocked", disabled.Text);
+        mode = "on";
+        await File.WriteAllTextAsync(path, "{}", token);
+        Assert.Equal(initial.Revision, source.Capture(owner, disabled.Revision)?.Revision);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LinuxDenialRevisionReflectsNewMountTargets(bool read)
+    {
+        if (!OperatingSystem.IsLinux()) Assert.Skip("Only Bubblewrap masks existing targets at launch.");
+        var path = Path.Combine(_workspace.Path, "denied");
+        var profile = new SandboxRoots("example", [], [], ReadDeniedPaths: read ? [path] : [],
+            WriteDeniedPaths: read ? [] : [path]);
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+            locateBubblewrap: () => "/usr/bin/bwrap", profiles: () => [profile]);
+        var owner = AgentSessionId.Create();
+        var policy = Policy(null, writeAllow: _workspace.Path);
+        var missing = sandbox.CaptureSnapshot(policy, owner);
+        File.WriteAllText(path, "data");
+        var file = sandbox.CaptureSnapshot(policy, owner);
+        Assert.NotEqual(missing.Revision, file.Revision);
+        File.Delete(path);
+        Directory.CreateDirectory(path);
+        var directory = sandbox.CaptureSnapshot(policy, owner);
+        Assert.NotEqual(file.Revision, directory.Revision);
+        Directory.Delete(path);
+        Assert.Equal(missing.Revision, sandbox.CaptureSnapshot(policy, owner).Revision);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task SandboxNotificationsTrackMarkersAndSameNameChangesWithoutLeakingTerminalState()
     {
         if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
@@ -645,6 +733,14 @@ public sealed class ProcessSandboxTests : IDisposable
 
         var refusal = Assert.IsType<ProcessLaunchPlan.DeniedPlan>(require.Plan(policy, "git", ["status"]));
         Assert.Contains("sandbox launcher", refusal.Reason, StringComparison.Ordinal);
+        var owner = AgentSessionId.Create();
+        var approval = prefer.CaptureSnapshot(policy, owner);
+        var blocked = require.CaptureSnapshot(policy, owner);
+        Assert.Contains("requires approval", approval.Description);
+        Assert.Equal(refusal.Reason, blocked.Description);
+        Assert.NotEqual(approval.Revision, blocked.Revision);
+        Assert.False(approval.CanCompareTerminals);
+        Assert.False(blocked.CanCompareTerminals);
     }
 
     [Fact]

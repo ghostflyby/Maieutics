@@ -92,7 +92,13 @@ mounted project roots.
 file path (containing a profile object or array inside the plugin root), or an
 array mixing inline profile objects and relative JSON file paths (expanded at
 manifest load time so external file edits participate in the plugin approval
-fingerprint). Each profile declares a name and at least one of `read`, `write`, or `env`,
+fingerprint). A plugin may declare up to 16 profiles in total. Each occurrence
+counts, including profiles expanded from repeated references to the same file.
+The host validates declarations at load time and resolves active profiles against
+the current workspace and filesystem at each sample and launch. An active
+profile whose required literal path becomes invalid blocks sandboxed launches
+until the path recovers or the profile is disabled.
+Each profile declares a name and at least one of `read`, `write`, or `env`,
 with optional `platforms` (`macos`, `linux`, `windows`) and workspace marker
 `detectFiles` patterns. `read` and `write` each accept either an array of
 allowed paths (`string[]`) or an object `{ "allow"?: string[], "deny"?: string[] }`
@@ -141,7 +147,10 @@ for the current session. A source reports a revision and model-visible text,
 or returns no update. A changed revision appends a labeled `user` message after
 the current input, continuation feedback, or complete batch of tool results.
 Earlier messages keep their positions. Changes between samples can coalesce.
-Sampling never interrupts a response or starts a turn.
+Sampling never interrupts a response or starts a turn. A failed sample reports
+the source as unavailable without exposing exception details. Other sources
+continue independently. The next sample for that source starts without a
+prior revision so recovery is visible even if the state returns to its old value.
 
 The private transcript stores each revision with its message. Replay restores
 the latest retained revision per source. Rollback discards uncommitted updates.
@@ -153,7 +162,10 @@ and live terminals owned by the session. Changes to resolved rules can trigger
 a notice even when profile names stay the same. Notices expose up to eight
 active profile names and eight affected terminal IDs, with counts for the rest.
 Paths and environment values stay local. Running processes keep their launch
-permissions. A new terminal picks up the current rules.
+permissions. A new terminal picks up the current rules. Linux comparisons
+include the resolved targets and existence of profile denial masks. When the
+workspace, launcher or rules become unavailable, the notice describes the
+constraint and omits terminal restart advice.
 
 ## 5. GUI Inspection & Management Surface
 

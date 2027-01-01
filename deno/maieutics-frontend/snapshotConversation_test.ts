@@ -31,6 +31,26 @@ Deno.test("runtime notices replay as display rows, separate from authored input"
   assertEquals(view.content(rows[1].id, "1")?.text, "Changed");
 });
 
+Deno.test("older exports recover notice order from the recorded transcript", () => {
+  const view = snapshot([{
+    kind: "agent",
+    text: "Question",
+    recorded: {
+      messages: [
+        { role: "user", parts: [{ kind: "text", text: "Question" }] },
+        { role: "assistant", parts: [{ kind: "tool_call", callId: "1", name: "write" }] },
+        { role: "tool", parts: [{ kind: "tool_result", callId: "1", value: "ok" }] },
+        { role: "runtime", parts: [{ kind: "text", text: "Changed" }] },
+        { role: "assistant", parts: [{ kind: "text", text: "Answer" }] },
+      ],
+    },
+    output: { text: "Answer", tools: [{ tool: "write", status: "ok" }] },
+  }]);
+  const rows = view.page(0, 10).entries;
+  assertEquals(rows.map((row) => row.kind), ["input", "tool", "display", "message"]);
+  assertEquals(rows[2].preview, "Changed");
+});
+
 Deno.test("saved timeline kinds stay ordered across the newest and older pages", () => {
   const view = snapshot([
     { kind: "markdown", text: "# Notes" },

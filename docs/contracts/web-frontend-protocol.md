@@ -49,7 +49,9 @@ display rows with explicit unavailable entries rather than renumbering later row
 Live `runtime.notification` events carry the run ID, sequence and plain text.
 The transcript assigns these messages the `runtime` role. Both paths produce
 sealed `display` rows that survive REPL clear-output. They do not count as
-human input. Private state revisions are omitted from both projections.
+human input. Portable history preserves these rows as plain-text `runtime`
+timeline entries in order with tool calls and replies. Private state revisions
+are omitted from both projections.
 
 Both socket frame types may carry `activeRunId`; absence means idle. Empty transactions can update
 this state. A child terminal frame seals that child's open rows without ending the parent; only

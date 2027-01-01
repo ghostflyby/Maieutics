@@ -60,9 +60,9 @@ internal static class PluginDeclarationFingerprint
         items.AddRange(descriptor.Capabilities.Select(name => new PluginDeclarationReviewItem("capability", name)));
         items.AddRange(descriptor.Extensions.Select(entry => new PluginDeclarationReviewItem(
             "extension", entry.Kind, Digest(CanonicalJson(entry.Data)))));
-        foreach (var entry in descriptor.Extensions.Where(item => item.Kind == Contributions.SandboxProfileContributionKind.Instance.KindName))
+        foreach (var entry in descriptor.Extensions)
         {
-            var profile = Contributions.SandboxProfileContributionKind.ParseDeclaration(entry.Data);
+            if (entry.SandboxProfile is not { } profile) continue;
             items.AddRange(profile.ReadPaths.Select(path => new PluginDeclarationReviewItem("sandbox.read", profile.Name, path)));
             items.AddRange(profile.ReadDeniedPaths.Select(path => new PluginDeclarationReviewItem("sandbox.read.deny", profile.Name, path)));
             items.AddRange(profile.WritePaths.Select(path => new PluginDeclarationReviewItem("sandbox.write", profile.Name, path)));

@@ -23,9 +23,16 @@ internal sealed class SandboxRuntimeStateSource(
         try
         {
             var workspace = workspaces.TryResolve(sessionId)?.Capture();
-            if (workspace is null) return null;
-            var baseline = WorkspacePermissionSurface.ProcessBaseline(workspace, acquirer.Preset);
-            snapshot = sandbox.CaptureSnapshot(acquirer.Acquire(baseline, sessionId), sessionId);
+            if (workspace is null)
+            {
+                if (previousRevision is null) return null;
+                snapshot = SandboxSnapshot.WorkspaceUnavailable;
+            }
+            else
+            {
+                var baseline = WorkspacePermissionSurface.ProcessBaseline(workspace, acquirer.Preset);
+                snapshot = sandbox.CaptureSnapshot(acquirer.Acquire(baseline, sessionId), sessionId);
+            }
         }
         catch (Exception exception) when (exception is PermissionException or IOException or UnauthorizedAccessException)
         {
@@ -33,6 +40,8 @@ internal sealed class SandboxRuntimeStateSource(
         }
 
         if (snapshot is null) return null;
+        if (!snapshot.CanCompareTerminals)
+            return previousRevision == snapshot.Revision ? null : new AgentRuntimeState(snapshot.Revision, snapshot.Description);
         var stale = terminals.TerminalsWithDifferentSandbox(sessionId, snapshot.Revision);
         var names = snapshot.Profiles.Take(8).ToArray();
         var revision = $"{snapshot.Revision}|{string.Join(',', names)}|{string.Join(',', stale.Take(8))}|{stale.Length}";
@@ -50,12 +59,9 @@ internal sealed class SandboxRuntimeStateSource(
         {
             if (prior != snapshot.Revision)
                 text.Append(" Sandbox rules changed for new processes.");
-            if (snapshot != SandboxSnapshot.Blocked)
-            {
-                var removed = priorNames.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                    .Except(snapshot.Profiles, StringComparer.Ordinal).ToArray();
-                if (removed.Length > 0) text.Append(" Inactive since last update: ").AppendJoin(", ", removed).Append('.');
-            }
+            var removed = priorNames.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Except(snapshot.Profiles, StringComparer.Ordinal).ToArray();
+            if (removed.Length > 0) text.Append(" Inactive since last update: ").AppendJoin(", ", removed).Append('.');
         }
         if (stale.Length > 0)
         {
@@ -70,10 +76,13 @@ internal sealed class SandboxRuntimeStateSource(
     }
 }
 
-internal sealed record SandboxSnapshot(string Revision, string Description, string[] Profiles)
+internal sealed record SandboxSnapshot(string Revision, string Description, string[] Profiles, bool CanCompareTerminals = true)
 {
     internal static SandboxSnapshot Disabled { get; } = new("off", "Process sandbox disabled.", []);
-    internal static SandboxSnapshot Blocked { get; } = new("blocked", "Sandbox rules unavailable or invalid.", []);
+    internal static SandboxSnapshot Blocked { get; } = new("blocked",
+        "Sandbox rules unavailable or invalid. Sandboxed launches are blocked.", [], CanCompareTerminals: false);
+    internal static SandboxSnapshot WorkspaceUnavailable { get; } = new("workspace-unavailable",
+        "Workspace unavailable. New workspace processes cannot start.", [], CanCompareTerminals: false);
 
     internal static SandboxSnapshot Capture(
         PolicyProcessSandboxPolicy.Settings settings, EffectivePolicy policy, IReadOnlyList<SandboxRoots> profiles)
@@ -102,8 +111,8 @@ internal sealed record SandboxSnapshot(string Revision, string Description, stri
             AddSet(settings.BuildCachePaths.Where(Directory.Exists));
             AddSet(profiles.SelectMany(static item => item.WritePaths));
         }
-        AddSet(profiles.SelectMany(static item => item.ReadDeniedPaths ?? []));
-        AddSet(profiles.SelectMany(static item => item.WriteDeniedPaths ?? []));
+        AddDenials(profiles.SelectMany(static item => item.ReadDeniedPaths ?? []), includeAliases: true);
+        AddDenials(profiles.SelectMany(static item => item.WriteDeniedPaths ?? []), includeAliases: false);
         if (profiles.Any(static item => item.EnvironmentTemplates is { Count: > 0 }))
         {
             // Normalize launch-private temporary directories across samples.
@@ -123,6 +132,16 @@ internal sealed record SandboxSnapshot(string Revision, string Description, stri
             var bytes = Encoding.UTF8.GetBytes(value);
             hash.AppendData(BitConverter.GetBytes(bytes.Length));
             hash.AppendData(bytes);
+        }
+
+        void AddDenials(IEnumerable<string> values, bool includeAliases)
+        {
+            var paths = values.ToArray();
+            AddSet(paths);
+            // Bubblewrap only mounts masks for targets present at launch.
+            if (OperatingSystem.IsLinux())
+                AddSet(PolicyProcessSandboxPolicy.ResolveLinuxDenials(paths, includeAliases)
+                    .Select(static path => (Directory.Exists(path) ? "directory:" : File.Exists(path) ? "file:" : "missing:") + path));
         }
 
         void AddSet(IEnumerable<string> values)

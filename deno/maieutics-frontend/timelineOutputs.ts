@@ -22,6 +22,7 @@ export function timelineOutputSnapshots(
   for (const [index, entry] of entries.entries()) {
     let fragment: OutputSnapshot | undefined;
     switch (entry.kind) {
+      case "runtime":
       case "text":
         if (entry.text) fragment = { timeline: [{ ...entry }] };
         break;

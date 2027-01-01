@@ -45,6 +45,29 @@ const read: HistoryReader = <T>(path: string): Promise<T> => {
   return Promise.resolve(page as T);
 };
 
+Deno.test("portable history keeps runtime notices in order around a tool call", async () => {
+  const turn: TranscriptTurn = {
+    runId: "4".repeat(32),
+    truncated: false,
+    messages: [
+      { role: "user", parts: [{ kind: "text", text: "Question" }] },
+      { role: "runtime", parts: [{ kind: "text", text: "Before" }] },
+      { role: "assistant", parts: [{ kind: "tool_call", callId: "1", name: "write" }] },
+      { role: "tool", parts: [{ kind: "tool_result", callId: "1", value: "ok" }] },
+      { role: "runtime", parts: [{ kind: "text", text: "After" }] },
+      { role: "assistant", parts: [{ kind: "text", text: "Answer" }] },
+    ],
+  };
+  const page: HistoryPage = { coverage: "durable", total: 1, offset: 0, turns: [turn] };
+  const reader: HistoryReader = <T>() => Promise.resolve(page as T);
+  const result = await exportHistory(reader, id, new AbortController().signal);
+  const view = new SnapshotConversation(id, parseNotebook(result.bytes));
+  const entries = view.page(0, 10).entries;
+  assertEquals(entries.map((row) => row.kind), ["input", "display", "tool", "display", "message"]);
+  assertEquals(entries[1].preview, "Before");
+  assertEquals(entries[3].preview, "After");
+});
+
 Deno.test("portable history keeps authored context, reopens offline, and exports explicit ranges", async () => {
   const owner = new AbortController();
   const result = await exportHistory(read, id, owner.signal);

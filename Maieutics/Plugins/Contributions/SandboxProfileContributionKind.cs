@@ -133,8 +133,9 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             !MatchesWorkspaceMarkers(declaration.DetectFiles, workspaceRoot, projectRoots))
             return null;
 
-        var read = ResolvePaths(declaration.ReadPaths, variables, declaration.Name, "read");
-        var write = ResolvePaths(declaration.WritePaths, variables, declaration.Name, "write");
+        var requireLiteral = declaration.Platforms.Length == 0;
+        var read = ResolvePaths(declaration.ReadPaths, variables, declaration.Name, "read", requireLiteral);
+        var write = ResolvePaths(declaration.WritePaths, variables, declaration.Name, "write", requireLiteral);
         var readDeny = ResolvePaths(declaration.ReadDeniedPaths, variables, declaration.Name, "read.deny");
         var writeDeny = ResolvePaths(declaration.WriteDeniedPaths, variables, declaration.Name, "write.deny");
         if (read.Length + write.Length + readDeny.Length + writeDeny.Length + declaration.Environment.Count == 0)
@@ -207,7 +208,8 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         return false;
     }
 
-    private static string[] ResolvePaths(string[] templates, VariableTable variables, string profile, string field)
+    private static string[] ResolvePaths(string[] templates, VariableTable variables, string profile, string field,
+        bool requireLiteral = false)
     {
         if (templates.Length == 0) return [];
         var deny = field.EndsWith(".deny", StringComparison.Ordinal);
@@ -223,7 +225,22 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
                 continue;
             }
 
-            if (deny || (Path.Exists(path) && !IsSymbolicLink(path))) resolved.Add(path);
+            if (deny)
+            {
+                resolved.Add(path);
+                continue;
+            }
+
+            var literal = !template.Contains("${", StringComparison.Ordinal);
+            var exists = Path.Exists(path);
+            if (!exists || IsSymbolicLink(path))
+            {
+                if (literal && (requireLiteral || exists))
+                    throw new PermissionException("sandbox_profile_invalid_grant",
+                        $"SandboxProfile '{profile}' has an unavailable {field} path. Sandboxed launches are blocked.");
+                continue;
+            }
+            resolved.Add(path);
         }
 
         return resolved.Distinct(StringComparer.Ordinal).ToArray();

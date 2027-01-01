@@ -108,27 +108,30 @@ public sealed class VariableInterpolationTests
     [Fact]
     public void FallbackSyntaxUsesDefaultWhenUnsetOrEmptyAndSupportsNesting()
     {
+        var home = Path.Combine(Path.GetTempPath(), "alice");
         var env = new Dictionary<string, string?>
         {
-            ["HOME"] = "/Users/alice",
+            ["HOME"] = home,
             ["EMPTY_VAR"] = "",
             ["SET_VAR"] = "/custom/cargo"
         };
         var table = CreateTable(getEnvironmentVariable: name => env.GetValueOrDefault(name));
 
         Assert.Equal("/custom/cargo", table.Expand("${env.SET_VAR:-${var.home}/.cargo}"));
-        Assert.Equal("/Users/alice/.cargo", table.Expand("${env.MISSING_VAR:-${var.home}/.cargo}"));
-        Assert.Equal("/Users/alice/.cargo", table.Expand("${env.EMPTY_VAR:-${var.home}/.cargo}"));
-        Assert.Equal("/Users/alice/go/pkg/mod", table.Expand("${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}"));
+        Assert.Equal($"{home}/.cargo", table.Expand("${env.MISSING_VAR:-${var.home}/.cargo}"));
+        Assert.Equal($"{home}/.cargo", table.Expand("${env.EMPTY_VAR:-${var.home}/.cargo}"));
+        Assert.Equal($"{home}/go/pkg/mod", table.Expand("${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}"));
         Assert.Equal("", table.Expand("${env.OPTIONAL_VAR:-}"));
     }
 
     [Fact]
     public void BuiltInPlatformVariablesAndGlobalCustomVariablesResolve()
     {
+        var home = Path.Combine(Path.GetTempPath(), "alice");
         var env = new Dictionary<string, string?>
         {
-            ["HOME"] = "/Users/alice",
+            ["HOME"] = home,
+            ["LOCALAPPDATA"] = Path.Combine(home, "AppData", "Local"),
             ["XDG_CACHE_HOME"] = "/tmp/xdg-cache",
             ["XDG_CONFIG_HOME"] = "/tmp/xdg-config"
         };
@@ -138,12 +141,15 @@ public sealed class VariableInterpolationTests
         });
         var table = new VariableTable(source, getEnvironmentVariable: name => env.GetValueOrDefault(name));
 
-        Assert.Equal("/Users/alice", table.Expand("${var.home}"));
-        Assert.Equal("/Users/alice/.toolchains/swift", table.Expand("${var.toolchainCache}/swift"));
-        var withTemp = table.ForLaunch("/tmp/launch-123", new Dictionary<string, string?>());
-        Assert.Equal("/tmp/launch-123/clang", withTemp.Expand("${var.tempDir}/clang"));
+        Assert.Equal(home, table.Expand("${var.home}"));
+        Assert.Equal($"{home}/.toolchains/swift", table.Expand("${var.toolchainCache}/swift"));
+        var launch = Path.Combine(home, "launch-123");
+        var withTemp = table.ForLaunch(launch, new Dictionary<string, string?>());
+        Assert.Equal($"{launch}/clang", withTemp.Expand("${var.tempDir}/clang"));
         if (OperatingSystem.IsMacOS())
-            Assert.Equal("/Users/alice/Library/Caches", table.Expand("${var.cacheDir}"));
+            Assert.Equal(Path.Combine(home, "Library", "Caches"), table.Expand("${var.cacheDir}"));
+        else if (OperatingSystem.IsWindows())
+            Assert.Equal(env["LOCALAPPDATA"], table.Expand("${var.cacheDir}"));
         else if (OperatingSystem.IsLinux())
             Assert.Equal("/tmp/xdg-cache", table.Expand("${var.cacheDir}"));
     }

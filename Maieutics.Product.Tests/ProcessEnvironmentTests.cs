@@ -214,18 +214,18 @@ public sealed class ProcessEnvironmentTests
             ["DIRECT"] = "${env.MAIEUTICS_TEST_PRIVATE}",
             ["INDIRECT"] = "${var.alias}",
             ["NESTED"] = "${env.MISSING:-${env.MAIEUTICS_TEST_PRIVATE:-safe}}",
-            ["PUBLIC"] = "${env.MAIEUTICS_TEST_PUBLIC}"
+            ["MAIEUTICS_TEST_PROFILE_COPY"] = "${env.MAIEUTICS_TEST_PUBLIC}"
         });
         var policy = Build((PermissionKind.Env, new PermissionKindRules
         {
-            Allow = ["DIRECT", "INDIRECT", "NESTED", "PUBLIC", "MAIEUTICS_TEST_PRIVATE", "MAIEUTICS_TEST_PUBLIC"],
+            Allow = ["DIRECT", "INDIRECT", "NESTED", "MAIEUTICS_TEST_PROFILE_COPY", "MAIEUTICS_TEST_PRIVATE", "MAIEUTICS_TEST_PUBLIC"],
             Deny = ["MAIEUTICS_TEST_PRIVATE"]
         }));
         var result = ProcessEnvironment.CaptureSandbox(policy, Path.GetTempPath(), profiles: [profile]);
         Assert.DoesNotContain("DIRECT", result.Keys);
         Assert.DoesNotContain("INDIRECT", result.Keys);
         Assert.Equal("safe", result["NESTED"]);
-        Assert.Equal("public", result["PUBLIC"]);
+        Assert.Equal("public", result["MAIEUTICS_TEST_PROFILE_COPY"]);
 
         var allowed = Build((PermissionKind.Env, new PermissionKindRules
         {
@@ -236,7 +236,7 @@ public sealed class ProcessEnvironmentTests
 
         var defaults = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, Path.GetTempPath(), profiles: [profile]);
         Assert.DoesNotContain("DIRECT", defaults.Keys);
-        Assert.DoesNotContain("PUBLIC", defaults.Keys);
+        Assert.DoesNotContain("MAIEUTICS_TEST_PROFILE_COPY", defaults.Keys);
         Assert.Equal("safe", defaults["NESTED"]);
     }
 

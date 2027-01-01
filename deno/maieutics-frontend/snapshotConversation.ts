@@ -2,6 +2,7 @@ import type { ViewContent, ViewEntry, ViewPage } from "./frontendConversation.ts
 import type { UsageSummary } from "./frontendProtocol.ts";
 import { type MaieuticsNotebook, type OutputSnapshot } from "./notebookFormat.ts";
 import { timelineOutputSnapshots } from "./timelineOutputs.ts";
+import { transcriptOutput } from "./transcriptView.ts";
 import { addUsage } from "./usage.ts";
 
 export const MaximumSnapshotEntries = 100_000;
@@ -37,8 +38,21 @@ export class SnapshotConversation {
             : undefined,
         );
       }
-      const output = cell.output;
+      let output = cell.output;
       if (cell.recorded) {
+        // Older exports retained the notices only in the recorded transcript.
+        if (
+          output && !output.timelineTruncated &&
+          !output.timeline?.some((entry) => entry.kind === "runtime") &&
+          cell.recorded.messages.some((message) => message.role === "runtime")
+        ) {
+          const restored = transcriptOutput({
+            runId: output.runId ?? interactionId,
+            messages: cell.recorded.messages,
+            truncated: output.truncated ?? false,
+          });
+          output = { ...output, timeline: restored.timeline };
+        }
         const context = cell.recorded.authoredInput?.context ?? [];
         if (context.length > 0) {
           this.add(
@@ -51,7 +65,7 @@ export class SnapshotConversation {
           const text = message.parts.filter((part) => part.kind === "text").map((part) =>
             part.text ?? ""
           ).join("\n");
-          if (message.role === "runtime") {
+          if (message.role === "runtime" && output === undefined) {
             this.add(interactionId, "display", text);
           } else if (message.role === "continuation" && output === undefined) {
             const attempt = Math.max(1, message.continuationAttempt ?? 1);
@@ -89,6 +103,10 @@ export class SnapshotConversation {
           !part.timelineTruncated && !part.truncated && !part.continuations?.length
         ) continue;
         const entry = part.timeline?.[0];
+        if (entry?.kind === "runtime") {
+          this.add(interactionId, "display", entry.text);
+          continue;
+        }
         const kind = entry?.kind === "tool"
           ? "tool"
           : entry?.kind === "reasoning"

@@ -215,7 +215,10 @@ internal sealed record PluginFrontendActorDescriptor(string Name, string Worker,
 /// <summary>One declarative extension entry from the manifest's `extensions` section:
 /// a kernel-known kind plus the raw data the kind's kernel interpreter consumes.
 /// Entries are data-only — they never require or imply a worker.</summary>
-internal sealed record PluginExtensionEntry(string Kind, JsonElement Data);
+internal sealed record PluginExtensionEntry(string Kind, JsonElement Data)
+{
+    internal Contributions.SandboxProfileDeclaration? SandboxProfile { get; init; }
+}
 
 /// <summary>One data entry point declared in the manifest's `entrypoints` section with a
 /// plain string value: the kernel collects the referenced file as raw JSON instead of
@@ -1336,6 +1339,7 @@ internal static class PluginManifest
         return entries;
     }
 
+    private const int MaxSandboxProfiles = 16;
     private const int MaxSandboxProfileFileBytes = 256 * 1024;
 
     private static void ReadSandboxProfileExtension(
@@ -1346,39 +1350,43 @@ internal static class PluginManifest
         List<PluginExtensionEntry> entries)
     {
         var canonicalKind = Contributions.SandboxProfileContributionKind.Instance.KindName;
+        var remaining = MaxSandboxProfiles - entries.Count(entry => entry.Kind == canonicalKind);
+
+        void CheckCapacity()
+        {
+            if (remaining <= 0)
+                throw new JsonException($"A plugin can declare up to {MaxSandboxProfiles} sandbox profiles.");
+        }
 
         void AddProfile(JsonElement profileElement)
         {
+            CheckCapacity();
             if (profileElement.ValueKind != JsonValueKind.Object)
                 throw new JsonException($"The 'extensions.{declaredKindName}' entries must be objects or relative JSON file paths.");
-            _ = Contributions.SandboxProfileContributionKind.ParseDeclaration(profileElement);
-            entries.Add(new PluginExtensionEntry(canonicalKind, profileElement.Clone()));
+            var declaration = Contributions.SandboxProfileContributionKind.ParseDeclaration(profileElement);
+            entries.Add(new PluginExtensionEntry(canonicalKind, profileElement.Clone()) { SandboxProfile = declaration });
+            remaining--;
+        }
+
+        void AddEntry(JsonElement item)
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                CheckCapacity();
+                LoadSandboxProfileEntriesFromFile(root, item.GetString(), variables, AddProfile);
+            }
+            else AddProfile(item);
         }
 
         switch (value.ValueKind)
         {
             case JsonValueKind.String:
-                foreach (var loaded in LoadSandboxProfileEntriesFromFile(root, value.GetString(), variables))
-                    AddProfile(loaded);
-                break;
-
             case JsonValueKind.Object:
-                AddProfile(value);
+                AddEntry(value);
                 break;
 
             case JsonValueKind.Array:
-                foreach (var item in value.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.String)
-                    {
-                        foreach (var loaded in LoadSandboxProfileEntriesFromFile(root, item.GetString(), variables))
-                            AddProfile(loaded);
-                    }
-                    else
-                    {
-                        AddProfile(item);
-                    }
-                }
+                foreach (var item in value.EnumerateArray()) AddEntry(item);
                 break;
 
             default:
@@ -1387,10 +1395,11 @@ internal static class PluginManifest
         }
     }
 
-    private static IReadOnlyList<JsonElement> LoadSandboxProfileEntriesFromFile(
+    private static void LoadSandboxProfileEntriesFromFile(
         string root,
         string? relativePath,
-        Permissions.VariableTable? variables)
+        Permissions.VariableTable? variables,
+        Action<JsonElement> addProfile)
     {
         if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Any(char.IsControl))
             throw new JsonException("SandboxProfile file path must be a non-empty relative path.");
@@ -1449,21 +1458,23 @@ internal static class PluginManifest
 
         using var document = JsonDocument.Parse(content);
         if (document.RootElement.ValueKind == JsonValueKind.Object)
-            return [document.RootElement.Clone()];
+        {
+            addProfile(document.RootElement);
+            return;
+        }
 
         if (document.RootElement.ValueKind == JsonValueKind.Array)
         {
             var count = document.RootElement.GetArrayLength();
             if (count == 0)
                 throw new JsonException($"The SandboxProfile file '{expandedPath}' must contain at least one profile object.");
-            var results = new List<JsonElement>(count);
             foreach (var item in document.RootElement.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object)
                     throw new JsonException($"The SandboxProfile file '{expandedPath}' entries must be JSON objects.");
-                results.Add(item.Clone());
+                addProfile(item);
             }
-            return results;
+            return;
         }
 
         throw new JsonException($"The SandboxProfile file '{expandedPath}' must contain a JSON object or an array of profile objects.");

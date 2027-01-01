@@ -348,6 +348,10 @@ export class TurnView {
     }
     if (frame.runId !== this.runId && frame.type !== "run.missing") return false;
     switch (frame.type) {
+      case "runtime.notification":
+        if (!frame.text) return false;
+        this.timeline.runtime(frame.text);
+        return true;
       case "reasoning.delta": {
         const existed = this.reasoning.some((entry) => entry.messageId === frame.messageId);
         if (!foldReasoning(this.reasoning, frame)) return false;

@@ -180,7 +180,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
         }
     }
 
-    private static string[] ResolveLinuxDenials(IReadOnlyList<string> paths, bool includeAliases = false)
+    internal static string[] ResolveLinuxDenials(IReadOnlyList<string> paths, bool includeAliases = false)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
         foreach (var path in paths)

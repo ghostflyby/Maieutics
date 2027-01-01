@@ -10,13 +10,46 @@ public sealed class AgentRuntimeNotificationTests
     {
         public string Name => name;
         internal int Version { get; set; }
+        internal bool Failing { get; set; }
         internal List<AgentSessionId> Owners { get; } = [];
 
         public AgentRuntimeState Capture(AgentSessionId sessionId, string? previousRevision)
         {
             Owners.Add(sessionId);
+            if (Failing) throw new JsonException("private error");
             return new AgentRuntimeState($"private-{Version}", $"State {Version}");
         }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task FailedSourceAfterToolDoesNotRollbackOrSilenceOtherSourcesAndReportsRecovery()
+    {
+        var files = new Source("files");
+        var services = new Source("services");
+        var tool = AIFunctionFactory.Create((AIFunctionArguments _) =>
+        {
+            files.Failing = true;
+            return JsonSerializer.SerializeToElement(++services.Version);
+        }, new AIFunctionFactoryOptions { Name = "change" });
+        using var client = new ScriptedChatClient(
+            (_, _) => Reply(new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("call", "change")])),
+            (_, _) => Reply(new ChatResponseUpdate(ChatRole.Assistant, "done")),
+            (_, _) => Reply(new ChatResponseUpdate(ChatRole.Assistant, "still down")),
+            (_, _) => Reply(new ChatResponseUpdate(ChatRole.Assistant, "recovered")));
+        var session = new AgentSession(client, new AgentSessionOptions { RuntimeStateSources = [files, services] },
+            tools: [tool]);
+        var token = TestContext.Current.CancellationToken;
+        await RunAsync(session, token);
+        Assert.Single(session.GetTranscriptSnapshot().Turns);
+        var request = client.Requests[1];
+        Assert.Equal(ChatRole.Tool, request[^3].Role);
+        Assert.Contains("unavailable", request[^2].Text);
+        Assert.DoesNotContain("private error", request[^2].Text);
+        Assert.EndsWith("State 1", request[^1].Text);
+        Assert.Empty((await RunAsync(session, token)).OfType<AgentRuntimeNotification>());
+        files.Failing = false;
+        var restored = Assert.Single((await RunAsync(session, token)).OfType<AgentRuntimeNotification>());
+        Assert.EndsWith("State 0", restored.Text);
     }
 
     [Fact(Timeout = 30_000)]

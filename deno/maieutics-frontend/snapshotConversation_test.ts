@@ -15,6 +15,22 @@ function snapshot(cells: unknown[]): SnapshotConversation {
   return new SnapshotConversation("saved", parseNotebook(bytes));
 }
 
+Deno.test("runtime notices replay as display rows, separate from authored input", () => {
+  const view = snapshot([{
+    kind: "agent",
+    text: "Question",
+    recorded: {
+      messages: [
+        { role: "user", parts: [{ kind: "text", text: "Question" }] },
+        { role: "runtime", parts: [{ kind: "text", text: "Changed" }] },
+      ],
+    },
+  }]);
+  const rows = view.page(0, 4).entries;
+  assertEquals(rows.map((entry) => entry.kind), ["input", "display"]);
+  assertEquals(view.content(rows[1].id, "1")?.text, "Changed");
+});
+
 Deno.test("saved timeline kinds stay ordered across the newest and older pages", () => {
   const view = snapshot([
     { kind: "markdown", text: "# Notes" },

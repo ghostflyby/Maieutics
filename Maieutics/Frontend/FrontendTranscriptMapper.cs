@@ -35,6 +35,8 @@ internal static class FrontendTranscriptMapper
             parts.Add(part);
         }
 
+        if (AgentRuntimeNotifications.SourceOf(message) is not null)
+            return new FrontendMessage("runtime", parts);
         if (AgentTranscriptCodec.IsContinuationFeedback(message))
             return new FrontendMessage(
                 "continuation",

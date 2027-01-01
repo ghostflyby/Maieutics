@@ -25,6 +25,18 @@ internal sealed class TerminalRegistry(
     private readonly Dictionary<AgentSessionId, Dictionary<string, TerminalSession>> _sessions = [];
     private int _disposeState;
 
+    internal string[] TerminalsWithDifferentSandbox(AgentSessionId owner, string revision)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(owner, out var sessions)) return [];
+            return sessions.Values
+                .Where(session => !session.HasExited && session.SandboxRevision is { } prior && prior != revision)
+                .Select(static session => session.SessionId)
+                .Order(StringComparer.Ordinal).ToArray();
+        }
+    }
+
     internal Task ReleaseAsync(AgentSessionId owner, bool deleted)
     {
         TerminalSession[] snapshot;

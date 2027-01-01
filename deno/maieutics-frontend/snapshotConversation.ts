@@ -51,7 +51,9 @@ export class SnapshotConversation {
           const text = message.parts.filter((part) => part.kind === "text").map((part) =>
             part.text ?? ""
           ).join("\n");
-          if (message.role === "continuation" && output === undefined) {
+          if (message.role === "runtime") {
+            this.add(interactionId, "display", text);
+          } else if (message.role === "continuation" && output === undefined) {
             const attempt = Math.max(1, message.continuationAttempt ?? 1);
             const maximum = Math.max(attempt, message.continuationMax ?? attempt);
             this.add(interactionId, "continuation", text, {

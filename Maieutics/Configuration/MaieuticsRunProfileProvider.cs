@@ -19,6 +19,7 @@ internal sealed class MaieuticsRunProfileProvider(
     PluginHostManager pluginHosts,
     IReadOnlyList<AIFunction> builtInTools,
     TerminalFunctions terminalFunctions,
+    IEnumerable<IAgentRuntimeStateSource> runtimeStateSources,
     WebFetchFunctions webFetchFunctions,
     ILogger<MaieuticsRunProfileProvider> logger,
     IdeToolFamily ideTools,
@@ -193,7 +194,7 @@ internal sealed class MaieuticsRunProfileProvider(
                 modelLease.ContextWindow));
     }
 
-    private static AgentSessionOptions CreateAgentOptions(
+    private AgentSessionOptions CreateAgentOptions(
         MaieuticsOptions options,
         int? maxBuiltinToolCalls,
         AgentToolApprovalOptions? toolApproval,
@@ -201,6 +202,7 @@ internal sealed class MaieuticsRunProfileProvider(
     {
         return new AgentSessionOptions
         {
+            RuntimeStateSources = [.. runtimeStateSources],
             Lifecycle = scopedPlugins.CaptureAgentHooks(),
             ToolPreInvoke = scopedPlugins.CaptureToolPreInvokeHook(),
             TurnStop = scopedPlugins.CaptureTurnStopHook(),

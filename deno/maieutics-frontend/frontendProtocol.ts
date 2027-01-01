@@ -727,6 +727,7 @@ export type EventFrameType =
   | "tool.finished"
   | "turn.truncated"
   | "turn.continuation"
+  | "runtime.notification"
   | "session.updated"
   | "session.profile_changed"
   | "history.compacted"

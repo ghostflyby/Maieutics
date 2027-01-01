@@ -133,6 +133,28 @@ grant writes to existing caches and cache bookkeeping files, leaving tool
 installation directories outside their write grants. On macOS, `swift build` still
 requires `--disable-sandbox` because Seatbelt disallows nested `sandbox-exec`.
 
+### Runtime state notifications
+
+The host registers independent `IAgentRuntimeStateSource` implementations. Before
+each conversational model request, the agent samples them in registration order
+for the current session. A source reports a revision and model-visible text,
+or returns no update. A changed revision appends a labeled `user` message after
+the current input, continuation feedback, or complete batch of tool results.
+Earlier messages keep their positions. Changes between samples can coalesce.
+Sampling never interrupts a response or starts a turn.
+
+The private transcript stores each revision with its message. Replay restores
+the latest retained revision per source. Rollback discards uncommitted updates.
+When trimming or summarization removes the last notice for a source, the next
+request can include its current state again. Providers receive only the text.
+
+The sandbox source compares the current launch rules, active plugin profiles
+and live terminals owned by the session. Changes to resolved rules can trigger
+a notice even when profile names stay the same. Notices expose up to eight
+active profile names and eight affected terminal IDs, with counts for the rest.
+Paths and environment values stay local. Running processes keep their launch
+permissions. A new terminal picks up the current rules.
+
 ## 5. GUI Inspection & Management Surface
 
 Web and VS Code share the following management endpoints.

@@ -123,6 +123,14 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             .ToArray() ?? []);
     }
 
+    public SandboxSnapshot CaptureSnapshot(EffectivePolicy policy, AgentSessionId sessionId)
+    {
+        var settings = CurrentSettings();
+        if (settings.Mode == ProcessSandboxMode.Off) return SandboxSnapshot.Disabled;
+        if (policy.For(PermissionKind.Read).DenyAll) return SandboxSnapshot.Blocked;
+        return SandboxSnapshot.Capture(settings, policy, Profiles(sessionId));
+    }
+
     public ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null, string? workspaceRoot = null)
     {
         var settings = CurrentSettings();
@@ -262,7 +270,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory, hasTerminal, activeProfiles),
                 true, temporaryDirectory)
             {
-                Profile = profile
+                Profile = profile,
+                SandboxRevision = hasTerminal ? SandboxSnapshot.Capture(settings, policy, activeProfiles).Revision : null
             };
         }
         catch (Exception exception) when (exception is NotSupportedException or IOException or UnauthorizedAccessException or PermissionException)

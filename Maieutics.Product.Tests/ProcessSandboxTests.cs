@@ -473,6 +473,58 @@ public sealed class ProcessSandboxTests : IDisposable
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task SandboxNotificationsTrackMarkersAndSameNameChangesWithoutLeakingTerminalState()
+    {
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
+            Assert.Skip("Only macOS and Linux have sandbox launchers.");
+        var root = _workspace.Path;
+        var marker = Path.Combine(root, "marker");
+        var privatePath = Directory.CreateDirectory(Path.Combine(root, "private-cache")).FullName;
+        var workspaces = SessionWorkspaceRouter.Fixed(Workspace.Create(root, root));
+        var acquirer = TestPermissionPolicies.Unconfigured();
+        var variables = new VariableTable(new NullVariableSource()).WithWorkspace(root);
+        using var document = JsonDocument.Parse("""
+            {"name":"example","detectFiles":["marker"],"write":["${var.workspace}/private-cache"],
+             "env":{"EXAMPLE":"private-value","CACHE":"${var.tempDir}/files"}}
+            """);
+        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+            locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
+            tempRoot: TestApplicationPaths.Default,
+            profiles: () => SandboxProfileContributionKind.Resolve(declaration, variables, root) is { } profile
+                ? [profile] : []);
+        var process = new FakeTerminalProcess();
+        await using var registry = new TerminalRegistry(workspaces, new TerminalOptions(),
+            new FakeTerminalProcessFactory(process), NullLogger<TerminalSession>.Instance, acquirer,
+            new ProcessExecution(sandbox));
+        var source = new SandboxRuntimeStateSource(workspaces, acquirer, sandbox, registry);
+        var owner = AgentSessionId.Create();
+        var token = TestContext.Current.CancellationToken;
+        var initial = Assert.IsType<AgentRuntimeState>(source.Capture(owner, null));
+        var terminal = await registry.RunOnceAsync(owner, "sh", [], null, new TerminalSnapshotRequest(), token);
+        Assert.Null(source.Capture(owner, initial.Revision));
+        await File.WriteAllTextAsync(marker, "", token);
+        var activated = Assert.IsType<AgentRuntimeState>(source.Capture(owner, initial.Revision));
+        Assert.Contains("example", activated.Text);
+        Assert.Contains(terminal.SessionId, activated.Text);
+        Assert.DoesNotContain(privatePath, activated.Text);
+        Assert.DoesNotContain("private-value", activated.Text);
+        Assert.Null(source.Capture(owner, activated.Revision));
+        var other = Assert.IsType<AgentRuntimeState>(source.Capture(AgentSessionId.Create(), null));
+        Assert.DoesNotContain(terminal.SessionId, other.Text);
+        declaration = declaration with { WriteDeniedPaths = [privatePath] };
+        var changed = Assert.IsType<AgentRuntimeState>(source.Capture(owner, activated.Revision));
+        Assert.Contains("rules changed", changed.Text);
+        File.Delete(marker);
+        var removed = Assert.IsType<AgentRuntimeState>(source.Capture(owner, changed.Revision));
+        Assert.Contains("Inactive since last update: example", removed.Text);
+        Assert.DoesNotContain(terminal.SessionId, removed.Text);
+        Assert.Equal(initial.Revision, removed.Revision);
+        process.EndOfOutput();
+        process.RaiseExited(0);
+    }
+
     // ---------- plan matrix ----------
 
     [Fact]

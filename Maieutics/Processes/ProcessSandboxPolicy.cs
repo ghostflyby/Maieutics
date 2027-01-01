@@ -42,6 +42,8 @@ internal abstract record ProcessLaunchPlan
     {
         internal PolicyProcessSandboxPolicy.SandboxProfile? Profile { get; init; }
 
+        internal string? SandboxRevision { get; init; }
+
         internal bool AllowsTerminalInput { get; init; } = true;
 
         internal bool RequiresLiveLauncherThread => OperatingSystem.IsLinux() && Sandboxed;
@@ -93,6 +95,9 @@ internal sealed record ProcessSandboxStatus(
 /// <summary>Plans an Agent-controlled launch from the owning session's effective policy.</summary>
 internal interface IProcessSandboxPolicy
 {
+    /// <summary>Captures current launch rules for comparison with running terminals.</summary>
+    SandboxSnapshot? CaptureSnapshot(EffectivePolicy policy, AgentSessionId sessionId) => null;
+
     ProcessLaunchPlan Plan(
         EffectivePolicy policy,
         string executable,

@@ -845,6 +845,22 @@ public sealed class ProcessSandboxTests : IDisposable
 
     // ---------- profile shape ----------
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SeatbeltAllowsNamedFileEventAndAccountServicesWithoutOpeningNetwork(bool hostRead, bool hasTerminal)
+    {
+        var profile = Classify(Policy(null)) with { HostRead = hostRead, NetworkAllowed = false };
+        var rules = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile, hasTerminal);
+        Assert.Contains("(deny network*)", rules);
+        Assert.DoesNotContain("(allow network*)", rules);
+        Assert.Contains("(allow mach-lookup (global-name \"com.apple.FSEvents\"))", rules);
+        Assert.Contains("(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))", rules);
+        Assert.Equal(2, rules.Split("(allow mach-lookup", StringSplitOptions.None).Length - 1);
+    }
+
     [Fact]
     public void ReadAndWriteDenialsRenderAsSandboxDenyRules()
     {

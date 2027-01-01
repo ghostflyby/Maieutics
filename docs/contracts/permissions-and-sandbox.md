@@ -129,9 +129,12 @@ through custom variables and nested fallbacks. Unavailable inputs behave as
 unset. Profiles cannot change the enforcement mode,
 add a network grant, or supply executable launcher instructions.
 
-Sandboxed Unix launches scope Seatbelt Unix-domain sockets to the launch's
-private `TMPDIR` (never exposing host sockets) and disable Git's host fsmonitor
-IPC (`core.fsmonitor=false` via `GIT_CONFIG_*`) when environment policy permits.
+On macOS, Seatbelt allows named Mach lookups for local account information
+(`com.apple.system.opendirectoryd.libinfo`) and filesystem watches
+(`com.apple.FSEvents`) even when process networking is disabled. Seatbelt also
+allows Unix-domain sockets under the launch's private `TMPDIR` when available.
+Sandboxed launches disable Git's host fsmonitor IPC (`core.fsmonitor=false`
+via `GIT_CONFIG_*`) when environment policy permits.
 The built-in `builtin:sandbox-profiles` plugin ships declarative auto-detected
 toolchain presets (`swift`, `dotnet`, `deno`, `node`, `rust`, `go`, `python`)
 with per-toolchain `auto`/`on`/`off` settings. The Rust, Node and .NET presets

@@ -531,6 +531,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         if (profile.HostRead) builder.Append("(allow file-read*)");
         // getpwuid uses the local account-information service, including in ssh -V.
         builder.Append("(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))");
+        // FSEventStreamStart connects to the file event daemon even for a local workspace watch.
+        builder.Append("(allow mach-lookup (global-name \"com.apple.FSEvents\"))");
         if (hasTerminal)
             builder.Append("(allow file-ioctl (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+$\"))");
         foreach (var path in profile.ReadOnlyPaths.Distinct(StringComparer.Ordinal))

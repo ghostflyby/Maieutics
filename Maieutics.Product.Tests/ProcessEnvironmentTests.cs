@@ -1,5 +1,6 @@
 using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
 
 namespace Maieutics.Product.Tests;
@@ -171,12 +172,12 @@ public sealed class ProcessEnvironmentTests
         var environment = ProcessEnvironment.CaptureSandbox(
             EffectivePolicy.Default,
             temporary,
-            profileEnvironment: new Dictionary<string, string>
+            profiles: [new SandboxRoots("test", [], [], new Dictionary<string, string>
             {
                 ["CLANG_MODULE_CACHE_PATH"] = Path.Combine(temporary, "clang-cache"),
                 ["DYLD_INSERT_LIBRARIES"] = "/evil.dylib",
                 ["PATH"] = "/hijack"
-            });
+            })]);
 
         Assert.Equal("1", Assert.Contains("GIT_CONFIG_COUNT", environment));
         Assert.Equal("core.fsmonitor", Assert.Contains("GIT_CONFIG_KEY_0", environment));
@@ -192,12 +193,51 @@ public sealed class ProcessEnvironmentTests
         var restricted = ProcessEnvironment.CaptureSandbox(
             deniedPolicy,
             temporary,
-            profileEnvironment: new Dictionary<string, string>
+            profiles: [new SandboxRoots("test", [], [], new Dictionary<string, string>
             {
                 ["CLANG_MODULE_CACHE_PATH"] = Path.Combine(temporary, "clang-cache")
-            });
+            })]);
         Assert.DoesNotContain("GIT_CONFIG_COUNT", restricted.Keys);
         Assert.DoesNotContain("CLANG_MODULE_CACHE_PATH", restricted.Keys);
+    }
+
+    [Fact]
+    public void ProfileTemplatesCanOnlyReadTheCapturedChildEnvironment()
+    {
+        using var scope = new EnvironmentVariableScope(new Dictionary<string, string?>
+        {
+            ["MAIEUTICS_TEST_PRIVATE"] = "private",
+            ["MAIEUTICS_TEST_PUBLIC"] = "public"
+        });
+        var profile = new SandboxRoots("test", [], [], new Dictionary<string, string>
+        {
+            ["DIRECT"] = "${env.MAIEUTICS_TEST_PRIVATE}",
+            ["INDIRECT"] = "${var.alias}",
+            ["NESTED"] = "${env.MISSING:-${env.MAIEUTICS_TEST_PRIVATE:-safe}}",
+            ["PUBLIC"] = "${env.MAIEUTICS_TEST_PUBLIC}"
+        });
+        var policy = Build((PermissionKind.Env, new PermissionKindRules
+        {
+            Allow = ["DIRECT", "INDIRECT", "NESTED", "PUBLIC", "MAIEUTICS_TEST_PRIVATE", "MAIEUTICS_TEST_PUBLIC"],
+            Deny = ["MAIEUTICS_TEST_PRIVATE"]
+        }));
+        var result = ProcessEnvironment.CaptureSandbox(policy, Path.GetTempPath(), profiles: [profile]);
+        Assert.DoesNotContain("DIRECT", result.Keys);
+        Assert.DoesNotContain("INDIRECT", result.Keys);
+        Assert.Equal("safe", result["NESTED"]);
+        Assert.Equal("public", result["PUBLIC"]);
+
+        var allowed = Build((PermissionKind.Env, new PermissionKindRules
+        {
+            Allow = ["INDIRECT", "MAIEUTICS_TEST_PRIVATE"]
+        }));
+        var admitted = ProcessEnvironment.CaptureSandbox(allowed, Path.GetTempPath(), profiles: [profile]);
+        Assert.Equal("private", admitted["INDIRECT"]);
+
+        var defaults = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, Path.GetTempPath(), profiles: [profile]);
+        Assert.DoesNotContain("DIRECT", defaults.Keys);
+        Assert.DoesNotContain("PUBLIC", defaults.Keys);
+        Assert.Equal("safe", defaults["NESTED"]);
     }
 
     private static EffectivePolicy Build(params (PermissionKind Kind, PermissionKindRules Rules)[] kinds)
@@ -211,7 +251,7 @@ public sealed class ProcessEnvironmentTests
     {
         public string? GetVariable(string name)
         {
-            return null;
+            return name == "alias" ? "${env.MAIEUTICS_TEST_PRIVATE}" : null;
         }
     }
 

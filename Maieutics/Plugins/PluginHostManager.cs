@@ -1972,12 +1972,12 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate) return IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot);
     }
 
-    internal SandboxRoots[] SnapshotSandboxProfiles(IReadOnlyList<string>? projectRoots = null) =>
-        ForWorkspace(null).SnapshotSandboxProfiles(projectRoots);
+    internal SandboxRoots[] SnapshotSandboxProfiles() =>
+        ForWorkspace(null).SnapshotSandboxProfiles();
 
     private SandboxRoots[] SnapshotSandboxProfilesCore(
         string? workspaceRoot,
-        IReadOnlyList<string>? projectRoots = null)
+        WorkspaceSnapshot? snapshot)
     {
         (string PluginId, PluginExtensionEntry[] Entries)[] candidates;
         lock (_gate)
@@ -1997,7 +1997,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         if (candidates.Length == 0) return [];
         var variables = _manifestVariables ?? new VariableTable(new EmptyPluginScopeVariableSource());
         if (!string.IsNullOrWhiteSpace(workspaceRoot))
-            variables = variables.WithWorkspace(workspaceRoot);
+            variables = variables.WithWorkspace(workspaceRoot, snapshot);
+        var projectRoots = snapshot is null ? null : WorkspacePermissionSurface.MountedProjectRoots(snapshot);
 
         var resolved = new List<SandboxRoots>();
         foreach (var (pluginId, entries) in candidates)

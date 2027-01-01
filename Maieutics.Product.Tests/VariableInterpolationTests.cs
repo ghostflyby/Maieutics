@@ -140,7 +140,7 @@ public sealed class VariableInterpolationTests
 
         Assert.Equal("/Users/alice", table.Expand("${var.home}"));
         Assert.Equal("/Users/alice/.toolchains/swift", table.Expand("${var.toolchainCache}/swift"));
-        var withTemp = table.WithTempDirectory("/tmp/launch-123");
+        var withTemp = table.ForLaunch("/tmp/launch-123", new Dictionary<string, string?>());
         Assert.Equal("/tmp/launch-123/clang", withTemp.Expand("${var.tempDir}/clang"));
         if (OperatingSystem.IsMacOS())
             Assert.Equal("/Users/alice/Library/Caches", table.Expand("${var.cacheDir}"));

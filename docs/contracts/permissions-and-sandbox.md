@@ -106,7 +106,10 @@ alongside workspace roots and global custom variables declared under
 declaration participates in the plugin approval fingerprint. Literal allow paths
 without platform filters must exist and cannot be symbolic links; interpolated
 or platform-filtered allow paths skip missing entries at launch time and still
-reject symbolic links. Deny paths may name absent paths (enforced preventatively
+reject symbolic links. Project variables and marker detection use the addressed
+workspace's healthy project mounts. An invalid or unresolved deny template in
+an active profile blocks sandboxed launches, including grants from other profiles.
+The status detail identifies the profile and field. Valid deny paths may name absent paths (enforced preventatively
 by Seatbelt on macOS and masked whenever present by Bubblewrap on Linux).
 Composition across presets, configuration layers, and all active profiles is
 order-independent and deny-wins: all allowed `read`/`write` paths merge first
@@ -114,7 +117,10 @@ order-independent and deny-wins: all allowed `read`/`write` paths merge first
 matching subpaths to read-only, and `read.deny` plus kernel protected paths
 block both reads and writes. `env` entries cannot set security-sensitive keys
 (such as `PATH`, `LD_*`, `DYLD_*`, proxy/CA, or Git hook/config variables) and
-remain subject to `env` denials. Profiles cannot change the enforcement mode,
+remain subject to `env` denials. Environment references in these defaults read
+only the captured child environment before profile defaults are added, including
+through custom variables and nested fallbacks. Unavailable inputs behave as
+unset. Profiles cannot change the enforcement mode,
 add a network grant, or supply executable launcher instructions.
 
 Sandboxed Unix launches scope Seatbelt Unix-domain sockets to the launch's
@@ -122,7 +128,9 @@ private `TMPDIR` (never exposing host sockets) and disable Git's host fsmonitor
 IPC (`core.fsmonitor=false` via `GIT_CONFIG_*`) when environment policy permits.
 The built-in `builtin:sandbox-profiles` plugin ships declarative auto-detected
 toolchain presets (`swift`, `dotnet`, `deno`, `node`, `rust`, `go`, `python`)
-with per-toolchain `auto`/`on`/`off` settings. On macOS, `swift build` still
+with per-toolchain `auto`/`on`/`off` settings. The Rust, Node and .NET presets
+grant writes to existing caches and cache bookkeeping files, leaving tool
+installation directories outside their write grants. On macOS, `swift build` still
 requires `--disable-sandbox` because Seatbelt disallows nested `sandbox-exec`.
 
 ## 5. GUI Inspection & Management Surface

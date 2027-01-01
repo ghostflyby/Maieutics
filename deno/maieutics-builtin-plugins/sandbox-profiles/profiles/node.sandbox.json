@@ -2,10 +2,14 @@
   "name": "node",
   "platforms": ["macos", "linux"],
   "detectFiles": ["package.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"],
+  "read": [
+    "${env.PNPM_HOME:-${var.home}/.local/share/pnpm}/bin",
+    "${env.BUN_INSTALL:-${var.home}/.bun}/bin"
+  ],
   "write": [
     "${env.npm_config_cache:-${var.home}/.npm}",
-    "${env.PNPM_HOME:-${var.cacheDir}/pnpm}",
+    "${env.PNPM_HOME:-${var.home}/.local/share/pnpm}/store",
     "${env.YARN_CACHE_FOLDER:-${var.cacheDir}/Yarn}",
-    "${env.BUN_INSTALL:-${var.home}/.bun}"
+    "${env.BUN_INSTALL:-${var.home}/.bun}/install/cache"
   ]
 }

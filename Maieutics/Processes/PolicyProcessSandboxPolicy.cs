@@ -88,10 +88,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         _profiles = (sessionId, explicitRoot) =>
         {
             var workspace = ResolveWorkspace(sessionId, explicitRoot);
-            var projectRoots = workspace is not null
-                ? WorkspacePermissionSurface.MountedProjectRoots(workspace.Capture())
-                : null;
-            return pluginHosts.ForWorkspace(workspace?.RootPath).SnapshotSandboxProfiles(projectRoots);
+            return pluginHosts.ForWorkspace(workspace?.RootPath).SnapshotSandboxProfiles(workspace?.Capture());
         };
     }
 
@@ -139,7 +136,13 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         writableRoots.AddRange(WorkspacePermissionSurface.SystemTempPaths());
         if (_trustedProjectRoots?.Invoke(sessionId, workspaceRoot) is { } projects) writableRoots.AddRange(projects);
         writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
-        var activeProfiles = Profiles(sessionId, workspaceRoot);
+        SandboxRoots[] activeProfiles;
+        try { activeProfiles = Profiles(sessionId, workspaceRoot); }
+        catch (PermissionException exception)
+        {
+            activeProfiles = [];
+            detail = $"{detail} {exception.Message}";
+        }
         writableRoots.AddRange(activeProfiles.SelectMany(item => item.WritePaths).Where(Path.Exists));
         var protectedPaths = _protectedPaths
             .Concat(_optionalProtectedPaths)
@@ -252,18 +255,17 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             var profile = Classify(policy, executable, arguments, temporaryDirectory, workingDirectory,
                 settings.ReadMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths,
                 _trustedProjectRoots?.Invoke(sessionId, null), settings.BuildCachePaths, activeProfiles);
-            var profileEnvironment = ResolveProfileEnvironment(activeProfiles, policy.Variables, temporaryDirectory);
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);
             return new ProcessLaunchPlan.LaunchPlan(
-                argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory, hasTerminal, profileEnvironment),
+                argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory, hasTerminal, activeProfiles),
                 true, temporaryDirectory)
             {
                 Profile = profile
             };
         }
-        catch (Exception exception) when (exception is NotSupportedException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is NotSupportedException or IOException or UnauthorizedAccessException or PermissionException)
         {
             ProcessLaunchPlan.DeleteTemporaryDirectory(temporaryDirectory);
             return ProcessLaunchPlan.Denied(exception.Message);
@@ -437,47 +439,6 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             OptionalProtectedPaths: mergedOptionalProtected,
             PrivateTempDirectory: !write.DenyAll ? sandboxedTemporaryDirectory : null,
             OptionalWriteDeniedPaths: profileWriteDenials);
-    }
-
-    internal static IReadOnlyDictionary<string, string>? ResolveProfileEnvironment(
-        IReadOnlyList<SandboxRoots>? profiles,
-        VariableTable variables,
-        string temporaryDirectory)
-    {
-        if (profiles is not { Count: > 0 }) return null;
-        var launchVariables = variables.IsPassthrough
-            ? new VariableTable(
-                EmptyLaunchVariableSource.Instance,
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["tempDir"] = Path.TrimEndingDirectorySeparator(Path.GetFullPath(temporaryDirectory))
-                })
-            : variables.WithTempDirectory(temporaryDirectory);
-
-        Dictionary<string, string>? resolved = null;
-        foreach (var profile in profiles)
-        {
-            if (profile.EnvironmentTemplates is not { Count: > 0 } templates) continue;
-            foreach (var (name, template) in templates)
-            {
-                if (SandboxProfileContributionKind.IsBlockedEnvironmentName(name)) continue;
-                string value;
-                try { value = launchVariables.Expand(template); }
-                catch (PermissionException) { continue; }
-                if (value.Any(char.IsControl)) continue;
-                resolved ??= new Dictionary<string, string>(StringComparer.Ordinal);
-                resolved.TryAdd(name, value);
-            }
-        }
-
-        return resolved;
-    }
-
-    private sealed class EmptyLaunchVariableSource : IPermissionVariableSource
-    {
-        internal static readonly EmptyLaunchVariableSource Instance = new();
-
-        public string? GetVariable(string name) => null;
     }
 
     /// <summary>The read-only basics every spawned tool needs on its platform: the system

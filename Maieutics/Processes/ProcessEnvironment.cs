@@ -80,7 +80,7 @@ internal static class ProcessEnvironment
         EffectivePolicy policy,
         string temporaryDirectory,
         bool hasTerminal = false,
-        IReadOnlyDictionary<string, string>? profileEnvironment = null)
+        IReadOnlyList<SandboxRoots>? profiles = null)
     {
         var result = new Dictionary<string, string?>(
             Capture(policy), StringComparer.Ordinal);
@@ -94,19 +94,26 @@ internal static class ProcessEnvironment
 
         ApplyGitFsmonitorOverride(policy, result);
 
-        if (profileEnvironment is { Count: > 0 })
+        if (profiles is not { Count: > 0 }) return result;
+
+        // Resolve against the captured environment before adding any profile defaults.
+        var defaults = new Dictionary<string, string>(result.Comparer);
+        foreach (var profile in profiles)
         {
-            var permitted = new HashSet<string>(
-                AllowedNames(policy, profileEnvironment.Keys.ToArray()),
-                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            foreach (var (name, value) in profileEnvironment)
+            if (profile.EnvironmentTemplates is not { } templates) continue;
+            var variables = (profile.TemplateVariables ?? policy.Variables).ForLaunch(temporaryDirectory, result);
+            foreach (var (name, template) in templates)
             {
-                if (SandboxProfileContributionKind.IsBlockedEnvironmentName(name)) continue;
-                if (!permitted.Contains(name)) continue;
-                if (result.ContainsKey(name)) continue;
-                result[name] = value;
+                if (SandboxProfileContributionKind.IsBlockedEnvironmentName(name) || result.ContainsKey(name)) continue;
+                string value;
+                try { value = variables.Expand(template); }
+                catch (PermissionException) { continue; }
+                if (!value.Any(char.IsControl)) defaults.TryAdd(name, value);
             }
         }
+
+        foreach (var name in AllowedNames(policy, defaults.Keys.ToArray()))
+            if (defaults.TryGetValue(name, out var value)) result.TryAdd(name, value);
 
         return result;
     }

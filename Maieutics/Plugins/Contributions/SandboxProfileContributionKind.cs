@@ -9,7 +9,8 @@ internal sealed record SandboxRoots(
     string[] WritePaths,
     IReadOnlyDictionary<string, string>? EnvironmentTemplates = null,
     string[]? ReadDeniedPaths = null,
-    string[]? WriteDeniedPaths = null);
+    string[]? WriteDeniedPaths = null,
+    VariableTable? TemplateVariables = null);
 
 internal sealed record SandboxProfileDeclaration(
     string Name,
@@ -132,10 +133,10 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             !MatchesWorkspaceMarkers(declaration.DetectFiles, workspaceRoot, projectRoots))
             return null;
 
-        var read = ResolvePaths(declaration.ReadPaths, variables, requireExisting: true);
-        var write = ResolvePaths(declaration.WritePaths, variables, requireExisting: true);
-        var readDeny = ResolvePaths(declaration.ReadDeniedPaths, variables, requireExisting: false);
-        var writeDeny = ResolvePaths(declaration.WriteDeniedPaths, variables, requireExisting: false);
+        var read = ResolvePaths(declaration.ReadPaths, variables, declaration.Name, "read");
+        var write = ResolvePaths(declaration.WritePaths, variables, declaration.Name, "write");
+        var readDeny = ResolvePaths(declaration.ReadDeniedPaths, variables, declaration.Name, "read.deny");
+        var writeDeny = ResolvePaths(declaration.WriteDeniedPaths, variables, declaration.Name, "write.deny");
         if (read.Length + write.Length + readDeny.Length + writeDeny.Length + declaration.Environment.Count == 0)
             return null;
 
@@ -145,7 +146,8 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
             write,
             declaration.Environment.Count > 0 ? declaration.Environment : null,
             readDeny.Length > 0 ? readDeny : null,
-            writeDeny.Length > 0 ? writeDeny : null);
+            writeDeny.Length > 0 ? writeDeny : null,
+            declaration.Environment.Count > 0 ? variables : null);
     }
 
     internal static bool IsBlockedEnvironmentName(string name) =>
@@ -205,44 +207,47 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
         return false;
     }
 
-    private static string[] ResolvePaths(string[] templates, VariableTable variables, bool requireExisting)
+    private static string[] ResolvePaths(string[] templates, VariableTable variables, string profile, string field)
     {
         if (templates.Length == 0) return [];
+        var deny = field.EndsWith(".deny", StringComparison.Ordinal);
         var resolved = new List<string>(templates.Length);
         foreach (var template in templates)
         {
-            string expanded;
-            try
+            var path = ResolvePath(template, variables);
+            if (path is null)
             {
-                expanded = variables.Expand(template);
-            }
-            catch (PermissionException)
-            {
+                if (deny)
+                    throw new PermissionException("sandbox_profile_invalid_denial",
+                        $"SandboxProfile '{profile}' has an unresolved {field} path. Sandboxed launches are blocked.");
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(expanded)) continue;
-            if (expanded.Any(char.IsControl)) continue;
-            if (expanded.StartsWith("//", StringComparison.Ordinal) ||
-                expanded.StartsWith(@"\\", StringComparison.Ordinal)) continue;
-            if (!Path.IsPathFullyQualified(expanded)) continue;
-            if (ContainsParentSegment(expanded)) continue;
-
-            string normalized;
-            try
-            {
-                normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(expanded));
-            }
-            catch (ArgumentException) { continue; }
-            catch (NotSupportedException) { continue; }
-            catch (PathTooLongException) { continue; }
-
-            if (Path.GetPathRoot(normalized) == normalized) continue;
-            if (requireExisting && (!Path.Exists(normalized) || IsSymbolicLink(normalized))) continue;
-            resolved.Add(normalized);
+            if (deny || (Path.Exists(path) && !IsSymbolicLink(path))) resolved.Add(path);
         }
 
         return resolved.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string? ResolvePath(string template, VariableTable variables)
+    {
+        try
+        {
+            var expanded = variables.Expand(template);
+            if (string.IsNullOrWhiteSpace(expanded) || expanded.Any(char.IsControl) ||
+                expanded.StartsWith("//", StringComparison.Ordinal) ||
+                expanded.StartsWith(@"\\", StringComparison.Ordinal) ||
+                !Path.IsPathFullyQualified(expanded) || ContainsParentSegment(expanded))
+                return null;
+
+            var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(expanded));
+            return Path.GetPathRoot(normalized) == normalized ? null : normalized;
+        }
+        catch (Exception exception) when (exception is PermissionException or ArgumentException or
+                                          NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
     }
 
     private static string[] ParsePlatforms(JsonElement entry)

@@ -40,8 +40,6 @@ internal sealed class VariableTable(
     /// <c>${</c> in them as a token.</summary>
     internal static VariableTable Expanded { get; } = new(new NullVariableSource(), passthrough: true);
 
-    internal bool IsPassthrough => passthrough;
-
     private readonly IReadOnlyDictionary<string, string> _fixedVariables =
         fixedVariables ?? new Dictionary<string, string>(StringComparer.Ordinal);
     private readonly Func<string, string?> _getEnvironmentVariable =
@@ -62,27 +60,46 @@ internal sealed class VariableTable(
 
     /// <summary>Returns a derived table whose <c>${var.workspace}</c> expands to
     /// <paramref name="workspaceRoot" /> while preserving all other fixed variables.</summary>
-    internal VariableTable WithWorkspace(string workspaceRoot)
+    internal VariableTable WithWorkspace(string workspaceRoot, WorkspaceSnapshot? snapshot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         var updated = new Dictionary<string, string>(_fixedVariables, StringComparer.Ordinal)
         {
             ["workspace"] = WorkspacePaths.Normalize(workspaceRoot)
         };
-        return new VariableTable(source, updated, _getEnvironmentVariable, passthrough, sessionId);
+        if (snapshot is null)
+            return new VariableTable(source, updated, _getEnvironmentVariable, passthrough, sessionId);
+
+        if (!WorkspacePaths.Equals(workspaceRoot, snapshot.RootPath))
+            throw new ArgumentException("The project snapshot belongs to a different workspace.", nameof(snapshot));
+        var projects = WorkspacePermissionSurface.MountedProjectLinks(snapshot)
+            .ToDictionary(static link => link.Name, static link => link.Target, StringComparer.OrdinalIgnoreCase);
+        return new VariableTable(new SnapshotSource(source, projects), updated, _getEnvironmentVariable, passthrough, sessionId);
+    }
+
+    private sealed class SnapshotSource(
+        IPermissionVariableSource parent,
+        IReadOnlyDictionary<string, string> projects) : IPermissionVariableSource
+    {
+        public string? GetVariable(string name) => GetVariable(name, null);
+
+        public string? GetVariable(string name, AgentSessionId? addressed) =>
+            name.StartsWith("project.", StringComparison.Ordinal)
+                ? projects.GetValueOrDefault(name["project.".Length..])
+                : parent.GetVariable(name, addressed);
     }
 
     /// <summary>Returns a derived table whose <c>${var.tempDir}</c> expands to
     /// <paramref name="tempDirectory" /> (for example a launch-private sandbox temporary
-    /// directory) while preserving all other fixed variables.</summary>
-    internal VariableTable WithTempDirectory(string tempDirectory)
+    /// directory). Environment references read only the admitted child environment.</summary>
+    internal VariableTable ForLaunch(string tempDirectory, IReadOnlyDictionary<string, string?> environment)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tempDirectory);
         var updated = new Dictionary<string, string>(_fixedVariables, StringComparer.Ordinal)
         {
             ["tempDir"] = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tempDirectory))
         };
-        return new VariableTable(source, updated, _getEnvironmentVariable, passthrough, sessionId);
+        return new VariableTable(source, updated, name => environment.GetValueOrDefault(name), sessionId: sessionId);
     }
 
     /// <summary>Expands every <c>${...}</c> token in <paramref name="pattern"/>. Patterns without

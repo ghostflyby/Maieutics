@@ -141,8 +141,7 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Null(SandboxProfileContributionKind.Resolve(declaration, variables, markerWorkspace, modeOverride: "off"));
 
         var tempDir = Path.Combine(_workspace.Path, "launch-tmp");
-        var env = PolicyProcessSandboxPolicy.ResolveProfileEnvironment([detected], variables, tempDir);
-        Assert.NotNull(env);
+        var env = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, tempDir, profiles: [detected]);
         Assert.Equal(Path.Combine(tempDir, "clang-module-cache"), Assert.Contains("CLANG_MODULE_CACHE_PATH", env));
     }
 
@@ -377,6 +376,101 @@ public sealed class ProcessSandboxTests : IDisposable
         var review = PluginDeclarationFingerprint.Describe(descriptor);
         Assert.Contains(review, item => item.Kind == "sandbox.read.deny" && item.Value == existingSecret);
         Assert.Contains(review, item => item.Kind == "sandbox.write.deny" && item.Value == readOnlyConfig);
+    }
+
+    [Theory]
+    [InlineData("read", "${var.missing}")]
+    [InlineData("write", "${env.MISSING:-relative}")]
+    [InlineData("read", "${env.INVALID}")]
+    [InlineData("write", "${env.MISSING:-}")]
+    public void InvalidDenialBlocksLaunchAndReportsTheProfile(string field, string template)
+    {
+        using var document = JsonDocument.Parse($$"""
+            {"name":"restricted","{{field}}":{"allow":["${var.workspace}"],"deny":["{{template}}"]} }
+            """);
+        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
+        var variables = new VariableTable(new NullVariableSource(),
+            getEnvironmentVariable: name => name == "INVALID" ? Path.Combine(_workspace.Path, "..", "private") : null)
+            .WithWorkspace(_workspace.Path);
+        SandboxRoots[] Profiles() =>
+            SandboxProfileContributionKind.Resolve(declaration, variables) is { } profile ? [profile] : [];
+
+        var error = Assert.Throws<PermissionException>(Profiles);
+        Assert.Equal("sandbox_profile_invalid_denial", error.Code);
+        var temp = Path.Combine(_workspace.Path, "launch");
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer,
+            locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
+            createTemporaryDirectory: () => Directory.CreateDirectory(temp).FullName, profiles: Profiles);
+        Assert.Contains(error.Message, sandbox.GetStatus().Detail);
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) return;
+        var denied = Assert.IsType<ProcessLaunchPlan.DeniedPlan>(
+            sandbox.Plan(Policy(null, writeAllow: _workspace.Path), "/bin/echo", []));
+        Assert.Contains("restricted", denied.Reason);
+        Assert.Contains($"{field}.deny", denied.Reason);
+        Assert.False(Directory.Exists(temp));
+    }
+
+    [Theory]
+    [InlineData("rust", ".cargo/registry", ".cargo/git")]
+    [InlineData("node", ".npm", ".bun/install/cache", "pnpm/store")]
+    [InlineData("dotnet", ".nuget/packages", ".local/share/NuGet/v3-cache")]
+    public void BuiltInProfilesOnlyWriteToCaches(string name, params string[] caches)
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The built-in profiles target Unix toolchains.");
+        var module = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
+        var file = Path.Combine(module.BuiltinPluginsDirectory, "sandbox-profiles", "profiles", $"{name}.sandbox.json");
+        using var document = JsonDocument.Parse(File.ReadAllBytes(file));
+        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
+        var home = Directory.CreateDirectory(Path.Combine(_workspace.Path, "home")).FullName;
+        foreach (var installation in new[] { ".cargo", ".bun", ".dotnet", "pnpm" })
+            Directory.CreateDirectory(Path.Combine(home, installation, "bin"));
+        var pnpm = Path.Combine(home, "pnpm");
+        var expected = caches.Select(cache => Directory.CreateDirectory(Path.Combine(home, cache)).FullName).ToArray();
+        var variables = new VariableTable(new NullVariableSource(),
+            new Dictionary<string, string> { ["home"] = home, ["cacheDir"] = home },
+            key => key == "PNPM_HOME" ? pnpm : null);
+        var profile = Assert.IsType<SandboxRoots>(
+            SandboxProfileContributionKind.Resolve(declaration, variables, modeOverride: "on"));
+        Assert.Equal(expected.Order(StringComparer.Ordinal), profile.WritePaths.Order(StringComparer.Ordinal));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task SandboxProfilesBindProjectVariablesToTheAddressedWorkspace()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The simulated plugin host uses a Unix script.");
+        var token = TestContext.Current.CancellationToken;
+        await using var root = TempArea.Create("sandbox-project-plugin");
+        await using var approvals = TempArea.Create("sandbox-project-approvals");
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "deno.json"), """{"name":"@test/project","version":"1.0.0"}""", token);
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"), """
+            {"extensions":{"SandboxProfile":{"name":"project","detectFiles":["marker"],
+              "env":{"PROJECT_DIR":"${var.project.shared}"},
+              "read":{"allow":["${var.project.shared}"],"deny":["${var.project.shared}/private"]}}}}
+            """, token);
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, token,
+            Path.Combine(approvals.Path, "approvals.json"));
+        await harness.Manager.ApproveAsync(Path.GetFileName(root.Path), token);
+
+        foreach (var name in new[] { "one", "two", "one" })
+        {
+            var workspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, name)).FullName;
+            var target = Directory.CreateDirectory(Path.Combine(_workspace.Path, name + "-project")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(target, "marker"), "", token);
+            var link = new WorkspaceLinkRecord("Shared", target, null, DateTimeOffset.UnixEpoch);
+            var snapshot = new WorkspaceSnapshot(workspace, 0, WorkspaceLinks.FromRecords([link]));
+            var view = harness.Manager.ForWorkspace(workspace);
+            var profile = Assert.Single(view.SnapshotSandboxProfiles(snapshot));
+            Assert.Equal([target], profile.ReadPaths);
+            Assert.NotNull(profile.ReadDeniedPaths);
+            Assert.Equal([Path.Combine(target, "private")], profile.ReadDeniedPaths);
+            var environment = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, workspace, profiles: [profile]);
+            Assert.Equal(target, environment["PROJECT_DIR"]);
+            var withheld = WorkspaceLinks.FromRecords([link], new Dictionary<string, WorkspaceLinkHealth>
+            {
+                [link.Name] = new(WorkspaceLinkState.IdentityChanged)
+            });
+            Assert.Empty(view.SnapshotSandboxProfiles(snapshot with { Links = withheld }));
+        }
     }
 
     // ---------- plan matrix ----------

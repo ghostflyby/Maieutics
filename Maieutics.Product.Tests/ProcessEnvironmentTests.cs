@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Plugins;
 using Maieutics.Processes;
 
 namespace Maieutics.Product.Tests;
@@ -33,11 +35,22 @@ public sealed class ProcessEnvironmentTests
     }
 
     [Fact]
-    public void DefaultPolicyYieldsTheDefaultAllowlistWithTermPinned()
+    public void DefaultPolicyInheritsBenignHostVariablesAndBlocksSecretsCapabilitiesAndInternals()
     {
         using var scope = new EnvironmentVariableScope(new Dictionary<string, string?>
         {
-            ["MAIEUTICS_TEST_ONLY"] = "should-not-appear"
+            ["CUSTOM_DEV_TOOLCHAIN_DIR"] = "/opt/toolchain",
+            ["MAIEUTICS_TEST_ONLY"] = "internal-host-var",
+            ["OPENAI_API_KEY"] = "plain-key-value",
+            ["GITHUB_TOKEN"] = "plain-token-value",
+            ["DB_PASSWORD"] = "super-secret",
+            ["DATABASE_URL"] = "postgres://app:pass@db.internal/prod",
+            ["SSH_AUTH_SOCK"] = "/tmp/ssh-agent.sock",
+            ["DOCKER_HOST"] = "unix:///var/run/docker.sock",
+            ["LD_PRELOAD"] = "/tmp/inject.so",
+            ["BENIGN_NAME_WITH_CREDENTIAL_URL"] = "https://alice:hunter2@proxy.example.com:8080",
+            ["BENIGN_NAME_WITH_API_KEY"] = "sk-proj-1234567890abcdef123456",
+            ["BENIGN_NAME_WITH_PEM"] = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
         });
         Environment.SetEnvironmentVariable("MAIEUTICS_TEST_ALSO_ABSENT", null);
         var policy = EffectivePolicy.Default;
@@ -45,8 +58,19 @@ public sealed class ProcessEnvironmentTests
         var environment = ProcessEnvironment.Capture(policy);
 
         Assert.Equal(ProcessEnvironment.TermName, Assert.Contains("TERM", environment));
+        Assert.Equal("/opt/toolchain", Assert.Contains("CUSTOM_DEV_TOOLCHAIN_DIR", environment));
         Assert.False(environment.ContainsKey("MAIEUTICS_TEST_ONLY"));
         Assert.False(environment.ContainsKey("MAIEUTICS_TEST_ALSO_ABSENT"));
+        Assert.False(environment.ContainsKey("OPENAI_API_KEY"));
+        Assert.False(environment.ContainsKey("GITHUB_TOKEN"));
+        Assert.False(environment.ContainsKey("DB_PASSWORD"));
+        Assert.False(environment.ContainsKey("DATABASE_URL"));
+        Assert.False(environment.ContainsKey("SSH_AUTH_SOCK"));
+        Assert.False(environment.ContainsKey("DOCKER_HOST"));
+        Assert.False(environment.ContainsKey("LD_PRELOAD"));
+        Assert.False(environment.ContainsKey("BENIGN_NAME_WITH_CREDENTIAL_URL"));
+        Assert.False(environment.ContainsKey("BENIGN_NAME_WITH_API_KEY"));
+        Assert.False(environment.ContainsKey("BENIGN_NAME_WITH_PEM"));
     }
 
     [Fact]
@@ -233,13 +257,14 @@ public sealed class ProcessEnvironmentTests
     }
 
     [Fact]
-    public void PluginEnvAllowIsAdditiveOverTheDefaultAllowlist()
+    public void PluginEnvAllowDoesNotStripInheritedHostEnvironmentOrBypassBlocklist()
     {
         using var scope = new EnvironmentVariableScope(new Dictionary<string, string?>
         {
             ["PATH"] = "/usr/bin",
-            ["MAIEUTICS_TEST_PLUGIN"] = "from-plugin",
-            ["MAIEUTICS_TEST_OTHER"] = "ignored"
+            ["CUSTOM_TOOLCHAIN_FLAG"] = "enabled",
+            ["OPENAI_API_KEY"] = "secret-from-host",
+            ["MAIEUTICS_TEST_PLUGIN"] = "host-internal"
         });
         var pluginLayer = new PermissionLayer
         {
@@ -247,7 +272,7 @@ public sealed class ProcessEnvironmentTests
             Scopes = PermissionScope.Process,
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [PermissionKind.Env] = new() { Allow = ["MAIEUTICS_TEST_PLUGIN"] }
+                [PermissionKind.Env] = new() { Allow = ["CUSTOM_TOOLCHAIN_FLAG", "OPENAI_API_KEY", "MAIEUTICS_TEST_PLUGIN"] }
             }
         };
         var policy = PermissionLayerStore.Build([PermissionLayer.Empty, pluginLayer],
@@ -256,8 +281,9 @@ public sealed class ProcessEnvironmentTests
         var environment = ProcessEnvironment.Capture(policy);
 
         Assert.Equal("/usr/bin", Assert.Contains("PATH", environment));
-        Assert.Equal("from-plugin", Assert.Contains("MAIEUTICS_TEST_PLUGIN", environment));
-        Assert.DoesNotContain("MAIEUTICS_TEST_OTHER", environment.Keys);
+        Assert.Equal("enabled", Assert.Contains("CUSTOM_TOOLCHAIN_FLAG", environment));
+        Assert.DoesNotContain("OPENAI_API_KEY", environment.Keys);
+        Assert.DoesNotContain("MAIEUTICS_TEST_PLUGIN", environment.Keys);
     }
 
     [Theory]
@@ -283,6 +309,49 @@ public sealed class ProcessEnvironmentTests
     public void ProtectedEnvironmentVariablesRejectToolchainInjectionVectors(string name)
     {
         Assert.False(PermissionEnvironment.IsAllowedName(name));
+    }
+
+    [Fact]
+    public void BuiltInToolchainProfilesForwardCustomCacheEnvironmentVariablesAndHonorExplicitDenials()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The built-in profiles target Unix toolchains.");
+        using var area = TempArea.Create("builtin-deno-env");
+        var customDenoDir = Directory.CreateDirectory(Path.Combine(area.Path, "custom-deno-cache")).FullName;
+        var module = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
+        var denoFile = Path.Combine(module.BuiltinPluginsDirectory, "sandbox-profiles", "profiles", "deno.sandbox.json");
+        using var document = JsonDocument.Parse(File.ReadAllBytes(denoFile));
+        var set = document.RootElement.Deserialize(PermissionJsonContext.Default.PermissionProfileSet)
+            ?? throw new InvalidOperationException("Missing deno sandbox profile.");
+        var declaration = PermissionProfileLoader.ToLayer(set, area.Path, plugin: true) with { PluginProfile = "deno" };
+
+        using var scope = new EnvironmentVariableScope(new Dictionary<string, string?>
+        {
+            ["DENO_DIR"] = customDenoDir
+        });
+        var variables = new VariableTable(new FakeVariableSource()).WithWorkspace(area.Path);
+        var policy = PermissionLayerStore.Build([PermissionLayer.Empty, declaration], variables, PermissionScope.Process);
+
+        Assert.Contains(customDenoDir, policy.For(PermissionKind.Write).Allow);
+        var captured = ProcessEnvironment.CaptureSandbox(policy, area.Path);
+        Assert.Equal(customDenoDir, Assert.Contains("DENO_DIR", captured));
+
+        var deniedPolicy = PermissionLayerStore.Build(
+            [
+                PermissionLayer.Empty,
+                declaration,
+                new PermissionLayer
+                {
+                    Scopes = PermissionScope.Process,
+                    Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+                    {
+                        [PermissionKind.Env] = new() { Deny = ["DENO_DIR"] }
+                    }
+                }
+            ],
+            variables,
+            PermissionScope.Process);
+        var restricted = ProcessEnvironment.CaptureSandbox(deniedPolicy, area.Path);
+        Assert.DoesNotContain("DENO_DIR", restricted.Keys);
     }
 
     private static EffectivePolicy Build(params (PermissionKind Kind, PermissionKindRules Rules)[] kinds)

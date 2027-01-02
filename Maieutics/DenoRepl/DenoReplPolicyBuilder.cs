@@ -153,7 +153,7 @@ internal static class DenoReplPolicyBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
 
         var rules = composed.For(PermissionKind.Instructions);
-        if (rules.AllowAll) return composed;
+        if (rules is { AllowAll: true, DenyAll: false, Deny.Count: 0 }) return composed;
 
         var comparison = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
@@ -162,18 +162,50 @@ internal static class DenoReplPolicyBuilder
         var denySet = new HashSet<string>(comparison);
         foreach (var surface in EnumerateInstructionSurfaces(workingDirectory, workspaceSnapshot))
         {
-            // The instruction domain speaks physical addresses: an explicit allow written with
-            // the real target path admits both spellings, exactly like the kernel-tool gate.
-            // Denying a .agents directory keeps files created inside it after acquisition
-            // covered, but that deny would win over an allowed child through the broker's
-            // path-boundary match; with an allow inside the directory, the walk's per-file
-            // entries deny the unallowed siblings instead and the directory stays writable.
-            if (rules.Allow.Any(pattern =>
-                    PermissionMatching.MatchesPath(pattern, surface.PhysicalPath) ||
-                    surface.IsDirectory && PermissionMatching.MatchesPath(surface.PhysicalPath, pattern)))
+            // Denials always win over grants across all permission layers (including plugins),
+            // matching the kernel-tool instruction gate. Denying a .agents directory keeps files
+            // created inside it after acquisition covered, unless an un-denied allow lies inside
+            // it: the directory then stays writable and the walk's per-file entries deny unallowed
+            // or explicitly denied siblings individually.
+            var isDenied = rules.DenyAll ||
+                           rules.Deny.Any(pattern => PermissionMatching.MatchesPath(pattern, surface.PhysicalPath));
+            if (!isDenied &&
+                (rules.AllowAll ||
+                 rules.Allow.Any(pattern =>
+                     PermissionMatching.MatchesPath(pattern, surface.PhysicalPath) ||
+                     (surface.IsDirectory &&
+                      PermissionMatching.MatchesPath(surface.PhysicalPath, pattern) &&
+                      !rules.Deny.Any(deny => PermissionMatching.MatchesPath(deny, pattern))))))
                 continue;
             if (denySet.Add(surface.PhysicalPath)) denied.Add(surface.PhysicalPath);
             if (surface.LogicalPath is { } logical && denySet.Add(logical)) denied.Add(logical);
+        }
+
+        // Explicitly denied instruction targets (even if they do not exist on disk yet) must stay
+        // denied even when another layer grants a parent directory or AllowAll.
+        if (!rules.DenyAll && rules.Deny.Count > 0)
+        {
+            var roots = CollectSurfaceRoots(workingDirectory, workspaceSnapshot, comparison);
+            foreach (var pattern in rules.Deny)
+            {
+                if (!Path.IsPathFullyQualified(pattern)) continue;
+                var normalizedPattern = Path.TrimEndingDirectorySeparator(Path.GetFullPath(pattern));
+                foreach (var (physicalRoot, logicalRoots) in roots)
+                {
+                    if (!PermissionMatching.MatchesPath(physicalRoot, normalizedPattern)) continue;
+                    var relative = Path.GetRelativePath(physicalRoot, normalizedPattern);
+                    if (relative == "." || !InstructionSurfaceRegistry.IsCoreInstructionSurface(
+                            InstructionSurfaceRegistry.Normalize(relative)))
+                        continue;
+                    if (denySet.Add(normalizedPattern)) denied.Add(normalizedPattern);
+                    foreach (var logicalRoot in logicalRoots)
+                    {
+                        if (logicalRoot is null) continue;
+                        var logicalPath = Path.Combine(logicalRoot, relative);
+                        if (denySet.Add(logicalPath)) denied.Add(logicalPath);
+                    }
+                }
+            }
         }
 
         if (denied.Count == 0) return composed;
@@ -232,20 +264,7 @@ internal static class DenoReplPolicyBuilder
 
         // One physical walk per root; the logical aliases all reuse it, so the same project
         // mounted under two names still denies both spellings without walking it twice.
-        var roots = new List<(string PhysicalRoot, List<string?> LogicalRoots)>();
-        var rootIndex = new Dictionary<string, int>(comparison);
-        AddRoot(workingDirectory, logicalRoot: null);
-        if (workspaceSnapshot is not null)
-        {
-            AddRoot(workspaceSnapshot.RootPath, logicalRoot: null);
-            foreach (var (name, target) in WorkspacePermissionSurface.MountedProjectLinks(workspaceSnapshot))
-            {
-                AddRoot(target, Path.Combine(
-                    workspaceSnapshot.RootPath,
-                    WorkspaceHome.ProjectsDirectoryName,
-                    name));
-            }
-        }
+        var roots = CollectSurfaceRoots(workingDirectory, workspaceSnapshot, comparison);
 
         foreach (var (physicalRoot, logicalRoots) in roots)
         {
@@ -297,20 +316,6 @@ internal static class DenoReplPolicyBuilder
             }
         }
 
-        void AddRoot(string root, string? logicalRoot)
-        {
-            var physicalRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-            if (!rootIndex.TryGetValue(physicalRoot, out var index))
-            {
-                index = roots.Count;
-                rootIndex[physicalRoot] = index;
-                roots.Add((physicalRoot, []));
-            }
-
-            var aliases = roots[index].LogicalRoots;
-            if (!aliases.Contains(logicalRoot)) aliases.Add(logicalRoot);
-        }
-
         IEnumerable<InstructionSurfaceEntry> Surfaces(
             string physicalRoot,
             List<string?> logicalRoots,
@@ -326,6 +331,42 @@ internal static class DenoReplPolicyBuilder
                 if (yieldedSurfaces.Add(logical))
                     yield return new InstructionSurfaceEntry(physicalPath, logical, isDirectory);
             }
+        }
+    }
+
+    private static List<(string PhysicalRoot, List<string?> LogicalRoots)> CollectSurfaceRoots(
+        string workingDirectory,
+        WorkspaceSnapshot? workspaceSnapshot,
+        StringComparer comparison)
+    {
+        var roots = new List<(string PhysicalRoot, List<string?> LogicalRoots)>();
+        var rootIndex = new Dictionary<string, int>(comparison);
+        AddRoot(workingDirectory, logicalRoot: null);
+        if (workspaceSnapshot is not null)
+        {
+            AddRoot(workspaceSnapshot.RootPath, logicalRoot: null);
+            foreach (var (name, target) in WorkspacePermissionSurface.MountedProjectLinks(workspaceSnapshot))
+            {
+                AddRoot(target, Path.Combine(
+                    workspaceSnapshot.RootPath,
+                    WorkspaceHome.ProjectsDirectoryName,
+                    name));
+            }
+        }
+        return roots;
+
+        void AddRoot(string root, string? logicalRoot)
+        {
+            var physicalRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            if (!rootIndex.TryGetValue(physicalRoot, out var index))
+            {
+                index = roots.Count;
+                rootIndex[physicalRoot] = index;
+                roots.Add((physicalRoot, []));
+            }
+
+            var aliases = roots[index].LogicalRoots;
+            if (!aliases.Contains(logicalRoot)) aliases.Add(logicalRoot);
         }
     }
 

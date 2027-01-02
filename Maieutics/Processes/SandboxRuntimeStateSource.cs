@@ -102,6 +102,11 @@ internal sealed record SandboxSnapshot(string Revision, string Description, stri
             AddSet(rules.Allow);
             AddSet(rules.Deny);
         }
+        Add($"run-restricted:{RunGrant.HasRestrictedAllowlist(policy)}");
+        Add($"env-restricted:{ProcessEnvironment.HasRestrictedAllowlist(policy)}");
+        Add($"explicit-denials:{PolicyProcessSandboxPolicy.HasExplicitDenials(policy, PermissionKind.Read)}/" +
+            $"{PolicyProcessSandboxPolicy.HasExplicitDenials(policy, PermissionKind.Write)}/" +
+            $"{PolicyProcessSandboxPolicy.HasExplicitDenials(policy, PermissionKind.Net)}");
         AddSet(names);
         if (writable) AddSet(settings.BuildCachePaths.Where(Directory.Exists));
         AddDenials(policy.For(PermissionKind.Read).Deny, includeAliases: true);

@@ -373,6 +373,74 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         Assert.Null(registry.TryGet(child));
     }
 
+    [Fact]
+    public void ReplInstructionDenyOverlayEnforcesDenyWinsAcrossPluginAndWorkspaceLayers()
+    {
+        var agentsFile = Path.Combine(_workspace.Path, "AGENTS.md");
+        var agentsDir = Directory.CreateDirectory(Path.Combine(_workspace.Path, ".agents")).FullName;
+        var keptSkill = Path.Combine(agentsDir, "keep.md");
+        var blockedSkill = Path.Combine(agentsDir, "blocked.md");
+        var futureAgentsFile = Path.Combine(_workspace.Path, "nested", "AGENTS.md");
+        File.WriteAllText(agentsFile, "# root");
+        File.WriteAllText(keptSkill, "# keep");
+        File.WriteAllText(blockedSkill, "# blocked");
+
+        var baseline = new PermissionLayer
+        {
+            Scopes = PermissionScope.Repl,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Write] = new() { Allow = [_workspace.Path] }
+            }
+        };
+        var pluginGrant = new PermissionLayer
+        {
+            PluginProfile = "external-instructions",
+            Scopes = PermissionScope.Repl,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Instructions] = new() { Allow = [_workspace.Path] }
+            }
+        };
+        var workspaceDeny = new PermissionLayer
+        {
+            Scopes = PermissionScope.Repl,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Instructions] = new() { Deny = [agentsFile, blockedSkill, futureAgentsFile] }
+            }
+        };
+
+        var composed = PermissionLayerStore.Build(
+            [baseline, pluginGrant, workspaceDeny],
+            new VariableTable(new NullVariableSource()),
+            PermissionScope.Repl);
+        var derived = DenoReplPolicyBuilder.DeriveInstructionDenyOverlay(composed, _workspace.Path);
+
+        Assert.False(WorkspacePermissionSurface.IsAllowed(derived, PermissionKind.Write, agentsFile));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(derived, PermissionKind.Write, blockedSkill));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(derived, PermissionKind.Write, futureAgentsFile));
+        Assert.True(WorkspacePermissionSurface.IsAllowed(derived, PermissionKind.Write, keptSkill));
+
+        var allowAllWithDenyAll = PermissionLayerStore.Build(
+            [
+                baseline,
+                new PermissionLayer
+                {
+                    Scopes = PermissionScope.Repl,
+                    Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+                    {
+                        [PermissionKind.Instructions] = new() { AllowAll = true, DenyAll = true }
+                    }
+                }
+            ],
+            new VariableTable(new NullVariableSource()),
+            PermissionScope.Repl);
+        var derivedDenyAll = DenoReplPolicyBuilder.DeriveInstructionDenyOverlay(allowAllWithDenyAll, _workspace.Path);
+        Assert.False(WorkspacePermissionSurface.IsAllowed(derivedDenyAll, PermissionKind.Write, agentsFile));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(derivedDenyAll, PermissionKind.Write, keptSkill));
+    }
+
     // ---------- helpers ----------
 
     private Workspace CreateWorkspace()

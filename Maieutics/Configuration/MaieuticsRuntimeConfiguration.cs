@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -33,6 +34,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private ConfigurationSnapshot? _updated;
     private MaieuticsConfigurationReloadInfo? _lastReload;
+    private string[] _candidatePermissionDependencies = [];
 
     private ConfigurationSnapshot CurrentSnapshot => Volatile.Read(ref _updated) ?? _initial;
 
@@ -76,10 +78,16 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         if (configurationFile.Path is not { } file || Path.GetDirectoryName(file) is not { } directory) yield break;
         var snapshot = CurrentSnapshot;
+        var candidateDependencies = Volatile.Read(ref _candidatePermissionDependencies);
         foreach (var path in (snapshot.AppPermissionsDefaults?.Dependencies ?? [])
-                 .Concat(snapshot.WorkspacePermissionsProfile?.Dependencies ?? []).Distinct(StringComparer.Ordinal))
+                 .Concat(snapshot.WorkspacePermissionsProfile?.Dependencies ?? [])
+                 .Concat(candidateDependencies)
+                 .Distinct(WorkspacePaths.PathComparer))
             yield return Path.GetRelativePath(directory, path);
     }
+
+    internal void ClearCandidatePermissionDependencies() =>
+        Volatile.Write(ref _candidatePermissionDependencies, []);
 
     public PermissionPreset ConfiguredPermissionPreset
         => CurrentSnapshot.Key.Preset;
@@ -184,10 +192,21 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     internal ConfigurationCandidate PrepareCandidate()
     {
-        var candidate = CreateCandidate(configuration, configurationFile);
-        if ((candidate.Options.ProcessSandbox.Mode == MaieuticsProcessSandboxMode.Off) != StartupNativeRunEnabled)
-            throw new ArgumentException("Changing native REPL execution requires restarting Maieutics.");
-        return candidate;
+        var discoveredDependencies = new List<string>();
+        try
+        {
+            var candidate = CreateCandidate(configuration, configurationFile, discoveredDependencies);
+            if ((candidate.Options.ProcessSandbox.Mode == MaieuticsProcessSandboxMode.Off) != StartupNativeRunEnabled)
+                throw new ArgumentException("Changing native REPL execution requires restarting Maieutics.");
+            return candidate;
+        }
+        catch
+        {
+            Volatile.Write(
+                ref _candidatePermissionDependencies,
+                discoveredDependencies.Distinct(WorkspacePaths.PathComparer).ToArray());
+            throw;
+        }
     }
 
     internal bool HasSameConfiguration(ConfigurationCandidate candidate)
@@ -201,6 +220,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         var snapshot = candidate.ToSnapshot(version);
         Volatile.Write(ref _updated, snapshot);
+        Volatile.Write(ref _candidatePermissionDependencies, []);
 
         return snapshot;
     }
@@ -228,7 +248,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private static ConfigurationCandidate CreateCandidate(
         IConfiguration configuration,
-        MaieuticsConfigurationFile configurationFile)
+        MaieuticsConfigurationFile configurationFile,
+        ICollection<string>? discoveredDependencies = null)
     {
         var root = configuration.GetSection(MaieuticsOptions.SectionName);
         var options = new MaieuticsOptions();
@@ -247,21 +268,41 @@ internal sealed class MaieuticsRuntimeConfiguration(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
         BindExplicitEmptySubagentToolArrays(root, options);
         var appPermissionsDefaults = CreatePermissionsDefaultsLayer(options.Permissions);
+        Exception? permissionsFailure = null;
         if (raw.ValueKind == JsonValueKind.Object &&
             TryGetPropertyIgnoreCase(raw, MaieuticsOptions.SectionName, out var section) &&
             section.ValueKind == JsonValueKind.Object &&
             TryGetPropertyIgnoreCase(section, "Permissions", out var declared) &&
             declared.ValueKind is JsonValueKind.String or JsonValueKind.Array)
         {
-            var directory = Path.GetDirectoryName(configurationFile.Path)
-                ?? throw new JsonException("Permission references require a configuration directory.");
-            var referenced = PermissionProfileLoader.ReadDefaults(declared, directory);
-            appPermissionsDefaults = appPermissionsDefaults is null ? referenced : referenced with
+            try
             {
-                Fragments = [.. referenced.Fragments, appPermissionsDefaults]
-            };
+                var directory = Path.GetDirectoryName(configurationFile.Path)
+                    ?? throw new JsonException("Permission references require a configuration directory.");
+                var referenced = PermissionProfileLoader.ReadDefaults(declared, directory, discoveredDependencies);
+                appPermissionsDefaults = appPermissionsDefaults is null ? referenced : referenced with
+                {
+                    Fragments = [.. referenced.Fragments, appPermissionsDefaults]
+                };
+            }
+            catch (Exception exception) when (exception is JsonException or PermissionException or IOException
+                or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                permissionsFailure = exception;
+            }
         }
-        var workspacePermissionsProfile = LoadWorkspacePermissionsProfile(configurationFile);
+        PermissionLayer? workspacePermissionsProfile = null;
+        try
+        {
+            workspacePermissionsProfile = LoadWorkspacePermissionsProfile(configurationFile, discoveredDependencies);
+        }
+        catch (Exception exception) when (exception is JsonException or PermissionException or IOException
+            or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            permissionsFailure ??= exception;
+        }
+        if (permissionsFailure is not null)
+            ExceptionDispatchInfo.Capture(permissionsFailure).Throw();
         NormalizeAgentHistoryLimit(root, options);
         options.ValidateCommon();
         var capabilityRegistry = CapabilityRegistry.Create(root);
@@ -1245,7 +1286,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
         new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private static PermissionLayer? LoadWorkspacePermissionsProfile(
-        MaieuticsConfigurationFile configurationFile)
+        MaieuticsConfigurationFile configurationFile,
+        ICollection<string>? discoveredDependencies = null)
     {
         if (configurationFile.Path is null) return null;
 
@@ -1254,7 +1296,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
             ?? throw new InvalidOperationException(
                 $"Cannot resolve the directory for '{configurationFile.Path}'."),
             "permissions.json");
-        var layer = PermissionProfileLoader.Load(profilePath);
+        var layer = PermissionProfileLoader.Load(profilePath, discoveredDependencies: discoveredDependencies);
         return layer is { Kinds.Count: 0, Fragments.Count: 0, EnvironmentDefaults.Count: 0, Dependencies.Count: 0 } ? null : layer;
     }
 

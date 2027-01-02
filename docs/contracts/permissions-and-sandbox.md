@@ -131,7 +131,12 @@ preset with write, network, Unix socket, FFI, or instruction allow grants. Liter
 platform. Missing interpolated grants are skipped. Unresolved denials block
 acquisition. Linux masks optional plugin denial targets when present.
 
-`env` controls access to variable names. `environment` supplies sandboxed process
+`env` controls access to variable names. Without an explicit non-plugin `env.allow`
+allowlist, child processes inherit the host environment minus a built-in blocklist of
+secrets (name/value heuristics), host-internal `MAIEUTICS_*` settings, ambient capability
+handles (`SSH_AUTH_SOCK`, `DOCKER_HOST`, `KUBECONFIG`), and dangerous loader/hook
+variables; explicit `env.allow` narrows to the listed names, and explicit `env.deny` or
+`denyAll` always takes precedence. `environment` supplies sandboxed process
 defaults. Later defaults override earlier ones. Existing child values and explicit
 denials take precedence. Protected names such as `PATH`, loader and proxy settings
 are rejected. Templates support `${env.NAME}`, `${var.workspace}`, healthy project

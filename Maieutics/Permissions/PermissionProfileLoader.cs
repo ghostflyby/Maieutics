@@ -12,11 +12,16 @@ internal static class PermissionProfileLoader
 {
     /// <summary>Loads the profile at <paramref name="path"/> and converts the selected set into a
     /// <see cref="PermissionLayer"/>. Returns an empty layer when the file does not exist.</summary>
-    internal static PermissionLayer Load(string path, string? selectedSet = null, string? baseDirectory = null)
+    internal static PermissionLayer Load(
+        string path,
+        string? selectedSet = null,
+        string? baseDirectory = null,
+        ICollection<string>? discoveredDependencies = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!File.Exists(path)) return new PermissionLayer();
 
+        var files = new List<string>();
         try
         {
             var profile = JsonSerializer.Deserialize(ReadFile(path), PermissionJsonContext.Default.PermissionProfile)
@@ -24,7 +29,6 @@ internal static class PermissionProfileLoader
             var name = selectedSet ?? profile.DefaultSet;
             if (string.IsNullOrWhiteSpace(name)) throw new JsonException("Missing default permission set.");
             var root = Path.GetDirectoryName(Path.GetFullPath(path)) ?? throw new JsonException("Invalid profile location.");
-            var files = new List<string>();
             var sets = ReadSets(profile.Sets, root, baseDirectory ?? root, false, files);
             var selected = sets.Where(item => item.Name == name).Select(item => item.Layer).ToArray();
             if (selected.Length == 0) throw new JsonException($"Unknown permission set '{name}'.");
@@ -40,19 +44,35 @@ internal static class PermissionProfileLoader
                     ? $"The permissions profile '{path}' is not valid JSON: {exception.Message}"
                     : $"Cannot read the permissions profile '{path}': {exception.Message}");
         }
+        finally
+        {
+            if (discoveredDependencies is not null)
+                foreach (var file in files) discoveredDependencies.Add(file);
+        }
     }
 
     internal sealed record Entry(string Name, PermissionLayer Layer, JsonElement Data, bool Dynamic);
 
-    internal static PermissionLayer ReadDefaults(JsonElement value, string root)
+    internal static PermissionLayer ReadDefaults(
+        JsonElement value,
+        string root,
+        ICollection<string>? discoveredDependencies = null)
     {
         var dependencies = new List<string>();
-        var entries = ReadSets(value, root, root, false, dependencies, "defaults");
-        return new PermissionLayer
+        try
         {
-            Fragments = entries.Select(entry => entry.Layer).ToArray(),
-            Dependencies = dependencies.Distinct(Execution.WorkspacePaths.PathComparer).ToArray()
-        };
+            var entries = ReadSets(value, root, root, false, dependencies, "defaults");
+            return new PermissionLayer
+            {
+                Fragments = entries.Select(entry => entry.Layer).ToArray(),
+                Dependencies = dependencies.Distinct(Execution.WorkspacePaths.PathComparer).ToArray()
+            };
+        }
+        finally
+        {
+            if (discoveredDependencies is not null)
+                foreach (var file in dependencies) discoveredDependencies.Add(file);
+        }
     }
 
     private static byte[] ReadFile(string path)
@@ -106,7 +126,7 @@ internal static class PermissionProfileLoader
                     foreach (var segment in local.Split(Path.DirectorySeparatorChar))
                     {
                         current = Path.Combine(current, segment);
-                        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        if (IsSymbolicLinkPath(current))
                             throw new JsonException("Permission references cannot follow symbolic links.");
                     }
                     if (!stack.Add(path)) throw new JsonException("Cyclic permission file reference.");

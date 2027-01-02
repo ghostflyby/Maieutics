@@ -789,6 +789,58 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Contains("/private/var/tmp/maieutics-test.sock", macRendered, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SandboxSnapshotRevisionChangesWhenUserRestrictionMatchesPluginAllowlist()
+    {
+        var settings = new PolicyProcessSandboxPolicy.Settings(
+            ProcessSandboxMode.Require,
+            MaieuticsProcessSandboxReadMode.Allowlist,
+            static () => null,
+            []);
+        var pluginLayer = new PermissionLayer
+        {
+            PluginProfile = "cargo",
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Run] = new() { Allow = ["cargo"] },
+                [PermissionKind.Env] = new() { Allow = ["CARGO_HOME"] },
+                [PermissionKind.Read] = new() { Deny = [Path.Combine(_workspace.Path, "secret")] }
+            }
+        };
+        var userRunEnv = new PermissionLayer
+        {
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Run] = new() { Allow = ["cargo"] },
+                [PermissionKind.Env] = new() { Allow = ["CARGO_HOME"] }
+            }
+        };
+        var userReadDeny = new PermissionLayer
+        {
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Read] = new() { Deny = [Path.Combine(_workspace.Path, "secret")] }
+            }
+        };
+
+        var pluginOnly = PermissionLayerStore.Build([PermissionLayer.Empty, pluginLayer],
+            new VariableTable(new NullVariableSource()), PermissionScope.Process);
+        var withUserAllowlist = PermissionLayerStore.Build([PermissionLayer.Empty, pluginLayer, userRunEnv],
+            new VariableTable(new NullVariableSource()), PermissionScope.Process);
+        var withUserDeny = PermissionLayerStore.Build([PermissionLayer.Empty, pluginLayer, userReadDeny],
+            new VariableTable(new NullVariableSource()), PermissionScope.Process);
+
+        var revPluginOnly = SandboxSnapshot.Capture(settings, pluginOnly).Revision;
+        var revWithUserAllowlist = SandboxSnapshot.Capture(settings, withUserAllowlist).Revision;
+        var revWithUserDeny = SandboxSnapshot.Capture(settings, withUserDeny).Revision;
+
+        Assert.NotEqual(revPluginOnly, revWithUserAllowlist);
+        Assert.NotEqual(revPluginOnly, revWithUserDeny);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task MissingLauncherRequiresFreshOneShotApprovalBeforeStartingTheProcess()
     {

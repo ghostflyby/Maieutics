@@ -313,7 +313,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
 
     private static bool HasDenials(PermissionKindRules rules) => rules.DenyAll || rules.Deny.Count > 0;
 
-    private static bool HasExplicitDenials(EffectivePolicy policy, PermissionKind kind)
+    internal static bool HasExplicitDenials(EffectivePolicy policy, PermissionKind kind)
     {
         if (policy.Contributions.Count == 0)
             return HasDenials(policy.For(kind));

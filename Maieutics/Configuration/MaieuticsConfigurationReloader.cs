@@ -230,6 +230,7 @@ internal sealed class MaieuticsConfigurationReloader(
                 }
                 catch (Exception exception)
                 {
+                    WatchPermissions();
                     logger.LogError(loadError ?? exception,
                         "Rejected an invalid Maieutics configuration update. Version {ConfigurationVersion} remains active.",
                         runtimeConfiguration.Version);
@@ -261,7 +262,11 @@ internal sealed class MaieuticsConfigurationReloader(
 
         if (runtimeConfiguration.HasSameConfiguration(configCandidate) &&
             modelCatalog.HasSameModelConfiguration(modelCandidate))
+        {
+            runtimeConfiguration.ClearCandidatePermissionDependencies();
+            WatchPermissions();
             return false;
+        }
 
         var modelReplacement = await modelCatalog
             .BuildReloadSnapshotAsync(modelCandidate, nextVersion, CancellationToken.None)

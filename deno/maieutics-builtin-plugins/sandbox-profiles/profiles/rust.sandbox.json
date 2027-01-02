@@ -1,7 +1,5 @@
 {
-  "name": "rust",
   "platforms": ["macos", "linux"],
-  "detectFiles": ["Cargo.toml"],
   "read": {
     "allow": ["${env.RUSTUP_HOME:-${var.home}/.rustup}", "${env.CARGO_HOME:-${var.home}/.cargo}"],
     "deny": [
@@ -9,11 +7,13 @@
       "${env.CARGO_HOME:-${var.home}/.cargo}/credentials.toml"
     ]
   },
-  "write": [
-    "${env.CARGO_HOME:-${var.home}/.cargo}/registry",
-    "${env.CARGO_HOME:-${var.home}/.cargo}/git",
-    "${env.CARGO_HOME:-${var.home}/.cargo}/.package-cache",
-    "${env.CARGO_HOME:-${var.home}/.cargo}/.package-cache-mutate",
-    "${env.CARGO_HOME:-${var.home}/.cargo}/.global-cache"
-  ]
+  "write": {
+    "allow": [
+      "${env.CARGO_HOME:-${var.home}/.cargo}/registry",
+      "${env.CARGO_HOME:-${var.home}/.cargo}/git",
+      "${env.CARGO_HOME:-${var.home}/.cargo}/.package-cache",
+      "${env.CARGO_HOME:-${var.home}/.cargo}/.package-cache-mutate",
+      "${env.CARGO_HOME:-${var.home}/.cargo}/.global-cache"
+    ]
+  }
 }

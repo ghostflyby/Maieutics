@@ -4,7 +4,7 @@ Permissions define which operations are available. Approval policy determines wh
 
 ## 1. Authorization Layers
 
-Effective permissions combine the consumer baseline, `Maieutics:Permissions`, `permissions.json`, and session rules in `PermissionOverrideRegistry`. Explicit denials take precedence. The preset supplies the workspace and network baseline, including grants for mounted project roots.
+Effective permissions combine the consumer baseline, approved plugin profiles visible to the addressed workspace, `Maieutics:Permissions`, host and workspace `permissions.json` files, and session rules in `PermissionOverrideRegistry`. Explicit denials take precedence. The preset supplies the workspace and network baseline, including grants for mounted project roots.
 
 `AgentToolApprovalGate` applies approval policy to classified tools, and `AgentToolApprovalMemory` stores session allowances. `PolicyProcessSandboxPolicy` governs process launches in `Off`, `Prefer`, or `Require` mode. The kernel applies sandbox rules to the scope the launcher supports and reports the effective launcher and policy.
 
@@ -86,58 +86,83 @@ Brokered REPL requests and built-in network tools check individual destinations.
 `Deno.Command` accepts a working directory within authorized workspace or
 mounted project roots.
 
-### Plugin toolchain profiles
+### Permission profiles
 
-`extensions.SandboxProfile` accepts an inline profile object, a relative JSON
-file path (containing a profile object or array inside the plugin root), or an
-array mixing inline profile objects and relative JSON file paths (expanded at
-manifest load time so external file edits participate in the plugin approval
-fingerprint). A plugin may declare up to 16 profiles in total. Each occurrence
-counts, including profiles expanded from repeated references to the same file.
-The host validates declarations at load time and resolves active profiles against
-the current workspace and filesystem at each sample and launch. An active
-profile whose required literal path becomes invalid blocks sandboxed launches
-until the path recovers or the profile is disabled.
-Each profile declares a name and at least one of `read`, `write`, or `env`,
-with optional `platforms` (`macos`, `linux`, `windows`) and workspace marker
-`detectFiles` patterns. `read` and `write` each accept either an array of
-allowed paths (`string[]`) or an object `{ "allow"?: string[], "deny"?: string[] }`
-matching `permissions.json`. Paths and `env` values support global variable
-interpolation (`${env.*}`, `${var.*}`, and Bash-style `${...:-fallback}`
-defaults) using the shared `VariableTable`, which exposes platform roots
-(`home`, `cacheDir`, `configDir`, `tempDir`, and macOS `xcodeDeveloper`)
-alongside workspace roots and global custom variables declared under
-`Maieutics:Permissions:Variables`. The approval review shows the declared
-`read`, `read.deny`, `write`, `write.deny`, and `env` entries, and every
-declaration participates in the plugin approval fingerprint. Literal allow paths
-without platform filters must exist and cannot be symbolic links; interpolated
-or platform-filtered allow paths skip missing entries at launch time and still
-reject symbolic links. Project variables and marker detection use the addressed
-workspace's healthy project mounts. An invalid or unresolved deny template in
-an active profile blocks sandboxed launches, including grants from other profiles.
-The status detail identifies the profile and field. Valid deny paths may name absent paths (enforced preventatively
-by Seatbelt on macOS and masked whenever present by Bubblewrap on Linux).
-Composition across presets, configuration layers, and all active profiles is
-order-independent and deny-wins: all allowed `read`/`write` paths merge first
-(with `write` ignored under read-only policies), then `write.deny` downgrades
-matching subpaths to read-only, and `read.deny` plus kernel protected paths
-block both reads and writes. `env` entries cannot set security-sensitive keys
-(such as `PATH`, `LD_*`, `DYLD_*`, proxy/CA, or Git hook/config variables) and
-remain subject to `env` denials. Environment references in these defaults read
-only the captured child environment before profile defaults are added, including
-through custom variables and nested fallbacks. Unavailable inputs behave as
-unset. Profiles cannot change the enforcement mode,
-add a network grant, or supply executable launcher instructions.
+`Maieutics:Permissions` and each named set support an inline object, one relative
+JSON file or an ordered array of files and inline objects. The `sets` map itself
+can also come from relative files. Each file has the shape of the value it replaces.
+The following `permissions.json` selects the combined set.
 
-On macOS, Seatbelt allows named Mach lookups for local account information
-(`com.apple.system.opendirectoryd.libinfo`) and filesystem watches
-(`com.apple.FSEvents`) even when process networking is disabled. Seatbelt also
-allows Unix-domain sockets under the launch's private `TMPDIR` when available.
-Sandboxed launches disable Git's host fsmonitor IPC (`core.fsmonitor=false`
-via `GIT_CONFIG_*`) when environment policy permits.
-The built-in `builtin:sandbox-profiles` plugin ships declarative auto-detected
+```json
+{
+  "default": "combined",
+  "sets": {
+    "inline": { "env": { "deny": ["TOKEN"] } },
+    "single": "./rules/common.json",
+    "combined": ["./rules/common.json", "./rules/process.json"]
+  }
+}
+```
+
+Each reference resolves from its declaring file. Parent traversal, absolute
+references, symbolic links and cycles fail the entire load. Limits are 1 MiB
+per file, 256 references, 256 rule objects and 32 levels. Relative resource paths
+use the workspace root for workspace profiles, the plugin root for plugin profiles
+and the configuration directory for host profile files. Inline app defaults
+require absolute or variable-based resource paths. Reloads retain the last
+accepted configuration when a referenced file is invalid.
+
+Plugins declare the same named map in `extensions.PermissionProfile`. Static sets
+apply whenever their plugin is approved, enabled and visible. A matching boolean
+setting can disable a set. Sets marked `dynamic: true` additionally require the
+worker to publish their names with `permissions.publish` for that workspace.
+All fragments of one set share the same activation mode. Sets with no resolved
+rules or applicable environment defaults drop out of the active list.
+The approval fingerprint covers
+the resolved declarations and their order. Worker permissions in `deno.json`
+govern the plugin worker separately.
+
+Each rule object can select `platforms` (`macos`, `linux`, `windows`) and
+`scopes` (`workspace`, `process`, `repl`, `web`). Configuration defaults to all
+scopes and plugins default to `process`. Each kind accepts `allow` and `deny`
+arrays. A sole `"*"` selects all. Grants accumulate and denials win across
+all layers. Plugins cannot grant an entire filesystem or override the read-only
+preset with write, network, Unix socket, FFI, or instruction allow grants. Literal plugin paths must exist unless limited by
+platform. Missing interpolated grants are skipped. Unresolved denials block
+acquisition. Linux masks optional plugin denial targets when present.
+
+`env` controls access to variable names. `environment` supplies sandboxed process
+defaults. Later defaults override earlier ones. Existing child values and explicit
+denials take precedence. Protected names such as `PATH`, loader and proxy settings
+are rejected. Templates support `${env.NAME}`, `${var.workspace}`, healthy project
+mounts, platform roots, custom variables and nested `${env.NAME:-fallback}` values.
+Environment defaults see only admitted child variables and resolve `${var.tempDir}`
+to the launch-private directory.
+
+On macOS, the process read allowlist includes system time zone data, the APFS
+firmlink map, the Xcode license record (`/Library/Preferences/com.apple.dt.Xcode.plist`)
+and the developer frameworks used by Apple's command-line launchers. In
+`Allowlist` mode, reads outside the grants return `EACCES` so tools such as Git
+can skip inaccessible optional configuration files. Explicit denials take
+precedence over the system grants.
+Seatbelt allows named Mach lookups for local account information
+(`com.apple.system.opendirectoryd.libinfo`), filesystem watches
+(`com.apple.FSEvents`), per-user directory discovery (`com.apple.bsd.dirhelper`)
+and the System Configuration dynamic store (`com.apple.SystemConfiguration.configd`)
+even when process networking is disabled. Directory discovery does not grant
+access to the directories it returns. Seatbelt also allows Unix-domain sockets
+under the launch's private `TMPDIR` when writable.
+`machLookup` selects exact global service names. `unixSocket` selects paths
+independently of `net`. Explicit denials override both defaults. On Linux,
+Bubblewrap supports denying all Unix sockets and refuses path-specific rules.
+Use a macOS platform filter for path-specific grants.
+The built-in `builtin:sandbox-profiles` plugin enables its static profiles by
+default. On macOS its `git` profile allows `${var.workspace}/.git/fsmonitor--daemon.ipc`
+through `unixSocket`. Git keeps its own fsmonitor configuration. For repositories
+whose daemon uses another location, grant its actual socket path separately.
+Explicit socket denials still take precedence. The plugin also ships
 toolchain presets (`swift`, `dotnet`, `deno`, `node`, `rust`, `go`, `python`)
-with per-toolchain `auto`/`on`/`off` settings. The Rust, Node and .NET presets
+with per-toolchain boolean settings. The Rust, Node and .NET presets
 grant writes to existing caches and cache bookkeeping files, leaving tool
 installation directories outside their write grants. On macOS, `swift build` still
 requires `--disable-sandbox` because Seatbelt disallows nested `sandbox-exec`.
@@ -174,7 +199,7 @@ constraint and omits terminal restart advice.
 
 Web and VS Code share the following management endpoints.
 
-- `GET /v1/agent/sessions/{sid}/permissions` & `PUT /v1/agent/sessions/{sid}/permissions` — inspect effective rules with provenance (preset vs `maieutics.json` vs `permissions.json` vs session override), switch active preset, and add/remove/clear session overrides.
+- `GET /v1/agent/sessions/{sid}/permissions` & `PUT /v1/agent/sessions/{sid}/permissions` — inspect rules by scope and source, including `plugin:<id>/<name>`, switch active preset, and add/remove/clear session overrides. REPL rules omit private worker bootstrap resources.
 - `GET /v1/agent/sessions/{sid}/approvals` & `DELETE /v1/agent/sessions/{sid}/approvals/{id}` — inspect and revoke session-remembered `always` tool approvals.
 - `GET /v1/sandbox/status` — report active `Mode`, `ReadMode`, detected OS launcher, writable roots, and protected read paths.
 - `DELETE /v1/plugins/{pluginId}/approval` — revoke an approved plugin directly from Web UI and VS Code.

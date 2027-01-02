@@ -97,7 +97,7 @@ internal sealed class TerminalRegistry(
         var kind = timeout.HasValue ? TerminalSessionKind.OneShot : TerminalSessionKind.Persistent;
         var workspaceSnapshot = workspaces.Resolve(ownerSessionId).Capture();
         var workingDirectory = workspaceSnapshot.RootPath;
-        var policy = acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(workspaceSnapshot, acquirer.Preset), ownerSessionId);
+        var policy = acquirer.AcquireProcess(workspaceSnapshot, ownerSessionId);
         // Authorization may suspend for user input. Resolve it before reserving a live PTY.
         var launch = await execution.PrepareAsync(policy, executable, arguments, workingDirectory,
             "terminal_run", "terminal_start_failed", ownerSessionId, outsideSandbox,
@@ -433,7 +433,7 @@ internal sealed class TerminalRegistry(
 
         var snapshot = workspaces.Resolve(ownerSessionId).Capture();
         var workingDirectory = snapshot.RootPath;
-        var policy = acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(snapshot, acquirer.Preset), ownerSessionId);
+        var policy = acquirer.AcquireProcess(snapshot, ownerSessionId);
         return Reserve(ownerSessionId, DefaultSessionId, true, TerminalSessionKind.Persistent, options.Shell,
             options.Arguments, workingDirectory, policy);
     }

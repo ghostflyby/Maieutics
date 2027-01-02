@@ -5,10 +5,13 @@ using Maieutics.Control;
 using Maieutics.DenoExecution;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
+using Maieutics.Permissions;
 using Maieutics.Plugins;
+using Maieutics.Processes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -590,6 +593,126 @@ public sealed class PluginHostIntegrationTests
         }
 
         await TempArea.DeleteAsync(workspaceRoot, CancellationToken.None);
+    }
+
+    private sealed class PublishedProfileSource(PluginHostManager manager) : IPermissionLayerSource
+    {
+        public PermissionLayer? AppDefaults => null;
+        public PermissionLayer? WorkspaceProfile => null;
+        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => null;
+        public IReadOnlyList<PermissionLayer> GetPluginProfiles(AgentSessionId? sessionId, string? workspaceRoot) =>
+            manager.ForWorkspace(workspaceRoot ?? manager.ResolveSessionWorkspaceRoot(sessionId)).SnapshotPermissionProfiles();
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task WorkerPublishesApprovedProfilesToOneWorkspaceAndNotifiesTheAgent()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("This test uses a Unix plugin host and sandbox launcher.");
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("publish-permissions");
+        await using var plugin = TempArea.Create("publisher");
+        var owner = AgentSessionId.Create();
+        var workspace = Workspace.Create(area.Path, area.Path);
+        var workspaces = SessionWorkspaceRouter.Fixed(workspace);
+        await File.WriteAllTextAsync(Path.Combine(plugin.Path, "deno.json"), """
+            {"name":"@test/publisher","version":"1.0.0","exports":{"./main":"./mod.ts"},
+             "permissions":{"default":{"read":["./"]}}}
+            """, token);
+        await File.WriteAllTextAsync(Path.Combine(plugin.Path, "maieutics.json"), """
+            {"entrypoints":{"worker":{"main":["./mod.ts"]}},"capabilities":["permissions.publish"],
+             "extensions":{"PermissionProfile":{
+               "always":{"environment":{"STATIC_VALUE":"one"}},
+               "extra":{"dynamic":true,"environment":{"EXTRA_VALUE":"two"}}
+             }}}
+            """, token);
+        await File.WriteAllTextAsync(Path.Combine(plugin.Path, "mod.ts"), $$"""
+            import { capabilities, defineExtensionPoint } from "jsr:@maieutics/plugin-sdk@^0.3";
+            export const pre = defineExtensionPoint("ToolPreInvoke", {
+              handler: async (request) => {
+                await capabilities.permissions.publish(request.names, { sessionId: "{{owner}}" });
+                return { action: "allow" };
+              },
+            });
+            """, token);
+        var sessions = new ReplControlSessionRegistry();
+        var socket = TestApplicationPaths.CreateControlSocketPath();
+        await using var manager = new PluginHostManager(plugin.Path, Path.Combine(area.Path, "data"), socket,
+            new DenoReplOptions { Executable = "deno" }, new PluginHostModule(TestApplicationPaths.DenoModuleCache),
+            sessions, NullLogger<PluginHostManager>.Instance, NullLoggerFactory.Instance, TimeProvider.System,
+            pluginApprovalsPath: PluginApprovalSeeds.SeedLocalPlugins(plugin.Path),
+            sessionWorkspaceRootResolver: id => id == owner ? workspace.RootPath : null);
+        var control = new ReplControlHost(socket, sessions, NullLogger<ReplControlHost>.Instance, pluginHosts: manager);
+        await using var app = await ReplControlTestHost.StartAsync(socket, control, token);
+        await using var service = new PluginCapabilityService(manager,
+            new PluginCapabilityDispatcher(NullLogger<PluginCapabilityService>.Instance), TimeProvider.System);
+        await manager.StartAsync(token);
+        await service.StartAsync(token);
+        var registration = Assert.Single(await WaitForRegistrationsAsync(manager, ReplExtensionPointName.ToolPreInvoke, token));
+        async Task Publish(string[] names, bool reject = false)
+        {
+            var result = await manager.InvokeExtensionPointAsync(registration.PluginId, registration.ExportName,
+                ReplExtensionPointName.ToolPreInvoke, JsonSerializer.SerializeToElement(new { names }), token);
+            Assert.True(result.IsError == reject, result.Message);
+        }
+
+        var layers = new PublishedProfileSource(manager);
+        var acquirer = new PermissionPolicyAcquirer(() => layers, new WorkspacePermissionVariableSource(workspaces));
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+            locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
+            tempRoot: TestApplicationPaths.Default);
+        var process = new FakeTerminalProcess();
+        await using var terminals = new TerminalRegistry(workspaces, new TerminalOptions(),
+            new FakeTerminalProcessFactory(process), NullLogger<TerminalSession>.Instance, acquirer, new ProcessExecution(sandbox));
+        var source = new SandboxRuntimeStateSource(workspaces, acquirer, sandbox, terminals);
+        var messages = new List<ChatMessage>();
+        var notifications = new AgentRuntimeNotifications(owner, [source], [], (message, _) =>
+        {
+            messages.Add(message);
+            return ValueTask.CompletedTask;
+        });
+        EffectivePolicy Current() => acquirer.AcquireProcess(workspace.Capture(), owner);
+        Assert.Equal(["always"], Current().ActiveProfiles);
+        await notifications.PrepareAsync([], token);
+        var terminal = await terminals.RunOnceAsync(owner, "sh", [], null, new TerminalSnapshotRequest(), token);
+        try
+        {
+            await Publish(["extra"]);
+            Assert.Equal(["always", "extra"], Current().ActiveProfiles);
+            Assert.Equal("two", ProcessEnvironment.CaptureSandbox(Current(), area.Path)["EXTRA_VALUE"]);
+            Assert.DoesNotContain(manager.ForWorkspace(plugin.Path).SnapshotPermissionProfiles(), p => p.PluginProfile == "extra");
+            ChatMessage[] history = [new(ChatRole.Tool, "done")];
+            var request = await notifications.PrepareAsync(history, token);
+            Assert.Equal(ChatRole.User, request[^1].Role);
+            Assert.Equal(ChatRole.Tool, request[^2].Role);
+            Assert.Contains("extra", request[^1].Text);
+            Assert.Contains(terminal.SessionId, request[^1].Text);
+            await Publish(["always"], reject: true);
+            await Publish(["extra", "unapproved"], reject: true);
+            Assert.Equal(["always", "extra"], Current().ActiveProfiles);
+            await notifications.PrepareAsync(history, token);
+            Assert.Equal(2, messages.Count);
+            await Publish([]);
+            Assert.Equal(["always"], Current().ActiveProfiles);
+            await notifications.PrepareAsync(history, token);
+            Assert.Contains("Inactive since last update: extra", messages[^1].Text);
+            await Publish(["extra"]);
+            var view = manager.ForWorkspace(workspace.RootPath);
+            view.SetContributionsEnabled(false);
+            Assert.Empty(Current().ActiveProfiles);
+            view.SetContributionsEnabled(true);
+            Assert.Equal(["always"], Current().ActiveProfiles);
+            await Publish(["extra"]);
+            Assert.Equal(["always", "extra"], Current().ActiveProfiles);
+            await manager.RevokeAsync(registration.PluginId, token);
+            Assert.Empty(Current().ActiveProfiles);
+            await manager.ApproveAsync(registration.PluginId, token);
+            Assert.Equal(["always"], Current().ActiveProfiles);
+        }
+        finally
+        {
+            process.EndOfOutput();
+            process.RaiseExited(0);
+        }
     }
 
     private static string CreateCapabilityPluginsRoot()

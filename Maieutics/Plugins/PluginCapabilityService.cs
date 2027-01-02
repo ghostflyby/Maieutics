@@ -96,7 +96,7 @@ internal sealed class PluginCapabilityService(
             await foreach (var invocation in pluginHosts.CapabilityInvocations.ReadAllAsync(_lifetime.Token)
                                .ConfigureAwait(false))
             {
-                dispatcher.Dispatch(invocation.Socket, invocation.Envelope, invocation.Generation, invocation.Owner);
+                dispatcher.Dispatch(invocation);
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)

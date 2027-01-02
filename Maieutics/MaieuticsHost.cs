@@ -263,7 +263,12 @@ public static partial class MaieuticsHost
                 () => configuration.PermissionVariables);
         });
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
-        builder.Services.AddSingleton<RuntimePermissionLayers>();
+        builder.Services.AddSingleton(static services => new RuntimePermissionLayers(
+            services.GetRequiredService<IMaieuticsRuntimeConfiguration>(),
+            services.GetRequiredService<PermissionOverrideRegistry>(),
+            services.GetRequiredService<SessionWorkspaceRouter>(),
+            services.GetRequiredService<WorkspacePermissionProfileStore>(),
+            services.GetRequiredService<PluginHostManager>));
         builder.Services.AddSingleton<IPermissionLayerSource>(static services =>
             services.GetRequiredService<RuntimePermissionLayers>());
         builder.Services.AddSingleton<PermissionPresetSource>();

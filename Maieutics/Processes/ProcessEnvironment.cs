@@ -1,6 +1,4 @@
-using System.Globalization;
 using Maieutics.Permissions;
-using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Processes;
 
@@ -73,17 +71,16 @@ internal static class ProcessEnvironment
     }
 
     /// <summary>Points policy-admitted temporary-directory variables at the launch-owned
-    /// directory for the Unix sandbox launchers, disables Git's host fsmonitor IPC inside
-    /// sandboxed processes, and applies policy-admitted toolchain profile defaults. Values and
+    /// directory for the Unix sandbox launchers and applies policy-admitted toolchain defaults. Values and
     /// names denied by the environment policy are never introduced.</summary>
     internal static IReadOnlyDictionary<string, string?> CaptureSandbox(
         EffectivePolicy policy,
         string temporaryDirectory,
-        bool hasTerminal = false,
-        IReadOnlyList<SandboxRoots>? profiles = null)
+        bool hasTerminal = false)
     {
         var result = new Dictionary<string, string?>(
-            Capture(policy), StringComparer.Ordinal);
+            Capture(policy),
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var name in AllowedNames(policy, hasTerminal ? ["XDG_STATE_HOME"] : []))
         {
             if (name is "TMPDIR" or "TMP" or "TEMP")
@@ -92,53 +89,24 @@ internal static class ProcessEnvironment
                 result[name] = Path.Combine(temporaryDirectory, "state");
         }
 
-        ApplyGitFsmonitorOverride(policy, result);
-
-        if (profiles is not { Count: > 0 }) return result;
+        if (policy.EnvironmentDefaults.Count == 0) return result;
 
         // Resolve against the captured environment before adding any profile defaults.
         var defaults = new Dictionary<string, string>(result.Comparer);
-        foreach (var profile in profiles)
+        var variables = policy.Variables.ForLaunch(temporaryDirectory, result);
+        foreach (var (name, template) in policy.EnvironmentDefaults)
         {
-            if (profile.EnvironmentTemplates is not { } templates) continue;
-            var variables = (profile.TemplateVariables ?? policy.Variables).ForLaunch(temporaryDirectory, result);
-            foreach (var (name, template) in templates)
-            {
-                if (SandboxProfileContributionKind.IsBlockedEnvironmentName(name) || result.ContainsKey(name)) continue;
-                string value;
-                try { value = variables.Expand(template); }
-                catch (PermissionException) { continue; }
-                if (!value.Any(char.IsControl)) defaults.TryAdd(name, value);
-            }
+            if (!PermissionEnvironment.IsAllowedName(name) || result.ContainsKey(name)) continue;
+            string value;
+            try { value = variables.Expand(template); }
+            catch (PermissionException) { continue; }
+            if (!value.Any(char.IsControl)) defaults.TryAdd(name, value);
         }
 
         foreach (var name in AllowedNames(policy, defaults.Keys.ToArray()))
             if (defaults.TryGetValue(name, out var value)) result.TryAdd(name, value);
 
         return result;
-    }
-
-    private static void ApplyGitFsmonitorOverride(
-        EffectivePolicy policy,
-        Dictionary<string, string?> environment)
-    {
-        var existingCount = 0;
-        if (environment.TryGetValue("GIT_CONFIG_COUNT", out var rawCount) &&
-            int.TryParse(rawCount, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedCount) &&
-            parsedCount < 64)
-            existingCount = parsedCount;
-
-        var keyName = $"GIT_CONFIG_KEY_{existingCount.ToString(CultureInfo.InvariantCulture)}";
-        var valueName = $"GIT_CONFIG_VALUE_{existingCount.ToString(CultureInfo.InvariantCulture)}";
-        var allowed = new HashSet<string>(
-            AllowedNames(policy, ["GIT_CONFIG_COUNT", keyName, valueName]),
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        if (!allowed.Contains("GIT_CONFIG_COUNT") || !allowed.Contains(keyName) || !allowed.Contains(valueName))
-            return;
-
-        environment["GIT_CONFIG_COUNT"] = (existingCount + 1).ToString(CultureInfo.InvariantCulture);
-        environment[keyName] = "core.fsmonitor";
-        environment[valueName] = "false";
     }
 
     private static IReadOnlyList<string> AllowedNames(
@@ -148,12 +116,34 @@ internal static class ProcessEnvironment
         var rules = policy.For(PermissionKind.Env);
         if (rules.DenyAll) return [];
 
-        IReadOnlyList<string> candidates = rules.Allow.Count > 0 && !rules.AllowAll
+        var nonPluginAllowAll = false;
+        var nonPluginRestricted = false;
+        if (policy.Contributions.Count == 0)
+        {
+            nonPluginAllowAll = rules.AllowAll;
+            nonPluginRestricted = rules.Allow.Count > 0;
+        }
+        else
+        {
+            foreach (var layer in policy.Contributions)
+            {
+                if (layer.PluginProfile is not null) continue;
+                if (!layer.Kinds.TryGetValue(PermissionKind.Env, out var layerRules)) continue;
+                if (layerRules.AllowAll) nonPluginAllowAll = true;
+                else if (layerRules.Allow.Count > 0) nonPluginRestricted = true;
+            }
+        }
+        IReadOnlyList<string> candidates = nonPluginRestricted && !nonPluginAllowAll
             ? rules.Allow
-            : [.. DefaultAllowedEnvironmentNames, .. additionalNames];
+            : rules.Allow.Count > 0
+                // Plugin env.allow entries are additive over the default allowlist so a plugin
+                // forwarding one toolchain variable never strips PATH/HOME/TMPDIR from terminals.
+                ? [.. DefaultAllowedEnvironmentNames, .. additionalNames, .. rules.Allow]
+                : [.. DefaultAllowedEnvironmentNames, .. additionalNames];
         // The same prefix semantics the Deno permission resolver applies to env values, so a
         // profile deny cannot be widened or narrowed by a second matcher here.
         return candidates
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .Where(name => !PermissionMatching.MatchesAny(PermissionKind.Env, rules.Deny, name))
             .ToArray();
     }

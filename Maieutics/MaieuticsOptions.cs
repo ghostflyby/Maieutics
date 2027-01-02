@@ -403,6 +403,16 @@ public sealed class MaieuticsPermissionsOptions
     /// patterns must be absolute or variable-anchored like the other path kinds.</summary>
     public MaieuticsPermissionKindOptions? Instructions { get; set; }
 
+    public MaieuticsPermissionKindOptions? UnixSocket { get; set; }
+
+    public MaieuticsPermissionKindOptions? MachLookup { get; set; }
+
+    public string[]? Scopes { get; set; }
+
+    public string[]? Platforms { get; set; }
+
+    public Dictionary<string, string?>? Environment { get; set; }
+
     /// <summary>Global custom <c>${var.&lt;name&gt;}</c> variables shared across permission
     /// patterns and plugin manifest interpolation. Reserved internal names cannot be overridden.</summary>
     public Dictionary<string, string>? Variables { get; set; }
@@ -419,11 +429,50 @@ public sealed class MaieuticsPermissionsOptions
         ValidateKind(Sys);
         ValidateKind(Import);
         ValidateKind(Instructions);
+        ValidateKind(UnixSocket);
+        ValidateKind(MachLookup);
+        ValidatePathPatterns(UnixSocket, PermissionKind.UnixSocket);
         ValidatePathPatterns(Read, PermissionKind.Read);
         ValidatePathPatterns(Write, PermissionKind.Write);
         ValidatePathPatterns(Ffi, PermissionKind.Ffi);
         ValidatePathPatterns(Instructions, PermissionKind.Instructions);
+        ValidateScopes(Scopes);
+        ValidatePlatforms(Platforms);
+        ValidateEnvironment(Environment);
         ValidateVariables(Variables);
+    }
+
+    private static void ValidateScopes(string[]? scopes)
+    {
+        if (scopes is null) return;
+        if (scopes.Length == 0)
+            throw new ArgumentException("Maieutics:Permissions:Scopes cannot be empty.");
+        foreach (var scope in scopes)
+            if (scope is not ("workspace" or "process" or "repl" or "web"))
+                throw new ArgumentException($"Unknown permission scope '{scope}'.");
+    }
+
+    private static void ValidatePlatforms(string[]? platforms)
+    {
+        if (platforms is null) return;
+        if (platforms.Length == 0)
+            throw new ArgumentException("Maieutics:Permissions:Platforms cannot be empty.");
+        foreach (var platform in platforms)
+            if (platform is not ("macos" or "linux" or "windows"))
+                throw new ArgumentException($"Unknown permission platform '{platform}'.");
+    }
+
+    private static void ValidateEnvironment(Dictionary<string, string?>? environment)
+    {
+        if (environment is null) return;
+        foreach (var (name, value) in environment)
+        {
+            if (!PermissionEnvironment.IsAllowedName(name))
+                throw new ArgumentException($"Permission environment default '{name}' is invalid or protected.");
+            if (value is null || value.Length > 2048 || value.Any(char.IsControl))
+                throw new ArgumentException($"Permission environment default '{name}' has an invalid value.");
+            VariableTable.ValidateSyntax(value);
+        }
     }
 
     private static void ValidateVariables(Dictionary<string, string>? variables)
@@ -456,7 +505,7 @@ public sealed class MaieuticsPermissionsOptions
         if (kind is null || !PermissionKinds.IsFilePathKind(model)) return;
         foreach (var pattern in kind.Allow.Concat(kind.Deny))
         {
-            if (Path.IsPathRooted(pattern) || pattern.StartsWith("${", StringComparison.Ordinal)) continue;
+            if (pattern == "*" || Path.IsPathRooted(pattern) || pattern.StartsWith("${", StringComparison.Ordinal)) continue;
             throw new ArgumentException(
                 $"The {PermissionKinds.GetName(model)} permission pattern '{pattern}' is relative; " +
                 "app-wide default path patterns must be absolute or use a ${env.*}/${var.*} variable token.");

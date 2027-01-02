@@ -1,6 +1,5 @@
 using Maieutics.Execution;
 using Maieutics.Permissions;
-using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
 
 namespace Maieutics.Product.Tests;
@@ -166,22 +165,21 @@ public sealed class ProcessEnvironmentTests
     }
 
     [Fact]
-    public void CaptureSandboxDisablesGitFsmonitorAndAppliesProfileDefaults()
+    public void CaptureSandboxLeavesGitConfigurationAloneAndAppliesProfileDefaults()
     {
         var temporary = Path.Combine(Path.GetTempPath(), "sandbox-env");
+        var defaults = new Dictionary<string, string>
+        {
+            ["CLANG_MODULE_CACHE_PATH"] = "${var.tempDir}/clang-cache",
+            ["DYLD_INSERT_LIBRARIES"] = "/evil.dylib",
+            ["PATH"] = "/hijack"
+        };
         var environment = ProcessEnvironment.CaptureSandbox(
-            EffectivePolicy.Default,
-            temporary,
-            profiles: [new SandboxRoots("test", [], [], new Dictionary<string, string>
-            {
-                ["CLANG_MODULE_CACHE_PATH"] = Path.Combine(temporary, "clang-cache"),
-                ["DYLD_INSERT_LIBRARIES"] = "/evil.dylib",
-                ["PATH"] = "/hijack"
-            })]);
+            EffectivePolicy.Default with { EnvironmentDefaults = defaults }, temporary);
 
-        Assert.Equal("1", Assert.Contains("GIT_CONFIG_COUNT", environment));
-        Assert.Equal("core.fsmonitor", Assert.Contains("GIT_CONFIG_KEY_0", environment));
-        Assert.Equal("false", Assert.Contains("GIT_CONFIG_VALUE_0", environment));
+        Assert.DoesNotContain("GIT_CONFIG_COUNT", environment.Keys);
+        Assert.DoesNotContain("GIT_CONFIG_KEY_0", environment.Keys);
+        Assert.DoesNotContain("GIT_CONFIG_VALUE_0", environment.Keys);
         Assert.Equal(Path.Combine(temporary, "clang-cache"), Assert.Contains("CLANG_MODULE_CACHE_PATH", environment));
         Assert.DoesNotContain("DYLD_INSERT_LIBRARIES", environment.Keys);
         Assert.NotEqual("/hijack", environment.GetValueOrDefault("PATH"));
@@ -190,13 +188,7 @@ public sealed class ProcessEnvironmentTests
         {
             Deny = ["GIT_CONFIG_COUNT", "CLANG_MODULE_CACHE_PATH"]
         }));
-        var restricted = ProcessEnvironment.CaptureSandbox(
-            deniedPolicy,
-            temporary,
-            profiles: [new SandboxRoots("test", [], [], new Dictionary<string, string>
-            {
-                ["CLANG_MODULE_CACHE_PATH"] = Path.Combine(temporary, "clang-cache")
-            })]);
+        var restricted = ProcessEnvironment.CaptureSandbox(deniedPolicy with { EnvironmentDefaults = defaults }, temporary);
         Assert.DoesNotContain("GIT_CONFIG_COUNT", restricted.Keys);
         Assert.DoesNotContain("CLANG_MODULE_CACHE_PATH", restricted.Keys);
     }
@@ -209,19 +201,19 @@ public sealed class ProcessEnvironmentTests
             ["MAIEUTICS_TEST_PRIVATE"] = "private",
             ["MAIEUTICS_TEST_PUBLIC"] = "public"
         });
-        var profile = new SandboxRoots("test", [], [], new Dictionary<string, string>
+        var profile = new Dictionary<string, string>
         {
             ["DIRECT"] = "${env.MAIEUTICS_TEST_PRIVATE}",
             ["INDIRECT"] = "${var.alias}",
             ["NESTED"] = "${env.MISSING:-${env.MAIEUTICS_TEST_PRIVATE:-safe}}",
             ["MAIEUTICS_TEST_PROFILE_COPY"] = "${env.MAIEUTICS_TEST_PUBLIC}"
-        });
+        };
         var policy = Build((PermissionKind.Env, new PermissionKindRules
         {
             Allow = ["DIRECT", "INDIRECT", "NESTED", "MAIEUTICS_TEST_PROFILE_COPY", "MAIEUTICS_TEST_PRIVATE", "MAIEUTICS_TEST_PUBLIC"],
             Deny = ["MAIEUTICS_TEST_PRIVATE"]
         }));
-        var result = ProcessEnvironment.CaptureSandbox(policy, Path.GetTempPath(), profiles: [profile]);
+        var result = ProcessEnvironment.CaptureSandbox(policy with { EnvironmentDefaults = profile }, Path.GetTempPath());
         Assert.DoesNotContain("DIRECT", result.Keys);
         Assert.DoesNotContain("INDIRECT", result.Keys);
         Assert.Equal("safe", result["NESTED"]);
@@ -231,13 +223,66 @@ public sealed class ProcessEnvironmentTests
         {
             Allow = ["INDIRECT", "MAIEUTICS_TEST_PRIVATE"]
         }));
-        var admitted = ProcessEnvironment.CaptureSandbox(allowed, Path.GetTempPath(), profiles: [profile]);
+        var admitted = ProcessEnvironment.CaptureSandbox(allowed with { EnvironmentDefaults = profile }, Path.GetTempPath());
         Assert.Equal("private", admitted["INDIRECT"]);
 
-        var defaults = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, Path.GetTempPath(), profiles: [profile]);
+        var defaults = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default with { EnvironmentDefaults = profile }, Path.GetTempPath());
         Assert.DoesNotContain("DIRECT", defaults.Keys);
         Assert.DoesNotContain("MAIEUTICS_TEST_PROFILE_COPY", defaults.Keys);
         Assert.Equal("safe", defaults["NESTED"]);
+    }
+
+    [Fact]
+    public void PluginEnvAllowIsAdditiveOverTheDefaultAllowlist()
+    {
+        using var scope = new EnvironmentVariableScope(new Dictionary<string, string?>
+        {
+            ["PATH"] = "/usr/bin",
+            ["MAIEUTICS_TEST_PLUGIN"] = "from-plugin",
+            ["MAIEUTICS_TEST_OTHER"] = "ignored"
+        });
+        var pluginLayer = new PermissionLayer
+        {
+            PluginProfile = "toolchain",
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Env] = new() { Allow = ["MAIEUTICS_TEST_PLUGIN"] }
+            }
+        };
+        var policy = PermissionLayerStore.Build([PermissionLayer.Empty, pluginLayer],
+            new VariableTable(new FakeVariableSource()), PermissionScope.Process);
+
+        var environment = ProcessEnvironment.Capture(policy);
+
+        Assert.Equal("/usr/bin", Assert.Contains("PATH", environment));
+        Assert.Equal("from-plugin", Assert.Contains("MAIEUTICS_TEST_PLUGIN", environment));
+        Assert.DoesNotContain("MAIEUTICS_TEST_OTHER", environment.Keys);
+    }
+
+    [Theory]
+    [InlineData("NODE_TLS_REJECT_UNAUTHORIZED")]
+    [InlineData("PYTHONSTARTUP")]
+    [InlineData("JAVA_TOOL_OPTIONS")]
+    [InlineData("_JAVA_OPTIONS")]
+    [InlineData("JDK_JAVA_OPTIONS")]
+    [InlineData("DOTNET_STARTUP_HOOKS")]
+    [InlineData("RUSTC_WRAPPER")]
+    [InlineData("RUSTC_WORKSPACE_WRAPPER")]
+    [InlineData("DENO_TLS_CA_STORE")]
+    [InlineData("DENO_CERT")]
+    [InlineData("GIT_CONFIG")]
+    [InlineData("GIT_CONFIG_COUNT")]
+    [InlineData("GIT_EXTERNAL_DIFF")]
+    [InlineData("GIT_PROXY_COMMAND")]
+    [InlineData("SSH_AUTH_SOCK")]
+    [InlineData("CORECLR_PROFILER")]
+    [InlineData("DENO_PERMISSION_READ")]
+    [InlineData("XDG_CONFIG_HOME")]
+    [InlineData("XDG_STATE_HOME")]
+    public void ProtectedEnvironmentVariablesRejectToolchainInjectionVectors(string name)
+    {
+        Assert.False(PermissionEnvironment.IsAllowedName(name));
     }
 
     private static EffectivePolicy Build(params (PermissionKind Kind, PermissionKindRules Rules)[] kinds)

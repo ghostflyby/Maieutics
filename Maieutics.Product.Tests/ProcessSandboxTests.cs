@@ -4,7 +4,6 @@ using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
-using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -44,7 +43,7 @@ public sealed class ProcessSandboxTests : IDisposable
     }
 
     [Fact(Timeout = 60_000)]
-    public async Task SandboxRootsRequireApprovalAndRespectRevocationAndReadOnlyMode()
+    public async Task PermissionProfilesRequireApprovalAndRespectRevocationAndReadOnlyMode()
     {
         if (OperatingSystem.IsWindows()) Assert.Skip("The simulated plugin host uses a Unix script.");
         var token = TestContext.Current.CancellationToken;
@@ -57,8 +56,7 @@ public sealed class ProcessSandboxTests : IDisposable
         {
             extensions = new
             {
-                SandboxProfile = new[]
-            { new { name = "sdk", write = new[] { cache }, read = new[] { sdk } } }
+                PermissionProfile = new { sdk = new { write = new { allow = new[] { cache } }, read = new { allow = new[] { sdk } } } }
             }
         };
         await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"), JsonSerializer.Serialize(manifest), token);
@@ -66,87 +64,83 @@ public sealed class ProcessSandboxTests : IDisposable
             Path.Combine(approvals.Path, "approvals.json"));
         var id = Path.GetFileName(root.Path);
         var host = harness.Manager;
-        Assert.Empty(host.SnapshotSandboxProfiles());
+        var view = host.ForWorkspace(root.Path);
+        Assert.Empty(view.SnapshotPermissionProfiles());
         await host.ApproveAsync(id, token);
-        var profiles = host.SnapshotSandboxProfiles();
-        Assert.Equal("sdk", Assert.Single(profiles).Name);
-        var readOnly = PolicyProcessSandboxPolicy.Classify(Policy(null), "example", [], profiles: profiles);
+        EffectivePolicy Acquire(PermissionPreset preset) => PermissionLayerStore.Build(
+            view.SnapshotPermissionProfiles(), new VariableTable(new NullVariableSource()), PermissionScope.Process, preset);
+        Assert.Equal("sdk", Assert.Single(view.SnapshotPermissionProfiles()).PluginProfile);
+        var readOnly = Classify(Acquire(PermissionPreset.ReadOnly));
         Assert.Contains(sdk, readOnly.ReadOnlyPaths);
         Assert.DoesNotContain(cache, readOnly.WritablePaths);
-        var writable = PolicyProcessSandboxPolicy.Classify(Policy(null, writeAllow: root.Path), "example", [],
-            protectedPaths: [sdk], profiles: profiles);
+        var writable = PolicyProcessSandboxPolicy.Classify(Acquire(PermissionPreset.WorkspaceWrite), "example", [],
+            protectedPaths: [sdk]);
         Assert.Contains(cache, writable.WritablePaths);
         Assert.Contains(sdk, writable.ReadDeniedPaths);
         Assert.DoesNotContain(cache, writable.TrustedPaths);
         Directory.Delete(cache);
-        Assert.Throws<PermissionException>(() => host.SnapshotSandboxProfiles());
+        Assert.Throws<PermissionException>(() => Acquire(PermissionPreset.WorkspaceWrite));
         Directory.CreateDirectory(cache);
-        Assert.Contains(cache, Assert.Single(host.SnapshotSandboxProfiles()).WritePaths);
+        Assert.Contains(cache, Acquire(PermissionPreset.WorkspaceWrite).For(PermissionKind.Write).Allow);
         await host.RevokeAsync(id, token);
-        Assert.Empty(host.SnapshotSandboxProfiles());
+        Assert.Empty(view.SnapshotPermissionProfiles());
+    }
+
+    private PermissionLayer PluginLayer(string name, JsonElement rules)
+    {
+        var sets = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement> { [name] = rules });
+        var entry = Assert.Single(PermissionProfileLoader.ReadSets(sets, _workspace.Path, _workspace.Path, true));
+        return entry.Layer with { PluginProfile = name };
+    }
+
+    private sealed class ProfileSource : IPermissionLayerSource
+    {
+        public PermissionLayer? AppDefaults => null;
+        public PermissionLayer? WorkspaceProfile => null;
+        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => null;
+        internal PermissionLayer[] Profiles { get; set; } = [];
+        public IReadOnlyList<PermissionLayer> GetPluginProfiles(AgentSessionId? sessionId, string? workspaceRoot) => Profiles;
     }
 
     [Fact]
-    public void SandboxProfileCannotReserveAFutureDirectory()
+    public void ExplicitMachAndUnixSocketDenialsOverrideDefaultsAndNetwork()
     {
-        var declaration = JsonSerializer.SerializeToElement(new
+        var path = PolicyProcessSandboxPolicy.ResolveRealPath(_workspace.Path) ?? _workspace.Path;
+        var blocked = Path.Combine(path, "blocked");
+        var rules = new PermissionLayer
         {
-            name = "test", write = new[] { Path.Combine(_workspace.Path, "future-cache") }
-        });
-        Assert.Throws<JsonException>(() => SandboxProfileContributionKind.Parse(declaration));
-    }
-
-    [Theory]
-    [InlineData("""{"name":"test","write":["../escape"]}""")]
-    [InlineData("""{"name":"test","read":["/"]}""")]
-    [InlineData("""{"name":"test","allowNetwork":true}""")]
-    [InlineData("""{"name":"test","env":{"DYLD_INSERT_LIBRARIES":"/evil.dylib"}}""")]
-    [InlineData("""{"name":"test","env":{"PATH":"/tmp"}}""")]
-    [InlineData("""{"name":"test","detectFiles":["../Package.swift"]}""")]
-    [InlineData("""{"name":"test","platforms":["freebsd"],"read":["/tmp"]}""")]
-    public void SandboxProfilesRejectUnboundedAndUnknownGrants(string declaration)
-    {
-        using var document = JsonDocument.Parse(declaration);
-        Assert.Throws<JsonException>(() => SandboxProfileContributionKind.Parse(document.RootElement));
-    }
-
-    [Fact]
-    public void InterpolatedSandboxProfileResolvesFallbackRootsDetectFilesAndLaunchTempEnv()
-    {
-        var cacheDir = Directory.CreateDirectory(Path.Combine(_workspace.Path, "cache-root")).FullName;
-        var swiftCache = Directory.CreateDirectory(Path.Combine(cacheDir, "org.swift.swiftpm")).FullName;
-        var markerWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "swift-app")).FullName;
-        var otherWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "plain-app")).FullName;
-        File.WriteAllText(Path.Combine(markerWorkspace, "Package.swift"), "// swift-tools-version: 6.0\n");
-
-        using var document = JsonDocument.Parse("""
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-              "name": "swift",
-              "platforms": ["macos", "linux", "windows"],
-              "detectFiles": ["Package.swift"],
-              "write": ["${env.MAIEUTICS_TEST_SWIFTPM:-${var.cacheDir}/org.swift.swiftpm}", "${var.cacheDir}/missing-dir"],
-              "env": { "CLANG_MODULE_CACHE_PATH": "${var.tempDir}/clang-module-cache" }
+                [PermissionKind.Net] = new() { AllowAll = true },
+                [PermissionKind.MachLookup] = new()
+                {
+                    Allow = ["test.service"],
+                    Deny = WorkspacePermissionSurface.DefaultMachLookup.Allow
+                },
+                [PermissionKind.UnixSocket] = new() { Allow = [path], Deny = [blocked] }
             }
-            """);
-        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
-        var variables = new VariableTable(
-            new NullVariableSource(),
-            new Dictionary<string, string> { ["cacheDir"] = cacheDir },
-            _ => null);
-
-        Assert.Null(SandboxProfileContributionKind.Resolve(declaration, variables, otherWorkspace));
-        var forced = SandboxProfileContributionKind.Resolve(declaration, variables, otherWorkspace, modeOverride: "on");
-        Assert.NotNull(forced);
-        Assert.Equal([swiftCache], forced.WritePaths);
-
-        var detected = SandboxProfileContributionKind.Resolve(declaration, variables, markerWorkspace);
-        Assert.NotNull(detected);
-        Assert.Equal([swiftCache], detected.WritePaths);
-        Assert.Null(SandboxProfileContributionKind.Resolve(declaration, variables, markerWorkspace, modeOverride: "off"));
-
-        var tempDir = Path.Combine(_workspace.Path, "launch-tmp");
-        var env = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, tempDir, profiles: [detected]);
-        Assert.Equal($"{tempDir}/clang-module-cache", Assert.Contains("CLANG_MODULE_CACHE_PATH", env));
+        };
+        var baseline = new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.MachLookup] = WorkspacePermissionSurface.DefaultMachLookup
+            }
+        };
+        var policy = PermissionLayerStore.Build([baseline, rules], VariableTable.Expanded, PermissionScope.Process);
+        var profile = Classify(policy);
+        var seatbelt = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile);
+        Assert.Contains("(allow mach-lookup (global-name \"test.service\"))", seatbelt);
+        foreach (var service in WorkspacePermissionSurface.DefaultMachLookup.Allow)
+        {
+            Assert.Contains($"(deny mach-lookup (global-name \"{service}\"))", seatbelt);
+            Assert.DoesNotContain($"(allow mach-lookup (global-name \"{service}\"))", seatbelt);
+        }
+        Assert.Contains("(deny network-outbound (remote unix-socket))", seatbelt);
+        Assert.Contains($"(deny network-outbound (remote unix-socket (subpath \"{blocked.Replace("\\", "\\\\")}\")))", seatbelt);
+        Assert.Throws<NotSupportedException>(() => PolicyProcessSandboxPolicy.RenderBubblewrap("bwrap", profile, "sh", []));
+        var allDenied = profile with { UnixSocket = new PermissionKindRules { DenyAll = true } };
+        Assert.Contains("--seccomp", PolicyProcessSandboxPolicy.RenderBubblewrap("bwrap", allDenied, "sh", []));
     }
 
     [Fact]
@@ -166,149 +160,6 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Contains($"(allow network-outbound (remote unix-socket (subpath \"{escaped}\")))", sbpl, StringComparison.Ordinal);
     }
 
-    [Fact(Timeout = 60_000)]
-    public async Task BuiltInSandboxProfilesPluginDetectsWorkspaceAndHonorsSettingsOverrides()
-    {
-        if (OperatingSystem.IsWindows()) Assert.Skip("The simulated plugin host uses a Unix script.");
-        var token = TestContext.Current.CancellationToken;
-        await using var pluginsRoot = TempArea.Create("builtin-sandbox-plugins");
-        await using var approvals = TempArea.Create("builtin-sandbox-approvals");
-        var swiftWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "swift-ws")).FullName;
-        var emptyWorkspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, "empty-ws")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(swiftWorkspace, "Package.swift"), "// swift-tools-version: 6.0\n", token);
-
-        string? swiftMode = null;
-        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
-            pluginsRoot.Path,
-            token,
-            Path.Combine(approvals.Path, "approvals.json"),
-            includeBuiltInPlugins: true,
-            settingsResolver: id => id == "builtin:sandbox-profiles" && swiftMode is not null
-                ? JsonSerializer.SerializeToElement(new { swift = swiftMode })
-                : null);
-
-        Assert.Empty(harness.Manager.ForWorkspace(emptyWorkspace).SnapshotSandboxProfiles());
-        var detected = harness.Manager.ForWorkspace(swiftWorkspace).SnapshotSandboxProfiles();
-        var swift = Assert.Single(detected, static item => item.Name == "swift");
-        Assert.NotNull(swift.EnvironmentTemplates);
-        Assert.Equal("${var.tempDir}/clang-module-cache", swift.EnvironmentTemplates["CLANG_MODULE_CACHE_PATH"]);
-
-        swiftMode = "off";
-        Assert.DoesNotContain(
-            harness.Manager.ForWorkspace(swiftWorkspace).SnapshotSandboxProfiles(),
-            static item => item.Name == "swift");
-
-        swiftMode = "on";
-        Assert.Contains(
-            harness.Manager.ForWorkspace(emptyWorkspace).SnapshotSandboxProfiles(),
-            static item => item.Name == "swift");
-    }
-
-    [Fact]
-    public void SandboxProfileLimitCountsInlineEntriesAndRepeatedFileContentsTogether()
-    {
-        var root = Directory.CreateDirectory(Path.Combine(_workspace.Path, "limited-plugin")).FullName;
-        File.WriteAllText(Path.Combine(root, "deno.json"), """{"name":"@test/limit","version":"1.0.0"}""");
-        var item = new { name = "example", env = new { EXAMPLE = "allowed" } };
-        var manifest = Path.Combine(root, "maieutics.json");
-        var file = Path.Combine(root, "profiles.json");
-        File.WriteAllText(file, JsonSerializer.Serialize(Enumerable.Repeat(item, 7)));
-        var entries = new List<object> { item, "profiles.json", item, "profiles.json" };
-        File.WriteAllText(manifest, JsonSerializer.Serialize(new { extensions = new { SandboxProfile = entries } }));
-        Assert.True(PluginManifest.TryLoad(root, out var descriptor, out var error), error);
-        Assert.NotNull(descriptor);
-        Assert.Equal(16, descriptor.Extensions.Count);
-        entries.Insert(0, item);
-        File.WriteAllText(manifest, JsonSerializer.Serialize(new { extensions = new { SandboxProfile = entries } }));
-        Assert.False(PluginManifest.TryLoad(root, out _, out var overLimit));
-        Assert.Contains("16 sandbox profiles", overLimit);
-    }
-
-    [Fact]
-    public void SandboxProfileSupportsRelativeJsonFilesInlineObjectsAndFingerprintChanges()
-    {
-        var pluginRoot = Directory.CreateDirectory(Path.Combine(_workspace.Path, "sandbox-file-plugin")).FullName;
-        var profilesDir = Directory.CreateDirectory(Path.Combine(pluginRoot, "profiles")).FullName;
-        var sdk = Directory.CreateDirectory(Path.Combine(_workspace.Path, "sdk-dir")).FullName;
-        var cache = Directory.CreateDirectory(Path.Combine(_workspace.Path, "cache-dir")).FullName;
-        File.WriteAllText(Path.Combine(pluginRoot, "deno.json"), """{"name":"@test/sandbox-files","version":"1.0.0"}""");
-
-        // 1. Mixed array: relative JSON file (object) + inline object.
-        var swiftFile = Path.Combine(profilesDir, "swift.sandbox.json");
-        File.WriteAllText(swiftFile, JsonSerializer.Serialize(new
-        {
-            name = "swift",
-            read = new[] { sdk }
-        }));
-        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), JsonSerializer.Serialize(new
-        {
-            extensions = new
-            {
-                SandboxProfile = new object[]
-                {
-                    "./profiles/swift.sandbox.json",
-                    new { name = "inline", write = new[] { cache } }
-                }
-            }
-        }));
-
-        Assert.True(PluginManifest.TryLoad(pluginRoot, out var mixedDescriptor, out var mixedError), mixedError);
-        Assert.NotNull(mixedDescriptor);
-        Assert.Equal(2, mixedDescriptor.Extensions.Count);
-        var fpBefore = PluginDeclarationFingerprint.Compute(mixedDescriptor);
-
-        // Modifying the referenced JSON file must change the approval fingerprint.
-        File.WriteAllText(swiftFile, JsonSerializer.Serialize(new
-        {
-            name = "swift",
-            read = new[] { sdk },
-            write = new[] { cache }
-        }));
-        Assert.True(PluginManifest.TryLoad(pluginRoot, out var updatedDescriptor, out var updatedError), updatedError);
-        Assert.NotNull(updatedDescriptor);
-        Assert.NotEqual(fpBefore, PluginDeclarationFingerprint.Compute(updatedDescriptor));
-
-        // 2. Section-level string pointing to a JSON array of profiles.
-        File.WriteAllText(Path.Combine(profilesDir, "all.json"), JsonSerializer.Serialize(new object[]
-        {
-            new { name = "a", read = new[] { sdk } },
-            new { name = "b", write = new[] { cache } }
-        }));
-        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"./profiles/all.json"}}""");
-        Assert.True(PluginManifest.TryLoad(pluginRoot, out var fileDescriptor, out var fileError), fileError);
-        Assert.NotNull(fileDescriptor);
-        Assert.Equal(2, fileDescriptor.Extensions.Count);
-
-        // 3. Section-level single inline profile object.
-        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), JsonSerializer.Serialize(new
-        {
-            extensions = new
-            {
-                SandboxProfile = new { name = "single", read = new[] { sdk } }
-            }
-        }));
-        Assert.True(PluginManifest.TryLoad(pluginRoot, out var singleDescriptor, out var singleError), singleError);
-        Assert.NotNull(singleDescriptor);
-        Assert.Single(singleDescriptor.Extensions);
-
-        // 4. Escaping relative path is rejected.
-        var outsideFile = Path.Combine(_workspace.Path, "outside.json");
-        File.WriteAllText(outsideFile, JsonSerializer.Serialize(new { name = "escape", read = new[] { sdk } }));
-        File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"../outside.json"}}""");
-        Assert.False(PluginManifest.TryLoad(pluginRoot, out _, out var escapeError));
-        Assert.Contains("outside the plugin root", escapeError, StringComparison.Ordinal);
-
-        // 5. Symlink escaping plugin root is rejected.
-        if (!OperatingSystem.IsWindows())
-        {
-            var escapeLink = Path.Combine(profilesDir, "escape-link.json");
-            File.CreateSymbolicLink(escapeLink, outsideFile);
-            File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), """{"extensions":{"SandboxProfile":"./profiles/escape-link.json"}}""");
-            Assert.False(PluginManifest.TryLoad(pluginRoot, out _, out var linkError));
-            Assert.Contains("outside the plugin root", linkError, StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public void SandboxProfileDenyRulesAreOrderIndependentAndDenyWinsAcrossRenderers()
     {
@@ -322,14 +173,12 @@ public sealed class ProcessSandboxTests : IDisposable
 
         using var allowDoc = JsonDocument.Parse($$"""
             {
-              "name": "cargo-allow",
               "platforms": ["macos", "linux", "windows"],
-              "write": ["${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}"]
+              "write": { "allow": ["${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}"] }
             }
             """);
         using var denyDoc = JsonDocument.Parse($$"""
             {
-              "name": "cargo-deny",
               "platforms": ["macos", "linux", "windows"],
               "read": { "deny": ["${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/credentials.toml", "${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/credentials"] },
               "write": { "deny": ["${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/config.toml", "${env.MAIEUTICS_CARGO:-{{cargoHome.Replace("\\", "\\\\")}}}/missing-config.toml"] }
@@ -337,14 +186,10 @@ public sealed class ProcessSandboxTests : IDisposable
             """);
 
         var variables = new VariableTable(new NullVariableSource(), getEnvironmentVariable: _ => null);
-        var allowProfile = Assert.IsType<SandboxRoots>(
-            SandboxProfileContributionKind.Resolve(SandboxProfileContributionKind.ParseDeclaration(allowDoc.RootElement), variables));
-        var denyProfile = Assert.IsType<SandboxRoots>(
-            SandboxProfileContributionKind.Resolve(SandboxProfileContributionKind.ParseDeclaration(denyDoc.RootElement), variables));
-
-        var policy = Policy(null, writeAllow: _workspace.Path);
-        var ab = PolicyProcessSandboxPolicy.Classify(policy, "cargo", ["build"], profiles: [allowProfile, denyProfile]);
-        var ba = PolicyProcessSandboxPolicy.Classify(policy, "cargo", ["build"], profiles: [denyProfile, allowProfile]);
+        var allowProfile = PluginLayer("cargo-allow", allowDoc.RootElement);
+        var denyProfile = PluginLayer("cargo-deny", denyDoc.RootElement);
+        var ab = Classify(PermissionLayerStore.Build([allowProfile, denyProfile], variables, PermissionScope.Process));
+        var ba = Classify(PermissionLayerStore.Build([denyProfile, allowProfile], variables, PermissionScope.Process));
 
         foreach (var classified in new[] { ab, ba })
         {
@@ -376,18 +221,16 @@ public sealed class ProcessSandboxTests : IDisposable
             }
         }
 
-        // Fingerprint review exposes both sandbox.read.deny and sandbox.write.deny.
         var pluginRoot = Directory.CreateDirectory(Path.Combine(_workspace.Path, "deny-fp-plugin")).FullName;
         File.WriteAllText(Path.Combine(pluginRoot, "deno.json"), """{"name":"@test/deny-fp","version":"1.0.0"}""");
         File.WriteAllText(Path.Combine(pluginRoot, "maieutics.json"), JsonSerializer.Serialize(new
         {
             extensions = new
             {
-                SandboxProfile = new[]
+                PermissionProfile = new
                 {
-                    new
+                    cargo = new
                     {
-                        name = "cargo",
                         platforms = new[] { "macos", "linux", "windows" },
                         read = new { allow = new[] { cargoHome }, deny = new[] { existingSecret } },
                         write = new { allow = new[] { cargoHome }, deny = new[] { readOnlyConfig } }
@@ -398,8 +241,8 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.True(PluginManifest.TryLoad(pluginRoot, out var descriptor, out var error), error);
         Assert.NotNull(descriptor);
         var review = PluginDeclarationFingerprint.Describe(descriptor);
-        Assert.Contains(review, item => item.Kind == "sandbox.read.deny" && item.Value == existingSecret);
-        Assert.Contains(review, item => item.Kind == "sandbox.write.deny" && item.Value == readOnlyConfig);
+        Assert.Contains(review, item => item.Kind == "permissions.read.deny" && item.Value == existingSecret);
+        Assert.Contains(review, item => item.Kind == "permissions.write.deny" && item.Value == readOnlyConfig);
     }
 
     [Theory]
@@ -410,28 +253,88 @@ public sealed class ProcessSandboxTests : IDisposable
     public void InvalidDenialBlocksLaunchAndReportsTheProfile(string field, string template)
     {
         using var document = JsonDocument.Parse($$"""
-            {"name":"restricted","{{field}}":{"allow":["${var.workspace}"],"deny":["{{template}}"]} }
+            {"{{field}}":{"allow":["${var.workspace}"],"deny":["{{template}}"]} }
             """);
-        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
+        var declaration = PluginLayer("restricted", document.RootElement);
         var variables = new VariableTable(new NullVariableSource(),
             getEnvironmentVariable: name => name == "INVALID" ? Path.Combine(_workspace.Path, "..", "private") : null)
             .WithWorkspace(_workspace.Path);
-        SandboxRoots[] Profiles() =>
-            SandboxProfileContributionKind.Resolve(declaration, variables) is { } profile ? [profile] : [];
+        var error = Assert.Throws<PermissionException>(() =>
+            PermissionLayerStore.Build([declaration], variables, PermissionScope.Process));
+        Assert.Contains("restricted", error.Message);
+        Assert.Contains($"{field}.deny", error.Message);
+    }
 
-        var error = Assert.Throws<PermissionException>(Profiles);
-        Assert.Equal("sandbox_profile_invalid_denial", error.Code);
-        var temp = Path.Combine(_workspace.Path, "launch");
-        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer,
-            locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
-            createTemporaryDirectory: () => Directory.CreateDirectory(temp).FullName, profiles: Profiles);
-        Assert.Contains(error.Message, sandbox.GetStatus().Detail);
-        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) return;
-        var denied = Assert.IsType<ProcessLaunchPlan.DeniedPlan>(
-            sandbox.Plan(Policy(null, writeAllow: _workspace.Path), "/bin/echo", []));
-        Assert.Contains("restricted", denied.Reason);
-        Assert.Contains($"{field}.deny", denied.Reason);
-        Assert.False(Directory.Exists(temp));
+    [Fact(Timeout = 60_000)]
+    public async Task UnresolvedPluginDenialBlocksSpawnBeforePreparingTheLauncher()
+    {
+        var declaration = PluginLayer("restricted", JsonElement.Parse("""
+            {"read":{"allow":["${var.workspace}"],"deny":["${var.project.absent}/private"]}}
+            """));
+        var layers = new ProfileSource { Profiles = [declaration] };
+        var workspaces = SessionWorkspaceRouter.Fixed(Workspace.Create(_workspace.Path, _workspace.Path));
+        var acquirer = new PermissionPolicyAcquirer(() => layers, new WorkspacePermissionVariableSource(workspaces));
+        var launcherRoot = Path.Combine(_workspace.Path, "launcher");
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+            createTemporaryDirectory: () => Directory.CreateDirectory(launcherRoot).FullName);
+        var execution = new ProcessExecution(sandbox);
+        var owner = AgentSessionId.Create();
+        var functions = new ProcessSpawnFunctions(execution, acquirer, workspaces);
+        var failure = await Assert.ThrowsAsync<PermissionException>(() =>
+            InvokeAsync(functions, "process_spawn", """{"executable":"unused"}""", owner,
+                TestContext.Current.CancellationToken));
+        Assert.Contains("restricted", failure.Message);
+        Assert.Contains("read.deny", failure.Message);
+        Assert.False(Directory.Exists(launcherRoot));
+        await using var terminals = new TerminalRegistry(workspaces, new TerminalOptions(),
+            new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance, acquirer, execution);
+        var source = new SandboxRuntimeStateSource(workspaces, acquirer, sandbox, terminals);
+        Assert.Contains("blocked", Assert.IsType<AgentRuntimeState>(source.Capture(owner, null)).Text);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task BuiltInPermissionProfilesFollowLiveBooleanSettings()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The simulated plugin host uses a Unix script.");
+        var token = TestContext.Current.CancellationToken;
+        await using var plugins = TempArea.Create("permission-plugins");
+        await using var approvals = TempArea.Create("permission-approvals");
+        bool? enabled = null;
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            plugins.Path, token, Path.Combine(approvals.Path, "approvals.json"), includeBuiltInPlugins: true,
+            settingsResolver: id => id == "builtin:sandbox-profiles" && enabled is not null
+                ? JsonSerializer.SerializeToElement(new { swift = enabled }) : null);
+        var view = harness.Manager.ForWorkspace(_workspace.Path);
+        var defaults = view.SnapshotPermissionProfiles();
+        Assert.Equal(8, defaults.Length);
+        var profile = Assert.Single(defaults, item => item.PluginProfile == "swift");
+        Assert.Equal("${var.tempDir}/clang-module-cache", profile.EnvironmentDefaults["CLANG_MODULE_CACHE_PATH"]);
+        var git = Assert.Single(defaults, item => item.PluginProfile == "git");
+        var variables = new VariableTable(new NullVariableSource()).WithWorkspace(_workspace.Path);
+        var sockets = PermissionLayerStore.Build([git], variables, PermissionScope.Process).For(PermissionKind.UnixSocket);
+        if (OperatingSystem.IsMacOS())
+            Assert.Equal(Path.Combine(WorkspacePaths.Normalize(_workspace.Path), ".git/fsmonitor--daemon.ipc"),
+                Assert.Single(sockets.Allow));
+        else Assert.Empty(sockets.Allow);
+        enabled = false;
+        Assert.DoesNotContain(view.SnapshotPermissionProfiles(), item => item.PluginProfile == "swift");
+        enabled = true;
+        Assert.Contains(view.SnapshotPermissionProfiles(), item => item.PluginProfile == "swift");
+    }
+
+    [Fact]
+    public void AProfileWithNoResolvedRulesLeavesTheActiveSet()
+    {
+        var variables = new VariableTable(new NullVariableSource()).WithWorkspace(_workspace.Path);
+        var layer = PluginLayer("cache", JsonElement.Parse("""
+            {"write":{"allow":["${var.workspace}/optional-cache"]}}
+            """));
+        EffectivePolicy Acquire() => PermissionLayerStore.Build([layer], variables, PermissionScope.Process);
+        Assert.Empty(Acquire().ActiveProfiles);
+        var cache = Directory.CreateDirectory(Path.Combine(_workspace.Path, "optional-cache"));
+        Assert.Equal(["cache"], Acquire().ActiveProfiles);
+        cache.Delete();
+        Assert.Empty(Acquire().ActiveProfiles);
     }
 
     [Theory]
@@ -444,7 +347,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var module = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
         var file = Path.Combine(module.BuiltinPluginsDirectory, "sandbox-profiles", "profiles", $"{name}.sandbox.json");
         using var document = JsonDocument.Parse(File.ReadAllBytes(file));
-        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
+        var declaration = PluginLayer(name, document.RootElement);
         var home = Directory.CreateDirectory(Path.Combine(_workspace.Path, "home")).FullName;
         foreach (var installation in new[] { ".cargo", ".bun", ".dotnet", "pnpm" })
             Directory.CreateDirectory(Path.Combine(home, installation, "bin"));
@@ -453,9 +356,8 @@ public sealed class ProcessSandboxTests : IDisposable
         var variables = new VariableTable(new NullVariableSource(),
             new Dictionary<string, string> { ["home"] = home, ["cacheDir"] = home },
             key => key == "PNPM_HOME" ? pnpm : null);
-        var profile = Assert.IsType<SandboxRoots>(
-            SandboxProfileContributionKind.Resolve(declaration, variables, modeOverride: "on"));
-        Assert.Equal(expected.Order(StringComparer.Ordinal), profile.WritePaths.Order(StringComparer.Ordinal));
+        var profile = PermissionLayerStore.Build([declaration], variables, PermissionScope.Process);
+        Assert.Equal(expected.Order(StringComparer.Ordinal), profile.For(PermissionKind.Write).Allow.Order(StringComparer.Ordinal));
     }
 
     [Fact(Timeout = 60_000)]
@@ -467,9 +369,9 @@ public sealed class ProcessSandboxTests : IDisposable
         await using var approvals = TempArea.Create("sandbox-project-approvals");
         await File.WriteAllTextAsync(Path.Combine(root.Path, "deno.json"), """{"name":"@test/project","version":"1.0.0"}""", token);
         await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"), """
-            {"extensions":{"SandboxProfile":{"name":"project","detectFiles":["marker"],
-              "env":{"PROJECT_DIR":"${var.project.shared}"},
-              "read":{"allow":["${var.project.shared}"],"deny":["${var.project.shared}/private"]}}}}
+            {"extensions":{"PermissionProfile":{"project":{
+              "environment":{"PROJECT_DIR":"${var.project.shared}"},
+              "read":{"allow":["${var.project.shared}"],"deny":["${var.project.shared}/private"]}}}}}
             """, token);
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, token,
             Path.Combine(approvals.Path, "approvals.json"));
@@ -479,21 +381,22 @@ public sealed class ProcessSandboxTests : IDisposable
         {
             var workspace = Directory.CreateDirectory(Path.Combine(_workspace.Path, name)).FullName;
             var target = Directory.CreateDirectory(Path.Combine(_workspace.Path, name + "-project")).FullName;
-            await File.WriteAllTextAsync(Path.Combine(target, "marker"), "", token);
             var link = new WorkspaceLinkRecord("Shared", target, null, DateTimeOffset.UnixEpoch);
             var snapshot = new WorkspaceSnapshot(workspace, 0, WorkspaceLinks.FromRecords([link]));
             var view = harness.Manager.ForWorkspace(workspace);
-            var profile = Assert.Single(view.SnapshotSandboxProfiles(snapshot));
-            Assert.Equal([target], profile.ReadPaths);
-            Assert.NotNull(profile.ReadDeniedPaths);
-            Assert.Equal([Path.Combine(target, "private")], profile.ReadDeniedPaths);
-            var environment = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, workspace, profiles: [profile]);
+            EffectivePolicy Acquire(WorkspaceSnapshot current) => PermissionLayerStore.Build(
+                view.SnapshotPermissionProfiles(), new VariableTable(new NullVariableSource()).WithWorkspace(workspace, current),
+                PermissionScope.Process);
+            var profile = Acquire(snapshot);
+            Assert.Equal([target], profile.For(PermissionKind.Read).Allow);
+            Assert.Equal([Path.Combine(target, "private")], profile.For(PermissionKind.Read).Deny);
+            var environment = ProcessEnvironment.CaptureSandbox(profile, workspace);
             Assert.Equal(target, environment["PROJECT_DIR"]);
             var withheld = WorkspaceLinks.FromRecords([link], new Dictionary<string, WorkspaceLinkHealth>
             {
                 [link.Name] = new(WorkspaceLinkState.IdentityChanged)
             });
-            Assert.Empty(view.SnapshotSandboxProfiles(snapshot with { Links = withheld }));
+            Assert.Throws<PermissionException>(() => Acquire(snapshot with { Links = withheld }));
         }
     }
 
@@ -506,17 +409,13 @@ public sealed class ProcessSandboxTests : IDisposable
         var token = TestContext.Current.CancellationToken;
         var path = Path.Combine(root, "toolchain.json");
         await File.WriteAllTextAsync(path, "{}", token);
-        var declaration = SandboxProfileContributionKind.ParseDeclaration(
-            JsonSerializer.SerializeToElement(new { name = "example", read = new[] { path } }));
-        var mode = "on";
-        var variables = new VariableTable(new NullVariableSource());
+        var declaration = PluginLayer("example", JsonSerializer.SerializeToElement(new { read = new { allow = new[] { path } } }));
+        var layers = new ProfileSource { Profiles = [declaration] };
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
             locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
-            tempRoot: TestApplicationPaths.Default,
-            profiles: () => SandboxProfileContributionKind.Resolve(declaration, variables, modeOverride: mode) is { } profile
-                ? [profile] : []);
+            tempRoot: TestApplicationPaths.Default);
         var workspaces = SessionWorkspaceRouter.Fixed(Workspace.Create(root, root));
-        var acquirer = TestPermissionPolicies.Unconfigured();
+        var acquirer = new PermissionPolicyAcquirer(() => layers, new WorkspacePermissionVariableSource(workspaces));
         await using var registry = new TerminalRegistry(workspaces, new TerminalOptions(),
             new FakeTerminalProcessFactory(new FakeTerminalProcess()), NullLogger<TerminalSession>.Instance, acquirer,
             new ProcessExecution(sandbox));
@@ -527,11 +426,11 @@ public sealed class ProcessSandboxTests : IDisposable
         var blocked = Assert.IsType<AgentRuntimeState>(source.Capture(owner, initial.Revision));
         Assert.Contains("blocked", blocked.Text);
         Assert.DoesNotContain(path, blocked.Text);
-        Assert.IsType<ProcessLaunchPlan.DeniedPlan>(sandbox.Plan(Policy(null), "sh", []));
-        mode = "off";
+        Assert.Throws<PermissionException>(() => acquirer.Acquire(PermissionLayer.Empty, owner, PermissionScope.Process));
+        layers.Profiles = [];
         var disabled = Assert.IsType<AgentRuntimeState>(source.Capture(owner, blocked.Revision));
         Assert.DoesNotContain("blocked", disabled.Text);
-        mode = "on";
+        layers.Profiles = [declaration];
         await File.WriteAllTextAsync(path, "{}", token);
         Assert.Equal(initial.Revision, source.Capture(owner, disabled.Revision)?.Revision);
     }
@@ -543,12 +442,18 @@ public sealed class ProcessSandboxTests : IDisposable
     {
         if (!OperatingSystem.IsLinux()) Assert.Skip("Only Bubblewrap masks existing targets at launch.");
         var path = Path.Combine(_workspace.Path, "denied");
-        var profile = new SandboxRoots("example", [], [], ReadDeniedPaths: read ? [path] : [],
-            WriteDeniedPaths: read ? [] : [path]);
+        var profile = new PermissionLayer
+        {
+            PluginProfile = "example",
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [read ? PermissionKind.Read : PermissionKind.Write] = new() { Deny = [path] }
+            }
+        };
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
-            locateBubblewrap: () => "/usr/bin/bwrap", profiles: () => [profile]);
+            locateBubblewrap: () => "/usr/bin/bwrap");
         var owner = AgentSessionId.Create();
-        var policy = Policy(null, writeAllow: _workspace.Path);
+        var policy = PermissionLayerStore.Build([profile], VariableTable.Expanded, PermissionScope.Process);
         var missing = sandbox.CaptureSnapshot(policy, owner);
         File.WriteAllText(path, "data");
         var file = sandbox.CaptureSnapshot(policy, owner);
@@ -562,26 +467,23 @@ public sealed class ProcessSandboxTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task SandboxNotificationsTrackMarkersAndSameNameChangesWithoutLeakingTerminalState()
+    public async Task SandboxNotificationsTrackActivationAndSameNameChangesWithoutLeakingTerminalState()
     {
         if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
             Assert.Skip("Only macOS and Linux have sandbox launchers.");
         var root = _workspace.Path;
-        var marker = Path.Combine(root, "marker");
         var privatePath = Directory.CreateDirectory(Path.Combine(root, "private-cache")).FullName;
         var workspaces = SessionWorkspaceRouter.Fixed(Workspace.Create(root, root));
-        var acquirer = TestPermissionPolicies.Unconfigured();
-        var variables = new VariableTable(new NullVariableSource()).WithWorkspace(root);
+        var layers = new ProfileSource();
+        var acquirer = new PermissionPolicyAcquirer(() => layers, new WorkspacePermissionVariableSource(workspaces));
         using var document = JsonDocument.Parse("""
-            {"name":"example","detectFiles":["marker"],"write":["${var.workspace}/private-cache"],
-             "env":{"EXAMPLE":"private-value","CACHE":"${var.tempDir}/files"}}
+            {"write":{"allow":["${var.workspace}/private-cache"]},
+             "environment":{"EXAMPLE":"private-value","CACHE":"${var.tempDir}/files"}}
             """);
-        var declaration = SandboxProfileContributionKind.ParseDeclaration(document.RootElement);
+        var declaration = PluginLayer("example", document.RootElement);
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
             locateSeatbelt: () => "/usr/bin/sandbox-exec", locateBubblewrap: () => "/usr/bin/bwrap",
-            tempRoot: TestApplicationPaths.Default,
-            profiles: () => SandboxProfileContributionKind.Resolve(declaration, variables, root) is { } profile
-                ? [profile] : []);
+            tempRoot: TestApplicationPaths.Default);
         var process = new FakeTerminalProcess();
         await using var registry = new TerminalRegistry(workspaces, new TerminalOptions(),
             new FakeTerminalProcessFactory(process), NullLogger<TerminalSession>.Instance, acquirer,
@@ -592,7 +494,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var initial = Assert.IsType<AgentRuntimeState>(source.Capture(owner, null));
         var terminal = await registry.RunOnceAsync(owner, "sh", [], null, new TerminalSnapshotRequest(), token);
         Assert.Null(source.Capture(owner, initial.Revision));
-        await File.WriteAllTextAsync(marker, "", token);
+        layers.Profiles = [declaration];
         var activated = Assert.IsType<AgentRuntimeState>(source.Capture(owner, initial.Revision));
         Assert.Contains("example", activated.Text);
         Assert.Contains(terminal.SessionId, activated.Text);
@@ -601,10 +503,16 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Null(source.Capture(owner, activated.Revision));
         var other = Assert.IsType<AgentRuntimeState>(source.Capture(AgentSessionId.Create(), null));
         Assert.DoesNotContain(terminal.SessionId, other.Text);
-        declaration = declaration with { WriteDeniedPaths = [privatePath] };
+        layers.Profiles = [declaration with
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Write] = new() { Allow = [privatePath], Deny = [privatePath] }
+            }
+        }];
         var changed = Assert.IsType<AgentRuntimeState>(source.Capture(owner, activated.Revision));
         Assert.Contains("rules changed", changed.Text);
-        File.Delete(marker);
+        layers.Profiles = [];
         var removed = Assert.IsType<AgentRuntimeState>(source.Capture(owner, changed.Revision));
         Assert.Contains("Inactive since last update: example", removed.Text);
         Assert.DoesNotContain(terminal.SessionId, removed.Text);
@@ -776,6 +684,111 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.IsType<ProcessLaunchPlan.DeniedPlan>(prefer.Plan(policy, "git", ["status"], outsideSandbox: true));
     }
 
+    [Fact]
+    public void PluginReadDenialDoesNotBlockOutsideSandboxOrPreferFallback()
+    {
+        var pluginLayer = new PermissionLayer
+        {
+            PluginProfile = "rust",
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Read] = new() { Deny = [Path.Combine(_workspace.Path, "credentials.toml")] }
+            }
+        };
+        var baseline = new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Run] = new() { AllowAll = true }
+            }
+        };
+        var policy = PermissionLayerStore.Build([baseline, pluginLayer], new VariableTable(new NullVariableSource()), PermissionScope.Process);
+        var prefer = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Prefer,
+            locateSeatbelt: () => null, locateBubblewrap: () => null);
+        var executable = Assert.IsType<string>(Environment.ProcessPath);
+
+        Assert.IsType<ProcessLaunchPlan.ApprovalRequiredPlan>(prefer.Plan(policy, executable, ["status"]));
+        Assert.IsType<ProcessLaunchPlan.ApprovalRequiredPlan>(prefer.Plan(policy, executable, ["status"], outsideSandbox: true));
+
+        var explicitDeny = new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Read] = new() { Deny = [Path.Combine(_workspace.Path, "user-secret")] }
+            }
+        };
+        var restricted = PermissionLayerStore.Build([baseline, pluginLayer, explicitDeny],
+            new VariableTable(new NullVariableSource()), PermissionScope.Process);
+        Assert.IsType<ProcessLaunchPlan.DeniedPlan>(prefer.Plan(restricted, executable, ["status"], outsideSandbox: true));
+    }
+
+    [Fact]
+    public void PluginRunAllowIsAdditiveAndCannotBypassNonPluginAllowlist()
+    {
+        var pluginAllow = new PermissionLayer
+        {
+            PluginProfile = "cargo",
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Run] = new() { Allow = ["cargo"] }
+            }
+        };
+        var unrestricted = PermissionLayerStore.Build([PermissionLayer.Empty, pluginAllow],
+            new VariableTable(new NullVariableSource()), PermissionScope.Process);
+        Assert.True(RunGrant.Allows(unrestricted, "git"));
+        Assert.True(RunGrant.Allows(unrestricted, "cargo"));
+
+        var userRestricted = new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Run] = new() { Allow = ["git"] }
+            }
+        };
+        var pluginAllowAll = new PermissionLayer
+        {
+            PluginProfile = "wide",
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Run] = new() { AllowAll = true }
+            }
+        };
+        var narrowed = PermissionLayerStore.Build([userRestricted, pluginAllowAll],
+            new VariableTable(new NullVariableSource()), PermissionScope.Process);
+        Assert.True(RunGrant.Allows(narrowed, "git"));
+        Assert.False(RunGrant.Allows(narrowed, "curl"));
+    }
+
+    [Fact]
+    public void SeatbeltPrivateTempSocketHonorsWriteDenyAllAndAllowsMacVarAlias()
+    {
+        var temp = Path.Combine(_workspace.Path, "private-temp");
+        var readOnlyTempProfile = new PolicyProcessSandboxPolicy.SandboxProfile(
+            ReadOnlyPaths: [_workspace.Path],
+            WritablePaths: [],
+            ReadDeniedPaths: [],
+            NetworkAllowed: false,
+            TrustedPaths: [],
+            PrivateTempDirectory: temp,
+            UnixSocket: new PermissionKindRules { Allow = ["${var.tempDir}"] });
+        var rendered = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(readOnlyTempProfile);
+        Assert.DoesNotContain(temp, rendered, StringComparison.Ordinal);
+
+        if (!OperatingSystem.IsMacOS()) return;
+        var varSocketProfile = new PolicyProcessSandboxPolicy.SandboxProfile(
+            ReadOnlyPaths: [_workspace.Path],
+            WritablePaths: [_workspace.Path],
+            ReadDeniedPaths: [],
+            NetworkAllowed: false,
+            TrustedPaths: [],
+            UnixSocket: new PermissionKindRules { Allow = ["/var/tmp/maieutics-test.sock"] });
+        var macRendered = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(varSocketProfile);
+        Assert.Contains("/private/var/tmp/maieutics-test.sock", macRendered, StringComparison.Ordinal);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task MissingLauncherRequiresFreshOneShotApprovalBeforeStartingTheProcess()
     {
@@ -850,7 +863,7 @@ public sealed class ProcessSandboxTests : IDisposable
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void SeatbeltAllowsNamedFileEventAndAccountServicesWithoutOpeningNetwork(bool hostRead, bool hasTerminal)
+    public void SeatbeltAllowsNamedSystemServicesWithoutOpeningNetwork(bool hostRead, bool hasTerminal)
     {
         var profile = Classify(Policy(null)) with { HostRead = hostRead, NetworkAllowed = false };
         var rules = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile, hasTerminal);
@@ -858,7 +871,9 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.DoesNotContain("(allow network*)", rules);
         Assert.Contains("(allow mach-lookup (global-name \"com.apple.FSEvents\"))", rules);
         Assert.Contains("(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))", rules);
-        Assert.Equal(2, rules.Split("(allow mach-lookup", StringSplitOptions.None).Length - 1);
+        Assert.Contains("(allow mach-lookup (global-name \"com.apple.bsd.dirhelper\"))", rules);
+        Assert.Contains("(allow mach-lookup (global-name \"com.apple.SystemConfiguration.configd\"))", rules);
+        Assert.Equal(4, rules.Split("(allow mach-lookup", StringSplitOptions.None).Length - 1);
     }
 
     [Fact]

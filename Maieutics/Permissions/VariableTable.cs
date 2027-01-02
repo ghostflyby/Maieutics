@@ -40,6 +40,9 @@ internal sealed class VariableTable(
     /// <c>${</c> in them as a token.</summary>
     internal static VariableTable Expanded { get; } = new(new NullVariableSource(), passthrough: true);
 
+    /// <summary>Whether <see cref="Expand"/> returns patterns verbatim without variable expansion.</summary>
+    internal bool IsPassthrough => passthrough;
+
     private readonly IReadOnlyDictionary<string, string> _fixedVariables =
         fixedVariables ?? new Dictionary<string, string>(StringComparer.Ordinal);
     private readonly Func<string, string?> _getEnvironmentVariable =
@@ -99,7 +102,7 @@ internal sealed class VariableTable(
         {
             ["tempDir"] = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tempDirectory))
         };
-        return new VariableTable(source, updated, name => environment.GetValueOrDefault(name), sessionId: sessionId);
+        return new VariableTable(source, updated, environment.GetValueOrDefault, sessionId: sessionId);
     }
 
     /// <summary>Expands every <c>${...}</c> token in <paramref name="pattern"/>. Patterns without

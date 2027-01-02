@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Maieutics.Testing;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Agent.Tests;

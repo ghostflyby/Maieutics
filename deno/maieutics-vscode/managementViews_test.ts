@@ -97,6 +97,7 @@ Deno.test("permission summaries expose provenance and the active preset", () => 
     presetOverridden: true,
     hasSessionOverride: true,
     rules: [{
+      scope: "process",
       kind: "read",
       allowAll: false,
       denyAll: false,
@@ -109,6 +110,7 @@ Deno.test("permission summaries expose provenance and the active preset", () => 
     true,
   );
   assertEquals(summary.includes("/work [preset,session]"), true);
+  assertEquals(summary.includes("process · read"), true);
   assertEquals(summary.includes("/work/secret [permissions.json]"), true);
 });
 

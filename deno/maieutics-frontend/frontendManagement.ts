@@ -98,6 +98,7 @@ export interface PermissionPattern {
 }
 
 export interface PermissionRule {
+  scope: "workspace" | "process" | "web" | "repl";
   kind: string;
   allowAll: boolean;
   denyAll: boolean;

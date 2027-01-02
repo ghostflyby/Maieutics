@@ -3,7 +3,6 @@ using System.Text;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Permissions;
-using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Processes;
 
@@ -30,8 +29,7 @@ internal sealed class SandboxRuntimeStateSource(
             }
             else
             {
-                var baseline = WorkspacePermissionSurface.ProcessBaseline(workspace, acquirer.Preset);
-                snapshot = sandbox.CaptureSnapshot(acquirer.Acquire(baseline, sessionId), sessionId);
+                snapshot = sandbox.CaptureSnapshot(acquirer.AcquireProcess(workspace, sessionId), sessionId);
             }
         }
         catch (Exception exception) when (exception is PermissionException or IOException or UnauthorizedAccessException)
@@ -85,7 +83,7 @@ internal sealed record SandboxSnapshot(string Revision, string Description, stri
         "Workspace unavailable. New workspace processes cannot start.", [], CanCompareTerminals: false);
 
     internal static SandboxSnapshot Capture(
-        PolicyProcessSandboxPolicy.Settings settings, EffectivePolicy policy, IReadOnlyList<SandboxRoots> profiles)
+        PolicyProcessSandboxPolicy.Settings settings, EffectivePolicy policy)
     {
         var write = policy.For(PermissionKind.Write);
         var writable = !write.DenyAll && (write.AllowAll || write.Allow.Count > 0);
@@ -93,11 +91,11 @@ internal sealed record SandboxSnapshot(string Revision, string Description, stri
         var description = $"Process sandbox {settings.Mode}, {settings.ReadMode}, " +
                           (writable ? "write grants enabled" : "read-only") +
                           (network ? ", network allowed." : ", network restricted.");
-        var names = profiles.Select(static profile => profile.Name).Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal).ToArray();
+        var names = policy.ActiveProfiles;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Add(description);
-        foreach (var kind in new[] { PermissionKind.Read, PermissionKind.Write, PermissionKind.Net, PermissionKind.Env, PermissionKind.Run })
+        foreach (var kind in new[] { PermissionKind.Read, PermissionKind.Write, PermissionKind.Net, PermissionKind.Env,
+                     PermissionKind.Run, PermissionKind.UnixSocket, PermissionKind.MachLookup })
         {
             var rules = policy.For(kind);
             Add($"{kind}/{rules.AllowAll}/{rules.DenyAll}");
@@ -105,20 +103,14 @@ internal sealed record SandboxSnapshot(string Revision, string Description, stri
             AddSet(rules.Deny);
         }
         AddSet(names);
-        AddSet(profiles.SelectMany(static item => item.ReadPaths));
-        if (writable)
-        {
-            AddSet(settings.BuildCachePaths.Where(Directory.Exists));
-            AddSet(profiles.SelectMany(static item => item.WritePaths));
-        }
-        AddDenials(profiles.SelectMany(static item => item.ReadDeniedPaths ?? []), includeAliases: true);
-        AddDenials(profiles.SelectMany(static item => item.WriteDeniedPaths ?? []), includeAliases: false);
-        if (profiles.Any(static item => item.EnvironmentTemplates is { Count: > 0 }))
+        if (writable) AddSet(settings.BuildCachePaths.Where(Directory.Exists));
+        AddDenials(policy.For(PermissionKind.Read).Deny, includeAliases: true);
+        AddDenials(write.Deny, includeAliases: false);
+        if (policy.EnvironmentDefaults.Count > 0)
         {
             // Normalize launch-private temporary directories across samples.
-            var environment = ProcessEnvironment.CaptureSandbox(policy, Path.GetTempPath(), hasTerminal: true, profiles);
-            foreach (var key in profiles.SelectMany(static item => item.EnvironmentTemplates?.Keys ?? [])
-                         .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            var environment = ProcessEnvironment.CaptureSandbox(policy, Path.GetTempPath(), hasTerminal: true);
+            foreach (var key in policy.EnvironmentDefaults.Keys.Order(StringComparer.Ordinal))
             {
                 if (!environment.TryGetValue(key, out var value)) continue;
                 Add(key);

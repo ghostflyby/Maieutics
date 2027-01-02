@@ -565,6 +565,8 @@ export function activate(context: vscode.ExtensionContext): void {
             "sys",
             "import",
             "instructions",
+            "unixSocket",
+            "machLookup",
           ];
           const kind = await quickInputs.pick(
             kinds.map((value) => ({ label: value })),

@@ -48,7 +48,11 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
     "SessionTitle": [{ "provider": "main" }],
     "SubagentProfile": [{ "name": "researcher", "description": "...", "instructions": "..." }],
     "InstructionSurface": [{ "pattern": "**/TASKS.md" }],
-    "SandboxProfile": [{ "name": "toolchain", "platforms": ["macos", "linux"], "detectFiles": ["Package.swift"], "read": [], "write": ["${env.TOOL_CACHE:-${var.cacheDir}/tool}"], "env": {} }]
+    "PermissionProfile": {
+      "toolchain": { "platforms": ["macos", "linux"], "write": { "allow": ["${env.TOOL_CACHE:-${var.cacheDir}/tool}"] } },
+      "compiler": "./permissions/compiler.json",
+      "build": ["./permissions/cache.json", "./permissions/services.json"]
+    }
   },
   "inspections": {
     "agentHooks": {
@@ -126,8 +130,44 @@ All capabilities are invoked via `capabilities.*` (or `callCapability`) from `@m
 | `tools.invoke` | `capabilities.tools.invoke(tool, args, opts?)` | Invokes script-callable kernel tools through the control registry. | `invalid_capability_invoke`, `capability_unavailable` |
 | `ui.models` | `capabilities.ui.*` / `callCapability("ui.models", frame)` | Pushes versioned `maieutics.form` comm frames (`open` / `message` / `close`) into the active session comm plane. | `invalid_capability_invoke`, `ui_frame_rejected`, `capability_unavailable` |
 | `skills.publish` | `callCapability("skills.publish", skills)` | Atomically replaces the plugin's runtime-published skill entries (`{ name, description, body? }[]`). | `invalid_capability_invoke`, `capability_unavailable` |
+| `permissions.publish` | `capabilities.permissions.publish(names, options)` | Replaces the plugin's active dynamic permission set names in one workspace. An empty array withdraws them. | `invalid_capability_invoke` |
 
-Common kernel/host capability error codes across all capabilities: `capability_unknown`, `capability_denied`, `capability_timeout`, `capability_unavailable`, `capability_overloaded`, `capability_failed`, `invalid_capability_invoke`.
+Common kernel/host capability error codes include `capability_unknown`, `capability_denied`, `capability_timeout`, `capability_unavailable`, `capability_overloaded`, `capability_failed`, and `invalid_capability_invoke`.
+
+### Publishing permission profiles
+
+Declare `permissions.publish` and mark the sets your worker controls with `"dynamic": true`.
+All fragments of one named set must agree on this flag. A static set remains active
+independently of publications while the plugin is enabled and approved.
+
+```json
+{
+  "capabilities": ["permissions.publish"],
+  "entrypoints": { "worker": { "main": ["./mod.ts"] } },
+  "extensions": {
+    "PermissionProfile": {
+      "compiler": {
+        "dynamic": true,
+        "write": { "allow": ["${var.cacheDir}/compiler"] }
+      }
+    }
+  }
+}
+```
+
+Publish only names from your approved declaration. The following calls activate
+and withdraw the compiler set for the workspace bound to the session.
+
+```ts
+await capabilities.permissions.publish(["compiler"], { sessionId });
+await capabilities.permissions.publish([], { sessionId });
+```
+
+You can also address a registered workspace by `workspaceRoot`. Only a worker
+in a workspace overlay can omit the target. A worker cannot publish into another
+overlay. An invalid replacement leaves the previous selection intact. Reload,
+disablement, approval revocation and host disconnect clear the selection.
+New processes use the updated policy. Running terminals retain their launch policy.
 
 ---
 
@@ -195,7 +235,7 @@ export const editDoc = defineTool({
 | `Skills` | Worker export and/or `skills.publish` | Dynamically generates or publishes bounded `SkillGeneration[]` entries into `SkillCatalog`. |
 | `McpDiscover` / `McpAdjust` | `entrypoints.mcp` data file and/or worker export | Declares MCP servers (with variable interpolation) or adjusts discovered server definitions. |
 | `ModelProviderAuth` / `ChatProvider` | `extensions.ModelProvider` + worker exports (`defineChatProvider`) | Supplies dynamic auth tokens for declarative providers or implements a Tier 2 streaming chat provider (requires explicit Deno `net` grant). |
-| `SandboxProfile` | Inline manifest entries and/or relative JSON file paths | Declares process-sandbox `read`/`write` (`string[]` or `{ allow, deny }`, deny-wins) and non-sensitive `env` defaults with optional `platforms`, `detectFiles`, and `${env.*}`/`${var.*}`/`${...:-fallback}` interpolation, subject to kernel validation and approval. |
+| `PermissionProfile` | Named permission sets, inline or in one or more relative JSON files | Each kind takes `allow` and `deny` arrays. Optional `scopes` default to `["process"]`. Use `platforms` for OS-specific rules, `env` for access and `environment` for child defaults. A same-name boolean plugin setting can disable a profile. File contents, activation mode and order participate in approval. |
 | `UiEvent` / `entrypoints.ui` / `http` | Data entry `ui` JSON, worker `UiEvent`, and SDK `http` router | Supports declarative `maieutics.form` UI definitions, `ui.models` interactive comm updates, and host-mounted zero-permission plugin HTTP pages (`/v1/plugins/{pluginId}/ui/...`). |
 
 ---

@@ -143,7 +143,7 @@ internal sealed class ProcessSpawnFunctions
         var snapshot = _workspaces.Resolve(session).Capture();
         var root = snapshot.RootPath;
         var workingDirectory = cwd is null ? root : ResolveAuthorizedWorkingDirectory(cwd, snapshot);
-        var policy = _acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(snapshot, _acquirer.Preset), session);
+        var policy = _acquirer.AcquireProcess(snapshot, session);
         var launch = await _execution.PrepareAsync(
             policy, executable, requestedArguments, workingDirectory, "process_spawn", "process_spawn_denied",
             session, outsideSandbox, reviewable: stdinBytes.Length == 0, cancellationToken,

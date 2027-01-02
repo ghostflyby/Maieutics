@@ -37,27 +37,27 @@ internal sealed class PluginCapabilityDispatcher(
 
     private readonly List<Task> _capabilityCalls = [];
 
-    internal void Dispatch(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager owner)
+    internal void Dispatch(PluginCapabilityInvocation invocation)
     {
-        ArgumentNullException.ThrowIfNull(owner);
-        if (envelope.CorrelationId is null) return;
+        if (invocation.Envelope.CorrelationId is null) return;
 
         lock (_gate)
         {
-            if (generation.IsCancellationRequested) return;
+            if (invocation.Generation.IsCancellationRequested) return;
             _capabilityCalls.RemoveAll(static call => call.IsCompleted);
-            _capabilityCalls.Add(RunAsync(socket, envelope, generation, owner));
+            _capabilityCalls.Add(RunAsync(invocation));
         }
     }
 
-    private async Task RunAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager owner)
+    private async Task RunAsync(PluginCapabilityInvocation invocation)
     {
+        var (socket, envelope, generation, owner, receiptOrder) = invocation;
         // Register ownership before entering an executor that may call back into the manager.
         await Task.Yield();
         try
         {
             generation.ThrowIfCancellationRequested();
-            await HandleCapabilityInvokeAsync(socket, envelope, generation, owner).ConfigureAwait(false);
+            await HandleCapabilityInvokeAsync(socket, envelope, generation, owner, receiptOrder).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (generation.IsCancellationRequested)
         {
@@ -91,7 +91,8 @@ internal sealed class PluginCapabilityDispatcher(
     /// (core-predefined capabilities only), the per-plugin grant gate (manifest-declared,
     /// deny-by-default), then the bound kernel executor. Replies echo the envelope's
     /// correlationId on the host connection.</summary>
-    private async Task HandleCapabilityInvokeAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken generation, PluginHostManager owner)
+    private async Task HandleCapabilityInvokeAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken generation,
+        PluginHostManager owner, long receiptOrder)
     {
         if (envelope.CorrelationId is null) return;
         Task PushCapabilityErrorAsync(
@@ -319,7 +320,26 @@ internal sealed class PluginCapabilityDispatcher(
                 return;
             }
 
-            if (ContributionKindCatalog.ByPublishCapability(request.Capability) is { KindName: SkillsContributionKind.ExtensionKind })
+            var publisher = ContributionKindCatalog.ByPublishCapability(request.Capability);
+            if (publisher is PermissionProfileContributionKind)
+            {
+                if (!owner.TryPublishPermissionProfiles(socket, request.PluginId, payload, receiptOrder))
+                {
+                    await PushCapabilityErrorAsync(socket, envelope.CorrelationId, "invalid_capability_invoke",
+                        "Expected approved dynamic permission names and a visible workspace.", budget.Token)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                await PushCapabilityReplyAsync(socket, new ReplEnvelope(envelope.Version,
+                    ReplMessageType.CapabilityResult, envelope.CorrelationId,
+                    JsonSerializer.SerializeToElement(new CapabilityResultPayload(JsonElement.Parse("true")),
+                        ReplControlJsonContext.Default.CapabilityResultPayload)),
+                    budget.Token).ConfigureAwait(false);
+                return;
+            }
+
+            if (publisher is { KindName: SkillsContributionKind.ExtensionKind })
             {
                 // Plugin skill publication (ADR 0039 stage 3): the payload is the
                 // replacement set for the plugin's published part — the same entry shape

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Maieutics.Permissions;
@@ -6,6 +7,7 @@ namespace Maieutics.Permissions;
 /// Deno's config-permissions object form: <c>{"allow":[...],"deny":[...]}</c> per kind (decision 3,
 /// ADR 0018; verified against Deno 2.9.5). Relative paths are resolved against the profile file's
 /// directory by the Phase 5 loader, so these DTOs carry the declared patterns verbatim.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PermissionProfileKindRules
 {
     [JsonPropertyName("allow")]
@@ -18,8 +20,27 @@ internal sealed record PermissionProfileKindRules
 /// <summary>A named permission set inside a <c>permissions.json</c> profile. The <c>default</c> set
 /// is what a profile applies unless the profile selects another set; matching Deno's <c>-P</c>
 /// semantics, the store always renders to CLI flags and/or the broker (ADR 0018 §12).</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PermissionProfileSet
 {
+    [JsonPropertyName("dynamic")]
+    public bool? Dynamic { get; init; }
+
+    [JsonPropertyName("scopes")]
+    public string[]? Scopes { get; init; }
+
+    [JsonPropertyName("platforms")]
+    public string[]? Platforms { get; init; }
+
+    [JsonPropertyName("environment")]
+    public Dictionary<string, string?>? Environment { get; init; }
+
+    [JsonPropertyName("unixSocket")]
+    public PermissionProfileKindRules? UnixSocket { get; init; }
+
+    [JsonPropertyName("machLookup")]
+    public PermissionProfileKindRules? MachLookup { get; init; }
+
     [JsonPropertyName("read")]
     public PermissionProfileKindRules? Read { get; init; }
 
@@ -51,22 +72,24 @@ internal sealed record PermissionProfileSet
     public PermissionProfileKindRules? Instructions { get; init; }
 }
 
-/// <summary>The <c>permissions.json</c> workspace profile document: named sets plus the set to apply
-/// when none is selected. Unknown fields are tolerated by the source-generated reader, matching the
-/// persisted-format rule (tolerate unknown fields).</summary>
+/// <summary>Named permission sets and the set to apply when none is selected.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PermissionProfile
 {
     [JsonPropertyName("sets")]
-    public Dictionary<string, PermissionProfileSet>? Sets { get; init; }
+    public JsonElement Sets { get; init; }
 
     [JsonPropertyName("default")]
     public string? DefaultSet { get; init; }
 }
 
+internal sealed record PermissionProfileFingerprint(string Name, int Index, JsonElement Rules);
+
 /// <summary>Source-generated JSON contract for the Phase 5 workspace <c>permissions.json</c> schema
 /// (NativeAOT-safe; AGENTS.md: use source-generated serialization on protocol and persisted paths).</summary>
-[JsonSourceGenerationOptions(PropertyNameCaseInsensitive = false)]
+[JsonSourceGenerationOptions(PropertyNameCaseInsensitive = false, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(PermissionProfile))]
+[JsonSerializable(typeof(PermissionProfileFingerprint))]
 [JsonSerializable(typeof(PermissionProfileSet))]
 [JsonSerializable(typeof(PermissionProfileKindRules))]
 internal sealed partial class PermissionJsonContext : JsonSerializerContext

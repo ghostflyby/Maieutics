@@ -33,7 +33,7 @@ internal static class ContributionKindCatalog
         new WorkerProviderKind(Control.ReplExtensionPointName.Tool),
         new WorkerProviderKind(Control.ReplExtensionPointName.ContextProvider),
         new WorkerProviderKind(Control.ReplExtensionPointName.ResourceProvider),
-        SandboxProfileContributionKind.Instance,
+        PermissionProfileContributionKind.Instance,
         ToolPresenterContributionKind.Instance,
         ArtifactPresenterContributionKind.Instance,
     ];

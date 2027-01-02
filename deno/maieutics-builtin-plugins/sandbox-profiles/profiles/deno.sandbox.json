@@ -1,8 +1,4 @@
 {
-  "name": "deno",
   "platforms": ["macos", "linux"],
-  "detectFiles": ["deno.json", "deno.jsonc"],
-  "write": [
-    "${env.DENO_DIR:-${var.cacheDir}/deno}"
-  ]
+  "write": { "allow": ["${env.DENO_DIR:-${var.cacheDir}/deno}"] }
 }

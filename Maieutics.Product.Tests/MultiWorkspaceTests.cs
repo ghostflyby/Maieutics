@@ -828,10 +828,10 @@ public sealed class MultiWorkspaceTests
         await File.WriteAllTextAsync(fileB, "beta", token);
 
         // Managed workspace reads its own .maieutics/permissions.json; external workspace ignores untrusted repo .maieutics/permissions.json.
-        await File.WriteAllTextAsync(
-            registry.GetPermissionsProfilePath(workspaceA.RootPath),
-            """{"default":"main","sets":{"main":{"read":{"deny":["${var.workspace}/secret.txt"]}}}}""",
-            token);
+        var managedProfile = registry.GetPermissionsProfilePath(workspaceA.RootPath);
+        var rulesPath = Path.ChangeExtension(managedProfile, "rules.json");
+        await File.WriteAllTextAsync(rulesPath, """{"read":{"deny":["secret.txt"]}}""", token);
+        await File.WriteAllTextAsync(managedProfile, """{"default":"main","sets":{"main":"./permissions.rules.json"}}""", token);
         Directory.CreateDirectory(Path.Combine(externalRoot, ".maieutics"));
         await File.WriteAllTextAsync(
             Path.Combine(externalRoot, ".maieutics", "permissions.json"),
@@ -849,6 +849,13 @@ public sealed class MultiWorkspaceTests
             }),
             token));
         Assert.Equal("workspace_read_forbidden", deniedA.Code);
+        await File.WriteAllTextAsync(rulesPath, "{", token);
+        Assert.Contains(fileA, acquirer.Acquire(PermissionLayer.Empty, sessionA).For(PermissionKind.Read).Deny);
+        await File.WriteAllTextAsync(rulesPath, """{"read":{"deny":["other.txt"]}}""", token);
+        var changed = acquirer.Acquire(PermissionLayer.Empty, sessionA).For(PermissionKind.Read).Deny;
+        Assert.DoesNotContain(fileA, changed);
+        Assert.Contains(Path.Combine(workspaceA.RootPath, "other.txt"), changed);
+        Assert.Empty(acquirer.Acquire(PermissionLayer.Empty, sessionB).For(PermissionKind.Read).Deny);
 
         // External repo's untrusted .maieutics/permissions.json did not apply.
         var readB = await capabilities.ExecuteAsync(
@@ -2299,6 +2306,7 @@ public sealed class MultiWorkspaceTests
             workspaces.TryResolve(sessionId) is { } workspace
                 ? profiles.GetProfile(workspace.RootPath)
                 : null;
+        public PermissionLayer? GetWorkspaceProfileForRoot(string root) => profiles.GetProfile(root);
         public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => overrides.TryGet(sessionId);
     }
 

@@ -296,6 +296,8 @@
   "permissionKindSys": "系统",
   "permissionKindImport": "导入",
   "permissionKindInstructions": "指令",
+  "permissionKindUnixSocket": "Unix 套接字",
+  "permissionKindMachLookup": "Mach 服务查找",
   "permissionDestructive": "破坏性",
   "sandbox": "进程沙箱",
   "sandboxSummary": "模式 {0} · 读取模式 {1} · 启动器 {2}",

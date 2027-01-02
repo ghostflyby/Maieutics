@@ -3,66 +3,29 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "swift": {
-        "type": "string",
-        "title": "Swift / Xcode",
-        "description": "Allow SwiftPM and Clang module caches for Swift workspaces (auto detects Package.swift or Xcode projects).",
-        "enum": ["auto", "on", "off"],
-        "default": "auto"
-      },
-      "dotnet": {
-        "type": "string",
-        "title": ".NET / NuGet",
-        "description": "Allow .NET SDK and NuGet caches for .NET workspaces (auto detects *.slnx, *.sln, *.csproj, *.fsproj, or global.json).",
-        "enum": ["auto", "on", "off"],
-        "default": "auto"
-      },
-      "deno": {
-        "type": "string",
-        "title": "Deno",
-        "description": "Allow the Deno module cache for Deno workspaces (auto detects deno.json or deno.jsonc).",
-        "enum": ["auto", "on", "off"],
-        "default": "auto"
-      },
-      "node": {
-        "type": "string",
-        "title": "Node / npm / pnpm / Yarn / Bun",
-        "description": "Allow JavaScript package-manager caches (auto detects package.json or lockfiles).",
-        "enum": ["auto", "on", "off"],
-        "default": "auto"
-      },
-      "rust": {
-        "type": "string",
-        "title": "Rust / Cargo",
-        "description": "Allow Rustup toolchains and Cargo caches (auto detects Cargo.toml).",
-        "enum": ["auto", "on", "off"],
-        "default": "auto"
-      },
-      "go": {
-        "type": "string",
-        "title": "Go",
-        "description": "Allow Go module and build caches (auto detects go.mod).",
-        "enum": ["auto", "on", "off"],
-        "default": "auto"
-      },
-      "python": {
-        "type": "string",
-        "title": "Python / uv / pip",
-        "description": "Allow uv and pip caches (auto detects pyproject.toml, requirements.txt, or uv.lock).",
-        "enum": ["auto", "on", "off"],
-        "default": "auto"
-      }
+      "swift": { "type": "boolean", "title": "Swift / Xcode", "default": true },
+      "dotnet": { "type": "boolean", "title": ".NET / NuGet", "default": true },
+      "deno": { "type": "boolean", "title": "Deno", "default": true },
+      "node": { "type": "boolean", "title": "Node / npm / pnpm / Yarn / Bun", "default": true },
+      "rust": { "type": "boolean", "title": "Rust / Cargo", "default": true },
+      "go": { "type": "boolean", "title": "Go", "default": true },
+      "python": { "type": "boolean", "title": "Python / uv / pip", "default": true },
+      "git": { "type": "boolean", "title": "Git fsmonitor", "default": true }
     }
   },
   "extensions": {
-    "SandboxProfile": [
-      "./profiles/swift.sandbox.json",
-      "./profiles/dotnet.sandbox.json",
-      "./profiles/deno.sandbox.json",
-      "./profiles/node.sandbox.json",
-      "./profiles/rust.sandbox.json",
-      "./profiles/go.sandbox.json",
-      "./profiles/python.sandbox.json"
-    ]
+    "PermissionProfile": {
+      "git": {
+        "platforms": ["macos"],
+        "unixSocket": { "allow": ["${var.workspace}/.git/fsmonitor--daemon.ipc"] }
+      },
+      "swift": "./profiles/swift.sandbox.json",
+      "dotnet": "./profiles/dotnet.sandbox.json",
+      "deno": "./profiles/deno.sandbox.json",
+      "node": "./profiles/node.sandbox.json",
+      "rust": "./profiles/rust.sandbox.json",
+      "go": "./profiles/go.sandbox.json",
+      "python": "./profiles/python.sandbox.json"
+    }
   }
 }

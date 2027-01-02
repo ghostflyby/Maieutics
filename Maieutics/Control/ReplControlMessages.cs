@@ -220,6 +220,7 @@ internal static class ReplCapabilityName
     /// published skill set at runtime; the entries merge into the plugin's contribution
     /// slot below the declarative roots and the generated part.</summary>
     public const string SkillsPublish = "skills.publish";
+    public const string PermissionsPublish = "permissions.publish";
 
     /// <summary>IDE read-side queries (ADR 0042 stage D): a granted worker invokes the
     /// kernel's read-only IDE tools (diagnostics, hover, navigation, symbols) — the
@@ -250,6 +251,7 @@ internal static class PluginCapabilityCatalog
     public static readonly IReadOnlyList<string> All =
     [
         ReplCapabilityName.ToolsInvoke, ReplCapabilityName.UiModels, ReplCapabilityName.SkillsPublish,
+        ReplCapabilityName.PermissionsPublish,
         ReplCapabilityName.IdeQuery, ReplCapabilityName.WorkspaceRead, ReplCapabilityName.ModelComplete,
         ReplCapabilityName.SessionRead, ReplCapabilityName.MemoryRead, ReplCapabilityName.MemoryWrite
     ];

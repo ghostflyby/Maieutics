@@ -110,7 +110,7 @@ internal static class DenoReplPolicyBuilder
             effectivePreset);
         // The full acquisition path (ADR 0018 Phase 5): the launch-time baseline overlaid with
         // the configuration-owned layers; the override lookup scopes by the owning Agent session.
-        var composed = acquirer.Acquire(baseline, ownerSessionId) with
+        var composed = acquirer.Capture(ownerSessionId, workspaceSnapshot, effectivePreset).Build(baseline, PermissionScope.Repl) with
         {
             WorkingDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory))
         };

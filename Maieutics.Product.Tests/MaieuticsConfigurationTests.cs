@@ -1910,6 +1910,42 @@ public sealed class MaieuticsConfigurationTests
         }
     }
 
+    [Theory(Timeout = 60_000)]
+    [InlineData("\"rules.json\"")]
+    [InlineData("[\"rules.json\",\"extra.json\"]")]
+    public async Task AppPermissionReferencesReloadWithoutEditingTheParent(string declaration)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        await using var root = TempArea.Create("permission-files");
+        var path = Path.Combine(root.Path, "maieutics.json");
+        var rules = Path.Combine(root.Path, "rules.json");
+        var document = JsonNode.Parse(CreateConfiguration("Fake", "one"))?["Maieutics"]?.AsObject()
+            ?? throw new InvalidOperationException("Missing Maieutics section.");
+        document["Permissions"] = JsonNode.Parse(declaration);
+        await File.WriteAllTextAsync(path, document.Root.ToJsonString(), token);
+        await File.WriteAllTextAsync(rules, """{"env":{"deny":["FIRST"]}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "extra.json"), """{"env":{"deny":["EXTRA"]}}""", token);
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", path]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(new TrackingChatClientFactory());
+        await using var host = builder.Build();
+        var runtime = await InitializeRuntimeAsync(host.Services, token);
+        var acquirer = host.Services.GetRequiredService<PermissionPolicyAcquirer>();
+        IReadOnlyList<string> Denied() => acquirer.Acquire(PermissionLayer.Empty).For(PermissionKind.Env).Deny;
+        Assert.Contains("FIRST", Denied());
+        Assert.Equal(declaration.StartsWith('['), Denied().Contains("EXTRA"));
+        var previous = runtime.ReloadRequest;
+        await File.WriteAllTextAsync(rules, """{"env":{"deny":["CHANGED"]}}""", token);
+        await runtime.WaitForReloadCompletionAsync(previous, token);
+        Assert.Contains("CHANGED", Denied());
+        Assert.DoesNotContain("FIRST", Denied());
+        previous = runtime.ReloadRequest;
+        await File.WriteAllTextAsync(rules, "{", token);
+        await runtime.WaitForReloadCompletionAsync(previous, token);
+        Assert.Contains("CHANGED", Denied());
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task PermissionPresetFollowsAcceptedReloadsAndInvalidValuesAreRejected()
     {

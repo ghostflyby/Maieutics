@@ -21,9 +21,19 @@ internal static class RunGrant
             return false;
         if (PermissionMatching.MatchesAny(PermissionKind.Run, run.Deny, command))
             return false;
-        if (run.AllowAll)
-            return true;
-        if (run.Allow.Count == 0)
+        if (policy.Contributions.Count == 0)
+            return run.AllowAll || run.Allow.Count == 0 || PermissionMatching.MatchesAny(PermissionKind.Run, run.Allow, command);
+
+        var nonPluginAllowAll = false;
+        var nonPluginRestricted = false;
+        foreach (var layer in policy.Contributions)
+        {
+            if (layer.PluginProfile is not null) continue;
+            if (!layer.Kinds.TryGetValue(PermissionKind.Run, out var layerRules)) continue;
+            if (layerRules.AllowAll) nonPluginAllowAll = true;
+            else if (layerRules.Allow.Count > 0) nonPluginRestricted = true;
+        }
+        if (nonPluginAllowAll || !nonPluginRestricted)
             return true;
 
         return PermissionMatching.MatchesAny(PermissionKind.Run, run.Allow, command);

@@ -210,7 +210,7 @@ internal sealed record FrontendPromptEntryReport(
 internal sealed record FrontendPermissionReport(string SessionId, string Preset, string ConfiguredPreset,
     bool PresetOverridden, bool HasSessionOverride, FrontendPermissionRule[] Rules);
 
-internal sealed record FrontendPermissionRule(string Kind, bool AllowAll, bool DenyAll,
+internal sealed record FrontendPermissionRule(string Scope, string Kind, bool AllowAll, bool DenyAll,
     FrontendPermissionPattern[] Allow, FrontendPermissionPattern[] Deny);
 
 internal sealed record FrontendPermissionPattern(string Pattern, string[] Sources);

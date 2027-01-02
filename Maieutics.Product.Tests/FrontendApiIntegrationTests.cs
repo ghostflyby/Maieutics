@@ -1749,8 +1749,8 @@ public sealed class FrontendApiIntegrationTests
             configureBuilder: builder =>
                 builder.Configuration["Maieutics:Permissions:Net:Deny:0"] = "/blocked.example",
             workspacePermissions:
-                "{\"default\":\"main\",\"sets\":{\"main\":{\"read\":{\"deny\":[" +
-                JsonSerializer.Serialize(secret) + "]}}}}");
+                "{\"default\":\"main\",\"sets\":{\"main\":[{\"read\":{\"deny\":[" +
+                JsonSerializer.Serialize(secret) + "]}},{\"scopes\":[\"process\"],\"machLookup\":{\"deny\":[\"test.private\"]}}]}}");
         var sessionId = await harness.GetSessionIdAsync(deadline.Token);
 
         var report = await GetAsync(harness, $"/v1/agent/sessions/{sessionId}/permissions", deadline.Token);
@@ -1758,6 +1758,11 @@ public sealed class FrontendApiIntegrationTests
         Assert.Equal("workspace-write", report.GetProperty("configuredPreset").GetString());
         Assert.False(report.GetProperty("presetOverridden").GetBoolean());
         Assert.False(report.GetProperty("hasSessionOverride").GetBoolean());
+        var mach = Assert.Single(report.GetProperty("rules").EnumerateArray(),
+            rule => rule.GetProperty("kind").GetString() == "machLookup");
+        Assert.Equal("process", mach.GetProperty("scope").GetString());
+        Assert.Contains(mach.GetProperty("deny").EnumerateArray(),
+            item => item.GetProperty("pattern").GetString() == "test.private");
         Assert.Contains(Patterns(report, "read", "allow"),
             entry => entry.GetProperty("sources").EnumerateArray()
                 .Any(source => source.GetString() == "preset"));
@@ -1800,7 +1805,7 @@ public sealed class FrontendApiIntegrationTests
 
         static JsonElement[] Patterns(JsonElement report, string kind, string direction) =>
             report.GetProperty("rules").EnumerateArray()
-                .Single(rule => rule.GetProperty("kind").GetString() == kind)
+                .Single(rule => rule.GetProperty("scope").GetString() == "workspace" && rule.GetProperty("kind").GetString() == kind)
                 .GetProperty(direction).EnumerateArray().ToArray();
     }
 

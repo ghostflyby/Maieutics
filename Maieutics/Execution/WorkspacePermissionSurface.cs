@@ -136,11 +136,28 @@ internal static class WorkspacePermissionSurface
         };
         if (preset != PermissionPreset.ReadOnly)
             kinds[PermissionKind.Write] = new() { Allow = [.. read] };
+        if (forProcess && OperatingSystem.IsMacOS())
+        {
+            kinds[PermissionKind.MachLookup] = DefaultMachLookup;
+            if (preset != PermissionPreset.ReadOnly)
+                kinds[PermissionKind.UnixSocket] = new() { Allow = ["${var.tempDir}"] };
+        }
         if (PermissionPresets.NetGrant(preset) is { } net)
             kinds[PermissionKind.Net] = net;
 
         return new PermissionLayer { Kinds = kinds };
     }
+
+    internal static PermissionKindRules DefaultMachLookup { get; } = new()
+    {
+        Allow =
+        [
+            "com.apple.system.opendirectoryd.libinfo",
+            "com.apple.FSEvents",
+            "com.apple.bsd.dirhelper",
+            "com.apple.SystemConfiguration.configd"
+        ]
+    };
 
     /// <summary>The registered mounts whose last health state is
     /// <see cref="WorkspaceLinkState.Verified" /> or <see cref="WorkspaceLinkState.Relocated" />.
@@ -210,7 +227,9 @@ internal static class WorkspacePermissionSurface
         AgentSessionId? sessionId)
     {
         ArgumentNullException.ThrowIfNull(acquirer);
-        return acquirer.Acquire(ModelToolBaseline(workspace.Capture(), acquirer.Preset), sessionId);
+        var snapshot = workspace.Capture();
+        var preset = acquirer.Preset;
+        return acquirer.Capture(sessionId, snapshot, preset).Build(ModelToolBaseline(snapshot, preset), PermissionScope.Workspace);
     }
 
     /// <summary>Whether one physical path is permitted under an already-acquired policy:

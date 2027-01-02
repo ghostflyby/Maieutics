@@ -1,9 +1,9 @@
 {
-  "name": "go",
   "platforms": ["macos", "linux"],
-  "detectFiles": ["go.mod"],
-  "write": [
-    "${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}",
-    "${env.GOCACHE:-${var.cacheDir}/go-build}"
-  ]
+  "write": {
+    "allow": [
+      "${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}",
+      "${env.GOCACHE:-${var.cacheDir}/go-build}"
+    ]
+  }
 }

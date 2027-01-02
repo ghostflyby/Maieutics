@@ -217,7 +217,7 @@ internal sealed record PluginFrontendActorDescriptor(string Name, string Worker,
 /// Entries are data-only — they never require or imply a worker.</summary>
 internal sealed record PluginExtensionEntry(string Kind, JsonElement Data)
 {
-    internal Contributions.SandboxProfileDeclaration? SandboxProfile { get; init; }
+    internal Permissions.PermissionProfileLoader.Entry? PermissionProfile { get; init; }
 }
 
 /// <summary>One data entry point declared in the manifest's `entrypoints` section with a
@@ -580,7 +580,10 @@ internal static class PluginManifest
         IReadOnlyList<string> extensionDiagnostics;
         try
         {
-            extensions = ReadExtensions(pluginManifest.Extensions, directory, variables, out extensionDiagnostics);
+            extensions = ReadExtensions(pluginManifest.Extensions, directory, out extensionDiagnostics);
+            if (extensions.Any(entry => entry.PermissionProfile is { Dynamic: true }) &&
+                !capabilities.Contains(ReplCapabilityName.PermissionsPublish))
+                throw new JsonException("Dynamic permission profiles require permissions.publish.");
             ValidatePromptTemplateProviders(extensions, workers);
         }
         catch (JsonException exception)
@@ -1190,7 +1193,6 @@ internal static class PluginManifest
     private static IReadOnlyList<PluginExtensionEntry> ReadExtensions(
         JsonElement? section,
         string root,
-        Permissions.VariableTable? variables,
         out IReadOnlyList<string> diagnostics)
     {
         var found = new List<string>();
@@ -1203,15 +1205,25 @@ internal static class PluginManifest
             return entries;
         }
 
+        var hasPermissions = false;
         foreach (var kind in objectSection.EnumerateObject())
         {
             // The catalog owns the extensions grammar (case-insensitive routing
             // recording the canonical spelling); unknown kinds are dropped with the
             // catalog-generated diagnostic, never honored.
             var extensionContract = Contributions.ContributionKindCatalog.ByExtensionKind(kind.Name);
-            if (extensionContract is Contributions.SandboxProfileContributionKind)
+            if (extensionContract is Contributions.PermissionProfileContributionKind)
             {
-                ReadSandboxProfileExtension(kind.Name, kind.Value, root, variables, entries);
+                if (hasPermissions) throw new JsonException("Duplicate PermissionProfile extension.");
+                hasPermissions = true;
+                var index = 0;
+                foreach (var profile in Permissions.PermissionProfileLoader.ReadSets(kind.Value, root, root, true))
+                {
+                    var data = JsonSerializer.SerializeToElement(
+                        new Permissions.PermissionProfileFingerprint(profile.Name, index++, profile.Data),
+                        Permissions.PermissionJsonContext.Default.PermissionProfileFingerprint);
+                    entries.Add(new PluginExtensionEntry(extensionContract.KindName, data) { PermissionProfile = profile });
+                }
                 continue;
             }
 
@@ -1337,169 +1349,6 @@ internal static class PluginManifest
 
         diagnostics = found.AsReadOnly();
         return entries;
-    }
-
-    private const int MaxSandboxProfiles = 16;
-    private const int MaxSandboxProfileFileBytes = 256 * 1024;
-
-    private static void ReadSandboxProfileExtension(
-        string declaredKindName,
-        JsonElement value,
-        string root,
-        Permissions.VariableTable? variables,
-        List<PluginExtensionEntry> entries)
-    {
-        var canonicalKind = Contributions.SandboxProfileContributionKind.Instance.KindName;
-        var remaining = MaxSandboxProfiles - entries.Count(entry => entry.Kind == canonicalKind);
-
-        void CheckCapacity()
-        {
-            if (remaining <= 0)
-                throw new JsonException($"A plugin can declare up to {MaxSandboxProfiles} sandbox profiles.");
-        }
-
-        void AddProfile(JsonElement profileElement)
-        {
-            CheckCapacity();
-            if (profileElement.ValueKind != JsonValueKind.Object)
-                throw new JsonException($"The 'extensions.{declaredKindName}' entries must be objects or relative JSON file paths.");
-            var declaration = Contributions.SandboxProfileContributionKind.ParseDeclaration(profileElement);
-            entries.Add(new PluginExtensionEntry(canonicalKind, profileElement.Clone()) { SandboxProfile = declaration });
-            remaining--;
-        }
-
-        void AddEntry(JsonElement item)
-        {
-            if (item.ValueKind == JsonValueKind.String)
-            {
-                CheckCapacity();
-                LoadSandboxProfileEntriesFromFile(root, item.GetString(), variables, AddProfile);
-            }
-            else AddProfile(item);
-        }
-
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.String:
-            case JsonValueKind.Object:
-                AddEntry(value);
-                break;
-
-            case JsonValueKind.Array:
-                foreach (var item in value.EnumerateArray()) AddEntry(item);
-                break;
-
-            default:
-                throw new JsonException(
-                    $"The 'extensions.{declaredKindName}' section must be a relative JSON file path, a profile object, or an array of entries.");
-        }
-    }
-
-    private static void LoadSandboxProfileEntriesFromFile(
-        string root,
-        string? relativePath,
-        Permissions.VariableTable? variables,
-        Action<JsonElement> addProfile)
-    {
-        if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Any(char.IsControl))
-            throw new JsonException("SandboxProfile file path must be a non-empty relative path.");
-
-        string expandedPath;
-        try
-        {
-            expandedPath = variables is { } table ? table.Expand(relativePath) : relativePath;
-        }
-        catch (Permissions.PermissionException exception)
-        {
-            throw new JsonException($"The SandboxProfile file path '{relativePath}' cannot be expanded: {exception.Message}", exception);
-        }
-
-        if (string.IsNullOrWhiteSpace(expandedPath) || expandedPath.Any(char.IsControl) || Path.IsPathRooted(expandedPath))
-            throw new JsonException($"The SandboxProfile file path '{relativePath}' must be a relative path inside the plugin root.");
-
-        var normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        string fullPath;
-        try
-        {
-            fullPath = Path.GetFullPath(Path.Combine(normalizedRoot, expandedPath));
-        }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            throw new JsonException($"The SandboxProfile file path '{expandedPath}' is not a valid path.", exception);
-        }
-
-        if (!IsWithinRoot(fullPath, normalizedRoot))
-            throw new JsonException($"The SandboxProfile file path '{expandedPath}' resolves outside the plugin root.");
-
-        if (!File.Exists(fullPath))
-            throw new JsonException($"The SandboxProfile file '{expandedPath}' does not exist.");
-
-        ValidatePathLinksWithinRoot(fullPath, normalizedRoot, expandedPath);
-
-        byte[] content;
-        try
-        {
-            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var buffer = new MemoryStream();
-            var chunk = new byte[8192];
-            int read;
-            while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
-            {
-                if (buffer.Length + read > MaxSandboxProfileFileBytes)
-                    throw new JsonException($"The SandboxProfile file '{expandedPath}' exceeds the {MaxSandboxProfileFileBytes}-byte limit.");
-                buffer.Write(chunk, 0, read);
-            }
-            content = buffer.ToArray();
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new JsonException($"The SandboxProfile file '{expandedPath}' could not be read.", exception);
-        }
-
-        using var document = JsonDocument.Parse(content);
-        if (document.RootElement.ValueKind == JsonValueKind.Object)
-        {
-            addProfile(document.RootElement);
-            return;
-        }
-
-        if (document.RootElement.ValueKind == JsonValueKind.Array)
-        {
-            var count = document.RootElement.GetArrayLength();
-            if (count == 0)
-                throw new JsonException($"The SandboxProfile file '{expandedPath}' must contain at least one profile object.");
-            foreach (var item in document.RootElement.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.Object)
-                    throw new JsonException($"The SandboxProfile file '{expandedPath}' entries must be JSON objects.");
-                addProfile(item);
-            }
-            return;
-        }
-
-        throw new JsonException($"The SandboxProfile file '{expandedPath}' must contain a JSON object or an array of profile objects.");
-    }
-
-    private static void ValidatePathLinksWithinRoot(string fullPath, string normalizedRoot, string displayPath)
-    {
-        var physicalRoot = new DirectoryInfo(normalizedRoot).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? normalizedRoot;
-        physicalRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(physicalRoot));
-
-        var current = fullPath;
-        while (!string.Equals(current, normalizedRoot, StringComparison.Ordinal) &&
-               current.Length > normalizedRoot.Length)
-        {
-            FileSystemInfo info = File.Exists(current) ? new FileInfo(current) : new DirectoryInfo(current);
-            if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
-            {
-                var physicalTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.FullName));
-                if (!IsWithinRoot(physicalTarget, physicalRoot))
-                    throw new JsonException($"The SandboxProfile file path '{displayPath}' follows a symbolic link outside the plugin root.");
-            }
-            var parent = Path.GetDirectoryName(current);
-            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal)) break;
-            current = parent;
-        }
     }
 
     /// <summary>Validates that each prompt template provider names a declared worker export.</summary>

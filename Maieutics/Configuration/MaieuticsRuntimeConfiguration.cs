@@ -72,6 +72,15 @@ internal sealed class MaieuticsRuntimeConfiguration(
     public PermissionLayer? WorkspacePermissionsProfile
         => CurrentSnapshot.WorkspacePermissionsProfile;
 
+    internal IEnumerable<string> PermissionFiles()
+    {
+        if (configurationFile.Path is not { } file || Path.GetDirectoryName(file) is not { } directory) yield break;
+        var snapshot = CurrentSnapshot;
+        foreach (var path in (snapshot.AppPermissionsDefaults?.Dependencies ?? [])
+                 .Concat(snapshot.WorkspacePermissionsProfile?.Dependencies ?? []).Distinct(StringComparer.Ordinal))
+            yield return Path.GetRelativePath(directory, path);
+    }
+
     public PermissionPreset ConfiguredPermissionPreset
         => CurrentSnapshot.Key.Preset;
 
@@ -238,6 +247,20 @@ internal sealed class MaieuticsRuntimeConfiguration(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
         BindExplicitEmptySubagentToolArrays(root, options);
         var appPermissionsDefaults = CreatePermissionsDefaultsLayer(options.Permissions);
+        if (raw.ValueKind == JsonValueKind.Object &&
+            TryGetPropertyIgnoreCase(raw, MaieuticsOptions.SectionName, out var section) &&
+            section.ValueKind == JsonValueKind.Object &&
+            TryGetPropertyIgnoreCase(section, "Permissions", out var declared) &&
+            declared.ValueKind is JsonValueKind.String or JsonValueKind.Array)
+        {
+            var directory = Path.GetDirectoryName(configurationFile.Path)
+                ?? throw new JsonException("Permission references require a configuration directory.");
+            var referenced = PermissionProfileLoader.ReadDefaults(declared, directory);
+            appPermissionsDefaults = appPermissionsDefaults is null ? referenced : referenced with
+            {
+                Fragments = [.. referenced.Fragments, appPermissionsDefaults]
+            };
+        }
         var workspacePermissionsProfile = LoadWorkspacePermissionsProfile(configurationFile);
         NormalizeAgentHistoryLimit(root, options);
         options.ValidateCommon();
@@ -1232,40 +1255,36 @@ internal sealed class MaieuticsRuntimeConfiguration(
                 $"Cannot resolve the directory for '{configurationFile.Path}'."),
             "permissions.json");
         var layer = PermissionProfileLoader.Load(profilePath);
-        return layer.Kinds.Count == 0 ? null : layer;
+        return layer is { Kinds.Count: 0, Fragments.Count: 0, EnvironmentDefaults.Count: 0, Dependencies.Count: 0 } ? null : layer;
     }
 
     private static PermissionLayer? CreatePermissionsDefaultsLayer(MaieuticsPermissionsOptions options)
     {
-        var kinds = new Dictionary<PermissionKind, PermissionKindRules>();
-        AddDefaultsKind(kinds, PermissionKind.Read, options.Read);
-        AddDefaultsKind(kinds, PermissionKind.Write, options.Write);
-        AddDefaultsKind(kinds, PermissionKind.Net, options.Net);
-        AddDefaultsKind(kinds, PermissionKind.Env, options.Env);
-        AddDefaultsKind(kinds, PermissionKind.Run, options.Run);
-        AddDefaultsKind(kinds, PermissionKind.Ffi, options.Ffi);
-        AddDefaultsKind(kinds, PermissionKind.Sys, options.Sys);
-        AddDefaultsKind(kinds, PermissionKind.Import, options.Import);
-        AddDefaultsKind(kinds, PermissionKind.Instructions, options.Instructions);
-        return kinds.Count == 0 ? null : new PermissionLayer { Kinds = kinds };
-    }
-
-    private static void AddDefaultsKind(
-        Dictionary<PermissionKind, PermissionKindRules> kinds,
-        PermissionKind model,
-        MaieuticsPermissionKindOptions? options)
-    {
-        if (options is null ||
-            (options.Allow.Count == 0 && options.Deny.Count == 0 && options is { AllowAll: false, DenyAll: false }))
-            return;
-
-        kinds[model] = new PermissionKindRules
+        var layer = PermissionProfileLoader.ToLayer(new PermissionProfileSet
         {
-            AllowAll = options.AllowAll,
-            DenyAll = options.DenyAll,
-            Allow = [.. options.Allow],
-            Deny = [.. options.Deny]
-        };
+            Read = Rules(options.Read),
+            Write = Rules(options.Write),
+            Net = Rules(options.Net),
+            Env = Rules(options.Env),
+            Run = Rules(options.Run),
+            Ffi = Rules(options.Ffi),
+            Sys = Rules(options.Sys),
+            Import = Rules(options.Import),
+            Instructions = Rules(options.Instructions),
+            UnixSocket = Rules(options.UnixSocket),
+            MachLookup = Rules(options.MachLookup),
+            Environment = options.Environment,
+            Scopes = options.Scopes,
+            Platforms = options.Platforms
+        }, null, false);
+        return layer is { Kinds.Count: 0, EnvironmentDefaults.Count: 0 } ? null : layer;
+
+        static PermissionProfileKindRules? Rules(MaieuticsPermissionKindOptions? kind) =>
+            kind is null ? null : new PermissionProfileKindRules
+            {
+                Allow = kind.AllowAll ? ["*"] : [.. kind.Allow],
+                Deny = kind.DenyAll ? ["*"] : [.. kind.Deny]
+            };
     }
 
     /// <summary>A canonical fingerprint of the two configuration-owned permission layers. It
@@ -1297,6 +1316,11 @@ internal sealed class MaieuticsRuntimeConfiguration(
             return;
         }
 
+        builder.Append(layer.Scopes).Append('/').Append(layer.Applies).Append(';');
+        foreach (var path in layer.Dependencies) builder.Append(path.Length).Append(':').Append(path);
+        foreach (var (key, value) in layer.EnvironmentDefaults.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            builder.Append(key).Append('=').Append(value.Length).Append(':').Append(value);
+        foreach (var fragment in layer.Fragments) AppendLayerFingerprint(builder, "fragment", fragment);
         foreach (var (kind, rules) in layer.Kinds.OrderBy(static pair => (int)pair.Key))
         {
             builder.Append((int)kind).Append("|a:");

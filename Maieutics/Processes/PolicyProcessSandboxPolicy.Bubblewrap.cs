@@ -8,7 +8,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
     {
         var mask = PrepareBubblewrapDenyFile(temporaryDirectory);
         var argv = RenderBubblewrap(launcher, profile, executable, arguments, mask);
-        if (!profile.HostRead) return argv;
+        if (!profile.HostRead && profile.UnixSocket?.DenyAll != true) return argv;
 
         var socketFilter = Path.Combine(temporaryDirectory, ".deny-mask", "socket-filter");
         LinuxSandboxSocketFilter.Write(socketFilter);
@@ -49,7 +49,11 @@ internal sealed partial class PolicyProcessSandboxPolicy
             "--disable-userns", "--cap-drop", "ALL", "--die-with-parent", "--new-session"
         };
         if (!profile.NetworkAllowed) argv.Add("--unshare-net");
-        if (profile.HostRead) argv.AddRange(["--seccomp", "3", "--ro-bind", "/", "/"]);
+        if (profile.UnixSocket is { DenyAll: false } sockets &&
+            (sockets.Allow.Count > 0 || sockets.Deny.Count > 0 || sockets.AllowAll && profile.HostRead))
+            throw new NotSupportedException("Bubblewrap cannot enforce these Unix socket rules. Use a platform-specific permission set.");
+        if (profile.HostRead || profile.UnixSocket?.DenyAll == true) argv.AddRange(["--seccomp", "3"]);
+        if (profile.HostRead) argv.AddRange(["--ro-bind", "/", "/"]);
 
         var requiredReadDenials = ResolveLinuxDenials(profile.ReadDeniedPaths, includeAliases: profile.HostRead);
         var optionalReadDenials = ResolveLinuxDenials(profile.OptionalProtectedPaths ?? [], includeAliases: true);

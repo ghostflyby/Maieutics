@@ -62,14 +62,23 @@ internal static class PluginDeclarationFingerprint
             "extension", entry.Kind, Digest(CanonicalJson(entry.Data)))));
         foreach (var entry in descriptor.Extensions)
         {
-            if (entry.SandboxProfile is not { } profile) continue;
-            items.AddRange(profile.ReadPaths.Select(path => new PluginDeclarationReviewItem("sandbox.read", profile.Name, path)));
-            items.AddRange(profile.ReadDeniedPaths.Select(path => new PluginDeclarationReviewItem("sandbox.read.deny", profile.Name, path)));
-            items.AddRange(profile.WritePaths.Select(path => new PluginDeclarationReviewItem("sandbox.write", profile.Name, path)));
-            items.AddRange(profile.WriteDeniedPaths.Select(path => new PluginDeclarationReviewItem("sandbox.write.deny", profile.Name, path)));
-            items.AddRange(profile.Environment
+            if (entry.PermissionProfile is not { } profile) continue;
+            items.Add(new("permissions.scopes", profile.Name, profile.Layer.Scopes.ToString()));
+            if (profile.Dynamic) items.Add(new("permissions.dynamic", profile.Name, "true"));
+            if (profile.Data.TryGetProperty("platforms", out var platforms))
+                items.Add(new("permissions.platforms", profile.Name, CanonicalJson(platforms)));
+            foreach (var (kind, rules) in profile.Layer.Kinds)
+            {
+                var label = $"permissions.{Permissions.PermissionKinds.GetName(kind)}";
+                var redact = kind is Permissions.PermissionKind.Net or Permissions.PermissionKind.Import;
+                if (rules.AllowAll) items.Add(new(label, profile.Name, "*"));
+                if (rules.DenyAll) items.Add(new(label + ".deny", profile.Name, "*"));
+                foreach (var path in rules.Allow) items.Add(new(label, profile.Name, redact ? SafeAddress(path) : path));
+                foreach (var path in rules.Deny) items.Add(new(label + ".deny", profile.Name, redact ? SafeAddress(path) : path));
+            }
+            items.AddRange(profile.Layer.EnvironmentDefaults
                 .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => new PluginDeclarationReviewItem("sandbox.env", profile.Name, $"{pair.Key}={pair.Value}")));
+                .Select(pair => new PluginDeclarationReviewItem("permissions.environment", profile.Name, $"{pair.Key}={pair.Value}")));
         }
         items.AddRange(descriptor.DataEntries.Select(entry => new PluginDeclarationReviewItem(
             "data", entry.Name, entry.Error is null ? Digest(CanonicalJson(entry.Data)) : "unavailable")));
@@ -130,7 +139,9 @@ internal static class PluginDeclarationFingerprint
             : item;
 
     internal static bool IsAddressReviewItem(string? kind, string? name) =>
-        kind == "entrypoint" || (kind == "permission" && name is "net" or "import");
+        kind == "entrypoint" ||
+        (kind == "permission" && name is "net" or "import") ||
+        kind is "permissions.net" or "permissions.net.deny" or "permissions.import" or "permissions.import.deny";
 
     internal static string SafeAddress(string value)
     {

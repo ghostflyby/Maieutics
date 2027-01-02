@@ -10,7 +10,8 @@ internal sealed class RuntimePermissionLayers(
     IMaieuticsRuntimeConfiguration configuration,
     PermissionOverrideRegistry overrides,
     SessionWorkspaceRouter workspaces,
-    WorkspacePermissionProfileStore workspaceProfiles) : IPermissionLayerSource
+    WorkspacePermissionProfileStore workspaceProfiles,
+    Func<Plugins.PluginHostManager>? plugins = null) : IPermissionLayerSource
 {
     private readonly Lock _gate = new();
     private PermissionPreset? _presetOverride;
@@ -37,6 +38,15 @@ internal sealed class RuntimePermissionLayers(
     }
 
     PermissionLayer? IPermissionLayerSource.AppDefaults => configuration.AppPermissionsDefaults;
+
+    IReadOnlyList<PermissionLayer> IPermissionLayerSource.GetPluginProfiles(AgentSessionId? sessionId, string? workspaceRoot)
+    {
+        if (plugins is null) return [];
+        if (workspaceRoot is null && sessionId is { } id) workspaceRoot = workspaces.TryResolveValidatedWorkspaceRoot(id);
+        return workspaceRoot is null ? [] : plugins().ForWorkspace(workspaceRoot).SnapshotPermissionProfiles();
+    }
+
+    PermissionLayer? IPermissionLayerSource.GetWorkspaceProfileForRoot(string root) => workspaceProfiles.GetProfile(root);
 
     PermissionLayer? IPermissionLayerSource.WorkspaceProfile => configuration.WorkspacePermissionsProfile;
 

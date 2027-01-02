@@ -8,6 +8,7 @@ using Maieutics.Frontend;
 using Maieutics.Memory;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
+using Maieutics.Processes;
 using Maieutics.Prompts;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
@@ -61,6 +62,7 @@ public static partial class MaieuticsHost
             .. services.GetRequiredService<PlanFunctions>().Functions
         ]);
 
+        builder.Services.AddSingleton<IAgentRuntimeStateSource, SandboxRuntimeStateSource>();
         builder.Services.AddSingleton<IMaieuticsRunProfileProvider, MaieuticsRunProfileProvider>();
 
         builder.Services.AddSingleton<MaieuticsAgentSessionManager>();

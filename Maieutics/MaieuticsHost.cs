@@ -239,7 +239,6 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<WorkspacePermissionProfileStore>();
         builder.Services.AddSingleton<AgentSessionRegistry>();
         builder.Services.AddSingleton<SessionWorkspaceRouter>();
-        builder.Services.AddSingleton<IPermissionVariableSource, WorkspacePermissionVariableSource>();
         builder.Services.AddSingleton<IMcpWorkspaceRootsSource, WorkspaceRootsSource>();
         builder.Services.AddSingleton<EndpointProbeStore>();
         builder.Services.AddSingleton(services => SecretStoreFactory.Create(
@@ -256,8 +255,20 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
         builder.Services.AddSingleton<IMaieuticsRuntimeConfiguration>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
+        builder.Services.AddSingleton<IPermissionVariableSource>(static services =>
+        {
+            var configuration = services.GetRequiredService<IMaieuticsRuntimeConfiguration>();
+            return new WorkspacePermissionVariableSource(
+                services.GetRequiredService<SessionWorkspaceRouter>(),
+                () => configuration.PermissionVariables);
+        });
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
-        builder.Services.AddSingleton<RuntimePermissionLayers>();
+        builder.Services.AddSingleton(static services => new RuntimePermissionLayers(
+            services.GetRequiredService<IMaieuticsRuntimeConfiguration>(),
+            services.GetRequiredService<PermissionOverrideRegistry>(),
+            services.GetRequiredService<SessionWorkspaceRouter>(),
+            services.GetRequiredService<WorkspacePermissionProfileStore>(),
+            services.GetRequiredService<PluginHostManager>));
         builder.Services.AddSingleton<IPermissionLayerSource>(static services =>
             services.GetRequiredService<RuntimePermissionLayers>());
         builder.Services.AddSingleton<PermissionPresetSource>();

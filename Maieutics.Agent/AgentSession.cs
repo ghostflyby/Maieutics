@@ -745,6 +745,7 @@ public sealed class AgentSession : IAgentSession
         {
             foreach (var message in AgentTranscriptCodec.DeserializeMessages(turns[index].CanonicalBytes))
             {
+                if (AgentRuntimeNotifications.SourceOf(message) is not null) continue;
                 var role = message.Role == ChatRole.User
                     ? "User"
                     : message.Role == ChatRole.Assistant
@@ -818,6 +819,12 @@ public sealed class AgentSession : IAgentSession
         }
 
         var history = GetCommittedChatMessages(options, out var skippedTurns);
+        if (!options.RuntimeStateSources.IsDefaultOrEmpty ||
+            history.Messages.Any(static message => AgentRuntimeNotifications.SourceOf(message) is not null))
+        {
+            recordingClient.Notifications = new AgentRuntimeNotifications(
+                Id, options.RuntimeStateSources, history.Messages, toolState.AppendNotificationAsync);
+        }
         if (skippedTurns > 0)
             PublishHistoryEvent(new AgentHistoryTrimmed(
                 Id,
@@ -990,6 +997,8 @@ public sealed class AgentSession : IAgentSession
                         requestMessages.AddRange(prefixMessages);
                         requestMessages.AddRange(turnMessages);
                         requestMessages.Add(feedbackMessage);
+                        // The rebuilt request already contains all earlier notifications.
+                        recordingClient.Notifications?.ResetInsertions();
                         continue;
                     }
                 }
@@ -1253,7 +1262,8 @@ public sealed class AgentSession : IAgentSession
                 continue;
             }
 
-            if (trimmed[^1].Role == ChatRole.User && AgentTranscriptCodec.IsContinuationFeedback(trimmed[^1]))
+            if (trimmed[^1].Role == ChatRole.User && (AgentTranscriptCodec.IsContinuationFeedback(trimmed[^1]) ||
+                AgentRuntimeNotifications.SourceOf(trimmed[^1]) is not null))
             {
                 trimmed.RemoveAt(trimmed.Count - 1);
                 continue;
@@ -1480,6 +1490,14 @@ public sealed class AgentSession : IAgentSession
         internal void AppendContinuationFeedback(ChatMessage feedback)
         {
             _intermediateMessages.Add(feedback);
+        }
+
+        internal async ValueTask AppendNotificationAsync(ChatMessage message, CancellationToken cancellationToken)
+        {
+            _intermediateMessages.Add(message);
+            var index = _intermediateMessages.Count;
+            await run.WriteEventAsync(sequence => new AgentRuntimeNotification(
+                run.Id, sequence, message.Text, index), cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>Accumulates the provider-reported token usage. Usage chunks carry no
@@ -2164,7 +2182,8 @@ public sealed class AgentSession : IAgentSession
                     (AIContent)new FunctionResultContent(call.CallId, ToolJson.CreateCancelledEnvelope())).ToArray()));
 
             while (messages.Count > 0 && messages[^1].Role == ChatRole.User &&
-                   AgentTranscriptCodec.IsContinuationFeedback(messages[^1]))
+                   (AgentTranscriptCodec.IsContinuationFeedback(messages[^1]) ||
+                    AgentRuntimeNotifications.SourceOf(messages[^1]) is not null))
                 messages.RemoveAt(messages.Count - 1);
             return messages;
         }
@@ -2284,6 +2303,17 @@ public sealed class AgentSession : IAgentSession
         private int _iterationCount;
         private Func<int, ChatResponseUpdate, CancellationToken, ValueTask>? _updateObserver;
 
+        internal AgentRuntimeNotifications? Notifications { get; set; }
+
+        private async ValueTask<IReadOnlyList<ChatMessage>> ProjectRequestAsync(
+            IReadOnlyList<ChatMessage> request, CancellationToken cancellationToken)
+        {
+            if (Notifications is { } notifications)
+                request = await notifications.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
+            return await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments,
+                cancellationToken, _media).ConfigureAwait(false);
+        }
+
         public async Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
@@ -2292,8 +2322,8 @@ public sealed class AgentSession : IAgentSession
             var iteration = Interlocked.Increment(ref _iterationCount);
             var request = messages as IReadOnlyList<ChatMessage> ?? messages.ToArray();
             var response = await innerClient
-                .GetResponseAsync(await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken, _media)
-                    .ConfigureAwait(false), options, cancellationToken)
+                .GetResponseAsync(await ProjectRequestAsync(request, cancellationToken).ConfigureAwait(false),
+                    options, cancellationToken)
                 .ConfigureAwait(false);
             ValidateConversationId(response.ConversationId);
             _hostedBudget.Observe(response.Messages.SelectMany(static message => message.Contents), iteration);
@@ -2368,8 +2398,7 @@ public sealed class AgentSession : IAgentSession
             var recorded = false;
             try
             {
-                var projected = await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken, _media)
-                    .ConfigureAwait(false);
+                var projected = await ProjectRequestAsync(request, cancellationToken).ConfigureAwait(false);
                 await foreach (var update in innerClient
                                    .GetStreamingResponseAsync(projected, options, cancellationToken)
                                    .ConfigureAwait(false))

@@ -396,10 +396,14 @@ function parseTimeline(value: unknown[]): { entries: TimelineEntry[]; truncated:
   let room = MaximumTimelineCharacters;
   for (const entry of value.slice(0, MaximumTimelineEntries)) {
     if (!isRecord(entry)) continue;
-    if (entry.kind === "text" && typeof entry.text === "string") {
+    if ((entry.kind === "text" || entry.kind === "runtime") && typeof entry.text === "string") {
       const text = entry.text.slice(0, room);
       truncated ||= text.length < entry.text.length;
       room -= text.length;
+      if (entry.kind === "runtime") {
+        entries.push({ kind: "runtime", text });
+        continue;
+      }
       entries.push({
         kind: "text",
         messageId: typeof entry.messageId === "string" ? entry.messageId : "",

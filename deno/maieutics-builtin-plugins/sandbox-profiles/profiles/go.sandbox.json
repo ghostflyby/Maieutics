@@ -1,0 +1,9 @@
+{
+  "platforms": ["macos", "linux"],
+  "write": {
+    "allow": [
+      "${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}",
+      "${env.GOCACHE:-${var.cacheDir}/go-build}"
+    ]
+  }
+}

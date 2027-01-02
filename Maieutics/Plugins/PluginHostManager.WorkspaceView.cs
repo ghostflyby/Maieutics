@@ -113,8 +113,8 @@ internal sealed partial class PluginHostManager
                         SubagentProfileContributionKind.Parse(entry.Data))))
                 .ToArray();
 
-        internal SandboxRoots[] SnapshotSandboxProfiles() =>
-            ActiveHost.SnapshotSandboxProfilesCore(WorkspaceRoot);
+        internal Permissions.PermissionLayer[] SnapshotPermissionProfiles() =>
+            ActiveHost.SnapshotPermissionProfilesCore(WorkspaceRoot);
 
         internal IReadOnlyList<string> GetInstructionSurfacePatterns() =>
             ActiveHost.GetInstructionSurfacePatternsCore(WorkspaceRoot);

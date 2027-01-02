@@ -296,6 +296,8 @@
   "permissionKindSys": "sys",
   "permissionKindImport": "import",
   "permissionKindInstructions": "instructions",
+  "permissionKindUnixSocket": "Unix socket",
+  "permissionKindMachLookup": "Mach lookup",
   "permissionDestructive": "destructive",
   "sandbox": "Process sandbox",
   "sandboxSummary": "Mode {0} · read mode {1} · launcher {2}",

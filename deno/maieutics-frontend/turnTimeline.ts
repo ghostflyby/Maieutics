@@ -3,6 +3,7 @@ import type { EventFrame } from "./frontendProtocol.ts";
 /** Display order only; reasoning entries reference explicitly permitted summaries. */
 export type TimelineEntry =
   | { kind: "text"; messageId: string; text: string }
+  | { kind: "runtime"; text: string }
   | { kind: "reasoning"; messageId: string }
   | { kind: "tool"; index: number }
   | { kind: "subagent"; index: number };
@@ -25,6 +26,14 @@ export class TurnTimeline {
     }
     this.entries.push(entry);
     return true;
+  }
+
+  runtime(text: string): void {
+    const retained = text.slice(0, Math.max(0, MaximumTimelineCharacters - this.characters));
+    this.truncated ||= retained.length < text.length;
+    if (retained && this.add({ kind: "runtime", text: retained })) {
+      this.characters += retained.length;
+    }
   }
 
   text(frame: EventFrame, authoritative?: string): void {

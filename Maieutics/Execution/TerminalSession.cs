@@ -133,6 +133,13 @@ internal sealed class TerminalSession : IAsyncDisposable
 
     internal bool IsApprovedOutsideSandbox => _launch is { AllowsTerminalInput: false };
 
+    internal string? SandboxRevision => Volatile.Read(ref _launch) switch
+    {
+        { Sandboxed: false } => SandboxSnapshot.Disabled.Revision,
+        { } launch => launch.SandboxRevision,
+        null => null
+    };
+
     internal bool HasExited => _exitCompletion.Task.IsCompleted;
 
     /// <summary>The screen revision after output writes and resizes, independent of snapshot reads.</summary>

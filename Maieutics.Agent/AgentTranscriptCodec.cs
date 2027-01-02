@@ -136,7 +136,14 @@ internal static class AgentTranscriptCodec
             CreatedAt = message.CreatedAt,
             MessageId = message.MessageId
         };
-        if (IsContinuationFeedback(message))
+        if (AgentRuntimeNotifications.SourceOf(message) is { } source)
+        {
+            publicMessage.AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [AgentRuntimeNotifications.SourceProperty] = source
+            };
+        }
+        else if (IsContinuationFeedback(message))
         {
             var properties = new AdditionalPropertiesDictionary
             {
@@ -191,7 +198,7 @@ internal static class AgentTranscriptCodec
         };
     }
 
-    private static string? TryReadString(ChatMessage message, string name)
+    internal static string? TryReadString(ChatMessage message, string name)
     {
         if (message.AdditionalProperties is not { } properties ||
             !properties.TryGetValue(name, out var value)) return null;

@@ -80,7 +80,7 @@ internal sealed class WebFetchFunctions
             throw new AgentToolException(
                 "web_fetch_forbidden",
                 "web_fetch requires a session net permission that explicitly allows the host.");
-        var policy = acquirer.Acquire(WebPermissionSurface.Baseline(acquirer.Preset), context.SessionId);
+        var policy = acquirer.Acquire(WebPermissionSurface.Baseline(acquirer.Preset), context.SessionId, PermissionScope.Web);
         return await _client.FetchAsync(
             uri,
             (target, token) =>

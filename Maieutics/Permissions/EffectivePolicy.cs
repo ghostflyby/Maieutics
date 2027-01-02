@@ -10,6 +10,11 @@ internal sealed record EffectivePolicy(
     VariableTable Variables,
     string? WorkingDirectory = null)
 {
+    internal IReadOnlyList<PermissionLayer> Contributions { get; init; } = [];
+    internal IReadOnlyDictionary<string, string> EnvironmentDefaults { get; init; } = new Dictionary<string, string>();
+    internal string[] ActiveProfiles => Contributions.Select(static layer => layer.PluginProfile)
+        .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
     /// <summary>Empty policy with no variables; renders no Deno flags and yields the default
     /// environment allowlist. The empty policy is the temporary stand-in until Phase 2/3 wire the
     /// real acquisition path (ADR 0018 Phase 0 keeps observable behavior unchanged).</summary>

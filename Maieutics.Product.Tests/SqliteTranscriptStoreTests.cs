@@ -60,6 +60,63 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Single(transcript.Turns);
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task RuntimeNoticesKeepTheirPositionAndCheckpointAcrossContinuationAndReopen()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var source = new TestRuntimeSource();
+        using var client = new ScriptedChatClient(
+            (_, _) => Answer("draft"),
+            (_, _) => Answer("fixed"),
+            (_, _) => Answer("next"));
+        var profile = new AgentRunProfile(client, new AgentSessionOptions
+        {
+            RuntimeStateSources = [source],
+            MaxTurnStopContinuations = 1,
+            TurnStop = (request, _) =>
+            {
+                if (request.AssistantText != "draft") return Task.FromResult<AgentTurnStopDecision?>(null);
+                source.Changed = true;
+                return Task.FromResult<AgentTurnStopDecision?>(AgentTurnStopDecision.Continue("check"));
+            }
+        });
+        var provider = new FixedProfileProvider(profile);
+        var id = AgentSessionId.Create();
+        using (var first = new SqliteTranscriptStore(_databasePath))
+        {
+            var session = new AgentSession(provider, transcriptStore: first, sessionId: id);
+            await RunAsync(session);
+        }
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        await RunAsync(AgentSession.Resume(provider, reopened, id));
+        Assert.Equal(["question", "[Runtime notification: sample]\nbefore", "draft", "check",
+            "[Runtime notification: sample]\nafter"], client.Requests[1].Select(static message => message.Text));
+        Assert.Equal(client.Requests[1].Select(static message => (message.Role, message.Text)),
+            client.Requests[2].Take(5).Select(static message => (message.Role, message.Text)));
+        Assert.Equal(["fixed", "question"], client.Requests[2].Skip(5).Select(static message => message.Text));
+
+        async Task RunAsync(AgentSession session)
+        {
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText("question"), token);
+            await foreach (var unused in run.Events.WithCancellation(token)) { }
+            await run.Completion.WaitAsync(token);
+        }
+
+        static async IAsyncEnumerable<ChatResponseUpdate> Answer(string text)
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, text);
+        }
+    }
+
+    private sealed class TestRuntimeSource : IAgentRuntimeStateSource
+    {
+        public string Name => "sample";
+        internal bool Changed { get; set; }
+        public AgentRuntimeState Capture(AgentSessionId sessionId, string? previousRevision) =>
+            Changed ? new("second", "after") : new("first", "before");
+    }
+
     [Fact]
     public void WorkspaceOwnershipIsWriteOnceAndInheritedByForks()
     {

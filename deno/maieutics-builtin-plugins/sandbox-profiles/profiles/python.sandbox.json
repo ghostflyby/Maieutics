@@ -1,0 +1,9 @@
+{
+  "platforms": ["macos", "linux"],
+  "write": {
+    "allow": [
+      "${env.UV_CACHE_DIR:-${var.cacheDir}/uv}",
+      "${env.PIP_CACHE_DIR:-${var.cacheDir}/pip}"
+    ]
+  }
+}

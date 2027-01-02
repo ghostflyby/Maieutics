@@ -637,7 +637,7 @@ internal sealed class MaieuticsCommandExecutor(
                 throw new MaieuticsCommandException(
                     MaieuticsCommandException.CommandError,
                     $"'{arguments[3]}' is not a permission kind " +
-                    "(read, write, net, env, run, ffi, sys, import, instructions).");
+                    "(read, write, net, env, run, ffi, sys, import, instructions, unixSocket, machLookup).");
 
             // Path-kind patterns must anchor: every gate judges absolute physical paths, so a
             // relative pattern would compose into a silently dead rule (run/net/env keep bare

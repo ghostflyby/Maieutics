@@ -78,6 +78,12 @@ internal static class AgentEventFrameMapper
                 "turn.truncated",
                 RunId: turnTruncated.RunId.Value.ToString("N"),
                 Sequence: turnTruncated.Sequence),
+            AgentRuntimeNotification notice => new FrontendEventFrame(
+                "runtime.notification",
+                RunId: notice.RunId.Value.ToString("N"),
+                Sequence: notice.Sequence,
+                Text: notice.Text)
+            { TranscriptIndex = notice.TranscriptIndex },
             AgentProviderNotice providerNotice => new FrontendEventFrame(
                 "provider.notice",
                 RunId: providerNotice.RunId.Value.ToString("N"),

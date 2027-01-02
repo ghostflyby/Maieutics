@@ -215,7 +215,10 @@ internal sealed record PluginFrontendActorDescriptor(string Name, string Worker,
 /// <summary>One declarative extension entry from the manifest's `extensions` section:
 /// a kernel-known kind plus the raw data the kind's kernel interpreter consumes.
 /// Entries are data-only — they never require or imply a worker.</summary>
-internal sealed record PluginExtensionEntry(string Kind, JsonElement Data);
+internal sealed record PluginExtensionEntry(string Kind, JsonElement Data)
+{
+    internal Permissions.PermissionProfileLoader.Entry? PermissionProfile { get; init; }
+}
 
 /// <summary>One data entry point declared in the manifest's `entrypoints` section with a
 /// plain string value: the kernel collects the referenced file as raw JSON instead of
@@ -577,7 +580,10 @@ internal static class PluginManifest
         IReadOnlyList<string> extensionDiagnostics;
         try
         {
-            extensions = ReadExtensions(pluginManifest.Extensions, out extensionDiagnostics);
+            extensions = ReadExtensions(pluginManifest.Extensions, directory, out extensionDiagnostics);
+            if (extensions.Any(entry => entry.PermissionProfile is { Dynamic: true }) &&
+                !capabilities.Contains(ReplCapabilityName.PermissionsPublish))
+                throw new JsonException("Dynamic permission profiles require permissions.publish.");
             ValidatePromptTemplateProviders(extensions, workers);
         }
         catch (JsonException exception)
@@ -1186,6 +1192,7 @@ internal static class PluginManifest
     /// interpreter. Unknown kinds are dropped with a diagnostic, never honored.</summary>
     private static IReadOnlyList<PluginExtensionEntry> ReadExtensions(
         JsonElement? section,
+        string root,
         out IReadOnlyList<string> diagnostics)
     {
         var found = new List<string>();
@@ -1198,15 +1205,31 @@ internal static class PluginManifest
             return entries;
         }
 
+        var hasPermissions = false;
         foreach (var kind in objectSection.EnumerateObject())
         {
-            if (kind.Value.ValueKind != JsonValueKind.Array)
-                throw new JsonException($"The 'extensions.{kind.Name}' section must be an array of entries.");
-
             // The catalog owns the extensions grammar (case-insensitive routing
             // recording the canonical spelling); unknown kinds are dropped with the
             // catalog-generated diagnostic, never honored.
             var extensionContract = Contributions.ContributionKindCatalog.ByExtensionKind(kind.Name);
+            if (extensionContract is Contributions.PermissionProfileContributionKind)
+            {
+                if (hasPermissions) throw new JsonException("Duplicate PermissionProfile extension.");
+                hasPermissions = true;
+                var index = 0;
+                foreach (var profile in Permissions.PermissionProfileLoader.ReadSets(kind.Value, root, root, true))
+                {
+                    var data = JsonSerializer.SerializeToElement(
+                        new Permissions.PermissionProfileFingerprint(profile.Name, index++, profile.Data),
+                        Permissions.PermissionJsonContext.Default.PermissionProfileFingerprint);
+                    entries.Add(new PluginExtensionEntry(extensionContract.KindName, data) { PermissionProfile = profile });
+                }
+                continue;
+            }
+
+            if (kind.Value.ValueKind != JsonValueKind.Array)
+                throw new JsonException($"The 'extensions.{kind.Name}' section must be an array of entries.");
+
             if (extensionContract is null)
             {
                 found.Add(Contributions.ContributionKindCatalog.UnknownExtensionKindDiagnostic(kind.Name));
@@ -1220,12 +1243,6 @@ internal static class PluginManifest
                 if (entry.ValueKind != JsonValueKind.Object)
                     throw new JsonException(
                         $"The 'extensions.{kind.Name}' entries must be objects.");
-                if (extensionContract is Contributions.SandboxProfileContributionKind)
-                {
-                    if (entries.Count(item => item.Kind == extensionContract.KindName) >= 16)
-                        throw new JsonException("A plugin can declare up to 16 sandbox profiles.");
-                    _ = Contributions.SandboxProfileContributionKind.Parse(entry);
-                }
 
                 if (extensionContract is Contributions.InstructionSurfaceContributionKind)
                 {

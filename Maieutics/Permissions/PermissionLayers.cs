@@ -17,48 +17,138 @@ internal static class PermissionLayerStore
     /// would silently match everything, so the gap must be surfaced before any launch.</summary>
     internal static EffectivePolicy Build(
         IReadOnlyList<PermissionLayer> layers,
-        VariableTable variables)
+        VariableTable variables,
+        PermissionScope scope = PermissionScope.Workspace,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         ArgumentNullException.ThrowIfNull(layers);
         ArgumentNullException.ThrowIfNull(variables);
 
         var merged = new Dictionary<PermissionKind, PermissionKindRules>();
-        foreach (var layer in layers)
+        var contributions = new List<PermissionLayer>();
+        var environment = new Dictionary<string, string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var parent in layers)
         {
-            if (layer is null) throw new ArgumentException("A permission layer cannot be null.", nameof(layers));
-
-            foreach (var (kind, rules) in layer.Kinds)
+            if (parent is null) throw new ArgumentException("A permission layer cannot be null.", nameof(layers));
+            foreach (var layer in parent.Fragments.Count == 0 ? [parent] : parent.Fragments)
             {
-                ArgumentNullException.ThrowIfNull(rules);
-                var current = merged.TryGetValue(kind, out var existing) ? existing : PermissionKindRules.Empty;
-                merged[kind] = Overlay(kind, current, rules, variables);
+                if (!layer.Applies || (layer.Scopes & scope) == 0) continue;
+                var resolved = new Dictionary<PermissionKind, PermissionKindRules>();
+                foreach (var (kind, rules) in layer.Kinds)
+                {
+                    ArgumentNullException.ThrowIfNull(rules);
+                    var next = Resolve(kind, rules, variables, parent.PluginProfile, layer.PlatformSpecific, preset);
+                    if (parent.PluginProfile is not null &&
+                        next is { AllowAll: false, DenyAll: false, Allow.Count: 0, Deny.Count: 0 }) continue;
+                    resolved[kind] = next;
+                    var current = merged.GetValueOrDefault(kind, PermissionKindRules.Empty);
+                    merged[kind] = new PermissionKindRules
+                    {
+                        AllowAll = current.AllowAll || next.AllowAll,
+                        DenyAll = current.DenyAll || next.DenyAll,
+                        Allow = [.. current.Allow, .. next.Allow],
+                        Deny = [.. current.Deny, .. next.Deny]
+                    };
+                }
+                if (scope == PermissionScope.Process)
+                    foreach (var (name, value) in layer.EnvironmentDefaults) environment[name] = value;
+                if (parent.PluginProfile is not null && resolved.Count == 0 &&
+                    (scope != PermissionScope.Process || layer.EnvironmentDefaults.Count == 0)) continue;
+                contributions.Add(layer with { Source = parent.Source, Kinds = resolved, PluginProfile = parent.PluginProfile });
             }
         }
 
-        return new EffectivePolicy(merged, variables);
+        return new EffectivePolicy(merged, variables) { Contributions = contributions, EnvironmentDefaults = environment };
     }
 
-    private static PermissionKindRules Overlay(
+    private static PermissionKindRules Resolve(
         PermissionKind kind,
-        PermissionKindRules current,
         PermissionKindRules next,
-        VariableTable variables)
+        VariableTable variables,
+        string? plugin,
+        bool platformSpecific,
+        PermissionPreset preset)
     {
-        var allow = new List<string>(current.Allow.Count + next.Allow.Count);
-        allow.AddRange(current.Allow);
-        allow.AddRange(next.Allow.Select(Expand));
-
-        var deny = new List<string>(current.Deny.Count + next.Deny.Count);
-        deny.AddRange(current.Deny);
-        deny.AddRange(next.Deny.Select(Expand));
-
-        return new PermissionKindRules
+        var suppressAllow = plugin is not null && preset == PermissionPreset.ReadOnly &&
+                            kind is PermissionKind.Write or PermissionKind.Net or PermissionKind.UnixSocket
+                                or PermissionKind.Ffi or PermissionKind.Instructions;
+        return next with
         {
-            AllowAll = current.AllowAll || next.AllowAll,
-            DenyAll = current.DenyAll || next.DenyAll,
-            Allow = allow,
-            Deny = deny
+            AllowAll = !suppressAllow && next.AllowAll,
+            Allow = suppressAllow ? [] : ExpandList(next.Allow, false),
+            Deny = ExpandList(next.Deny, true)
         };
+
+        IReadOnlyList<string> ExpandList(IReadOnlyList<string> patterns, bool deny)
+        {
+            var result = new List<string>(patterns.Count);
+            foreach (var pattern in patterns)
+            {
+                if (kind == PermissionKind.UnixSocket && pattern == "${var.tempDir}")
+                {
+                    result.Add(pattern);
+                    continue;
+                }
+                if (variables.IsPassthrough && pattern.Contains("${", StringComparison.Ordinal))
+                {
+                    result.Add(pattern);
+                    continue;
+                }
+                var interpolated = pattern.Contains("${", StringComparison.Ordinal);
+                var optionalAllow = !deny && plugin is not null && (interpolated || platformSpecific);
+                string value;
+                try { value = Expand(pattern); }
+                catch (PermissionException exception) when (plugin is not null && PermissionKinds.IsFilePathKind(kind))
+                {
+                    if (!deny && exception.Code is "permission_variable_unknown" or "permission_pattern_empty") continue;
+                    throw InvalidPath(deny);
+                }
+                if (value.Any(char.IsControl) &&
+                    (PermissionKinds.IsFilePathKind(kind) || kind == PermissionKind.MachLookup))
+                    throw InvalidPath(deny);
+                if ((plugin is not null && PermissionKinds.IsFilePathKind(kind)) || kind == PermissionKind.UnixSocket)
+                {
+                    if (!Path.IsPathFullyQualified(value) || value.Split('/', '\\').Contains("..") ||
+                        value.StartsWith("//", StringComparison.Ordinal) || value.StartsWith(@"\\", StringComparison.Ordinal))
+                    {
+                        if (optionalAllow && PermissionKinds.IsFilePathKind(kind)) continue;
+                        throw InvalidPath(deny);
+                    }
+                    value = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
+                    if (Path.GetPathRoot(value) == value)
+                    {
+                        if (optionalAllow && PermissionKinds.IsFilePathKind(kind)) continue;
+                        throw InvalidPath(deny);
+                    }
+                    if (!deny && plugin is not null && kind is PermissionKind.Read or PermissionKind.Write)
+                    {
+                        var isLink = PermissionProfileLoader.IsSymbolicLinkPath(value);
+                        var exists = !isLink && Path.Exists(value);
+                        if (exists)
+                        {
+                            result.Add(value);
+                            continue;
+                        }
+                        if (optionalAllow) continue;
+                        throw InvalidPath(false);
+                    }
+                    if (!deny && plugin is not null && PermissionKinds.IsFilePathKind(kind) &&
+                        PermissionProfileLoader.IsSymbolicLinkPath(value))
+                    {
+                        if (optionalAllow) continue;
+                        throw InvalidPath(false);
+                    }
+                }
+                result.Add(value);
+            }
+            return result;
+        }
+
+        PermissionException InvalidPath(bool deny) => new("permission_profile_invalid",
+            plugin is { Length: > 0 }
+                ? $"Permission profile '{plugin}' has an invalid {PermissionKinds.GetName(kind)}.{(deny ? "deny" : "allow")} rule."
+                : $"Permission rules contain an invalid {PermissionKinds.GetName(kind)}.{(deny ? "deny" : "allow")} rule.");
 
         string Expand(string pattern)
         {

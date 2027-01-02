@@ -79,9 +79,9 @@ export function permissionSummary(report: PermissionReport): string {
     ...report.rules.map((rule) => {
       const allows = rule.allow.map((item) => `${item.pattern} [${item.sources.join(",")}]`);
       const denies = rule.deny.map((item) => `${item.pattern} [${item.sources.join(",")}]`);
-      return `${rule.kind} · allow ${rule.allowAll ? "all" : allows.join(", ") || "0"} · deny ${
-        rule.denyAll ? "all" : denies.join(", ") || "0"
-      }`;
+      return `${rule.scope} · ${rule.kind} · allow ${
+        rule.allowAll ? "all" : allows.join(", ") || "0"
+      } · deny ${rule.denyAll ? "all" : denies.join(", ") || "0"}`;
     }),
   ].join("\n");
 }

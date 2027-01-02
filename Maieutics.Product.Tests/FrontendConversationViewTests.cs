@@ -8,6 +8,42 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendConversationViewTests
 {
     [Fact]
+    public void RuntimeNoticesAreDistinctFromUserInputInLiveAndReplayedViews()
+    {
+        var notice = new AgentRuntimeNotification(AgentRunId.Create(), 3, "Changed", 1);
+        var frame = AgentEventFrameMapper.Render(notice);
+        Assert.NotNull(frame);
+        Assert.Equal("runtime.notification", frame.Type);
+        var live = new FrontendConversationView("session");
+        live.Start(notice.RunId.ToString(), "question");
+        live.Publish(frame);
+        live.Publish(frame);
+        live.Publish(new FrontendEventFrame("repl.clear", RunId: notice.RunId.ToString()));
+        var message = new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, notice.Text)
+        {
+            AdditionalProperties = new Microsoft.Extensions.AI.AdditionalPropertiesDictionary
+            {
+                [AgentRuntimeNotifications.SourceProperty] = "test"
+            }
+        };
+        var mapped = FrontendTranscriptMapper.ToMessage(AgentTranscriptCodec.CreatePublicMessage(message));
+        Assert.Equal("runtime", mapped.Role);
+        var replay = new FrontendConversationView("session");
+        replay.Seed(new FrontendTranscript("session", 1,
+        [
+            new FrontendTranscriptTurn("run", false, null,
+                [new FrontendMessage("user", [new FrontendMessagePart("text", "question")]), mapped])
+        ]));
+        foreach (var view in new[] { live, replay })
+        {
+            var entries = view.Page(null, 80, null).Entries;
+            Assert.Equal(["input", "display"], entries.Select(static entry => entry.Kind));
+            Assert.Equal(notice.Text, entries[1].Preview);
+            Assert.Equal(entries[1].Id, view.Locate(entries[1].InteractionId, 1).EntryId);
+        }
+    }
+
+    [Fact]
     public void TurnContinuationMapsToDedicatedFrameAndPublishesDistinctLiveIndicator()
     {
         var continuation = new AgentTurnContinuationRequested(

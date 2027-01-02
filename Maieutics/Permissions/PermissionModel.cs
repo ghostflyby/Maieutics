@@ -16,7 +16,9 @@ internal enum PermissionKind
     Ffi,
     Sys,
     Import,
-    Instructions
+    Instructions,
+    UnixSocket,
+    MachLookup
 }
 
 /// <summary>Grants and denials for one permission kind within one layer. A layer may contribute
@@ -55,6 +57,8 @@ internal static class PermissionKinds
             PermissionKind.Sys => "sys",
             PermissionKind.Import => "import",
             PermissionKind.Instructions => "instructions",
+            PermissionKind.UnixSocket => "unixSocket",
+            PermissionKind.MachLookup => "machLookup",
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown permission kind.")
         };
     }
@@ -70,10 +74,10 @@ internal static class PermissionKinds
         return kind switch
         {
             PermissionKind.Read or PermissionKind.Write or PermissionKind.Ffi or PermissionKind.Run or
-                PermissionKind.Instructions
+                PermissionKind.Instructions or PermissionKind.UnixSocket
                 => PermissionMatchMode.PathBoundary,
             PermissionKind.Net or PermissionKind.Import => PermissionMatchMode.Prefix,
-            PermissionKind.Env or PermissionKind.Sys => PermissionMatchMode.Exact,
+            PermissionKind.Env or PermissionKind.Sys or PermissionKind.MachLookup => PermissionMatchMode.Exact,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown permission kind.")
         };
     }
@@ -86,15 +90,14 @@ internal static class PermissionKinds
     internal static bool IsFilePathKind(PermissionKind kind)
     {
         return kind is PermissionKind.Read or PermissionKind.Write or PermissionKind.Ffi or
-            PermissionKind.Instructions;
+            PermissionKind.Instructions or PermissionKind.UnixSocket;
     }
 
-    /// <summary>Whether a kind belongs to the Deno permission surface (everything except the
-    /// kernel-internal <c>instructions</c> domain): the renderer emits flags only for these, and
-    /// the broker's permission strings name only these.</summary>
+    /// <summary>Only native Deno permissions can be rendered as flags or broker requests.</summary>
     internal static bool IsDenoKind(PermissionKind kind)
     {
-        return kind != PermissionKind.Instructions;
+        return kind is PermissionKind.Read or PermissionKind.Write or PermissionKind.Net or PermissionKind.Env
+            or PermissionKind.Run or PermissionKind.Ffi or PermissionKind.Sys or PermissionKind.Import;
     }
 
     /// <summary>Parses a canonical kind name (case-insensitive) — the command surface's kind

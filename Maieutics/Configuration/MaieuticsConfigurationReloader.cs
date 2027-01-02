@@ -20,7 +20,8 @@ internal sealed class MaieuticsConfigurationReloader(
     MaieuticsModelCatalog modelCatalog,
     PluginHostManager pluginHosts,
     ILogger<MaieuticsConfigurationReloader> logger,
-    ChatGptAuthService chatGptAuth)
+    ChatGptAuthService chatGptAuth,
+    MaieuticsConfigurationFileProvider? files = null)
     : IAsyncDisposable
 {
     private static readonly TimeSpan ReloadDrainTimeout = TimeSpan.FromSeconds(10);
@@ -42,6 +43,7 @@ internal sealed class MaieuticsConfigurationReloader(
     private IDisposable? _fileErrorSubscription;
     private IDisposable? _chatGptAuthSubscription;
     private IDisposable? _reloadSubscription;
+    private readonly Dictionary<string, IDisposable> _permissionSubscriptions = new(StringComparer.Ordinal);
     private bool _pluginModelProvidersSubscribed;
     private Task? _initialization;
     private Task _reloadLoop = Task.CompletedTask;
@@ -72,6 +74,7 @@ internal sealed class MaieuticsConfigurationReloader(
         _reloadSubscription?.Dispose();
         _fileErrorSubscription?.Dispose();
         _chatGptAuthSubscription?.Dispose();
+        DisposePermissionSubscriptions();
         if (_pluginModelProvidersSubscribed)
             pluginHosts.ModelProvidersChanged -= SignalReload;
 
@@ -82,6 +85,7 @@ internal sealed class MaieuticsConfigurationReloader(
 
         await WaitForReloadDrainAsync().ConfigureAwait(false);
         await ObserveInitializationAsync().ConfigureAwait(false);
+        DisposePermissionSubscriptions();
 
         TaskCompletionSource reloadSignal;
         lock (_gate)
@@ -141,9 +145,48 @@ internal sealed class MaieuticsConfigurationReloader(
             pluginHosts.ModelProvidersChanged += SignalReload;
             _pluginModelProvidersSubscribed = true;
             _reloadSubscription = ChangeToken.OnChange(configuration.GetReloadToken, SignalReload);
+            WatchPermissions();
             _reloadLoop = Task.Run(ProcessReloadsAsync);
             SignalReload();
         }
+    }
+
+    private void WatchPermissions()
+    {
+        if (files is null || Volatile.Read(ref _disposed) != 0) return;
+        var directory = Path.GetDirectoryName(files.RelativePath) ?? string.Empty;
+        var paths = runtimeConfiguration.PermissionFiles().Select(path => Path.Combine(directory, path))
+            .ToHashSet(StringComparer.Ordinal);
+        List<IDisposable>? stale = null;
+        lock (_initializationGate)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            foreach (var path in _permissionSubscriptions.Keys.Except(paths, StringComparer.Ordinal).ToArray())
+            {
+                stale ??= [];
+                stale.Add(_permissionSubscriptions[path]);
+                _permissionSubscriptions.Remove(path);
+            }
+            foreach (var path in paths)
+            {
+                if (_permissionSubscriptions.ContainsKey(path)) continue;
+                _permissionSubscriptions.Add(path, ChangeToken.OnChange(() => files.Provider.Watch(path), SignalReload));
+            }
+        }
+        if (stale is not null)
+            foreach (var registration in stale) registration.Dispose();
+    }
+
+    private void DisposePermissionSubscriptions()
+    {
+        IDisposable[] registrations;
+        lock (_initializationGate)
+        {
+            if (_permissionSubscriptions.Count == 0) return;
+            registrations = [.. _permissionSubscriptions.Values];
+            _permissionSubscriptions.Clear();
+        }
+        foreach (var registration in registrations) registration.Dispose();
     }
 
     private void OnChatGptAuthChanged()
@@ -187,6 +230,7 @@ internal sealed class MaieuticsConfigurationReloader(
                 }
                 catch (Exception exception)
                 {
+                    WatchPermissions();
                     logger.LogError(loadError ?? exception,
                         "Rejected an invalid Maieutics configuration update. Version {ConfigurationVersion} remains active.",
                         runtimeConfiguration.Version);
@@ -218,7 +262,11 @@ internal sealed class MaieuticsConfigurationReloader(
 
         if (runtimeConfiguration.HasSameConfiguration(configCandidate) &&
             modelCatalog.HasSameModelConfiguration(modelCandidate))
+        {
+            runtimeConfiguration.ClearCandidatePermissionDependencies();
+            WatchPermissions();
             return false;
+        }
 
         var modelReplacement = await modelCatalog
             .BuildReloadSnapshotAsync(modelCandidate, nextVersion, CancellationToken.None)
@@ -240,6 +288,7 @@ internal sealed class MaieuticsConfigurationReloader(
             throw;
         }
 
+        WatchPermissions();
         pluginHosts.NotifyConfigurationChanged();
 
         if (removedOverride is not null)

@@ -1,0 +1,17 @@
+{
+  "platforms": ["macos", "linux"],
+  "read": {
+    "allow": [
+      "${env.PNPM_HOME:-${var.home}/.local/share/pnpm}/bin",
+      "${env.BUN_INSTALL:-${var.home}/.bun}/bin"
+    ]
+  },
+  "write": {
+    "allow": [
+      "${env.npm_config_cache:-${var.home}/.npm}",
+      "${env.PNPM_HOME:-${var.home}/.local/share/pnpm}/store",
+      "${env.YARN_CACHE_FOLDER:-${var.cacheDir}/Yarn}",
+      "${env.BUN_INSTALL:-${var.home}/.bun}/install/cache"
+    ]
+  }
+}

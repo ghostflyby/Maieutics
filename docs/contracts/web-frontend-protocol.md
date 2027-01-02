@@ -43,8 +43,15 @@ ignore unknown versions/kinds and use the text fallback. Presentation descriptor
 compiled code or persisted execution authority. Metadata pages never embed bodies or MIME bundles.
 A change contains `epoch`, `baseRevision`, `revision`, `total`, and
 `operations: [{"type":"upsert","entry":...}]`. IDs and ordinals remain stable within an epoch; the
-projection cursor is independent of every run-local event sequence. Clear-output replaces display
-rows with explicit unavailable entries rather than renumbering later rows.
+projection cursor is independent of every run-local event sequence. Clear-output replaces REPL
+display rows with explicit unavailable entries rather than renumbering later rows.
+
+Live `runtime.notification` events carry the run ID, sequence and plain text.
+The transcript assigns these messages the `runtime` role. Both paths produce
+sealed `display` rows that survive REPL clear-output. They do not count as
+human input. Portable history preserves these rows as plain-text `runtime`
+timeline entries in order with tool calls and replies. Private state revisions
+are omitted from both projections.
 
 Both socket frame types may carry `activeRunId`; absence means idle. Empty transactions can update
 this state. A child terminal frame seals that child's open rows without ending the parent; only

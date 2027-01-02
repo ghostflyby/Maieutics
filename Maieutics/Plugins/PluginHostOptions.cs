@@ -60,7 +60,8 @@ internal readonly record struct PluginCapabilityInvocation(
     WebSocket Socket,
     ReplEnvelope Envelope,
     CancellationToken Generation,
-    PluginHostManager Owner);
+    PluginHostManager Owner,
+    long ReceiptOrder);
 
 /// <summary>Executes script and form tools on behalf of plugin capability and view calls.</summary>
 internal interface IPluginToolExecutor

@@ -1,0 +1,31 @@
+{
+  "settingsSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "swift": { "type": "boolean", "title": "Swift / Xcode", "default": true },
+      "dotnet": { "type": "boolean", "title": ".NET / NuGet", "default": true },
+      "deno": { "type": "boolean", "title": "Deno", "default": true },
+      "node": { "type": "boolean", "title": "Node / npm / pnpm / Yarn / Bun", "default": true },
+      "rust": { "type": "boolean", "title": "Rust / Cargo", "default": true },
+      "go": { "type": "boolean", "title": "Go", "default": true },
+      "python": { "type": "boolean", "title": "Python / uv / pip", "default": true },
+      "git": { "type": "boolean", "title": "Git fsmonitor", "default": true }
+    }
+  },
+  "extensions": {
+    "PermissionProfile": {
+      "git": {
+        "platforms": ["macos"],
+        "unixSocket": { "allow": ["${var.workspace}/.git/fsmonitor--daemon.ipc"] }
+      },
+      "swift": "./profiles/swift.sandbox.json",
+      "dotnet": "./profiles/dotnet.sandbox.json",
+      "deno": "./profiles/deno.sandbox.json",
+      "node": "./profiles/node.sandbox.json",
+      "rust": "./profiles/rust.sandbox.json",
+      "go": "./profiles/go.sandbox.json",
+      "python": "./profiles/python.sandbox.json"
+    }
+  }
+}

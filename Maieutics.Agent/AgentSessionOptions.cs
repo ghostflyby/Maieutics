@@ -17,6 +17,9 @@ public sealed record AgentSessionOptions
     public int MaxInstructionCharacters { get; init; } = 65_536;
 
     internal Func<AgentPromptComposeRequest, CancellationToken, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
+
+    internal ImmutableArray<IAgentRuntimeStateSource> RuntimeStateSources { get; init; } = [];
+
     internal AgentLifecycleHook? Lifecycle { get; init; }
     internal AgentToolPreInvokeHook? ToolPreInvoke { get; init; }
     internal AgentTurnStopHook? TurnStop { get; init; }
@@ -110,6 +113,13 @@ public sealed record AgentSessionOptions
 
     internal void Validate()
     {
+        if (RuntimeStateSources.IsDefault)
+            throw new ArgumentException("Runtime state sources must be initialized.", nameof(RuntimeStateSources));
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in RuntimeStateSources)
+            if (source.Name.Length is 0 or > 64 || !names.Add(source.Name) ||
+                source.Name.Any(static c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')))
+                throw new ArgumentException("Runtime state sources require unique identifiers.", nameof(RuntimeStateSources));
         if (SystemInstructions.IsDefault)
             throw new ArgumentException("System instruction messages must be an initialized immutable array.", nameof(SystemInstructions));
         foreach (var instruction in SystemInstructions) ArgumentException.ThrowIfNullOrWhiteSpace(instruction);

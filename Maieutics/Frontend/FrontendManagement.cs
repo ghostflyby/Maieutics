@@ -260,16 +260,13 @@ internal sealed class FrontendManagement(
     {
         var workspaceSnapshot = workspaces.Resolve(sessionId).Capture();
         var preset = permissions.Preset;
-        var effective = permissions.Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(workspaceSnapshot, preset), sessionId);
         return FrontendPermissionReportBuilder.Build(
             sessionId,
-            effective,
+            permissions,
             workspaceSnapshot,
             preset,
             permissionLayers.ConfiguredPreset,
-            permissionLayers.PresetOverride is not null,
-            permissionLayers);
+            permissionLayers.PresetOverride is not null);
     }
 
     private void ApplyPresetSelection(FrontendPermissionUpdateRequest request)
@@ -386,7 +383,7 @@ internal sealed class FrontendManagement(
         if (!PermissionKinds.TryParse(kind, out var parsed))
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest,
-                "The permission kind must be read, write, net, env, run, ffi, sys, import, or instructions.");
+                "The permission kind must be read, write, net, env, run, ffi, sys, import, instructions, unixSocket, or machLookup.");
         return parsed;
     }
 

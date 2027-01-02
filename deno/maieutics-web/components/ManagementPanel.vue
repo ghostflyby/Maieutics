@@ -488,14 +488,16 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
           {{ permissions?.hasSessionOverride ? t("permissionSessionOverride") : t("permissionNoSessionOverride") }}
         </p>
         <ul v-if="permissions?.rules.length">
-          <li v-for="rule in permissions.rules" :key="rule.kind">
-            <strong>{{ rule.kind }}</strong>
+          <li v-for="rule in permissions.rules" :key="`${rule.scope}-${rule.kind}`">
+            <strong>{{ rule.scope }} · {{ rule.kind }}</strong>
             <span v-if="rule.allowAll"> · {{ t("all") }}</span>
             <span v-if="rule.denyAll"> · {{ t("permissionDenyAll") }}</span>
-            <div v-for="pattern in rule.allow" :key="`allow-${rule.kind}-${pattern.pattern}`">
+            <div v-for="pattern in rule.allow"
+              :key="`allow-${rule.scope}-${rule.kind}-${pattern.pattern}`">
               + {{ pattern.pattern }} ({{ pattern.sources.join(", ") }})
             </div>
-            <div v-for="pattern in rule.deny" :key="`deny-${rule.kind}-${pattern.pattern}`">
+            <div v-for="pattern in rule.deny"
+              :key="`deny-${rule.scope}-${rule.kind}-${pattern.pattern}`">
               − {{ pattern.pattern }} ({{ pattern.sources.join(", ") }})
             </div>
           </li>
@@ -512,6 +514,8 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
             <option value="sys">{{ t("permissionKindSys") }}</option>
             <option value="import">{{ t("permissionKindImport") }}</option>
             <option value="instructions">{{ t("permissionKindInstructions") }}</option>
+            <option value="unixSocket">{{ t("permissionKindUnixSocket") }}</option>
+            <option value="machLookup">{{ t("permissionKindMachLookup") }}</option>
           </select>
           <input v-model="allowPattern" :disabled="busy" :placeholder="t('permissionPattern')" />
           <button type="button" :disabled="busy" @click="addPermissionRule(false)">
@@ -529,6 +533,8 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
             <option value="sys">{{ t("permissionKindSys") }}</option>
             <option value="import">{{ t("permissionKindImport") }}</option>
             <option value="instructions">{{ t("permissionKindInstructions") }}</option>
+            <option value="unixSocket">{{ t("permissionKindUnixSocket") }}</option>
+            <option value="machLookup">{{ t("permissionKindMachLookup") }}</option>
           </select>
           <input v-model="denyPattern" :disabled="busy" :placeholder="t('permissionPattern')" />
           <button type="button" :disabled="busy" @click="addPermissionRule(true)">

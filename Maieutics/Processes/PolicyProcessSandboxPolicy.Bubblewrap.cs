@@ -8,7 +8,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
     {
         var mask = PrepareBubblewrapDenyFile(temporaryDirectory);
         var argv = RenderBubblewrap(launcher, profile, executable, arguments, mask);
-        if (!profile.HostRead) return argv;
+        if (!profile.HostRead && profile.UnixSocket?.DenyAll != true) return argv;
 
         var socketFilter = Path.Combine(temporaryDirectory, ".deny-mask", "socket-filter");
         LinuxSandboxSocketFilter.Write(socketFilter);
@@ -49,13 +49,19 @@ internal sealed partial class PolicyProcessSandboxPolicy
             "--disable-userns", "--cap-drop", "ALL", "--die-with-parent", "--new-session"
         };
         if (!profile.NetworkAllowed) argv.Add("--unshare-net");
-        if (profile.HostRead) argv.AddRange(["--seccomp", "3", "--ro-bind", "/", "/"]);
+        if (profile.UnixSocket is { DenyAll: false } sockets &&
+            (sockets.Allow.Count > 0 || sockets.Deny.Count > 0 || sockets.AllowAll && profile.HostRead))
+            throw new NotSupportedException("Bubblewrap cannot enforce these Unix socket rules. Use a platform-specific permission set.");
+        if (profile.HostRead || profile.UnixSocket?.DenyAll == true) argv.AddRange(["--seccomp", "3"]);
+        if (profile.HostRead) argv.AddRange(["--ro-bind", "/", "/"]);
 
         var requiredReadDenials = ResolveLinuxDenials(profile.ReadDeniedPaths, includeAliases: profile.HostRead);
         var optionalReadDenials = ResolveLinuxDenials(profile.OptionalProtectedPaths ?? [], includeAliases: true);
         var readDenials = requiredReadDenials.Concat(optionalReadDenials).Distinct(StringComparer.Ordinal)
             .OrderBy(static path => path.Length).ToArray();
         var writeDenials = ResolveLinuxDenials(profile.WriteDeniedPaths ?? []);
+        var optionalWriteDenials = ResolveLinuxDenials(profile.OptionalWriteDeniedPaths ?? []);
+        var allWriteDenials = writeDenials.Concat(optionalWriteDenials).Distinct(StringComparer.Ordinal).ToArray();
         if (readDenials.Contains("/", StringComparer.Ordinal))
             throw new NotSupportedException("The Linux sandbox policy denies the filesystem root.");
 
@@ -88,14 +94,18 @@ internal sealed partial class PolicyProcessSandboxPolicy
         if (!mounted.ContainsKey("/tmp")) argv.AddRange(["--dir", "/tmp"]);
         var exposedRoots = mounted.Keys.Concat(["/dev", "/proc", "/tmp"]).ToArray();
 
-        foreach (var path in writeDenials)
+        foreach (var path in allWriteDenials)
         {
             if (readDenials.Any(parent => SandboxContains(parent, path)) ||
                 !mounted.Any(grant => grant.Value && SandboxContains(grant.Key, path)))
                 continue;
             if (!Directory.Exists(path) && !File.Exists(path))
+            {
+                if (!writeDenials.Contains(path, StringComparer.Ordinal))
+                    continue;
                 throw new NotSupportedException(
                     $"The Linux sandbox cannot make the missing path '{path}' read-only inside a writable directory.");
+            }
             argv.AddRange(["--ro-bind", path, path]);
         }
 
@@ -147,7 +157,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
                 if (!Directory.Exists(lexical) && !File.Exists(lexical)) continue;
                 var resolved = ResolveRealPath(lexical) ?? lexical;
                 if (!trusted.Contains(lexical) && !SandboxContains(lexical, resolved)) continue;
-                if (writable && (writeDenials.Any(denied => SandboxContains(denied, resolved)) ||
+                if (writable && (allWriteDenials.Any(denied => SandboxContains(denied, resolved)) ||
                                  (profile.HostRead && readDenials.Any(denied => SandboxContains(denied, resolved)))))
                     continue;
                 if (trusted.Contains(lexical) && !profile.HostRead)
@@ -174,7 +184,7 @@ internal sealed partial class PolicyProcessSandboxPolicy
         }
     }
 
-    private static string[] ResolveLinuxDenials(IReadOnlyList<string> paths, bool includeAliases = false)
+    internal static string[] ResolveLinuxDenials(IReadOnlyList<string> paths, bool includeAliases = false)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
         foreach (var path in paths)

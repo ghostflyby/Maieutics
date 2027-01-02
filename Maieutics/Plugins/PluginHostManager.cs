@@ -347,8 +347,17 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     private void OnWorkspacesChanged()
     {
         PruneRemovedWorkspaceOverlays();
-        if (_workspaceRegistry is not null)
-            Volatile.Read(ref _dynamicMcpCoordinator)?.PruneMissingWorkspaces(_workspaceRegistry.ListKnownRoots());
+        if (_workspaceRegistry is null) return;
+        var roots = _workspaceRegistry.ListKnownRoots();
+        Volatile.Read(ref _dynamicMcpCoordinator)?.PruneMissingWorkspaces(roots);
+        lock (_gate)
+        {
+            foreach (var workspaces in _publishedPermissions.Values)
+                foreach (var removed in workspaces.Keys.Except(roots, WorkspacePaths.PathComparer).ToArray())
+                    workspaces.Remove(removed);
+            foreach (var removed in _permissionResets.Keys.Except(roots, WorkspacePaths.PathComparer).ToArray())
+                _permissionResets.Remove(removed);
+        }
     }
 
     internal ChannelReader<PluginCapabilityInvocation> CapabilityInvocations => _capabilityQueue.Reader;
@@ -1280,7 +1289,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
 
     private void BumpPluginLifecycleLock(string pluginId)
     {
-        _pluginLifecycleVersions[pluginId] = ++_pluginLifecycleCounter;
+        _publishedPermissions.Remove(pluginId);
+        _pluginLifecycleVersions[pluginId] = Interlocked.Increment(ref _pluginLifecycleCounter);
         foreach (var key in _presenterDiagnosticsWarned.Keys)
             if (key.Plugin == pluginId) _presenterDiagnosticsWarned.TryRemove(key, out _);
         InvalidateRelaysForPlugin(pluginId, "plugin_lifecycle_changed");
@@ -1423,6 +1433,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate)
         {
             _pluginOrder = plan.Enabled.Select(static plugin => plugin.Id).ToArray();
+            _publishedPermissions.Clear();
             _watcher.SetSnapshotLock(plan.LocalRoots, plan.LocalProcessIsolatedRoots, plan.LocalWorkers);
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
@@ -1972,20 +1983,109 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         lock (_gate) return IsPluginVisibleToWorkspaceLock(pluginId, workspaceRoot);
     }
 
-    internal SandboxRoots[] SnapshotSandboxProfiles() =>
-        ForWorkspace(null).SnapshotSandboxProfiles();
+    // Calls dispatch concurrently. Keep the receipt order even for withdrawals so
+    // an older in-flight publish cannot restore a set after its replacement.
+    private sealed record PermissionPublication(long Order, HashSet<string> Names);
 
-    private SandboxRoots[] SnapshotSandboxProfilesCore(string? workspaceRoot)
+    private readonly Dictionary<string, Dictionary<string, PermissionPublication>> _publishedPermissions =
+        new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _permissionResets = new(WorkspacePaths.PathComparer);
+
+    internal bool TryPublishPermissionProfiles(WebSocket socket, string pluginId, JsonElement payload, long receiptOrder)
     {
+        if (payload.ValueKind != JsonValueKind.Object ||
+            !payload.TryGetProperty("names", out var values) || values.ValueKind != JsonValueKind.Array ||
+            values.GetArrayLength() > 16) return false;
+        var fields = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in payload.EnumerateObject())
+            if (property.Name is not ("names" or "sessionId" or "workspaceRoot") || !fields.Add(property.Name))
+                return false;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in values.EnumerateArray())
+            if (value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: > 0 and <= 64 } name ||
+                !names.Add(name)) return false;
+
+        var root = _overlayWorkspaceRoot;
+        if (payload.TryGetProperty("sessionId", out var session))
+        {
+            if (session.ValueKind != JsonValueKind.String || !AgentSessionId.TryParse(session.GetString(), out var id))
+                return false;
+            if (ResolveSessionWorkspaceRoot(id) is not { Length: > 0 } resolved ||
+                !TryNormalizeWorkspaceRoot(resolved, out root)) return false;
+        }
+        if (payload.TryGetProperty("workspaceRoot", out var requested))
+        {
+            if (requested.ValueKind != JsonValueKind.String || requested.GetString() is not { Length: > 0 and <= 4096 } path ||
+                !Path.IsPathFullyQualified(path) || !TryNormalizeWorkspaceRoot(path, out var normalized))
+                return false;
+            root ??= _workspaceRegistry?.ListKnownRoots().FirstOrDefault(item => WorkspacePaths.PathComparer.Equals(item, normalized));
+            if (!WorkspacePaths.PathComparer.Equals(root, normalized)) return false;
+        }
+        if (string.IsNullOrWhiteSpace(root) ||
+            (_overlayWorkspaceRoot is not null && !WorkspacePaths.PathComparer.Equals(root, _overlayWorkspaceRoot)))
+            return false;
+        lock (_gate)
+        {
+            if (_connection.Socket != socket || TrySnapshotAuthorizedPluginLock(pluginId, root) is not { } active ||
+                active.LifecycleVersion > receiptOrder || _permissionResets.GetValueOrDefault(root) > receiptOrder ||
+                !active.Descriptor.Capabilities.Contains(ReplCapabilityName.PermissionsPublish)) return false;
+            if (names.Any(name => !active.Descriptor.Extensions.Any(entry =>
+                    entry.PermissionProfile is { Dynamic: true } profile && profile.Name == name))) return false;
+            if (!_publishedPermissions.TryGetValue(pluginId, out var workspaces))
+                _publishedPermissions[pluginId] = workspaces = new(WorkspacePaths.PathComparer);
+            if (workspaces.TryGetValue(root, out var current) && current.Order >= receiptOrder) return false;
+            workspaces[root] = new PermissionPublication(receiptOrder, names);
+            return true;
+        }
+    }
+
+    private PermissionLayer[] SnapshotPermissionProfilesCore(string? workspaceRoot)
+    {
+        if (workspaceRoot is { Length: > 0 }) workspaceRoot = WorkspacePaths.Normalize(workspaceRoot);
+        (string PluginId, PluginSettingsSchema? Schema, PermissionProfileLoader.Entry[] Profiles)[] candidates;
         lock (_gate)
         {
             if (!IsContributionsEnabledLock(workspaceRoot) || _lifetime.IsCancellationRequested) return [];
-            return PublishedDescriptorsLock()
+            candidates = PublishedDescriptorsLock()
                 .Where(descriptor => IsPluginVisibleToWorkspaceLock(descriptor.Id, workspaceRoot))
-                .SelectMany(item => item.Extensions)
-                .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
-                .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
+                .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal)
+                .Select(descriptor => (
+                    descriptor.Id,
+                    descriptor.SettingsSchema,
+                    descriptor.Extensions
+                        .Select(static item => item.PermissionProfile)
+                        .OfType<PermissionProfileLoader.Entry>()
+                        .Where(entry => !entry.Dynamic || workspaceRoot is not null &&
+                            _publishedPermissions.GetValueOrDefault(descriptor.Id)?.GetValueOrDefault(workspaceRoot)
+                                ?.Names.Contains(entry.Name) == true)
+                        .ToArray()))
+                .Where(static pair => pair.Item3.Length > 0)
+                .ToArray();
         }
+
+        var resolved = new List<PermissionLayer>();
+        foreach (var (pluginId, schema, profiles) in candidates)
+        {
+            var options = ResolveOptions(pluginId);
+            foreach (var declaration in profiles)
+            {
+                var setting = schema?.Root.Properties?.GetValueOrDefault(declaration.Name);
+                if (setting is { Type: "boolean" })
+                {
+                    var enabled = options.ValueKind == JsonValueKind.Object &&
+                                  options.TryGetProperty(declaration.Name, out var value)
+                        ? value.ValueKind : setting.Default?.ValueKind;
+                    if (enabled != JsonValueKind.True) continue;
+                }
+                resolved.Add(declaration.Layer with
+                {
+                    PluginProfile = declaration.Name,
+                    Source = $"plugin:{pluginId}/{declaration.Name}"
+                });
+            }
+        }
+
+        return resolved.ToArray();
     }
 
     /// <summary>Enables or disables plugin contributions host-wide or for one workspace. The
@@ -2001,7 +2101,11 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
                     return;
                 _workspaceContributionsEnabled[normalized] = enabled;
                 if (!enabled)
+                {
+                    _permissionResets[normalized] = Interlocked.Increment(ref _pluginLifecycleCounter);
+                    foreach (var workspaces in _publishedPermissions.Values) workspaces.Remove(normalized);
                     InvalidateRelaysForWorkspace(normalized, "plugins_disabled");
+                }
             }
             else
             {
@@ -2787,7 +2891,8 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
         {
             case ReplMessageType.CapabilityInvoke:
                 if (_connection.Socket is { } socket &&
-                    !_capabilityWriter.TryWrite(new PluginCapabilityInvocation(socket, envelope, _lifetime.Token, this)))
+                    !_capabilityWriter.TryWrite(new PluginCapabilityInvocation(socket, envelope, _lifetime.Token, this,
+                        Interlocked.Increment(ref _pluginLifecycleCounter))))
                 {
                     _logger.LogWarning(
                         "Rejecting plugin capability request '{CorrelationId}' because the capability queue is saturated.",
@@ -2911,6 +3016,7 @@ internal sealed partial class PluginHostManager : IAsyncDisposable
     /// reconnecting host re-registers the pid with the same cached policy.</summary>
     private void ReleaseHostReplRegistrations()
     {
+        lock (_gate) _publishedPermissions.Clear();
         InvalidateAllRelays("host_disconnected");
         foreach (var pid in _hostReplSessions.Keys)
         {

@@ -147,6 +147,76 @@ public sealed class PermissionLayerTests
         Assert.Equal("permission_pattern_invalid", Assert.ThrowsAny<PermissionException>(build.Invoke).Code);
     }
 
+    [Fact]
+    public void ReadOnlyPresetSuppressesPluginPrivilegedAllowGrantsWhileKeepingReadAndDenials()
+    {
+        using var area = TempArea.Create("readonly-plugin");
+        var plugin = new PermissionLayer
+        {
+            PluginProfile = "external",
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Read] = new() { Allow = [area.Path] },
+                [PermissionKind.Write] = new() { Allow = [area.Path], Deny = [Path.Combine(area.Path, "locked")] },
+                [PermissionKind.Net] = new() { AllowAll = true, Allow = ["example.com:443"] },
+                [PermissionKind.UnixSocket] = new() { Allow = [Path.Combine(area.Path, "sock")] },
+                [PermissionKind.Ffi] = new() { Allow = [area.Path] },
+                [PermissionKind.Instructions] = new() { Allow = [area.Path] }
+            }
+        };
+
+        var policy = PermissionLayerStore.Build([plugin], CreateVariables(), PermissionScope.Process, PermissionPreset.ReadOnly);
+
+        Assert.Equal([area.Path], policy.For(PermissionKind.Read).Allow);
+        Assert.Empty(policy.For(PermissionKind.Write).Allow);
+        Assert.Equal([Path.Combine(area.Path, "locked")], policy.For(PermissionKind.Write).Deny);
+        Assert.False(policy.For(PermissionKind.Net).AllowAll);
+        Assert.Empty(policy.For(PermissionKind.Net).Allow);
+        Assert.Empty(policy.For(PermissionKind.UnixSocket).Allow);
+        Assert.Empty(policy.For(PermissionKind.Ffi).Allow);
+        Assert.Empty(policy.For(PermissionKind.Instructions).Allow);
+    }
+
+    [Fact]
+    public void PassthroughTablePreservesUnexpandedUnixSocketTemplates()
+    {
+        var layer = Layer(
+            (PermissionKind.UnixSocket, new PermissionKindRules { Allow = ["${var.workspace}/.git/fsmonitor--daemon.ipc"] }));
+
+        var policy = PermissionLayerStore.Build([layer], VariableTable.Expanded, PermissionScope.Process);
+
+        Assert.Equal(["${var.workspace}/.git/fsmonitor--daemon.ipc"], policy.For(PermissionKind.UnixSocket).Allow);
+    }
+
+    [Fact]
+    public void PluginOptionalInterpolatedAllowPathsSkipRelativeEmptyAndRootValues()
+    {
+        var rootPath = Path.GetPathRoot(Path.GetTempPath()) ?? "/";
+        var plugin = new PermissionLayer
+        {
+            PluginProfile = "toolchain",
+            Scopes = PermissionScope.Process,
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Read] = new()
+                {
+                    Allow =
+                    [
+                        "${env.MAIEUTICS_UNSET_TEST_VAR:-relative/cache}",
+                        "${env.MAIEUTICS_UNSET_TEST_VAR:-}",
+                        $"${{env.MAIEUTICS_UNSET_TEST_VAR:-{rootPath}}}"
+                    ]
+                }
+            }
+        };
+
+        var policy = PermissionLayerStore.Build([plugin], CreateVariables(), PermissionScope.Process);
+
+        Assert.Empty(policy.For(PermissionKind.Read).Allow);
+        Assert.Empty(policy.ActiveProfiles);
+    }
+
     private static PermissionLayer Layer(params (PermissionKind Kind, PermissionKindRules Rules)[] kinds)
     {
         return new PermissionLayer

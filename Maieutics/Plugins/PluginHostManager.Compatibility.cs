@@ -438,11 +438,8 @@ internal sealed partial class PluginHostManager
             }
         }
 
-        workspace ??= Workspace.Create(workspaceRoot, Directory.GetCurrentDirectory());
-        var snapshot = workspace.Capture();
-        return acquirer.Acquire(
-            WorkspacePermissionSurface.ProcessBaseline(snapshot, acquirer.Preset),
-            sessionId);
+        workspace ??= Workspace.Create(workspaceRoot, workspaceRoot);
+        return acquirer.AcquireProcess(workspace.Capture(), sessionId);
     }
 
     private static ExternalHookRunResult FailedExternalHook(string code, string error) =>

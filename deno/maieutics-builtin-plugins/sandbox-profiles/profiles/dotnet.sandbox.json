@@ -1,0 +1,20 @@
+{
+  "platforms": ["macos", "linux"],
+  "read": {
+    "allow": [
+      "/usr/local/share/dotnet",
+      "${env.DOTNET_ROOT:-${var.home}/.dotnet}",
+      "${var.home}/.dotnet"
+    ]
+  },
+  "write": {
+    "allow": [
+      "${env.NUGET_PACKAGES:-${var.home}/.nuget/packages}",
+      "${env.NUGET_HTTP_CACHE_PATH:-${var.home}/.local/share/NuGet/v3-cache}"
+    ]
+  },
+  "environment": {
+    "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+    "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"
+  }
+}

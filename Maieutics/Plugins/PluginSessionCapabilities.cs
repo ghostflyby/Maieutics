@@ -208,7 +208,8 @@ internal sealed class PluginSessionCapabilities
         foreach (var message in messages)
         {
             if (message.Role != role) continue;
-            if (role == ChatRole.User && AgentTranscriptCodec.IsContinuationFeedback(message)) continue;
+            if (role == ChatRole.User && (AgentTranscriptCodec.IsContinuationFeedback(message) ||
+                AgentRuntimeNotifications.SourceOf(message) is not null)) continue;
             var text = string.Concat(message.Contents.OfType<TextContent>().Select(static content => content.Text));
             if (text.Length > 0) return text;
         }

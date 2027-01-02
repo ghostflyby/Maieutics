@@ -692,10 +692,10 @@ public sealed class FrontendApiIntegrationTests
             revision = change.GetProperty("revision").GetString();
         }
         await harness.WaitForTurnCommittedAsync(sessionId, deadline.Token, runId);
-        var page = await harness.Client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{sessionId}/view/entries?offset=1&limit=1&epoch={epoch}", deadline.Token);
+        var page = await harness.Client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{sessionId}/view/entries?offset=2&limit=1&epoch={epoch}", deadline.Token);
         Assert.Equal(revision, page.GetProperty("revision").GetString());
         var entry = Assert.Single(page.GetProperty("entries").EnumerateArray());
-        Assert.Equal(1, entry.GetProperty("ordinal").GetInt32());
+        Assert.Equal(2, entry.GetProperty("ordinal").GetInt32());
         var id = Uri.EscapeDataString(entry.GetProperty("id").GetString() ?? throw new InvalidOperationException("Missing block id"));
         var content = await harness.Client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{sessionId}/view/blocks/{id}?epoch={epoch}&revision={entry.GetProperty("contentRevision").GetString()}", deadline.Token);
         Assert.Equal(Answer, content.GetProperty("text").GetString());
@@ -1014,10 +1014,19 @@ public sealed class FrontendApiIntegrationTests
         Assert.Equal(1, transcript.GetProperty("turns").GetArrayLength());
         var turn = transcript.GetProperty("turns")[0];
         Assert.Equal(runId, turn.GetProperty("runId").GetString());
-        Assert.Equal(["user", "assistant"], turn.GetProperty("messages").EnumerateArray()
+        Assert.Equal(["user", "runtime", "assistant"], turn.GetProperty("messages").EnumerateArray()
             .Select(message => message.GetProperty("role").GetString()));
-        Assert.Equal(Answer, turn.GetProperty("messages")[1].GetProperty("parts")[0].GetProperty("text").GetString());
+        var notice = Assert.Single(frames, frame => frame.GetProperty("type").GetString() == "runtime.notification");
+        var noticeText = notice.GetProperty("text").GetString();
+        Assert.StartsWith("[Runtime notification: sandbox]", noticeText);
+        Assert.Equal(noticeText, turn.GetProperty("messages")[1].GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal(Answer, AssistantAnswer(transcript, 0));
     }
+
+    private static string? AssistantAnswer(JsonElement transcript, int turnIndex) =>
+        transcript.GetProperty("turns")[turnIndex].GetProperty("messages").EnumerateArray()
+            .Last(message => message.GetProperty("role").GetString() == "assistant")
+            .GetProperty("parts")[0].GetProperty("text").GetString();
 
     [Fact(Timeout = 60_000)]
     public async Task EventsReplayRetainedFramesAfterReconnect()
@@ -1037,6 +1046,7 @@ public sealed class FrontendApiIntegrationTests
                 .Select(frame => frame.GetProperty("type").GetString()!));
         }
 
+        Assert.Contains("runtime.notification", liveTypes);
         Assert.Contains("text.delta", liveTypes);
 
         // A reconnecting frontend that observed sequence 1 resumes after it and receives the
@@ -1050,7 +1060,7 @@ public sealed class FrontendApiIntegrationTests
         var replayed = await replay.CollectUntilAsync(
             frame => frame.GetProperty("type").GetString() == "run.completed",
             TestContext.Current.CancellationToken);
-        Assert.Equal(["message.completed", "run.completed"], replayed.Select(frame => frame.GetProperty("type").GetString()));
+        Assert.Equal(["text.delta", "message.completed", "run.completed"], replayed.Select(frame => frame.GetProperty("type").GetString()));
         Assert.All(replayed.Select(frame => frame.TryGetProperty("runId", out var run) ? run.GetString() : null)
             .Where(value => value is not null), value => Assert.True(value == runId));
     }
@@ -1739,8 +1749,8 @@ public sealed class FrontendApiIntegrationTests
             configureBuilder: builder =>
                 builder.Configuration["Maieutics:Permissions:Net:Deny:0"] = "/blocked.example",
             workspacePermissions:
-                "{\"default\":\"main\",\"sets\":{\"main\":{\"read\":{\"deny\":[" +
-                JsonSerializer.Serialize(secret) + "]}}}}");
+                "{\"default\":\"main\",\"sets\":{\"main\":[{\"read\":{\"deny\":[" +
+                JsonSerializer.Serialize(secret) + "]}},{\"scopes\":[\"process\"],\"machLookup\":{\"deny\":[\"test.private\"]}}]}}");
         var sessionId = await harness.GetSessionIdAsync(deadline.Token);
 
         var report = await GetAsync(harness, $"/v1/agent/sessions/{sessionId}/permissions", deadline.Token);
@@ -1748,6 +1758,11 @@ public sealed class FrontendApiIntegrationTests
         Assert.Equal("workspace-write", report.GetProperty("configuredPreset").GetString());
         Assert.False(report.GetProperty("presetOverridden").GetBoolean());
         Assert.False(report.GetProperty("hasSessionOverride").GetBoolean());
+        var mach = Assert.Single(report.GetProperty("rules").EnumerateArray(),
+            rule => rule.GetProperty("kind").GetString() == "machLookup");
+        Assert.Equal("process", mach.GetProperty("scope").GetString());
+        Assert.Contains(mach.GetProperty("deny").EnumerateArray(),
+            item => item.GetProperty("pattern").GetString() == "test.private");
         Assert.Contains(Patterns(report, "read", "allow"),
             entry => entry.GetProperty("sources").EnumerateArray()
                 .Any(source => source.GetString() == "preset"));
@@ -1790,7 +1805,7 @@ public sealed class FrontendApiIntegrationTests
 
         static JsonElement[] Patterns(JsonElement report, string kind, string direction) =>
             report.GetProperty("rules").EnumerateArray()
-                .Single(rule => rule.GetProperty("kind").GetString() == kind)
+                .Single(rule => rule.GetProperty("scope").GetString() == "workspace" && rule.GetProperty("kind").GetString() == kind)
                 .GetProperty(direction).EnumerateArray().ToArray();
     }
 
@@ -2053,6 +2068,28 @@ public sealed class FrontendApiIntegrationTests
         await harness.WaitForTurnCommittedAsync(sessionId, TestContext.Current.CancellationToken);
     }
 
+    private sealed class ProviderActivitySource(GatedModelProvider provider) : IAgentRuntimeStateSource
+    {
+        public string Name => "activity";
+        public AgentRuntimeState? Capture(AgentSessionId sessionId, string? previousRevision) =>
+            provider.RequestBodies.IsEmpty ? null : new("private-checkpoint", "Request received.");
+    }
+
+    private static void AssertNotificationAfterTool(GatedModelProvider provider, bool anthropic)
+    {
+        var requests = provider.RequestBodies.ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.DoesNotContain("Request received.", requests[0].GetRawText());
+        Assert.DoesNotContain("private-checkpoint", requests[1].GetRawText());
+        var messages = requests[1].GetProperty("messages").EnumerateArray().ToArray();
+        if (anthropic)
+            Assert.Equal("tool_result", messages[^2].GetProperty("content")[0].GetProperty("type").GetString());
+        else
+            Assert.Equal("tool", messages[^2].GetProperty("role").GetString());
+        Assert.Equal("user", messages[^1].GetProperty("role").GetString());
+        Assert.Contains("[Runtime notification: activity]", messages[^1].GetProperty("content").GetRawText());
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task ToolLoopStreamsToolActivityFramesAndFinalAnswer()
     {
@@ -2067,6 +2104,7 @@ public sealed class FrontendApiIntegrationTests
             {
                 builder.Services.RemoveAll<IReadOnlyList<AIFunction>>();
                 builder.Services.AddSingleton<IReadOnlyList<AIFunction>>([FrontendTestFunctions.CreateEchoFunction()]);
+                builder.Services.AddSingleton<IAgentRuntimeStateSource>(new ProviderActivitySource(provider));
             });
         try
         {
@@ -2087,6 +2125,7 @@ public sealed class FrontendApiIntegrationTests
             var started = frames.Single(frame => frame.GetProperty("type").GetString() == "tool.started");
             Assert.Equal("echo", started.GetProperty("tool").GetString());
             Assert.Equal(runId, started.GetProperty("runId").GetString());
+            AssertNotificationAfterTool(provider, anthropic: false);
             Assert.Equal("tool-backed answer", frames.Single(frame => frame.GetProperty("type").GetString() == "text.delta")
                 .GetProperty("text").GetString());
 
@@ -2101,7 +2140,9 @@ public sealed class FrontendApiIntegrationTests
             var hits = search.GetProperty("hits").EnumerateArray().ToArray();
             Assert.Equal(2, hits.Length);
             Assert.False(started.TryGetProperty("transcriptCallId", out _));
-            var recordedCall = transcript.GetProperty("turns")[0].GetProperty("messages")[1].GetProperty("parts")[0].GetProperty("callId").GetString();
+            var recordedCall = transcript.GetProperty("turns")[0].GetProperty("messages").EnumerateArray()
+                .First(message => message.GetProperty("role").GetString() == "assistant")
+                .GetProperty("parts")[0].GetProperty("callId").GetString();
             Assert.NotEqual(recordedCall, started.GetProperty("callId").GetString());
             foreach (var hit in hits)
             {
@@ -2601,8 +2642,7 @@ public sealed class FrontendApiIntegrationTests
         var forkTranscript = await client.GetFromJsonAsync<JsonElement>(
             $"/v1/agent/sessions/{forkId}/transcript",
             TestContext.Current.CancellationToken);
-        Assert.Equal("anthropic answer", forkTranscript.GetProperty("turns")[0].GetProperty("messages")[1]
-            .GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("anthropic answer", AssistantAnswer(forkTranscript, 0));
 
         var profiles = await client.GetFromJsonAsync<JsonElement>("/v1/model/profiles", TestContext.Current.CancellationToken);
         Assert.True(profiles.EnumerateArray()
@@ -2679,8 +2719,7 @@ public sealed class FrontendApiIntegrationTests
         await harness.SubmitTurnAsync(sessionId, "second turn", TestContext.Current.CancellationToken);
         var transcript = await WaitForTranscriptTurnsAsync(
             harness, sessionId, minimumTurns: 2, TestContext.Current.CancellationToken);
-        Assert.Equal("anthropic answer", transcript.GetProperty("turns")[1].GetProperty("messages")[1]
-            .GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("anthropic answer", AssistantAnswer(transcript, 1));
     }
 
     [Fact(Timeout = 60_000)]
@@ -2754,8 +2793,7 @@ public sealed class FrontendApiIntegrationTests
         var transcript = await client.GetFromJsonAsync<JsonElement>(
             $"/v1/agent/sessions/{sessionId}/transcript",
             TestContext.Current.CancellationToken);
-        Assert.Equal("flash answer", transcript.GetProperty("turns")[0].GetProperty("messages")[1]
-            .GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("flash answer", AssistantAnswer(transcript, 0));
 
         var profiles = await client.GetFromJsonAsync<JsonElement>("/v1/model/profiles", TestContext.Current.CancellationToken);
         Assert.True(profiles.EnumerateArray()
@@ -2863,8 +2901,7 @@ public sealed class FrontendApiIntegrationTests
         await harness.SubmitTurnAsync(sessionId, "first", TestContext.Current.CancellationToken);
         var firstTranscript = await WaitForTranscriptTurnsAsync(
             harness, sessionId, minimumTurns: 1, TestContext.Current.CancellationToken);
-        Assert.Equal("answer from model one", firstTranscript.GetProperty("turns")[0].GetProperty("messages")[1]
-            .GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("answer from model one", AssistantAnswer(firstTranscript, 0));
 
         // Rewrite the configuration file: the runtime hot reload picks the new endpoint up
         // and the next turn runs against the second provider. A reload commits the replacement
@@ -2887,8 +2924,7 @@ public sealed class FrontendApiIntegrationTests
         var reloaded = await WaitForTranscriptTurnsAsync(
             harness, sessionId, minimumTurns: 2, TestContext.Current.CancellationToken);
         Assert.Equal(2, reloaded.GetProperty("turns").GetArrayLength());
-        Assert.Equal("answer from model two", reloaded.GetProperty("turns")[1].GetProperty("messages")[1]
-            .GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("answer from model two", AssistantAnswer(reloaded, 1));
         Assert.Equal(["user", "assistant"], reloaded.GetProperty("turns")[1].GetProperty("messages").EnumerateArray()
             .Select(message => message.GetProperty("role").GetString()));
     }
@@ -2968,6 +3004,7 @@ public sealed class FrontendApiIntegrationTests
             {
                 builder.Services.RemoveAll<IReadOnlyList<AIFunction>>();
                 builder.Services.AddSingleton<IReadOnlyList<AIFunction>>([FrontendTestFunctions.CreateEchoFunction()]);
+                builder.Services.AddSingleton<IAgentRuntimeStateSource>(new ProviderActivitySource(provider));
             }, transformConfiguration: _ => anthropicConfig);
         try
         {
@@ -2991,9 +3028,7 @@ public sealed class FrontendApiIntegrationTests
                 $"/v1/agent/sessions/{sessionId}/transcript",
                 TestContext.Current.CancellationToken);
             Assert.Equal(1, transcript.GetProperty("turns").GetArrayLength());
-            // The second provider request carries the tool result envelope.
-            Assert.Equal(2, provider.RequestBodies.Count());
-            Assert.Contains("tool_result", provider.RequestBodies.Last().GetRawText());
+            AssertNotificationAfterTool(provider, anthropic: true);
             Assert.Contains("status", provider.RequestBodies.Last().GetRawText());
             Assert.Contains("ok", provider.RequestBodies.Last().GetRawText());
         }
@@ -3144,8 +3179,7 @@ public sealed class FrontendApiIntegrationTests
             await harness.SubmitTurnAsync(sessionId, "first turn", TestContext.Current.CancellationToken);
             var transcript = await WaitForTranscriptTurnsAsync(
                 harness, sessionId, minimumTurns: 1, TestContext.Current.CancellationToken);
-            Assert.Equal("openai answer", transcript.GetProperty("turns")[0].GetProperty("messages")[1]
-                .GetProperty("parts")[0].GetProperty("text").GetString());
+            Assert.Equal("openai answer", AssistantAnswer(transcript, 0));
 
             // Switch the model profile via a command cell; the next turn runs on Anthropic.
             var switchResponse = await harness.Client.PostAsJsonAsync(
@@ -3159,8 +3193,7 @@ public sealed class FrontendApiIntegrationTests
             await harness.SubmitTurnAsync(sessionId, "second turn", TestContext.Current.CancellationToken);
             var reloaded = await WaitForTranscriptTurnsAsync(
                 harness, sessionId, minimumTurns: 2, TestContext.Current.CancellationToken);
-            Assert.Equal("anthropic answer", reloaded.GetProperty("turns")[1].GetProperty("messages")[1]
-                .GetProperty("parts")[0].GetProperty("text").GetString());
+            Assert.Equal("anthropic answer", AssistantAnswer(reloaded, 1));
             // Canonical history: both turns committed in order with user→assistant shape.
             Assert.All(reloaded.GetProperty("turns").EnumerateArray()
                 .Select(turn => turn.GetProperty("messages").EnumerateArray()
@@ -3250,8 +3283,7 @@ public sealed class FrontendApiIntegrationTests
             await harness.SubmitTurnAsync(sessionId, "call the MCP echo tool", TestContext.Current.CancellationToken);
             var transcript = await WaitForTranscriptTurnsAsync(
                 harness, sessionId, minimumTurns: 1, TestContext.Current.CancellationToken);
-            Assert.Equal("tool-backed answer", transcript.GetProperty("turns")[0].GetProperty("messages")[1]
-                .GetProperty("parts")[0].GetProperty("text").GetString());
+            Assert.Equal("tool-backed answer", AssistantAnswer(transcript, 0));
             Assert.Contains("status", provider.RequestBodies.Last().GetRawText());
             Assert.Contains("ok", provider.RequestBodies.Last().GetRawText());
             Assert.Contains("native mcp value", provider.RequestBodies.Last().GetRawText());

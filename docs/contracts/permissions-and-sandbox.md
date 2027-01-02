@@ -4,7 +4,7 @@ Permissions define which operations are available. Approval policy determines wh
 
 ## 1. Authorization Layers
 
-Effective permissions combine the consumer baseline, `Maieutics:Permissions`, `permissions.json`, and session rules in `PermissionOverrideRegistry`. Explicit denials take precedence. The preset supplies the workspace and network baseline, including grants for mounted project roots.
+Effective permissions combine the consumer baseline, approved plugin profiles visible to the addressed workspace, `Maieutics:Permissions`, host and workspace `permissions.json` files, and session rules in `PermissionOverrideRegistry`. Explicit denials take precedence. The preset supplies the workspace and network baseline, including grants for mounted project roots.
 
 `AgentToolApprovalGate` applies approval policy to classified tools, and `AgentToolApprovalMemory` stores session allowances. `PolicyProcessSandboxPolicy` governs process launches in `Off`, `Prefer`, or `Require` mode. The kernel applies sandbox rules to the scope the launcher supports and reports the effective launcher and policy.
 
@@ -86,22 +86,125 @@ Brokered REPL requests and built-in network tools check individual destinations.
 `Deno.Command` accepts a working directory within authorized workspace or
 mounted project roots.
 
-### Plugin toolchain profiles
+### Permission profiles
 
-An `extensions.SandboxProfile` entry declares a name and existing, absolute local
-`readOnlyRoots` or `cacheRoots`. The approval review shows the individual
-paths. Roots must be directories and cannot themselves be symbolic links. Every declaration participates in the plugin approval fingerprint.
-Approved SDK directories contribute read access. Existing cache directories
-can join the writable mounts only under a policy that permits writes.
-Explicit denials, protected paths and launcher symlink checks still apply.
-Profiles cannot change the enforcement mode, add a network grant or
-supply executable launcher instructions.
+`Maieutics:Permissions` and each named set support an inline object, one relative
+JSON file or an ordered array of files and inline objects. The `sets` map itself
+can also come from relative files. Each file has the shape of the value it replaces.
+The following `permissions.json` selects the combined set.
+
+```json
+{
+  "default": "combined",
+  "sets": {
+    "inline": { "env": { "deny": ["TOKEN"] } },
+    "single": "./rules/common.json",
+    "combined": ["./rules/common.json", "./rules/process.json"]
+  }
+}
+```
+
+Each reference resolves from its declaring file. Parent traversal, absolute
+references, symbolic links and cycles fail the entire load. Limits are 1 MiB
+per file, 256 references, 256 rule objects and 32 levels. Relative resource paths
+use the workspace root for workspace profiles, the plugin root for plugin profiles
+and the configuration directory for host profile files. Inline app defaults
+require absolute or variable-based resource paths. Reloads retain the last
+accepted configuration when a referenced file is invalid.
+
+Plugins declare the same named map in `extensions.PermissionProfile`. Static sets
+apply whenever their plugin is approved, enabled and visible. A matching boolean
+setting can disable a set. Sets marked `dynamic: true` additionally require the
+worker to publish their names with `permissions.publish` for that workspace.
+All fragments of one set share the same activation mode. Sets with no resolved
+rules or applicable environment defaults drop out of the active list.
+The approval fingerprint covers
+the resolved declarations and their order. Worker permissions in `deno.json`
+govern the plugin worker separately.
+
+Each rule object can select `platforms` (`macos`, `linux`, `windows`) and
+`scopes` (`workspace`, `process`, `repl`, `web`). Configuration defaults to all
+scopes and plugins default to `process`. Each kind accepts `allow` and `deny`
+arrays. A sole `"*"` selects all. Grants accumulate and denials win across
+all layers. Plugins cannot grant an entire filesystem or override the read-only
+preset with write, network, Unix socket, FFI, or instruction allow grants. Literal plugin paths must exist unless limited by
+platform. Missing interpolated grants are skipped. Unresolved denials block
+acquisition. Linux masks optional plugin denial targets when present.
+
+`env` controls access to variable names. Without an explicit non-plugin `env.allow`
+allowlist, child processes inherit the host environment minus a built-in blocklist of
+secrets (name/value heuristics), host-internal `MAIEUTICS_*` settings, ambient capability
+handles (`SSH_AUTH_SOCK`, `DOCKER_HOST`, `KUBECONFIG`), and dangerous loader/hook
+variables; explicit `env.allow` narrows to the listed names, and explicit `env.deny` or
+`denyAll` always takes precedence. `environment` supplies sandboxed process
+defaults. Later defaults override earlier ones. Existing child values and explicit
+denials take precedence. Protected names such as `PATH`, loader and proxy settings
+are rejected. Templates support `${env.NAME}`, `${var.workspace}`, healthy project
+mounts, platform roots, custom variables and nested `${env.NAME:-fallback}` values.
+Environment defaults see only admitted child variables and resolve `${var.tempDir}`
+to the launch-private directory.
+
+On macOS, the process read allowlist includes system time zone data, the APFS
+firmlink map, the Xcode license record (`/Library/Preferences/com.apple.dt.Xcode.plist`)
+and the developer frameworks used by Apple's command-line launchers. In
+`Allowlist` mode, reads outside the grants return `EACCES` so tools such as Git
+can skip inaccessible optional configuration files. Explicit denials take
+precedence over the system grants.
+Seatbelt allows named Mach lookups for local account information
+(`com.apple.system.opendirectoryd.libinfo`), filesystem watches
+(`com.apple.FSEvents`), per-user directory discovery (`com.apple.bsd.dirhelper`)
+and the System Configuration dynamic store (`com.apple.SystemConfiguration.configd`)
+even when process networking is disabled. Directory discovery does not grant
+access to the directories it returns. Seatbelt also allows Unix-domain sockets
+under the launch's private `TMPDIR` when writable.
+`machLookup` selects exact global service names. `unixSocket` selects paths
+independently of `net`. Explicit denials override both defaults. On Linux,
+Bubblewrap supports denying all Unix sockets and refuses path-specific rules.
+Use a macOS platform filter for path-specific grants.
+The built-in `builtin:sandbox-profiles` plugin enables its static profiles by
+default. On macOS its `git` profile allows `${var.workspace}/.git/fsmonitor--daemon.ipc`
+through `unixSocket`. Git keeps its own fsmonitor configuration. For repositories
+whose daemon uses another location, grant its actual socket path separately.
+Explicit socket denials still take precedence. The plugin also ships
+toolchain presets (`swift`, `dotnet`, `deno`, `node`, `rust`, `go`, `python`)
+with per-toolchain boolean settings. The Rust, Node and .NET presets
+grant writes to existing caches and cache bookkeeping files, leaving tool
+installation directories outside their write grants. On macOS, `swift build` still
+requires `--disable-sandbox` because Seatbelt disallows nested `sandbox-exec`.
+
+### Runtime state notifications
+
+The host registers independent `IAgentRuntimeStateSource` implementations. Before
+each conversational model request, the agent samples them in registration order
+for the current session. A source reports a revision and model-visible text,
+or returns no update. A changed revision appends a labeled `user` message after
+the current input, continuation feedback, or complete batch of tool results.
+Earlier messages keep their positions. Changes between samples can coalesce.
+Sampling never interrupts a response or starts a turn. A failed sample reports
+the source as unavailable without exposing exception details. Other sources
+continue independently. The next sample for that source starts without a
+prior revision so recovery is visible even if the state returns to its old value.
+
+The private transcript stores each revision with its message. Replay restores
+the latest retained revision per source. Rollback discards uncommitted updates.
+When trimming or summarization removes the last notice for a source, the next
+request can include its current state again. Providers receive only the text.
+
+The sandbox source compares the current launch rules, active plugin profiles
+and live terminals owned by the session. Changes to resolved rules can trigger
+a notice even when profile names stay the same. Notices expose up to eight
+active profile names and eight affected terminal IDs, with counts for the rest.
+Paths and environment values stay local. Running processes keep their launch
+permissions. A new terminal picks up the current rules. Linux comparisons
+include the resolved targets and existence of profile denial masks. When the
+workspace, launcher or rules become unavailable, the notice describes the
+constraint and omits terminal restart advice.
 
 ## 5. GUI Inspection & Management Surface
 
 Web and VS Code share the following management endpoints.
 
-- `GET /v1/agent/sessions/{sid}/permissions` & `PUT /v1/agent/sessions/{sid}/permissions` — inspect effective rules with provenance (preset vs `maieutics.json` vs `permissions.json` vs session override), switch active preset, and add/remove/clear session overrides.
+- `GET /v1/agent/sessions/{sid}/permissions` & `PUT /v1/agent/sessions/{sid}/permissions` — inspect rules by scope and source, including `plugin:<id>/<name>`, switch active preset, and add/remove/clear session overrides. REPL rules omit private worker bootstrap resources.
 - `GET /v1/agent/sessions/{sid}/approvals` & `DELETE /v1/agent/sessions/{sid}/approvals/{id}` — inspect and revoke session-remembered `always` tool approvals.
 - `GET /v1/sandbox/status` — report active `Mode`, `ReadMode`, detected OS launcher, writable roots, and protected read paths.
 - `DELETE /v1/plugins/{pluginId}/approval` — revoke an approved plugin directly from Web UI and VS Code.

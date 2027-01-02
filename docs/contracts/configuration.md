@@ -325,13 +325,22 @@ workspace path. Use the explicit `%workspace current` command when the absolute 
 
 ## Permissions
 
-The effective permission of every terminal session and Deno REPL is the layered overlay of the
-built-in baseline, the app-wide defaults, the workspace `permissions.json` profile, and the
-per-session override; denials always win over grants (ADR 0018 Phase 5).
+The effective permission of every workspace tool, terminal session, web fetch, and Deno REPL is the
+layered overlay of the built-in preset baseline, approved plugin `PermissionProfile` sets visible to
+the addressed workspace, app-wide defaults in `Maieutics:Permissions`, the host `permissions.json`
+beside `maieutics.json`, the active workspace's `permissions.json`, and per-session overrides;
+denials always win over grants (see [permissions-and-sandbox.md](permissions-and-sandbox.md)).
 
-`Maieutics:Permissions` holds the app-wide defaults. Each kind accepts `allow`/`deny` pattern
-lists plus `allowAll`/`denyAll`; patterns expand `${env.*}` and `${var.workspace}` at acquisition
-time, and an unresolvable token rejects the acquisition instead of silently widening a grant:
+`Maieutics:Permissions` holds app-wide defaults. It accepts an inline rule object, a relative JSON
+file path (resolved from the configuration directory), or an ordered array of inline objects and
+relative files. Each rule object supports optional `scopes` (`workspace`, `process`, `repl`, `web`),
+optional `platforms` (`macos`, `linux`, `windows`), per-kind `allow`/`deny` lists (and `allowAll`/
+`denyAll` on inline config objects) across `read`, `write`, `net`, `env`, `run`, `ffi`, `sys`,
+`import`, `instructions`, `unixSocket`, and `machLookup`, plus `environment` defaults for sandboxed
+processes. Patterns expand `${env.*}`, `${var.*}` (including `${var.workspace}`, `${var.project.*}`,
+built-in platform roots, and configured custom variables), and `${...:-fallback}` templates at
+acquisition time; an unresolvable required token rejects acquisition instead of silently widening a
+grant:
 
 ```json
 {
@@ -344,11 +353,14 @@ time, and an unresolvable token rejects the acquisition instead of silently wide
 }
 ```
 
-The workspace profile is an optional `permissions.json` beside the active maieutics.json (the
-permissions.json is a change trigger only), format aligned with Deno's config permissions: per-kind
-`{"allow":[...],"deny":[...]}` inside named sets, the `default` set applied unless another is
-selected, and relative paths resolved against the profile file's directory. The file is watched
-like the other watched files; an invalid file rejects the reload and keeps the last-known-good profile.
+Both the host `permissions.json` beside `maieutics.json` and an optional per-workspace
+`permissions.json` use the named-set profile format aligned with Deno's config permissions: `default`
+selects the active set from `sets`, and each set (or `sets` itself) may be an inline rule object, a
+relative JSON file, or an ordered array of both (up to 1 MiB per file, 256 references, 256 rule
+objects, and 32 nesting levels). Relative resource paths resolve against the configuration directory
+for the host profile and the workspace root for workspace profiles. Both the host profile and its
+referenced files are watched; an invalid file rejects the reload and retains the last-known-good
+profile.
 
 ### Instruction surfaces
 

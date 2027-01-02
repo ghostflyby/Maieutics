@@ -277,6 +277,11 @@ export const capabilities: {
       options?: { timeoutMs?: number },
     ): Promise<T>;
   };
+  permissions: {
+    /** Replaces this plugin's active dynamic permission sets in the addressed workspace.
+     * Pass [] to withdraw them. Requires permissions.publish. */
+    publish(names: readonly string[], options?: WorkspaceCallOptions): Promise<void>;
+  };
   skills: {
     publish(
       entries: SkillGeneration[],
@@ -361,6 +366,16 @@ export const capabilities: {
       options?: { timeoutMs?: number },
     ): Promise<T> {
       return callCapability<T>("ide.query", { tool: name, arguments: args ?? {} }, options);
+    },
+  },
+
+  permissions: {
+    publish(names: readonly string[], options?: WorkspaceCallOptions): Promise<void> {
+      return callCapability<void>("permissions.publish", {
+        names,
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+        ...(options?.workspaceRoot === undefined ? {} : { workspaceRoot: options.workspaceRoot }),
+      }, options);
     },
   },
 

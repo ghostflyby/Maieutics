@@ -1910,6 +1910,91 @@ public sealed class MaieuticsConfigurationTests
         }
     }
 
+    [Theory(Timeout = 60_000)]
+    [InlineData("\"rules.json\"")]
+    [InlineData("[\"rules.json\",\"extra.json\"]")]
+    public async Task AppPermissionReferencesReloadWithoutEditingTheParent(string declaration)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        await using var root = TempArea.Create("permission-files");
+        var path = Path.Combine(root.Path, "maieutics.json");
+        var rules = Path.Combine(root.Path, "rules.json");
+        var document = JsonNode.Parse(CreateConfiguration("Fake", "one"))?["Maieutics"]?.AsObject()
+            ?? throw new InvalidOperationException("Missing Maieutics section.");
+        document["Permissions"] = JsonNode.Parse(declaration);
+        await File.WriteAllTextAsync(path, document.Root.ToJsonString(), token);
+        await File.WriteAllTextAsync(rules, """{"env":{"deny":["FIRST"]}}""", token);
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "extra.json"), """{"env":{"deny":["EXTRA"]}}""", token);
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", path]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(new TrackingChatClientFactory());
+        await using var host = builder.Build();
+        var runtime = await InitializeRuntimeAsync(host.Services, token);
+        var acquirer = host.Services.GetRequiredService<PermissionPolicyAcquirer>();
+        IReadOnlyList<string> Denied() => acquirer.Acquire(PermissionLayer.Empty).For(PermissionKind.Env).Deny;
+        Assert.Contains("FIRST", Denied());
+        Assert.Equal(declaration.StartsWith('['), Denied().Contains("EXTRA"));
+        var previous = runtime.ReloadRequest;
+        await File.WriteAllTextAsync(rules, """{"env":{"deny":["CHANGED"]}}""", token);
+        await runtime.WaitForReloadCompletionAsync(previous, token);
+        Assert.Contains("CHANGED", Denied());
+        Assert.DoesNotContain("FIRST", Denied());
+        previous = runtime.ReloadRequest;
+        await File.WriteAllTextAsync(rules, "{", token);
+        await runtime.WaitForReloadCompletionAsync(previous, token);
+        Assert.Contains("CHANGED", Denied());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task NewlyReferencedPermissionFileRecoversAutomaticallyWithoutEditingParent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        await using var root = TempArea.Create("permission-late-ref");
+        var path = Path.Combine(root.Path, "maieutics.json");
+        var rules = Path.Combine(root.Path, "rules.json");
+        var late = Path.Combine(root.Path, "late.json");
+        var document = JsonNode.Parse(CreateConfiguration("Fake", "one"))?["Maieutics"]?.AsObject()
+            ?? throw new InvalidOperationException("Missing Maieutics section.");
+        document["Permissions"] = JsonNode.Parse("\"rules.json\"");
+        await File.WriteAllTextAsync(path, document.Root.ToJsonString(), token);
+        await File.WriteAllTextAsync(rules, """{"env":{"deny":["INITIAL"]}}""", token);
+
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", path]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(new TrackingChatClientFactory());
+        await using var host = builder.Build();
+        var runtime = await InitializeRuntimeAsync(host.Services, token);
+        var runtimeConfig = host.Services.GetRequiredService<IMaieuticsRuntimeConfiguration>();
+        var acquirer = host.Services.GetRequiredService<PermissionPolicyAcquirer>();
+        IReadOnlyList<string> Denied() => acquirer.Acquire(PermissionLayer.Empty).For(PermissionKind.Env).Deny;
+        Assert.Contains("INITIAL", Denied());
+
+        // Reference a file that does not exist yet: reload rejects and keeps INITIAL, while watching late.json.
+        var previous = runtime.ReloadRequest;
+        document["Permissions"] = JsonNode.Parse("[\"rules.json\",\"late.json\"]");
+        await File.WriteAllTextAsync(path, document.Root.ToJsonString(), token);
+        await runtime.WaitForReloadCompletionAsync(previous, token);
+        Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtimeConfig.LastReload.Outcome);
+        Assert.Contains("INITIAL", Denied());
+
+        // Writing invalid JSON to late.json triggers a reload attempt that stays rejected.
+        previous = runtime.ReloadRequest;
+        await File.WriteAllTextAsync(late, "{", token);
+        await runtime.WaitForReloadCompletionAsync(previous, token);
+        Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtimeConfig.LastReload.Outcome);
+        Assert.Contains("INITIAL", Denied());
+
+        // Fixing late.json alone recovers automatically without touching maieutics.json.
+        previous = runtime.ReloadRequest;
+        await File.WriteAllTextAsync(late, """{"env":{"deny":["RECOVERED"]}}""", token);
+        await runtime.WaitForReloadCompletionAsync(previous, token);
+        Assert.Equal(MaieuticsConfigurationReloadOutcome.Applied, runtimeConfig.LastReload.Outcome);
+        Assert.Contains("INITIAL", Denied());
+        Assert.Contains("RECOVERED", Denied());
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task PermissionPresetFollowsAcceptedReloadsAndInvalidValuesAreRejected()
     {

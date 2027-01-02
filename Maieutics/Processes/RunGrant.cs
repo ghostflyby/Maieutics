@@ -21,11 +21,33 @@ internal static class RunGrant
             return false;
         if (PermissionMatching.MatchesAny(PermissionKind.Run, run.Deny, command))
             return false;
-        if (run.AllowAll)
-            return true;
-        if (run.Allow.Count == 0)
-            return true;
+        if (policy.Contributions.Count == 0)
+            return run.AllowAll || run.Allow.Count == 0 || PermissionMatching.MatchesAny(PermissionKind.Run, run.Allow, command);
 
-        return PermissionMatching.MatchesAny(PermissionKind.Run, run.Allow, command);
+        return !HasRestrictedAllowlist(policy) || PermissionMatching.MatchesAny(PermissionKind.Run, run.Allow, command);
+    }
+
+    /// <summary>Whether a non-plugin layer restricts process execution to an explicit allowlist
+    /// (without a non-plugin <c>AllowAll</c>).</summary>
+    internal static bool HasRestrictedAllowlist(EffectivePolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        if (policy.Contributions.Count == 0)
+        {
+            var run = policy.For(PermissionKind.Run);
+            return run.Allow.Count > 0 && !run.AllowAll;
+        }
+
+        var nonPluginAllowAll = false;
+        var nonPluginRestricted = false;
+        foreach (var layer in policy.Contributions)
+        {
+            if (layer.PluginProfile is not null) continue;
+            if (!layer.Kinds.TryGetValue(PermissionKind.Run, out var layerRules)) continue;
+            if (layerRules.AllowAll) nonPluginAllowAll = true;
+            else if (layerRules.Allow.Count > 0) nonPluginRestricted = true;
+        }
+
+        return nonPluginRestricted && !nonPluginAllowAll;
     }
 }

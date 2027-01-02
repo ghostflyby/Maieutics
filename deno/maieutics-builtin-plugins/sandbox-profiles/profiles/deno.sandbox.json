@@ -1,0 +1,4 @@
+{
+  "platforms": ["macos", "linux"],
+  "write": { "allow": ["${env.DENO_DIR:-${var.cacheDir}/deno}"] }
+}

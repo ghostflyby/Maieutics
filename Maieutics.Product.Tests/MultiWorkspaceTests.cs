@@ -16,6 +16,7 @@ using Maieutics.Memory;
 using Maieutics.Permissions;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
+using Maieutics.Processes;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,6 +27,41 @@ namespace Maieutics.Product.Tests;
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class MultiWorkspaceTests
 {
+    [Fact(Timeout = 30_000)]
+    public async Task WorkspaceLossWithdrawsSandboxStateAndRecoveryRestoresIt()
+    {
+        await using var area = TempArea.Create("sandbox-workspace");
+        var paths = new ApplicationPaths(Path.Combine(area.Path, "data"), Path.Combine(area.Path, "cache"),
+            Path.Combine(area.Path, "runtime"), Path.Combine(area.Path, "temp"));
+        var registry = new WorkspaceRegistry(paths);
+        await using var catalogs = new WorkspaceSkillCatalogRegistry(new SkillsOptions { Enabled = false },
+            TestApplicationPaths.Default, TestApplicationPaths.BundledAssets, TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+        using var sessions = new AgentSessionRegistry(new MaieuticsAgentPersistenceOptions { Enabled = true }, paths);
+        var router = new SessionWorkspaceRouter(registry, catalogs, sessions);
+        var owner = AgentSessionId.Create();
+        var root = router.Resolve(owner).RootPath;
+        var marker = Path.Combine(root, "marker");
+        var token = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(marker, "original workspace", token);
+        sessions.RequiredStore(owner).SetTitle(owner, "Sandbox state");
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Off);
+        var acquirer = TestPermissionPolicies.Unconfigured();
+        await using var terminals = new TerminalRegistry(router, new TerminalOptions(),
+            new FakeTerminalProcessFactory(new FakeTerminalProcess()), NullLogger<TerminalSession>.Instance,
+            acquirer, new ProcessExecution(sandbox));
+        var source = new SandboxRuntimeStateSource(router, acquirer, sandbox, terminals);
+        var initial = Assert.IsType<AgentRuntimeState>(source.Capture(owner, null));
+        var moved = Path.Combine(area.Path, "moved");
+        Directory.Move(root, moved);
+        var withdrawn = Assert.IsType<AgentRuntimeState>(source.Capture(owner, initial.Revision));
+        Assert.Contains("Workspace unavailable", withdrawn.Text);
+        Assert.DoesNotContain(root, withdrawn.Text);
+        Assert.Null(source.Capture(owner, withdrawn.Revision));
+        Directory.Move(moved, root);
+        Assert.Equal(initial, source.Capture(owner, withdrawn.Revision));
+        Assert.Equal("original workspace", await File.ReadAllTextAsync(marker, token));
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task ManagedAndManualWorkspacesPersistAcrossRestartAndRejectUnsafePaths()
     {
@@ -792,10 +828,10 @@ public sealed class MultiWorkspaceTests
         await File.WriteAllTextAsync(fileB, "beta", token);
 
         // Managed workspace reads its own .maieutics/permissions.json; external workspace ignores untrusted repo .maieutics/permissions.json.
-        await File.WriteAllTextAsync(
-            registry.GetPermissionsProfilePath(workspaceA.RootPath),
-            """{"default":"main","sets":{"main":{"read":{"deny":["${var.workspace}/secret.txt"]}}}}""",
-            token);
+        var managedProfile = registry.GetPermissionsProfilePath(workspaceA.RootPath);
+        var rulesPath = Path.ChangeExtension(managedProfile, "rules.json");
+        await File.WriteAllTextAsync(rulesPath, """{"read":{"deny":["secret.txt"]}}""", token);
+        await File.WriteAllTextAsync(managedProfile, """{"default":"main","sets":{"main":"./permissions.rules.json"}}""", token);
         Directory.CreateDirectory(Path.Combine(externalRoot, ".maieutics"));
         await File.WriteAllTextAsync(
             Path.Combine(externalRoot, ".maieutics", "permissions.json"),
@@ -813,6 +849,13 @@ public sealed class MultiWorkspaceTests
             }),
             token));
         Assert.Equal("workspace_read_forbidden", deniedA.Code);
+        await File.WriteAllTextAsync(rulesPath, "{", token);
+        Assert.Contains(fileA, acquirer.Acquire(PermissionLayer.Empty, sessionA).For(PermissionKind.Read).Deny);
+        await File.WriteAllTextAsync(rulesPath, """{"read":{"deny":["other.txt"]}}""", token);
+        var changed = acquirer.Acquire(PermissionLayer.Empty, sessionA).For(PermissionKind.Read).Deny;
+        Assert.DoesNotContain(fileA, changed);
+        Assert.Contains(Path.Combine(workspaceA.RootPath, "other.txt"), changed);
+        Assert.Empty(acquirer.Acquire(PermissionLayer.Empty, sessionB).For(PermissionKind.Read).Deny);
 
         // External repo's untrusted .maieutics/permissions.json did not apply.
         var readB = await capabilities.ExecuteAsync(
@@ -2263,6 +2306,7 @@ public sealed class MultiWorkspaceTests
             workspaces.TryResolve(sessionId) is { } workspace
                 ? profiles.GetProfile(workspace.RootPath)
                 : null;
+        public PermissionLayer? GetWorkspaceProfileForRoot(string root) => profiles.GetProfile(root);
         public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => overrides.TryGet(sessionId);
     }
 

@@ -225,6 +225,54 @@ public sealed class PluginApprovalTests
         Assert.False(PluginDeclarationFingerprint.IsApprovalExempt(fragmentsOnly));
     }
 
+    [Fact]
+    public void PermissionProfileNetAndImportReviewItemsRedactCredentialsAndQueries()
+    {
+        var descriptor = LoadManifest(
+            """{ "name": "@maieutics/net-profile" }""",
+            """
+            {
+              "extensions": {
+                "PermissionProfile": {
+                  "proxy": {
+                    "net": { "allow": ["https://user:net-pass@example.com/path?token=net-query"] },
+                    "import": { "deny": ["https://user:imp-pass@example.com/mod?key=imp-query"] }
+                  }
+                }
+              }
+            }
+            """);
+
+        var items = PluginDeclarationFingerprint.Describe(descriptor);
+        Assert.Contains(items, item => item.Kind == "permissions.net");
+        Assert.Contains(items, item => item.Kind == "permissions.import.deny");
+        Assert.DoesNotContain(items, item => item.Value?.Contains("net-pass", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(items, item => item.Value?.Contains("net-query", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(items, item => item.Value?.Contains("imp-pass", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(items, item => item.Value?.Contains("imp-query", StringComparison.Ordinal) == true);
+
+        var path = Path.Combine(Path.GetTempPath(), $"approvals-redact-{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = PluginApprovalStore.Load(path, out var error);
+            Assert.Null(error);
+            store.Set("net-profile", new PluginApprovalRecord(
+                "F2", "net-profile", DateTimeOffset.UtcNow, descriptor.Permissions,
+                [
+                    new PluginDeclarationReviewItem("permissions.net", "proxy", "https://user:disk-secret@example.com/a?q=disk-query"),
+                    new PluginDeclarationReviewItem("permissions.import.deny", "proxy", "https://user:disk-imp@example.com/b?q=disk-imp-q")
+                ]));
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("disk-secret", raw, StringComparison.Ordinal);
+            Assert.DoesNotContain("disk-query", raw, StringComparison.Ordinal);
+            Assert.DoesNotContain("disk-imp", raw, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     // —— Approval store ——
 
     [Fact]

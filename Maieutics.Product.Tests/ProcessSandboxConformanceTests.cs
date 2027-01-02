@@ -6,6 +6,7 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Plugins;
 using Maieutics.Processes;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -237,6 +238,62 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var policy = explicitDeny.Acquire(WorkspacePermissionSurface.ProcessBaseline(workspace.Capture(), PermissionPreset.WorkspaceWrite));
         Assert.IsType<ProcessLaunchPlan.DeniedPlan>(
             sandbox.Plan(policy, "/bin/sh", [], workingDirectory: PhysicalWorkspace));
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR")]
+    [InlineData("/usr/bin/getconf", "DARWIN_USER_CACHE_DIR")]
+    [InlineData("/bin/date", "-r", "1704067200", "+%z")]
+    [InlineData("/usr/bin/xcrun", "--no-cache", "--find", "git")]
+    [InlineData("/usr/bin/git", "--version")]
+    public async Task MacOsSystemLookupsMatchTheHostWithAllowlistReads(string executable, params string[] arguments)
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("These lookups use macOS system services and data.");
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var control = await InvokeAsync(CreateFunctions(mode: ProcessSandboxMode.Off), executable, arguments, null, budget.Token);
+        if (control.GetProperty("exitCode").GetInt32() != 0)
+            Assert.Skip($"The host installation of {executable} is unavailable.");
+
+        var result = await InvokeAsync(CreateFunctions(), executable, arguments, null, budget.Token);
+        Assert.True(result.GetProperty("sandboxed").GetBoolean());
+        Assert.True(result.GetProperty("exitCode").GetInt32() == 0, result.GetRawText());
+        Assert.Equal(control.GetProperty("stdout").GetString(), result.GetProperty("stdout").GetString());
+        Assert.DoesNotContain("xcrun_db", result.GetProperty("stderr").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task MacOsSystemConfigurationLookupHonorsMachDenial()
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("This verifies access to the macOS dynamic store.");
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        const string executable = "/usr/sbin/scutil";
+        Task<JsonElement> OpenStore(string[] denied) => InvokeAsync(CreateFunctions(new()
+        {
+            [PermissionKind.Read] = new() { Allow = [executable] },
+            [PermissionKind.MachLookup] = new() { Deny = denied }
+        }), executable, [], "open\nquit\n", budget.Token);
+
+        var allowed = await OpenStore([]);
+        Assert.True(allowed.GetProperty("exitCode").GetInt32() == 0, allowed.GetRawText());
+        // scutil prints dynamic store failures to stdout and exits successfully.
+        Assert.Equal("", allowed.GetProperty("stdout").GetString());
+        var denied = await OpenStore(["com.apple.SystemConfiguration.configd"]);
+        Assert.True(denied.GetProperty("exitCode").GetInt32() == 0, denied.GetRawText());
+        Assert.NotEmpty(denied.GetProperty("stdout").GetString() ?? "");
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task MacOsSystemReadGrantHonorsExplicitDenial()
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("This verifies a macOS system file grant.");
+        const string record = "/Library/Preferences/com.apple.dt.Xcode.plist";
+        if (!File.Exists(record)) Assert.Skip("The system has no Xcode license record.");
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var allowed = await InvokeAsync(CreateFunctions(), "/bin/test", ["-r", record], null, budget.Token);
+        Assert.True(allowed.GetProperty("exitCode").GetInt32() == 0, allowed.GetRawText());
+        var restricted = CreateFunctions(new() { [PermissionKind.Read] = new() { Deny = [record] } });
+        var denied = await InvokeAsync(restricted, "/bin/test", ["-r", record], null, budget.Token);
+        Assert.Equal(1, denied.GetProperty("exitCode").GetInt32());
     }
 
     [Theory(Timeout = 30_000)]
@@ -642,6 +699,100 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         }
     }
 
+    [Theory(Timeout = 30_000)]
+    [InlineData(MaieuticsProcessSandboxReadMode.Allowlist)]
+    [InlineData(MaieuticsProcessSandboxReadMode.HostRead)]
+    public async Task GitFsmonitorUsesTheBundledSocketGrantAndHonorsExplicitDenials(MaieuticsProcessSandboxReadMode readMode)
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("This exercises Git's macOS fsmonitor socket.");
+        var token = TestContext.Current.CancellationToken;
+        var root = Directory.CreateDirectory($"/private/tmp/mgit-{Guid.NewGuid():N}").FullName;
+        try
+        {
+            var plain = CreateFunctions(mode: ProcessSandboxMode.Off, workspaceRoot: root);
+            var init = await InvokeAsync(plain, "/usr/bin/git", ["init", "-q"], null, token);
+            Assert.True(init.GetProperty("exitCode").GetInt32() == 0, init.GetRawText());
+            var module = new PluginHostModule(TestApplicationPaths.DenoModuleCache);
+            var directory = Path.Combine(module.BuiltinPluginsDirectory, "sandbox-profiles");
+            using var manifest = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, "maieutics.json"), token));
+            var sets = manifest.RootElement.GetProperty("extensions").GetProperty("PermissionProfile");
+            var git = Assert.Single(PermissionProfileLoader.ReadSets(sets, directory, directory, true), e => e.Name == "git");
+            var rules = PermissionLayerStore.Build([git.Layer with { PluginProfile = git.Name }],
+                new VariableTable(new VariableSource()).WithWorkspace(root), PermissionScope.Process)
+                .For(PermissionKind.UnixSocket);
+            var started = await InvokeAsync(plain, "/usr/bin/git", ["fsmonitor--daemon", "start"], null, token);
+            Assert.True(started.GetProperty("exitCode").GetInt32() == 0, started.GetRawText());
+            try
+            {
+                Task<JsonElement> Status(PermissionKindRules sockets) => InvokeAsync(
+                    CreateFunctions(new() { [PermissionKind.UnixSocket] = sockets }, workspaceRoot: root,
+                        readMode: readMode),
+                    "/usr/bin/git", ["fsmonitor--daemon", "status"], null, token);
+                var allowed = await Status(rules);
+                Assert.True(allowed.GetProperty("exitCode").GetInt32() == 0, allowed.GetRawText());
+                var denied = await Status(rules with { Deny = [Path.Combine(root, ".git/fsmonitor--daemon.ipc")] });
+                Assert.True(denied.GetProperty("exitCode").GetInt32() != 0, denied.GetRawText());
+            }
+            finally
+            {
+                var stop = await InvokeAsync(plain, "/usr/bin/git", ["fsmonitor--daemon", "stop"], null, CancellationToken.None);
+                Assert.True(stop.GetProperty("exitCode").GetInt32() == 0, stop.GetRawText());
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task MacOsUnixSocketGrantAndDenialAreIndependentOfIpNetworking()
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("This exercises Seatbelt Unix socket path filters.");
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var socketPath = Path.Combine("/tmp", $"mc-{Guid.NewGuid():N}.sock");
+        try
+        {
+            using var server = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            server.Bind(new UnixDomainSocketEndPoint(socketPath));
+            server.Listen(1);
+            var allowed = CreateFunctions(new()
+            {
+                [PermissionKind.UnixSocket] = new() { Allow = [socketPath] }
+            });
+            string[] args = ["--disable", "--noproxy", "*", "--unix-socket", socketPath,
+                "--silent", "--show-error", "--max-time", "4", "http://localhost/"];
+            var request = InvokeAsync(allowed, "/usr/bin/curl", args, null, budget.Token);
+            using var accept = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+            var accepting = server.AcceptAsync(accept.Token).AsTask();
+            if (await Task.WhenAny(request, accepting) == request)
+            {
+                await accept.CancelAsync();
+                try { (await accepting).Dispose(); }
+                catch (OperationCanceledException) when (accept.IsCancellationRequested) { }
+                Assert.Fail((await request).GetRawText());
+            }
+            using var connection = await accepting;
+            await using var stream = new NetworkStream(connection);
+            await RespondAsync(stream, budget.Token);
+            var connected = await request;
+            Assert.True(connected.GetProperty("exitCode").GetInt32() == 0, connected.GetRawText());
+            Assert.Equal("reachable\n", connected.GetProperty("stdout").GetString());
+            var restricted = CreateFunctions(new()
+            {
+                [PermissionKind.Net] = new() { AllowAll = true },
+                [PermissionKind.UnixSocket] = new() { Allow = ["/tmp"], Deny = [socketPath] }
+            });
+            var denied = await InvokeAsync(restricted, "/usr/bin/curl", args, null, budget.Token);
+            Assert.True(denied.GetProperty("exitCode").GetInt32() == 7, denied.GetRawText());
+            Assert.False(server.Poll(0, SelectMode.SelectRead));
+        }
+        finally
+        {
+            File.Delete(socketPath);
+        }
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task HostReadCannotConnectToHostUnixSocketEvenWithIpNetworkAllowed()
     {
@@ -1000,10 +1151,15 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         {
             using var client = await listener.AcceptTcpClientAsync(token);
             await using var stream = client.GetStream();
-            using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-            while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
-            await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nreachable\n"u8.ToArray(), token);
+            await RespondAsync(stream, token);
         }
+    }
+
+    private static async Task RespondAsync(NetworkStream stream, CancellationToken token)
+    {
+        using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+        while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+        await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nreachable\n"u8.ToArray(), token);
     }
 
     private sealed class LayerSource(PermissionLayer layer) : IPermissionLayerSource

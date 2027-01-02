@@ -25,6 +25,18 @@ internal sealed class TerminalRegistry(
     private readonly Dictionary<AgentSessionId, Dictionary<string, TerminalSession>> _sessions = [];
     private int _disposeState;
 
+    internal string[] TerminalsWithDifferentSandbox(AgentSessionId owner, string revision)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(owner, out var sessions)) return [];
+            return sessions.Values
+                .Where(session => !session.HasExited && session.SandboxRevision is { } prior && prior != revision)
+                .Select(static session => session.SessionId)
+                .Order(StringComparer.Ordinal).ToArray();
+        }
+    }
+
     internal Task ReleaseAsync(AgentSessionId owner, bool deleted)
     {
         TerminalSession[] snapshot;
@@ -85,7 +97,7 @@ internal sealed class TerminalRegistry(
         var kind = timeout.HasValue ? TerminalSessionKind.OneShot : TerminalSessionKind.Persistent;
         var workspaceSnapshot = workspaces.Resolve(ownerSessionId).Capture();
         var workingDirectory = workspaceSnapshot.RootPath;
-        var policy = acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(workspaceSnapshot, acquirer.Preset), ownerSessionId);
+        var policy = acquirer.AcquireProcess(workspaceSnapshot, ownerSessionId);
         // Authorization may suspend for user input. Resolve it before reserving a live PTY.
         var launch = await execution.PrepareAsync(policy, executable, arguments, workingDirectory,
             "terminal_run", "terminal_start_failed", ownerSessionId, outsideSandbox,
@@ -421,7 +433,7 @@ internal sealed class TerminalRegistry(
 
         var snapshot = workspaces.Resolve(ownerSessionId).Capture();
         var workingDirectory = snapshot.RootPath;
-        var policy = acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(snapshot, acquirer.Preset), ownerSessionId);
+        var policy = acquirer.AcquireProcess(snapshot, ownerSessionId);
         return Reserve(ownerSessionId, DefaultSessionId, true, TerminalSessionKind.Persistent, options.Shell,
             options.Arguments, workingDirectory, policy);
     }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -33,6 +34,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private ConfigurationSnapshot? _updated;
     private MaieuticsConfigurationReloadInfo? _lastReload;
+    private string[] _candidatePermissionDependencies = [];
 
     private ConfigurationSnapshot CurrentSnapshot => Volatile.Read(ref _updated) ?? _initial;
 
@@ -72,8 +74,31 @@ internal sealed class MaieuticsRuntimeConfiguration(
     public PermissionLayer? WorkspacePermissionsProfile
         => CurrentSnapshot.WorkspacePermissionsProfile;
 
+    internal IEnumerable<string> PermissionFiles()
+    {
+        if (configurationFile.Path is not { } file || Path.GetDirectoryName(file) is not { } directory) yield break;
+        var snapshot = CurrentSnapshot;
+        var candidateDependencies = Volatile.Read(ref _candidatePermissionDependencies);
+        foreach (var path in (snapshot.AppPermissionsDefaults?.Dependencies ?? [])
+                 .Concat(snapshot.WorkspacePermissionsProfile?.Dependencies ?? [])
+                 .Concat(candidateDependencies)
+                 .Distinct(WorkspacePaths.PathComparer))
+            yield return Path.GetRelativePath(directory, path);
+    }
+
+    internal void ClearCandidatePermissionDependencies() =>
+        Volatile.Write(ref _candidatePermissionDependencies, []);
+
     public PermissionPreset ConfiguredPermissionPreset
         => CurrentSnapshot.Key.Preset;
+
+    public IReadOnlyDictionary<string, string> PermissionVariables
+        => CurrentSnapshot.Options.Permissions.Variables is { Count: > 0 } configured
+            ? configured
+            : EmptyPermissionVariables;
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyPermissionVariables =
+        new Dictionary<string, string>(StringComparer.Ordinal);
 
     public AgentToolApprovalPolicy GetToolApprovalPolicy()
         => CurrentSnapshot.ToolApprovalPolicy;
@@ -167,10 +192,21 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     internal ConfigurationCandidate PrepareCandidate()
     {
-        var candidate = CreateCandidate(configuration, configurationFile);
-        if ((candidate.Options.ProcessSandbox.Mode == MaieuticsProcessSandboxMode.Off) != StartupNativeRunEnabled)
-            throw new ArgumentException("Changing native REPL execution requires restarting Maieutics.");
-        return candidate;
+        var discoveredDependencies = new List<string>();
+        try
+        {
+            var candidate = CreateCandidate(configuration, configurationFile, discoveredDependencies);
+            if ((candidate.Options.ProcessSandbox.Mode == MaieuticsProcessSandboxMode.Off) != StartupNativeRunEnabled)
+                throw new ArgumentException("Changing native REPL execution requires restarting Maieutics.");
+            return candidate;
+        }
+        catch
+        {
+            Volatile.Write(
+                ref _candidatePermissionDependencies,
+                discoveredDependencies.Distinct(WorkspacePaths.PathComparer).ToArray());
+            throw;
+        }
     }
 
     internal bool HasSameConfiguration(ConfigurationCandidate candidate)
@@ -184,6 +220,7 @@ internal sealed class MaieuticsRuntimeConfiguration(
     {
         var snapshot = candidate.ToSnapshot(version);
         Volatile.Write(ref _updated, snapshot);
+        Volatile.Write(ref _candidatePermissionDependencies, []);
 
         return snapshot;
     }
@@ -211,7 +248,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
 
     private static ConfigurationCandidate CreateCandidate(
         IConfiguration configuration,
-        MaieuticsConfigurationFile configurationFile)
+        MaieuticsConfigurationFile configurationFile,
+        ICollection<string>? discoveredDependencies = null)
     {
         var root = configuration.GetSection(MaieuticsOptions.SectionName);
         var options = new MaieuticsOptions();
@@ -230,7 +268,41 @@ internal sealed class MaieuticsRuntimeConfiguration(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
         BindExplicitEmptySubagentToolArrays(root, options);
         var appPermissionsDefaults = CreatePermissionsDefaultsLayer(options.Permissions);
-        var workspacePermissionsProfile = LoadWorkspacePermissionsProfile(configurationFile);
+        Exception? permissionsFailure = null;
+        if (raw.ValueKind == JsonValueKind.Object &&
+            TryGetPropertyIgnoreCase(raw, MaieuticsOptions.SectionName, out var section) &&
+            section.ValueKind == JsonValueKind.Object &&
+            TryGetPropertyIgnoreCase(section, "Permissions", out var declared) &&
+            declared.ValueKind is JsonValueKind.String or JsonValueKind.Array)
+        {
+            try
+            {
+                var directory = Path.GetDirectoryName(configurationFile.Path)
+                    ?? throw new JsonException("Permission references require a configuration directory.");
+                var referenced = PermissionProfileLoader.ReadDefaults(declared, directory, discoveredDependencies);
+                appPermissionsDefaults = appPermissionsDefaults is null ? referenced : referenced with
+                {
+                    Fragments = [.. referenced.Fragments, appPermissionsDefaults]
+                };
+            }
+            catch (Exception exception) when (exception is JsonException or PermissionException or IOException
+                or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                permissionsFailure = exception;
+            }
+        }
+        PermissionLayer? workspacePermissionsProfile = null;
+        try
+        {
+            workspacePermissionsProfile = LoadWorkspacePermissionsProfile(configurationFile, discoveredDependencies);
+        }
+        catch (Exception exception) when (exception is JsonException or PermissionException or IOException
+            or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            permissionsFailure ??= exception;
+        }
+        if (permissionsFailure is not null)
+            ExceptionDispatchInfo.Capture(permissionsFailure).Throw();
         NormalizeAgentHistoryLimit(root, options);
         options.ValidateCommon();
         var capabilityRegistry = CapabilityRegistry.Create(root);
@@ -266,7 +338,10 @@ internal sealed class MaieuticsRuntimeConfiguration(
             options.Agent.MaxToolResultBytes,
             options.Agent.MaxToolProgressEventsPerCall,
             options.Agent.EventBufferCapacity,
-            ComputePermissionsFingerprint(appPermissionsDefaults, workspacePermissionsProfile),
+            ComputePermissionsFingerprint(
+                appPermissionsDefaults,
+                workspacePermissionsProfile,
+                options.Permissions.Variables),
             PermissionPresets.Parse(options.Permissions.Preset),
             ComputeToolApprovalFingerprint(toolApprovalPolicy, toolApprovalWaitTimeout),
             string.Join('\0', new[]
@@ -1211,7 +1286,8 @@ internal sealed class MaieuticsRuntimeConfiguration(
         new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private static PermissionLayer? LoadWorkspacePermissionsProfile(
-        MaieuticsConfigurationFile configurationFile)
+        MaieuticsConfigurationFile configurationFile,
+        ICollection<string>? discoveredDependencies = null)
     {
         if (configurationFile.Path is null) return null;
 
@@ -1220,51 +1296,56 @@ internal sealed class MaieuticsRuntimeConfiguration(
             ?? throw new InvalidOperationException(
                 $"Cannot resolve the directory for '{configurationFile.Path}'."),
             "permissions.json");
-        var layer = PermissionProfileLoader.Load(profilePath);
-        return layer.Kinds.Count == 0 ? null : layer;
+        var layer = PermissionProfileLoader.Load(profilePath, discoveredDependencies: discoveredDependencies);
+        return layer is { Kinds.Count: 0, Fragments.Count: 0, EnvironmentDefaults.Count: 0, Dependencies.Count: 0 } ? null : layer;
     }
 
     private static PermissionLayer? CreatePermissionsDefaultsLayer(MaieuticsPermissionsOptions options)
     {
-        var kinds = new Dictionary<PermissionKind, PermissionKindRules>();
-        AddDefaultsKind(kinds, PermissionKind.Read, options.Read);
-        AddDefaultsKind(kinds, PermissionKind.Write, options.Write);
-        AddDefaultsKind(kinds, PermissionKind.Net, options.Net);
-        AddDefaultsKind(kinds, PermissionKind.Env, options.Env);
-        AddDefaultsKind(kinds, PermissionKind.Run, options.Run);
-        AddDefaultsKind(kinds, PermissionKind.Ffi, options.Ffi);
-        AddDefaultsKind(kinds, PermissionKind.Sys, options.Sys);
-        AddDefaultsKind(kinds, PermissionKind.Import, options.Import);
-        AddDefaultsKind(kinds, PermissionKind.Instructions, options.Instructions);
-        return kinds.Count == 0 ? null : new PermissionLayer { Kinds = kinds };
-    }
-
-    private static void AddDefaultsKind(
-        Dictionary<PermissionKind, PermissionKindRules> kinds,
-        PermissionKind model,
-        MaieuticsPermissionKindOptions? options)
-    {
-        if (options is null ||
-            (options.Allow.Count == 0 && options.Deny.Count == 0 && options is { AllowAll: false, DenyAll: false }))
-            return;
-
-        kinds[model] = new PermissionKindRules
+        var layer = PermissionProfileLoader.ToLayer(new PermissionProfileSet
         {
-            AllowAll = options.AllowAll,
-            DenyAll = options.DenyAll,
-            Allow = [.. options.Allow],
-            Deny = [.. options.Deny]
-        };
+            Read = Rules(options.Read),
+            Write = Rules(options.Write),
+            Net = Rules(options.Net),
+            Env = Rules(options.Env),
+            Run = Rules(options.Run),
+            Ffi = Rules(options.Ffi),
+            Sys = Rules(options.Sys),
+            Import = Rules(options.Import),
+            Instructions = Rules(options.Instructions),
+            UnixSocket = Rules(options.UnixSocket),
+            MachLookup = Rules(options.MachLookup),
+            Environment = options.Environment,
+            Scopes = options.Scopes,
+            Platforms = options.Platforms
+        }, null, false);
+        return layer is { Kinds.Count: 0, EnvironmentDefaults.Count: 0 } ? null : layer;
+
+        static PermissionProfileKindRules? Rules(MaieuticsPermissionKindOptions? kind) =>
+            kind is null ? null : new PermissionProfileKindRules
+            {
+                Allow = kind.AllowAll ? ["*"] : [.. kind.Allow],
+                Deny = kind.DenyAll ? ["*"] : [.. kind.Deny]
+            };
     }
 
     /// <summary>A canonical fingerprint of the two configuration-owned permission layers. It
     /// rides the runtime key so a reload whose permissions changed rebuilds the snapshot, while
     /// an unchanged pair short-circuits.</summary>
-    private static string ComputePermissionsFingerprint(PermissionLayer? appDefaults, PermissionLayer? workspaceProfile)
+    private static string ComputePermissionsFingerprint(
+        PermissionLayer? appDefaults,
+        PermissionLayer? workspaceProfile,
+        Dictionary<string, string>? variables)
     {
         var builder = new StringBuilder();
         AppendLayerFingerprint(builder, "app", appDefaults);
         AppendLayerFingerprint(builder, "workspace", workspaceProfile);
+        builder.Append("vars:");
+        if (variables is { Count: > 0 })
+        {
+            foreach (var (name, value) in variables.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+                builder.Append(name).Append('=').Append(value).Append(';');
+        }
         return builder.ToString();
     }
 
@@ -1277,6 +1358,11 @@ internal sealed class MaieuticsRuntimeConfiguration(
             return;
         }
 
+        builder.Append(layer.Scopes).Append('/').Append(layer.Applies).Append(';');
+        foreach (var path in layer.Dependencies) builder.Append(path.Length).Append(':').Append(path);
+        foreach (var (key, value) in layer.EnvironmentDefaults.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            builder.Append(key).Append('=').Append(value.Length).Append(':').Append(value);
+        foreach (var fragment in layer.Fragments) AppendLayerFingerprint(builder, "fragment", fragment);
         foreach (var (kind, rules) in layer.Kinds.OrderBy(static pair => (int)pair.Key))
         {
             builder.Append((int)kind).Append("|a:");

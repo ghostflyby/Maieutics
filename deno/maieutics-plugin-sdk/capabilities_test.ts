@@ -2,7 +2,7 @@ import { assertEquals } from "@std/assert";
 import { capabilities } from "./entry.ts";
 import { initPluginWorker } from "./runtime.ts";
 
-Deno.test("the IDE helper invokes the read-only capability with an object payload", async () => {
+Deno.test("IDE and permission helpers forward bounded capability payloads", async () => {
   const scope = new EventTarget();
   const result = { status: "ok", value: [] };
   const calls: unknown[] = [];
@@ -29,12 +29,16 @@ Deno.test("the IDE helper invokes the read-only capability with an object payloa
     await initializing;
     assertEquals(await capabilities.ide.query("ide_diagnostics"), result);
     assertEquals(await capabilities.ide.query("ide_workspace_symbols", { query: "Main" }), result);
+    await capabilities.permissions.publish(["toolchain"], { sessionId: "s1" });
+    await capabilities.permissions.publish([], { workspaceRoot: "/project" });
     assertEquals(calls, [
       { capability: "ide.query", payload: { tool: "ide_diagnostics", arguments: {} } },
       {
         capability: "ide.query",
         payload: { tool: "ide_workspace_symbols", arguments: { query: "Main" } },
       },
+      { capability: "permissions.publish", payload: { names: ["toolchain"], sessionId: "s1" } },
+      { capability: "permissions.publish", payload: { names: [], workspaceRoot: "/project" } },
     ]);
   } finally {
     if (original) Object.defineProperty(globalThis, "self", original);

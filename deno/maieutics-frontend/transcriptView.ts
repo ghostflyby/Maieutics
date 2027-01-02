@@ -6,11 +6,15 @@ import { TurnView } from "./turnView.ts";
 export function transcriptOutput(turn: TranscriptTurn): OutputSnapshot {
   const view = new TurnView(turn.runId);
   for (const [index, message] of turn.messages.entries()) {
-    if (message.role === "continuation") {
+    if (message.role === "runtime" || message.role === "continuation") {
       const feedback = message.parts
         .filter((part) => part.kind === "text")
         .map((part) => part.text ?? "")
         .join("\n");
+      if (message.role === "runtime") {
+        view.apply({ type: "runtime.notification", runId: turn.runId, text: feedback });
+        continue;
+      }
       const attempt = message.continuationAttempt ?? 1;
       view.apply({
         type: "turn.continuation",

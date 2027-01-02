@@ -103,6 +103,7 @@ internal sealed class FrontendConversationView(
                         var kind = message.Role switch
                         {
                             "user" => "input",
+                            "runtime" => "display",
                             "continuation" => "continuation",
                             _ => "message"
                         };
@@ -122,7 +123,7 @@ internal sealed class FrontendConversationView(
                         {
                             presentation = new FrontendViewPresentation(1, turn.Truncated ? "markdown" : "assistant");
                         }
-                        else if (message.Role != "user")
+                        else if (message.Role is not ("user" or "runtime"))
                         {
                             presentation = new FrontendViewPresentation(1, "markdown");
                         }
@@ -285,6 +286,11 @@ internal sealed class FrontendConversationView(
                     var progress = ReadTool(toolId);
                     PutToolLocked(toolId, run, progress with { Progress = content.Text ?? content.Value?.ToString() }, operations);
                     break;
+                case "runtime.notification":
+                    var noticeId = $"{run}:runtime:{frame.Sequence}";
+                    PutLocked(noticeId, run, "display", frame.Text ?? string.Empty, "sealed", operations);
+                    if (_byId.TryGetValue(noticeId, out var notice)) notice.TranscriptIndex = frame.TranscriptIndex;
+                    break;
                 case "turn.continuation":
                     var attempt = frame.ContinuationAttempt ?? 1;
                     var maximum = Math.Max(attempt, frame.MaxContinuations ?? attempt);
@@ -353,7 +359,9 @@ internal sealed class FrontendConversationView(
                         statusKey: displayText.Length == 0 ? "richContent" : null);
                     break;
                 case "repl.clear":
-                    foreach (var display in _activeRows.Where(row => row.Entry.InteractionId == run && row.Entry.Kind == "display"))
+                    var displayPrefix = $"{run}:display:";
+                    foreach (var display in _activeRows.Where(row => row.Entry.Kind == "display" &&
+                                 row.Entry.Id.StartsWith(displayPrefix, StringComparison.Ordinal)))
                         PutLocked(display.Entry.Id, run, "unavailable", "", "sealed", operations,
                             statusKey: "outputCleared");
                     break;

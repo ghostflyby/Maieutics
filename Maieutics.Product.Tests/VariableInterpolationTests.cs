@@ -94,6 +94,8 @@ public sealed class VariableInterpolationTests
     [InlineData("${x}")]
     [InlineData("${}")]
     [InlineData("${env.}")]
+    [InlineData("${other.x:-fallback}")]
+    [InlineData("${var.:-fallback}")]
     public void NonNamespaceTokensFailWithTypedError(string pattern)
     {
         var table = CreateTable();
@@ -101,6 +103,82 @@ public sealed class VariableInterpolationTests
         var expand = () => table.Expand(pattern);
 
         Assert.Equal("permission_variable_malformed", Assert.ThrowsAny<PermissionException>(expand.Invoke).Code);
+    }
+
+    [Fact]
+    public void FallbackSyntaxUsesDefaultWhenUnsetOrEmptyAndSupportsNesting()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "alice");
+        var env = new Dictionary<string, string?>
+        {
+            ["HOME"] = home,
+            ["EMPTY_VAR"] = "",
+            ["SET_VAR"] = "/custom/cargo"
+        };
+        var table = CreateTable(getEnvironmentVariable: name => env.GetValueOrDefault(name));
+
+        Assert.Equal("/custom/cargo", table.Expand("${env.SET_VAR:-${var.home}/.cargo}"));
+        Assert.Equal($"{home}/.cargo", table.Expand("${env.MISSING_VAR:-${var.home}/.cargo}"));
+        Assert.Equal($"{home}/.cargo", table.Expand("${env.EMPTY_VAR:-${var.home}/.cargo}"));
+        Assert.Equal($"{home}/go/pkg/mod", table.Expand("${env.GOMODCACHE:-${env.GOPATH:-${var.home}/go}/pkg/mod}"));
+        Assert.Equal("", table.Expand("${env.OPTIONAL_VAR:-}"));
+    }
+
+    [Fact]
+    public void BuiltInPlatformVariablesAndGlobalCustomVariablesResolve()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "alice");
+        var env = new Dictionary<string, string?>
+        {
+            ["HOME"] = home,
+            ["LOCALAPPDATA"] = Path.Combine(home, "AppData", "Local"),
+            ["XDG_CACHE_HOME"] = "/tmp/xdg-cache",
+            ["XDG_CONFIG_HOME"] = "/tmp/xdg-config"
+        };
+        var source = new CustomVariableSource(new Dictionary<string, string>
+        {
+            ["toolchainCache"] = "${var.home}/.toolchains"
+        });
+        var table = new VariableTable(source, getEnvironmentVariable: name => env.GetValueOrDefault(name));
+
+        Assert.Equal(home, table.Expand("${var.home}"));
+        Assert.Equal($"{home}/.toolchains/swift", table.Expand("${var.toolchainCache}/swift"));
+        var launch = Path.Combine(home, "launch-123");
+        var withTemp = table.ForLaunch(launch, new Dictionary<string, string?>());
+        Assert.Equal($"{launch}/clang", withTemp.Expand("${var.tempDir}/clang"));
+        if (OperatingSystem.IsMacOS())
+            Assert.Equal(Path.Combine(home, "Library", "Caches"), table.Expand("${var.cacheDir}"));
+        else if (OperatingSystem.IsWindows())
+            Assert.Equal(env["LOCALAPPDATA"], table.Expand("${var.cacheDir}"));
+        else if (OperatingSystem.IsLinux())
+            Assert.Equal("/tmp/xdg-cache", table.Expand("${var.cacheDir}"));
+    }
+
+    [Fact]
+    public void PermissionsOptionsRejectReservedCustomVariableNames()
+    {
+        var options = new MaieuticsPermissionsOptions
+        {
+            Variables = new Dictionary<string, string> { ["home"] = "/override" }
+        };
+        Assert.Throws<ArgumentException>(options.Validate);
+
+        var projectOverride = new MaieuticsPermissionsOptions
+        {
+            Variables = new Dictionary<string, string> { ["project.app"] = "/override" }
+        };
+        Assert.Throws<ArgumentException>(projectOverride.Validate);
+
+        var valid = new MaieuticsPermissionsOptions
+        {
+            Variables = new Dictionary<string, string> { ["swiftCache"] = "${var.cacheDir}/org.swift.swiftpm" }
+        };
+        valid.Validate();
+    }
+
+    private sealed class CustomVariableSource(IReadOnlyDictionary<string, string> values) : IPermissionVariableSource
+    {
+        public string? GetVariable(string name) => values.GetValueOrDefault(name);
     }
 
     private static VariableTable CreateTable(

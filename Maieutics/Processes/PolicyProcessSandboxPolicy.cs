@@ -4,8 +4,6 @@ using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Execution;
 using Maieutics.Permissions;
-using Maieutics.Plugins;
-using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Processes;
 
@@ -47,22 +45,19 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 .ToArray());
     }
 
-    private SandboxRoots[] Profiles(AgentSessionId? sessionId, string? workspaceRoot = null) =>
-        _profiles?.Invoke(sessionId, workspaceRoot) ?? [];
-
     private readonly Func<string?> _locateSeatbelt;
     private readonly Func<string> _createTemporaryDirectory;
     private readonly IReadOnlyList<string> _protectedPaths;
     private readonly IReadOnlyList<string> _optionalProtectedPaths;
     private readonly Func<AgentSessionId?, string?, IReadOnlyList<string>>? _trustedProjectRoots;
     private readonly Func<AgentSessionId?, string?, string?>? _workspaceRoot;
-    private readonly Func<AgentSessionId?, string?, SandboxRoots[]>? _profiles;
+    private readonly Func<AgentSessionId?, string?, EffectivePolicy?>? _statusPolicy;
 
     public PolicyProcessSandboxPolicy(
         ProcessSandboxHostOptions hostOptions,
         IMaieuticsRuntimeConfiguration configuration,
         SessionWorkspaceRouter workspaces,
-        PluginHostManager pluginHosts,
+        PermissionPolicyAcquirer permissions,
         ITempRootPath tempRoot)
     {
         ArgumentNullException.ThrowIfNull(tempRoot);
@@ -85,8 +80,12 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             ? WorkspacePermissionSurface.MountedProjectRoots(workspace.Capture())
             : [];
         _workspaceRoot = (sessionId, explicitRoot) => ResolveWorkspace(sessionId, explicitRoot)?.Capture().RootPath;
-        _profiles = (sessionId, explicitRoot) =>
-            pluginHosts.ForWorkspace(ResolveWorkspace(sessionId, explicitRoot)?.RootPath).SnapshotSandboxProfiles();
+        _statusPolicy = (sessionId, explicitRoot) =>
+        {
+            var workspace = ResolveWorkspace(sessionId, explicitRoot)?.Capture();
+            var effectiveSession = string.IsNullOrWhiteSpace(explicitRoot) ? sessionId : null;
+            return workspace is null ? null : permissions.AcquireProcess(workspace, effectiveSession);
+        };
     }
 
     internal PolicyProcessSandboxPolicy(
@@ -101,7 +100,6 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         Func<IReadOnlyList<string>>? trustedProjectRoots = null,
         IReadOnlyList<string>? buildCachePaths = null,
         Func<string?>? workspaceRoot = null,
-        Func<SandboxRoots[]>? profiles = null,
         ITempRootPath? tempRoot = null)
     {
         _protectedPaths = protectedPaths?.Select(Path.GetFullPath).ToArray() ?? [];
@@ -113,18 +111,31 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 "PolicyProcessSandboxPolicy requires either createTemporaryDirectory or ITempRootPath."));
         _trustedProjectRoots = trustedProjectRoots is null ? null : (_, _) => trustedProjectRoots();
         _workspaceRoot = workspaceRoot is null ? null : (_, _) => workspaceRoot();
-        _profiles = profiles is null ? null : (_, _) => profiles();
         _fixedSettings = new Settings(mode, readMode, locateBubblewrap ?? (() => LocateBubblewrap(bubblewrapPath)), buildCachePaths?
             .Where(static path => !string.IsNullOrWhiteSpace(path))
             .Select(Path.GetFullPath)
             .ToArray() ?? []);
     }
 
+    private string? ResolveLauncher(Settings settings) => OperatingSystem.IsMacOS() ? _locateSeatbelt() :
+        OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
+
+    public SandboxSnapshot CaptureSnapshot(EffectivePolicy policy, AgentSessionId sessionId)
+    {
+        var settings = CurrentSettings();
+        if (settings.Mode == ProcessSandboxMode.Off) return SandboxSnapshot.Disabled;
+        if (ResolveLauncher(settings) is null)
+            return new SandboxSnapshot($"unavailable-{settings.Mode}",
+                DescribeLauncher(settings.Mode, null, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
+                    OperatingSystem.IsWindows(), ReadKernelSetting), [], CanCompareTerminals: false);
+        if (policy.For(PermissionKind.Read).DenyAll) return SandboxSnapshot.Blocked;
+        return SandboxSnapshot.Capture(settings, policy);
+    }
+
     public ProcessSandboxStatus GetStatus(AgentSessionId? sessionId = null, string? workspaceRoot = null)
     {
         var settings = CurrentSettings();
-        var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
+        var launcher = ResolveLauncher(settings);
         var detail = DescribeLauncher(settings.Mode, launcher, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
             OperatingSystem.IsWindows(), ReadKernelSetting);
         var writableRoots = new List<string>();
@@ -133,8 +144,24 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         writableRoots.AddRange(WorkspacePermissionSurface.SystemTempPaths());
         if (_trustedProjectRoots?.Invoke(sessionId, workspaceRoot) is { } projects) writableRoots.AddRange(projects);
         writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
-        writableRoots.AddRange(Profiles(sessionId, workspaceRoot).SelectMany(item => item.CacheRoots).Where(Directory.Exists));
-        var protectedPaths = _protectedPaths.Concat(_optionalProtectedPaths)
+        EffectivePolicy? effective = null;
+        try { effective = _statusPolicy?.Invoke(sessionId, workspaceRoot); }
+        catch (Exception exception) when (exception is PermissionException or IOException or UnauthorizedAccessException)
+        {
+            writableRoots.Clear();
+            detail = $"{detail} {exception.Message}";
+        }
+        if (effective is not null)
+        {
+            writableRoots.Clear();
+            var write = effective.For(PermissionKind.Write);
+            if (!write.DenyAll && (write.AllowAll || write.Allow.Count > 0))
+                writableRoots.AddRange(write.Allow.Concat(settings.BuildCachePaths.Where(Directory.Exists))
+                    .Where(path => !write.Deny.Any(denied => PermissionMatching.MatchesPath(denied, path))));
+        }
+        var protectedPaths = _protectedPaths
+            .Concat(_optionalProtectedPaths)
+            .Concat(effective?.For(PermissionKind.Read).Deny ?? [])
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         return new ProcessSandboxStatus(settings.Mode.ToString(), launcher is not null, launcher, detail)
@@ -220,8 +247,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             return RequestBypass(policy, executable, arguments, workingDirectory,
                 "The caller requested execution outside the process sandbox.");
 
-        var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
+        var launcher = ResolveLauncher(settings);
         if (launcher is null)
         {
             var reason = DescribeLauncher(settings.Mode, null, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
@@ -241,7 +267,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             temporaryDirectory = _createTemporaryDirectory();
             var profile = Classify(policy, executable, arguments, temporaryDirectory, workingDirectory,
                 settings.ReadMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths,
-                _trustedProjectRoots?.Invoke(sessionId, null), settings.BuildCachePaths, Profiles(sessionId));
+                _trustedProjectRoots?.Invoke(sessionId, null), settings.BuildCachePaths);
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);
@@ -249,10 +275,11 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory, hasTerminal),
                 true, temporaryDirectory)
             {
-                Profile = profile
+                Profile = profile,
+                SandboxRevision = hasTerminal ? SandboxSnapshot.Capture(settings, policy).Revision : null
             };
         }
-        catch (Exception exception) when (exception is NotSupportedException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is NotSupportedException or IOException or UnauthorizedAccessException or PermissionException)
         {
             ProcessLaunchPlan.DeleteTemporaryDirectory(temporaryDirectory);
             return ProcessLaunchPlan.Denied(exception.Message);
@@ -263,9 +290,11 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         EffectivePolicy policy, string executable, IReadOnlyList<string> arguments,
         string? workingDirectory, string reason)
     {
-        if (HasDenials(policy.For(PermissionKind.Read)) ||
-            HasDenials(policy.For(PermissionKind.Write)) ||
-            HasDenials(policy.For(PermissionKind.Net)))
+        if (HasExplicitDenials(policy, PermissionKind.Read) ||
+            HasExplicitDenials(policy, PermissionKind.Write) ||
+            HasExplicitDenials(policy, PermissionKind.Net) ||
+            HasExplicitDenials(policy, PermissionKind.UnixSocket) ||
+            HasExplicitDenials(policy, PermissionKind.MachLookup))
             return ProcessLaunchPlan.Denied(
                 "The process cannot run outside the sandbox because it would drop explicit access denials.");
 
@@ -283,6 +312,20 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     }
 
     private static bool HasDenials(PermissionKindRules rules) => rules.DenyAll || rules.Deny.Count > 0;
+
+    internal static bool HasExplicitDenials(EffectivePolicy policy, PermissionKind kind)
+    {
+        if (policy.Contributions.Count == 0)
+            return HasDenials(policy.For(kind));
+
+        foreach (var layer in policy.Contributions)
+        {
+            if (layer.PluginProfile is not null) continue;
+            if (layer.Kinds.TryGetValue(kind, out var rules) && HasDenials(rules))
+                return true;
+        }
+        return false;
+    }
 
     private static bool IsDeniedExecutable(
         IReadOnlyList<string> denials,
@@ -326,8 +369,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         IReadOnlyList<string>? protectedPaths = null,
         IReadOnlyList<string>? optionalProtectedPaths = null,
         IReadOnlyList<string>? trustedProjectRoots = null,
-        IReadOnlyList<string>? buildCachePaths = null,
-        IReadOnlyList<SandboxRoots>? profiles = null)
+        IReadOnlyList<string>? buildCachePaths = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
         var read = policy.For(PermissionKind.Read);
@@ -336,9 +378,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
 
         var writable = new List<string>(write.Allow.Count + 1);
         var system = new List<string>(SystemReadOnlyPaths());
+        if (!write.DenyAll) writable.AddRange(write.Allow);
         if (!write.DenyAll && sandboxedTemporaryDirectory is not null)
         {
-            writable.AddRange(write.Allow);
             writable.Add(sandboxedTemporaryDirectory);
             system.Add(sandboxedTemporaryDirectory);
         }
@@ -360,18 +402,16 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             }
         }
 
-        // Plugin paths stay subject to each renderer's symlink checks and explicit denial rules.
-        if (!read.DenyAll && profiles is not null)
-            foreach (var profile in profiles)
-            {
-                system.AddRange(profile.ReadOnlyRoots.Where(Directory.Exists));
-                if (write.DenyAll || write is { AllowAll: false, Allow.Count: 0 }) continue;
-                foreach (var root in profile.CacheRoots.Where(Directory.Exists))
-                {
-                    system.Add(root);
-                    writable.Add(root);
-                }
-            }
+        // A plugin may protect an optional cache file. An explicit user denial of
+        // the same file still requires a mask, even when the file is missing.
+        string[] OptionalDenials(PermissionKind kind) => policy.Contributions
+            .Where(layer => layer.PluginProfile is not null)
+            .SelectMany(layer => layer.Kinds.GetValueOrDefault(kind)?.Deny ?? [])
+            .Except(policy.Contributions.Where(layer => layer.PluginProfile is null)
+                .SelectMany(layer => layer.Kinds.GetValueOrDefault(kind)?.Deny ?? []), StringComparer.Ordinal)
+            .ToArray();
+        var profileReadDenials = OptionalDenials(PermissionKind.Read);
+        var profileWriteDenials = OptionalDenials(PermissionKind.Write);
 
         // The kernel-fixed workspace root is trusted: its spelling is chosen by the kernel
         // (not by anything a cell can plant), so it resolves without the steering guard —
@@ -396,12 +436,16 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         return new SandboxProfile(
             ReadOnlyPaths: [.. read.Allow, .. system],
             WritablePaths: writable,
-            ReadDeniedPaths: [.. read.Deny, .. protectedPaths ?? []],
+            ReadDeniedPaths: [.. read.Deny.Except(profileReadDenials), .. protectedPaths ?? []],
             TrustedPaths: trusted,
             NetworkAllowed: networkAllowed,
-            WriteDeniedPaths: write.Deny,
+            WriteDeniedPaths: write.Deny.Except(profileWriteDenials).ToArray(),
             HostRead: hostRead,
-            OptionalProtectedPaths: optionalProtectedPaths);
+            OptionalProtectedPaths: [.. optionalProtectedPaths ?? [], .. profileReadDenials],
+            PrivateTempDirectory: sandboxedTemporaryDirectory,
+            OptionalWriteDeniedPaths: profileWriteDenials,
+            UnixSocket: policy.Kinds.GetValueOrDefault(PermissionKind.UnixSocket),
+            MachLookup: policy.Kinds.GetValueOrDefault(PermissionKind.MachLookup));
     }
 
     /// <summary>The read-only basics every spawned tool needs on its platform: the system
@@ -416,10 +460,20 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             yield return "/usr/bin";
             yield return "/usr/lib";
             yield return "/System/Library";
+            yield return "/System/Cryptexes";
+            yield return "/etc";
             yield return "/private/etc";
+            yield return "/private/var/db/timezone";
             yield return "/usr/share/locale";
+            yield return "/usr/share/firmlinks";
             yield return "/Library/Ruby";
+            // Apple's tool launchers check the installed license and load developer frameworks
+            // even when looking up a tool without building a project.
+            yield return "/Library/Preferences/com.apple.dt.Xcode.plist";
+            yield return "/Library/Apple/System/Library/PrivateFrameworks";
+            yield return "/Library/Developer/PrivateFrameworks";
             yield return "/Library/Developer/CommandLineTools";
+            yield return "/Library/Developer/Toolchains";
             yield return "/Applications/Xcode.app/Contents";
             yield return "/var/select";
             // readlink can be checked against the link itself under /var's physical parent.
@@ -470,14 +524,26 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     internal static string BuildSeatbeltProfile(SandboxProfile profile, bool hasTerminal = false)
     {
         var trusted = new HashSet<string>(profile.TrustedPaths, StringComparer.Ordinal);
-        var builder = new StringBuilder(
-            "(version 1)(allow file-read* (literal \"/\"))" +
+        var builder = new StringBuilder("(version 1)");
+        // Git treats EPERM on optional configuration probes as fatal. Report EACCES for
+        // ungranted reads, before rendering grants and explicit policy denials.
+        if (!profile.HostRead) builder.Append("(deny file-read* (with errno 13))");
+        builder.Append(
+            "(allow file-read* (literal \"/\"))" +
             "(allow file-read* (subpath \"/dev\") (literal \"/dev\"))" +
             "(allow file-write-data (literal \"/dev/null\"))");
         builder.Append("(allow sysctl-read)");
         if (profile.HostRead) builder.Append("(allow file-read*)");
-        // getpwuid uses the local account-information service, including in ssh -V.
-        builder.Append("(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))");
+        var mach = profile.MachLookup ?? WorkspacePermissionSurface.DefaultMachLookup;
+        if (mach.DenyAll) builder.Append("(deny mach-lookup)");
+        else
+        {
+            if (mach.AllowAll) builder.Append("(allow mach-lookup)");
+            foreach (var name in mach.Allow.Except(mach.Deny, StringComparer.Ordinal))
+                builder.Append("(allow mach-lookup (global-name \"").Append(EscapeProfileLiteral(name)).Append("\"))");
+            foreach (var name in mach.Deny.Distinct(StringComparer.Ordinal))
+                builder.Append("(deny mach-lookup (global-name \"").Append(EscapeProfileLiteral(name)).Append("\"))");
+        }
         if (hasTerminal)
             builder.Append("(allow file-ioctl (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+$\"))");
         foreach (var path in profile.ReadOnlyPaths.Distinct(StringComparer.Ordinal))
@@ -487,15 +553,39 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         builder.Append(profile.NetworkAllowed
             ? "(allow network*)"
             : "(deny network*)");
-        if (profile is { HostRead: true, NetworkAllowed: true })
+        var sockets = profile.UnixSocket ?? PermissionKindRules.Empty;
+        if (profile.NetworkAllowed || sockets.DenyAll)
             builder.Append("(deny network* (local unix-socket))(deny network-outbound (remote unix-socket))");
+        if (!sockets.DenyAll)
+        {
+            if (sockets.AllowAll)
+                builder.Append("(allow network* (local unix-socket))(allow network-outbound (remote unix-socket))");
+            if (profile.UnixSocket is null && profile.PrivateTempDirectory is { } temp && profile.WritablePaths.Contains(temp))
+                AppendUnixSocketRule(builder, temp, true, true);
+            foreach (var path in sockets.Allow.Distinct(StringComparer.Ordinal)) Socket(path, true);
+            foreach (var path in sockets.Deny.Distinct(StringComparer.Ordinal)) Socket(path, false);
+        }
         builder.Append("(allow process-exec*)(allow process-fork)");
         foreach (var path in profile.ReadDeniedPaths.Concat(profile.OptionalProtectedPaths ?? []).Distinct(StringComparer.Ordinal))
             AppendDenial(path, "file-read*", "file-write*");
-        foreach (var path in profile.WriteDeniedPaths?.Distinct(StringComparer.Ordinal) ?? [])
+        foreach (var path in (profile.WriteDeniedPaths ?? [])
+                     .Concat(profile.OptionalWriteDeniedPaths ?? [])
+                     .Distinct(StringComparer.Ordinal))
             AppendDenial(path, "file-write*");
 
         return builder.ToString();
+
+        void Socket(string path, bool allow)
+        {
+            if (path == "${var.tempDir}")
+            {
+                if (profile.PrivateTempDirectory is not { Length: > 0 } privateTemp) return;
+                if (allow && !profile.WritablePaths.Contains(privateTemp)) return;
+                AppendUnixSocketRule(builder, privateTemp, allow, true);
+                return;
+            }
+            AppendUnixSocketRule(builder, path, allow, false);
+        }
 
         void AppendDenial(string path, params string[] operations)
         {
@@ -518,6 +608,35 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                         .Append("\") (literal \"").Append(literal).Append("\"))");
             }
         }
+    }
+
+    private static void AppendUnixSocketRule(StringBuilder builder, string path, bool allow, bool isPrivate)
+    {
+        var lexical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var physical = ResolveRealPath(lexical) ?? ResolveMissingSandboxPath(lexical);
+        if (allow && !isPrivate && lexical != physical && MacSystemAlias(lexical) != physical)
+            throw new NotSupportedException("A Unix socket grant cannot follow a symbolic link.");
+        var action = allow ? "(allow " : "(deny ";
+        var spellings = new HashSet<string>(StringComparer.Ordinal) { lexical, physical };
+        if (MacSystemAlias(lexical) is { } lexicalAlias) spellings.Add(lexicalAlias);
+        if (MacSystemAlias(physical) is { } physicalAlias) spellings.Add(physicalAlias);
+        foreach (var spelling in spellings)
+        {
+            var literal = EscapeProfileLiteral(spelling);
+            builder.Append(action).Append("network-bind (local unix-socket (subpath \"").Append(literal).Append("\")))")
+                .Append(action).Append("network-inbound (local unix-socket (subpath \"").Append(literal).Append("\")))")
+                .Append(action).Append("network-outbound (remote unix-socket (subpath \"").Append(literal).Append("\")))")
+                .Append(action).Append("network-outbound (remote unix-socket (literal \"").Append(literal).Append("\")))");
+        }
+    }
+
+    private static string? MacSystemAlias(string path)
+    {
+        if (!OperatingSystem.IsMacOS()) return null;
+        if (MacTempAlias(path) is { } tempAlias) return tempAlias;
+        if (SandboxContains("/var", path)) return "/private" + path;
+        if (SandboxContains("/private/var", path)) return path["/private".Length..];
+        return null;
     }
 
     private static string? MacTempAlias(string path)
@@ -643,5 +762,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         bool NetworkAllowed,
         IReadOnlyList<string>? WriteDeniedPaths = null,
         bool HostRead = false,
-        IReadOnlyList<string>? OptionalProtectedPaths = null);
+        IReadOnlyList<string>? OptionalProtectedPaths = null,
+        string? PrivateTempDirectory = null,
+        IReadOnlyList<string>? OptionalWriteDeniedPaths = null,
+        PermissionKindRules? UnixSocket = null,
+        PermissionKindRules? MachLookup = null);
 }
